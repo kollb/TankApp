@@ -199,8 +199,12 @@ def test_e2e_demo_suite_ist_keine_mock_suite():
     assert ".day-curve-card" in spec, "der ehrliche Tageskurven-Zustand fehlt"
     assert "Noch kein Tagesverlauf vorhanden." in spec
     assert "/api/v1/stations" in spec and ".station-row" in spec
-    assert "payload.stations" in spec, "Stationsnamen kommen nicht aus der echten Antwort"
-    assert "if-none-match" in spec and "304" in spec, "ETag-Revalidierung im Browser fehlt"
+    assert "payload.stations" in spec, (
+        "Stationsnamen kommen nicht aus der echten Antwort"
+    )
+    assert "if-none-match" in spec and "304" in spec, (
+        "ETag-Revalidierung im Browser fehlt"
+    )
 
     config = (ROOT / "web/playwright.demo.config.ts").read_text(encoding="utf-8")
     assert "ops/quality/demo_server.py" in config

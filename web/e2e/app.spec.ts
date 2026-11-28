@@ -41,6 +41,21 @@ test("current routes retain aliases, browser history, and active navigation", as
   await expect(settingsNav).toHaveAttribute("aria-current", "page");
 });
 
+test("explicit share-link filters override saved preferences and the active profile", async ({ page }) => {
+  const api = await mockApi(page);
+  await page.addInitScript(() => {
+    localStorage.setItem("tankapp.v2.city", JSON.stringify("Stuttgart"));
+    localStorage.setItem("tankapp.v2.fuel", JSON.stringify("diesel"));
+  });
+  await page.goto("/?city=Frankfurt&fuel=e10&tab=labor");
+
+  await expect(page.getByRole("combobox", { name: "Stadt" })).toHaveValue("Frankfurt");
+  await expect(page.getByRole("combobox", { name: "Kraftstoff" }).first()).toHaveValue("e10");
+  await expect.poll(() => api.requests.some((request) =>
+    request.includes("stats/summary?fuel=e10&city=Frankfurt"),
+  )).toBe(true);
+});
+
 test("the overview renders current prices and never releases a blocked action", async ({ page }) => {
   await mockApi(page, { blocked: true });
   await page.goto("/");

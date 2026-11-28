@@ -103,9 +103,9 @@ def _get(url, headers=None):
 def test_overview_liefert_entscheidung_und_gefüllte_tageskurve(demo_server, demo_data):
     """Stationengescope Serverantwort mit echter Entscheidung und Tageskurve.
 
-    Dieser Vertrag fordert ``station_id`` ausdrücklich an. Die Browser-Spec
-    prüft dagegen die Startansicht ohne Stadt- und Stationsfilter und erwartet
-dort ehrlich ``day: null``. Beide Zustände sind verschieden und jeweils beabsichtigt.
+        Dieser Vertrag fordert ``station_id`` ausdrücklich an. Die Browser-Spec
+        prüft dagegen die Startansicht ohne Stadt- und Stationsfilter und erwartet
+    dort ehrlich ``day: null``. Beide Zustände sind verschieden und jeweils beabsichtigt.
     """
     station_id = demo_data.STATIONS[0][0]
     url = (

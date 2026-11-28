@@ -47,4 +47,20 @@ describe("Persistierte App-Einstellungen", () => {
     expect(host.querySelector('[data-setting="profile"]')?.textContent).toBe("diesel-car");
     expect(host.querySelector('[data-setting="polling"]')?.textContent).toBe("5000");
   });
+
+  it("verwendet ausdrücklich verlinkte Stadt- und Kraftstofffilter vor gespeicherten Werten", () => {
+    localStorage.clear();
+    localStorage.setItem("tankapp.v2.city", JSON.stringify("Frankfurt"));
+    localStorage.setItem("tankapp.v2.fuel", JSON.stringify("diesel"));
+    const previousUrl = `${window.location.pathname}${window.location.search}${window.location.hash}`;
+    window.history.replaceState(null, "", "/?city=Demostadt&fuel=e5");
+
+    try {
+      const host = renderedPreferences();
+      expect(host.querySelector('[data-setting="city"]')?.textContent).toBe("Demostadt");
+      expect(host.querySelector('[data-setting="fuel"]')?.textContent).toBe("e5");
+    } finally {
+      window.history.replaceState(null, "", previousUrl);
+    }
+  });
 });

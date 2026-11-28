@@ -54,7 +54,7 @@ Stationsreferenz, Formatierung, Kontrast, Theme-Bootstrap, Glossar,
 lokale Tankstand- und Profilbearbeitung sowie die retrybare Beleg-Outbox. Es gibt keine Tests mehr für nicht importierte
 Legacy-Views oder doppelte Outbox-Implementierungen.
 
-Lokaler Lauf am 28.11.2026: **15 Testdateien, 77 Tests bestanden**. Die Suite
+Lokaler Lauf am 28.11.2026: **15 Testdateien, 78 Tests bestanden**. Die Suite
 läuft ohne Backend und Browser; sie ist keine E2E-Abnahme. Browserprüfungen
 bleiben getrennte CI-Gates (siehe unten).
 
@@ -101,8 +101,8 @@ die ein reiner `page.route`-Test nicht sehen kann.
 |---|---|
 | Specs | `web/e2e/app.spec.ts` und `web/e2e/mockApi.ts` |
 | Config / Aufruf | `web/playwright.config.ts` · `npm --prefix web run test:e2e` |
-| Zusagen | Aktuelle Routen, Alias und Browser-History; Zuordnung einer gesperrten Entscheidung ohne Handlung oder Ersparnis; Profil-/Kraftstoff- und Filterpräferenzen; Labor-Bin-Vertrag; mobile Navigation und Überlauf; ETag-Cache mit 200/304. |
-| Letzter lokaler Lauf | 14 Fälle über Desktop und Mobil: **12 bestanden, 2 viewport-bedingt übersprungen**. |
+| Zusagen | Aktuelle Routen, Alias und Browser-History; Zuordnung einer gesperrten Entscheidung ohne Handlung oder Ersparnis; Profil-/Kraftstoff- und Filterpräferenzen inklusive expliziter Share-URL-Filter; Labor-Bin-Vertrag; mobile Navigation und Überlauf; ETag-Cache mit 200/304. |
+| Letzter lokaler Lauf | 16 Fälle über Desktop und Mobil: **14 bestanden, 2 viewport-bedingt übersprungen**. |
 
 ### E2E ohne Mocks (seit 0.38.0)
 
@@ -119,7 +119,7 @@ umfasst die Live-Suite die folgenden Demo-, Responsive- und Failover-Specs.
 | Läuft in | `.github/workflows/tests.yml` (web-Job) nach der gemockten Suite; der Demo-Stack gehört zum CI-Spiegel, nicht zum langsameren `quality.yml`-Workflow. |
 | Zusagen | Live-Entscheidung; ohne Stadt- und Stationsfilter bleibt der Tag ehrlich leer (`day: null`, „Noch kein Tagesverlauf vorhanden.“); echte Stationsnamen; `If-None-Match` → 304; Pi/NAS-Vertrag; Beleg-Outbox reiht einen retrybaren 503 ein und synchronisiert nach NAS-Rückkehr genau einmal. Die 400-Abweisung ohne Queue ist im Vitest-Regressionstest abgedeckt. `tests/test_e2e_demo.py` prüft separat die echte stationsbezogene Tageskurve samt Server-ETag. |
 | Ratchet | `tests/test_quality_gates.py::test_e2e_demo_suite_ist_keine_mock_suite` hält Mockfreiheit, aktuellen Leerzustand und Demo-Config/CI-Verdrahtung fest. |
-| Letzter lokaler Lauf | 24 Fälle: **20 bestanden, 4 projektbedingt übersprungen** (28.11.2026, ca. 23 s). |
+| Letzter lokaler Lauf | 24 Fälle: **20 bestanden, 4 projektbedingt übersprungen** (28.11.2026, ca. 38 s). |
 
 **Responsive Zusagen der aktuellen Shell.** `web/e2e/mobile.spec.ts` prüft
 im echten Demo-Stack bei 390 px und 320 px:
@@ -156,7 +156,7 @@ tarfile.open(fileobj=io.BytesIO(raw)).extractall('/tmp/chromium-libs')"
 npm --prefix web run build
 cd web
 PLAYWRIGHT_CHROMIUM_EXECUTABLE=/tmp/chromium \
-  LD_LIBRARY_PATH=/tmp/chromium-libs/lib npm run test:e2e       # 12 bestanden, 2 übersprungen
+  LD_LIBRARY_PATH=/tmp/chromium-libs/lib npm run test:e2e       # 14 bestanden, 2 übersprungen
 PLAYWRIGHT_CHROMIUM_EXECUTABLE=/tmp/chromium \
   LD_LIBRARY_PATH=/tmp/chromium-libs/lib npm run test:e2e:demo  # 20 bestanden, 4 übersprungen
 ```
@@ -366,7 +366,26 @@ drei Zuständen bei ≈ 0 liegt, ist kein Zufall, sondern der Erst-Paint-Gate
 (0.41.1): Die Ansicht rendert erst, wenn Shell-Daten **und** das View-Modul
 des Bereichs da sind — es gibt im Sichtbaren keinen Tausch „Skeleton →
 Inhalt“ mehr, und `scrollbar-gutter: stable` hält die Viewport-Breite über
-alle Zustände gleich (siehe CHANGELOG 0.41.1).
+alle Zustände gleich (siehe CHANGELOG 0.41.1). Diese Tabelle hält den
+historischen Lauf aus Version 0.41.1 fest.
+
+**Aktueller Recheck nach dem PR-CI-Befund** (28.11.2026, aktueller Build,
+lokaler LHCI): alle 9 Läufe bestanden; die Tabelle zeigt den Median der drei
+Wiederholungen je URL.
+
+| Zustand | Performance | Barrierefreiheit | Best Practices | SEO | CLS | LCP |
+|---|---|---|---|---|---|---|
+| Gefüllter Einstieg (`?city=Demostadt&fuel=e10`) | **0,99** | **1,0** | **1,0** | **1,0** | **0,034** | ≈ 0,77 s |
+| Labor (`?tab=labor`) | **0,99** | **1,0** | **1,0** | **1,0** | **0,002** | ≈ 0,82 s |
+| Einrichtungszustand (leerer Server) | **0,99** | **1,0** | **0,96** | **1,0** | **0,001** | ≈ 0,75 s |
+
+Der Ausreißer kam von ignorierten `city`-/`fuel`-Filtern in der Start-URL:
+`/heatmap` antwortete mit `400 invalid_query`, danach schob die neue
+Fehlermeldung den Laborinhalt. Zusätzlich vergrößerten nachgeladene Charts
+und die Heatmap ihre Bereiche. URL-Filter initialisieren nun den App-Zustand
+vor gespeicherten/Profileinstellungen; die Labor-Charts und Heatmap reservieren
+ihren Platz, und die kompakte Kohorten-Zeile lässt den vollständigen Schlüssel
+weiterhin unter „Rechenweg & Parameter“.
 
 ---
 

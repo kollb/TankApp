@@ -17,7 +17,13 @@ export interface AppContextValue {
 }
 
 const Context = createContext<AppContextValue | null>(null);
+function readQueryPreference(key: string): string | null {
+  if ((key !== "city" && key !== "fuel") || typeof window === "undefined") return null;
+  return new URLSearchParams(window.location.search).get(key);
+}
 function readPreference<T>(key: string, fallback: T): T {
+  const fromUrl = readQueryPreference(key);
+  if (fromUrl !== null) return fromUrl as T;
   try {
     const value = localStorage.getItem(`tankapp.v2.${key}`);
     return value === null ? fallback : JSON.parse(value) as T;
@@ -70,7 +76,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
       setProfiles(available);
       setActiveProfileStored(active);
       const selected = available.find((profile) => profile.id === active);
-      if (selected) setFuel(selected.fuel);
+      if (selected && readQueryPreference("fuel") === null) setFuel(selected.fuel);
     }).catch(() => { /* Profiles are optional for the shell. */ });
     return () => controller.abort();
   }, [refreshKey, setActiveProfileStored, setFuel]);
