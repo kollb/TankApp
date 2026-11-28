@@ -4,21 +4,26 @@ import { ageLabel } from "../../utils/format";
 import type { HealthResponse } from "../../api/types";
 import { useAppContext } from "../../state/AppContext";
 
-function cityOptions(health: HealthResponse | null): Array<{ value: string; label: string }> {
+function cityOptions(health: HealthResponse | null, selectedCity: string): Array<{ value: string; label: string }> {
   const items = health?.city_options;
-  if (!Array.isArray(items)) return [];
-  return items.flatMap((item) => {
-    if (!item || typeof item !== "object") return [];
-    const value = (item as { value?: unknown }).value;
-    const label = (item as { label?: unknown }).label;
-    return typeof value === "string" ? [{ value, label: typeof label === "string" ? label : value }] : [];
-  });
+  const options = Array.isArray(items)
+    ? items.flatMap((item) => {
+      if (!item || typeof item !== "object") return [];
+      const value = (item as { value?: unknown }).value;
+      const label = (item as { label?: unknown }).label;
+      return typeof value === "string" ? [{ value, label: typeof label === "string" ? label : value }] : [];
+    })
+    : [];
+  if (selectedCity && !options.some((option) => option.value === selectedCity)) {
+    options.push({ value: selectedCity, label: selectedCity });
+  }
+  return options;
 }
 
 export function TopBar({ health, generatedAt, offline, refresh }: { health: HealthResponse | null; generatedAt?: string | null; offline: boolean; refresh: () => void }) {
   const app = useAppContext();
   const [profileError, setProfileError] = useState(false);
-  const cities = cityOptions(health);
+  const cities = cityOptions(health, app.city);
   return <header className="topbar">
     <a className="mobile-brand" href="/?tab=overview" aria-label="TankApp Übersicht"><span className="brand-mark">T</span>TankApp</a>
     <div className="topbar-controls">
