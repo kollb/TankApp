@@ -24,7 +24,6 @@ Linkreparatur oder redaktionelle Neuordnung sind keine Vollabnahme gegen
 | [DATENWERKZEUGE.md](../referenz/DATENWERKZEUGE.md) | 0.78.0 |
 | [DOKUMENTATION.md](DOKUMENTATION.md) | 0.59.1 |
 | [ENGINE.md](../referenz/ENGINE.md) | 0.67.0 |
-| [GUI-VORLAGEN.md](../produkt/GUI-VORLAGEN.md) | 0.78.0 |
 | [INSTALL.md](../betrieb/INSTALL.md) | 0.78.0 |
 | [KONZEPT.md](../produkt/KONZEPT.md) | 0.68.0 |
 | [MICROCOPY.md](../produkt/MICROCOPY.md) | 0.78.0 |

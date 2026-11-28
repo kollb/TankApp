@@ -475,7 +475,7 @@ Ziel: Die globale Shell lässt der Antwort auf schmalen Displays Platz. Der
 alte Prüfpunkt C13 war im UX/Mathe-Befund zunächst bewusst ausgenommen
 (0.59.0); nach Batch 1 und 2 wurde er am **05.10.2026** als eigener
 Umfang freigegeben und schließt die 320-px-Lücke aus
-[`LUECKEN.md`](LUECKEN.md#bewusste-grenzen).
+[`LUECKEN.md`](../planung/LUECKEN.md#bewusste-grenzen).
 
 ### Umfang
 

@@ -30,7 +30,6 @@
 | [Konzept](produkt/KONZEPT.md) | Produktregeln, drei Fragen und ehrliche Grenzen |
 | [UI](produkt/UI.md) | Aktuelle Navigation, Bereiche und Anzeigeprinzipien |
 | [Microcopy](produkt/MICROCOPY.md) | Verbindliche Regeln für Nutzertexte |
-| [GUI-Vorlagen](produkt/GUI-VORLAGEN.md) | Übernommene M3-Leitplanken der einen Live-Oberfläche |
 | [Architektur](architektur/ARCHITEKTUR.md) | Geräte, Datenfluss und Ressourcen |
 | [ADRs](adr/README.md) | Entscheidungen mit Kontext und Konsequenzen |
 
@@ -56,7 +55,6 @@
 | [Projektstand](planung/LUECKEN.md) | Implementiert, unbewiesen oder bewusst begrenzt |
 | [TODO](planung/TODO.md) | Offene Aufgaben mit Abhängigkeiten und Abnahmekriterien |
 | [Regime-Plan](planung/REGIME.md) | Geplante Regime-Behandlung, Messstand und offene Rechtsfragen |
-| [UX-Neuentwurf](planung/UX-NEUENTWURF.md) | Historischer Entwurf und Abnahme der Batches 1–3; aktueller Aufbau in UI.md |
 
 Empfohlene Lesereihenfolge: Installation → Betrieb; für Entwicklung zusätzlich
 Konzept → Architektur → passende Referenz → Projektstand → TODO.
@@ -66,6 +64,8 @@ Die aktuelle App-Version wird in `app/version.py` geführt.
 
 - [Release-Historie](releases/CHANGELOG.md): Änderungen je App-Version.
 - [Archiv](archiv/README.md): datierte Prüfungen, Messbelege und alte Anleitungen.
+- [UX-Neuentwurf](archiv/UX-NEUENTWURF.md): Historischer Entwurf und Abnahme
+  der Batches 1–3; aktueller Aufbau in [UI](produkt/UI.md).
 - NAS-/Pi-Befund vom 20.09.2026:
   Architektur, Failover, Datenintegrität, Sicherheit und Modellgrenzen;
   reproduzierte Fehler getrennt von offenen Hardware-/Qualitätsnachweisen.

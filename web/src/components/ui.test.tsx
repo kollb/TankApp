@@ -1,7 +1,6 @@
-// D1 (zweiter Schnitt): Die geteilten Bausteine werden von drei künftigen
+// D1 (zweiter Schnitt): Die geteilten Bausteine werden von künftigen
 // Views benutzt — wenn sich `Metric` oder `Badge` still ändert, ändert sich
-// die halbe App. Deshalb derselbe Schutz wie bei `HeatmapGrid`/`LoadError`:
-// Render-Test gegen echtes Markup (react-dom/server).
+// die halbe App. Deshalb Render-Test gegen echtes Markup (react-dom/server).
 
 import { describe, expect, it } from "vitest";
 import { renderToStaticMarkup } from "react-dom/server";
