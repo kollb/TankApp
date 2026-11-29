@@ -1563,3 +1563,26 @@ def test_forecast_exposes_only_a_valid_active_b2_calibration(app_settings):
     # Technische Pfadkalibrierung entriegelt niemals das Ledger-Produktgate.
     assert forecast["decision_ready"] is False
     assert live.last_forecasts()["calibrated"] is True
+
+
+def test_series_day_and_heatmap_preserve_distinct_influx_prices(app_settings):
+    later = NOW + dt.timedelta(hours=2)
+    rows = [
+        {**raw(value="1.729", age=15), "_time": (later - dt.timedelta(minutes=15)).isoformat()},
+        {**raw(value="1.869", age=10), "_time": (later - dt.timedelta(minutes=10)).isoformat()},
+        {**raw(value="1.799", age=5), "_time": (later - dt.timedelta(minutes=5)).isoformat()},
+    ]
+    live = LiveData(app_settings, query=lambda *_: rows, clock=lambda: later)
+
+    history = live.series(UID, "Frankfurt", "e10", 24)
+    assert [point["price"] for point in history["points"]] == [1.729, 1.869, 1.799]
+
+    day = live.day_with_band(UID, "Frankfurt", "e10")
+    assert [point["price"] for point in day["points"]] == [1.729, 1.869, 1.799]
+
+    heat = live.heatmap("Frankfurt", "e10", "level", weeks=1)
+    assert heat["error_code"] is None
+    assert heat["points"] == 3
+    # The test clock is two hours later, so these observations are after
+    # the noon-law floor and fall in the 13:00 Berlin cell.
+    assert heat["matrix"][1][13] == 1.799

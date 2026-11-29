@@ -78,7 +78,7 @@ function downsample<T>(items: T[], maxPoints = 120): T[] {
 }
 
 export function PriceHistoryChart({ overview, loading = false }: PriceHistoryChartProps) {
-  const { city, fuel } = useAppContext();
+  const { city, fuel, refreshKey } = useAppContext();
   const [horizon, setHorizon] = useState<Horizon>("today");
   const [extendedSeries, setExtendedSeries] = useState<SeriesResponse | null>(null);
   const [forecast, setForecast] = useState<ForecastResponse | null>(null);
@@ -106,7 +106,7 @@ export function PriceHistoryChart({ overview, loading = false }: PriceHistoryCha
         if (!controller.signal.aborted) setForecast(null);
       });
     return () => controller.abort();
-  }, [stationId, stationCity, fuel]);
+  }, [stationId, stationCity, fuel, refreshKey]);
 
   useEffect(() => {
     if (horizon === "today" || !stationId || !stationCity) {
@@ -129,7 +129,7 @@ export function PriceHistoryChart({ overview, loading = false }: PriceHistoryCha
         if (!controller.signal.aborted) setExtendedSeries(null);
       });
     return () => controller.abort();
-  }, [horizon, stationId, stationCity, fuel]);
+  }, [horizon, stationId, stationCity, fuel, refreshKey]);
 
   const activeActualPoints = useMemo(() => {
     const raw =
@@ -207,11 +207,18 @@ export function PriceHistoryChart({ overview, loading = false }: PriceHistoryCha
       data: Array<{ x: number; y: number | null | [number, number] }>;
     }> = [];
     if (forecastBand.length > 0) {
-      list.push({
-        name: "95-%-Band",
-        type: "rangeArea",
-        data: forecastBand,
-      });
+      list.push(
+        {
+          name: "Q97,5 (95-%-Band)",
+          type: "line",
+          data: forecastBand.map((point) => ({ x: point.x, y: point.y[1] })),
+        },
+        {
+          name: "Q2,5 (95-%-Band)",
+          type: "line",
+          data: forecastBand.map((point) => ({ x: point.x, y: point.y[0] })),
+        },
+      );
     }
     list.push({
       name: "Ist-Preis",
@@ -345,21 +352,30 @@ export function PriceHistoryChart({ overview, loading = false }: PriceHistoryCha
       });
     }
 
+    const origin = forecast?.origin ? Date.parse(forecast.origin) : NaN;
+    if (Number.isFinite(origin)) {
+      xaxisAnnotations.push({
+        x: origin,
+        borderColor: M3_CHART_COLORS.wait,
+        strokeDashArray: 4,
+        label: { text: "Jetzt / Modellstart", style: { color: M3_CHART_COLORS.wait, background: M3_CHART_COLORS.surfaceHigh, fontSize: "10px" } },
+      });
+    }
     const hasBand = forecastBand.length > 0;
     const colors = hasBand
-      ? [M3_CHART_COLORS.go, M3_CHART_COLORS.wait, M3_CHART_COLORS.go]
+      ? [M3_CHART_COLORS.neutral, M3_CHART_COLORS.neutral, M3_CHART_COLORS.wait, M3_CHART_COLORS.go]
       : [M3_CHART_COLORS.wait, M3_CHART_COLORS.go];
-    const strokeWidths = hasBand ? [0, 2.5, 2] : [2.5, 2];
-    const dashArray = hasBand ? [0, 0, 5] : [0, 5];
-    const fillOpacity = hasBand ? [0.14, 0.22, 1] : [0.22, 1];
+    const strokeWidths = hasBand ? [1, 1, 0, 2.5] : [2.5, 2];
+    const dashArray = hasBand ? [4, 4, 0, 0] : [0, 5];
+    const fillOpacity = hasBand ? [0, 0, 0.22, 1] : [0.22, 1];
     const fillTypes = hasBand
-      ? (["solid", "gradient", "solid"] as const)
+      ? (["solid", "solid", "gradient", "solid"] as const)
       : (["gradient", "solid"] as const);
 
     return {
       chart: {
         id: "overview-price-history",
-        type: hasBand ? "rangeArea" : "area",
+        type: "line",
         toolbar: { show: false },
         parentHeightOffset: 0,
       },
@@ -422,6 +438,7 @@ export function PriceHistoryChart({ overview, loading = false }: PriceHistoryCha
     };
   }, [
     overview?.decide?.primary?.recommended_window,
+    forecast?.origin,
     activeActualPoints,
     forecastMedian,
     forecastBand.length,
@@ -453,7 +470,7 @@ export function PriceHistoryChart({ overview, loading = false }: PriceHistoryCha
         {count > 0 || forecastMedian.length > 0 ? (
           <>
             <ApexChart
-              type={forecastBand.length > 0 ? "rangeArea" : "area"}
+              type={"line"}
               series={series}
               options={options}
               height={260}

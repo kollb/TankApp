@@ -292,28 +292,28 @@ export function LabPage() {
           value={`${metric(wins, 0)} / ${metric(totalDays, 0)}`}
           delta={hitRatePct}
           deltaTone={wins != null && totalDays != null && wins / Math.max(1, totalDays) >= 0.5 ? "go" : "neutral"}
-          detail={live.n_pending != null ? `${countLabel(num(live.n_pending))} offen` : undefined}
+          detail={`Archiv · alle Verträge, n=${countLabel(totalDays ?? 0)}${live.n_pending != null ? ` · ${countLabel(num(live.n_pending))} offen` : ""}`}
         />
         <StatTile
           label="Brier-Score"
           value={metric(brierValue, 3)}
           delta={brierValue != null && isProvisional ? "vorläufig" : undefined}
           deltaTone="neutral"
-          detail={live.gate_ref_base != null ? `Basisreferenz ${metric(live.gate_ref_base, 3)}` : undefined}
+          detail={`Archiv · alle Verträge, n=${countLabel(totalDays ?? 0)}${sampleN > 0 && num(live.gate_brier) != null ? ` · aktive Kohorte (n=${countLabel(sampleN)}): ${metric(live.gate_brier, 3)}` : ""}${live.gate_ref_base != null ? ` · Basisreferenz ${metric(live.gate_ref_base, 3)}` : ""}`}
         />
         <StatTile
           label="Mittlerer Fehler (MAE)"
           value={centsPerLiter(maeCtValue)}
           delta={maeCtValue != null && isProvisional ? "vorläufig" : undefined}
           deltaTone="neutral"
-          detail={picp95 != null ? `95-%-Abdeckung ${percentLabel(picp95, 1)}` : undefined}
+          detail={`Archiv · alle Verträge, n=${countLabel(totalDays ?? 0)}${picp95 != null ? ` · 95-%-Abdeckung ${percentLabel(picp95, 1)}` : ""}`}
         />
         <StatTile
           label="Stichprobe & Gate"
           value={`${countLabel(sampleN)} / ${countLabel(gateTarget)}`}
           delta={decisionContract ? `Kohorte ${decisionContract}` : undefined}
           deltaTone="neutral"
-          detail={gateDetail || undefined}
+          detail={<>{gateDetail || undefined}<br /><span title="Das Gate startet bei jedem Modell- oder Vertragswechsel kohortenrein neu. Ältere Verträge fließen nicht in die aktive Kalibrierung ein.">ℹ️ Kohortenrein ab Modell-/Vertragswechsel; Archivdaten ausgeschlossen</span></>}
           progress={{
             value: sampleN,
             max: gateTarget,

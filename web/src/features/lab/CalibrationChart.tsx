@@ -97,7 +97,7 @@ export function CalibrationChart({ bins }: CalibrationChartProps) {
     <M3Card
       eyebrow="Zuverlässigkeit"
       title="Kalibrierung (Reliability)"
-      subtitle={totalCount > 0 ? `n = ${countLabel(totalCount)} bewertet` : "\u00A0"}
+      subtitle={totalCount > 0 ? `Aktive Kohorte · n = ${countLabel(totalCount)} bewertet` : "Aktive Kohorte · noch keine Bewertungen"}
     >
       <div className="lab-chart-slot lab-chart-slot-250">
         {series.length > 0 ? (

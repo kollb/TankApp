@@ -27,9 +27,9 @@ export interface ForecastVsActualChartProps {
   onSelectStation?: (stationId: string) => void;
 }
 
-function sliceHorizon(points: ForecastPoint[] | undefined, hours: number): ForecastPoint[] {
+function sliceHorizon(points: ForecastPoint[] | undefined, hours: number, origin?: string | null): ForecastPoint[] {
   if (!points?.length) return [];
-  const start = Date.parse(points[0].timestamp);
+  const start = origin ? Date.parse(origin) : Date.parse(points[0].timestamp);
   if (!Number.isFinite(start)) return points;
   const limit = start + hours * 3600_000;
   return points.filter((pt) => {
@@ -56,10 +56,10 @@ export function ForecastVsActualChart({
   const points = useMemo(() => {
     const raw =
       horizon === "3d"
-        ? (forecast?.points_3d?.length ? forecast.points_3d : sliceHorizon(forecast?.points_7d, 72))
+        ? (forecast?.points_3d?.length ? forecast.points_3d : sliceHorizon(forecast?.points_7d, 72, forecast?.origin))
         : horizon === "7d"
           ? forecast?.points_7d
-          : forecast?.points;
+          : sliceHorizon(forecast?.points, 24, forecast?.origin);
     return downsample(raw ?? [])
       .map((pt) => {
         const x = Date.parse(pt.timestamp);
@@ -153,6 +153,14 @@ export function ForecastVsActualChart({
         width: [2.5, 1, 1, 2.5],
         dashArray: [0, 4, 4, 0],
       },
+      annotations: {
+        xaxis: forecast?.origin && Number.isFinite(Date.parse(forecast.origin)) ? [{
+          x: Date.parse(forecast.origin),
+          borderColor: M3_CHART_COLORS.wait,
+          strokeDashArray: 4,
+          label: { text: "Prognosestart", style: { color: M3_CHART_COLORS.wait, background: M3_CHART_COLORS.surfaceHigh, fontSize: "10px" } },
+        }] : [],
+      },
       xaxis: {
         type: "datetime",
         labels: {
@@ -179,7 +187,7 @@ export function ForecastVsActualChart({
         horizontalAlign: "right",
       },
     }),
-    [horizon, yBounds.min, yBounds.max],
+    [horizon, yBounds.min, yBounds.max, forecast?.origin],
   );
 
   return (
