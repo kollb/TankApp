@@ -1236,6 +1236,40 @@ class Handler(SimpleHTTPRequestHandler):
         if not resolved.is_relative_to(self.data.settings.static.resolve()):
             self.send_error(404)
             return
+        target = resolved / "index.html" if resolved.is_dir() else resolved
+        accept_enc = self.headers.get("Accept-Encoding") if self.headers else None
+        if (
+            target.is_file()
+            and target.suffix.lower()
+            in (".js", ".mjs", ".css", ".html", ".svg", ".json")
+            and accept_enc
+            and "gzip" in accept_enc.lower()
+            and not self.headers.get("Range")
+        ):
+            try:
+                raw = target.read_bytes()
+            except OSError:
+                self.send_error(404)
+                return
+            if len(raw) >= GZIP_MIN_BYTES:
+                with metrics.measure("gzip"):
+                    body = _gzip_if_accepted(accept_enc, raw)
+                ctype = self.guess_type(str(target))
+                if ctype.startswith("text/") or ctype in (
+                    "application/javascript",
+                    "application/json",
+                ):
+                    ctype = f"{ctype}; charset=utf-8"
+                self.send_response(200)
+                self.send_header("Content-Type", ctype)
+                self.send_header("Content-Length", str(len(body)))
+                if body is not raw:
+                    self.send_header("Content-Encoding", "gzip")
+                self.send_header("Vary", "Accept-Encoding")
+                self.end_headers()
+                if self.command != "HEAD":
+                    self._write_body(body)
+                return
         if self.command == "HEAD":
             super().do_HEAD()
         else:
