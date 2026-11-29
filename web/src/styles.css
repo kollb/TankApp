@@ -261,12 +261,13 @@ a { color: inherit; }
 .m3-surface-high { background: var(--surface-3); }
 .m3-card-header {
   display: flex;
+  flex-wrap: wrap;
   align-items: flex-start;
   justify-content: space-between;
-  gap: 12px;
+  gap: 10px 12px;
   margin-bottom: 14px;
 }
-.m3-card-heading { display: flex; align-items: flex-start; gap: 10px; min-width: 0; }
+.m3-card-heading { display: flex; align-items: flex-start; gap: 10px; min-width: 0; flex: 1 1 auto; }
 .m3-card-icon {
   display: grid;
   width: 34px;
@@ -279,7 +280,7 @@ a { color: inherit; }
   color: var(--accent-wait);
 }
 .m3-card-titles { display: grid; gap: 2px; min-width: 0; }
-.m3-card-title { margin: 0; font-size: 17px; font-weight: 700; letter-spacing: -.015em; }
+.m3-card-title { margin: 0; font-size: 17px; font-weight: 700; letter-spacing: -.015em; overflow-wrap: anywhere; }
 .m3-card-subtitle { margin: 0; color: var(--text-secondary); font-size: 12px; line-height: 1.4; }
 .m3-card-actions { display: flex; align-items: center; gap: 8px; flex-shrink: 0; }
 
@@ -320,8 +321,11 @@ button.m3-chip:hover { filter: brightness(1.08); }
 
 .m3-segmented {
   display: inline-flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: 2px;
+  max-width: 100%;
+  width: fit-content;
   border: 1px solid var(--surface-2-border);
   border-radius: var(--radius-pill);
   background: var(--surface-2);
@@ -388,7 +392,7 @@ button.m3-chip:hover { filter: brightness(1.08); }
   color: var(--text-primary) !important;
 }
 
-.age-chip { white-space: nowrap; }
+.age-chip { white-space: nowrap; min-width: 96px; justify-content: center; }
 .placeholder-panel { display: grid; min-height: 180px; place-items: center; color: var(--text-muted); text-align: center; }
 .mobile-nav { display: none; }
 
@@ -477,8 +481,10 @@ button.m3-chip:hover { filter: brightness(1.08); }
   .topbar { gap: 6px; padding-inline: 10px; }
   .topbar-controls, .topbar-meta { gap: 6px; }
   .select-control { max-width: 118px; min-width: 0; padding-inline: 9px; font-size: 12px; }
-  .age-chip { max-width: 82px; overflow: hidden; text-overflow: ellipsis; padding-inline: 8px; font-size: 11px; }
+  .age-chip { max-width: 82px; min-width: 0; overflow: hidden; text-overflow: ellipsis; padding-inline: 8px; font-size: 11px; }
   .page-content { padding: 14px 10px; }
+  .m3-segmented { border-radius: 16px; }
+  .m3-segmented-md .m3-segmented-item { min-height: 30px; padding: 0 10px; font-size: 12px; }
 }
 @media (max-width: 380px) {
   .m3-segmented-label-full { display: none; }

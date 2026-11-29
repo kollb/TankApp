@@ -54,12 +54,22 @@ export function AppShell() {
   const { city, fuel, refreshKey } = useAppContext();
   const overview = useOverview();
   const [stations, setStations] = useState<Station[]>([]);
+  const [stationsLoading, setStationsLoading] = useState(true);
 
   useEffect(() => {
     const controller = new AbortController();
+    setStationsLoading(true);
     api.get<StationsResponse>(withQuery("stations", { fuel, city }), controller.signal)
-      .then((payload) => setStations(Array.isArray(payload.stations) ? payload.stations : []))
-      .catch(() => { if (!controller.signal.aborted) setStations([]); });
+      .then((payload) => {
+        setStations(Array.isArray(payload.stations) ? payload.stations : []);
+        setStationsLoading(false);
+      })
+      .catch(() => {
+        if (!controller.signal.aborted) {
+          setStations([]);
+          setStationsLoading(false);
+        }
+      });
     return () => controller.abort();
   }, [city, fuel, refreshKey]);
 
@@ -125,7 +135,7 @@ export function AppShell() {
           )}
           <Suspense fallback={null}>
             {tab === "overview" ? (
-              <OverviewPage data={overview} stations={stations} navigate={(next) => go(next)} />
+              <OverviewPage data={overview} stations={stations} stationsLoading={stationsLoading} navigate={(next) => go(next)} />
             ) : tab === "stationen" ? (
               <StationsPage />
             ) : tab === "labor" ? (

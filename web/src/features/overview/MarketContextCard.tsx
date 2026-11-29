@@ -62,31 +62,6 @@ export function MarketContextCard({ overview, stations }: MarketContextCardProps
       icon={<Gauge size={18} />}
       className="tank-status-card"
     >
-      {tankPercent != null && (
-        <div className="tank-meter-block">
-          <div className="tank-meter-header">
-            <span>Tankstand</span>
-            <strong className="numeric">
-              {percentLabel(tankPercent)}
-              {tankLiters != null ? ` · ${litersLabel(tankLiters)}` : ""}
-            </strong>
-          </div>
-          <div
-            className="m3-progress-track"
-            role="progressbar"
-            aria-label="Tankstand"
-            aria-valuenow={Math.round(tankPercent)}
-            aria-valuemin={0}
-            aria-valuemax={100}
-          >
-            <span
-              className={`m3-progress-bar ${tankPercent <= 20 ? "m3-progress-risk" : "m3-progress-go"}`}
-              style={{ width: `${Math.round(tankPercent)}%` }}
-            />
-          </div>
-        </div>
-      )}
-
       <div className="stat-pairs">
         <span>Tankreichweite</span>
         <strong className="numeric">
@@ -111,6 +86,31 @@ export function MarketContextCard({ overview, stations }: MarketContextCardProps
         <span>Frische Preise</span>
         <strong className="numeric">{marketSpread.count ? countLabel(marketSpread.count) : "—"}</strong>
       </div>
+
+      {tankPercent != null && (
+        <div className="tank-meter-block">
+          <div className="tank-meter-header">
+            <span>Tankstand</span>
+            <strong className="numeric">
+              {percentLabel(tankPercent)}
+              {tankLiters != null ? ` · ${litersLabel(tankLiters)}` : ""}
+            </strong>
+          </div>
+          <div
+            className="m3-progress-track"
+            role="progressbar"
+            aria-label="Tankstand"
+            aria-valuenow={Math.round(tankPercent)}
+            aria-valuemin={0}
+            aria-valuemax={100}
+          >
+            <span
+              className={`m3-progress-bar ${tankPercent <= 20 ? "m3-progress-risk" : "m3-progress-go"}`}
+              style={{ width: `${Math.round(tankPercent)}%` }}
+            />
+          </div>
+        </div>
+      )}
     </M3Card>
   );
 }

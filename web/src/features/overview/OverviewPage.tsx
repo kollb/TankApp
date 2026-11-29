@@ -11,13 +11,22 @@ import { MarketContextCard } from "./MarketContextCard";
 
 function StatusBanner({
   overview,
+  loading,
   offline,
   error,
 }: {
   overview: OverviewResponse | null;
+  loading: boolean;
   offline: boolean;
   error: string | null;
 }) {
+  if (loading && !overview && !offline) {
+    return (
+      <div className="status-banner" role="status">
+        Status wird geprüft …
+      </div>
+    );
+  }
   const decision = overview?.decide;
   const blocked = decision?.decision_ready === false || decision?.primary?.action === "no_advice";
   const regime = decision?.regime_notice?.active ? decision.regime_notice.message : null;
@@ -59,16 +68,20 @@ function HeroDecisionCard({
   state,
   offline,
   stations,
+  stationsLoading,
 }: {
   overview: OverviewState;
   state: ReturnType<typeof getDecisionView>;
   offline: boolean;
   stations: Station[];
+  stationsLoading: boolean;
 }) {
   const [whyOpen, setWhyOpen] = useState(false);
+  const initialLoading = overview.loading && !overview.overview && !offline;
   const blocksWait = Boolean(overview.overview?.decide?.tank?.blocks_wait);
-  const tone =
-    state.state === "refuel"
+  const tone = initialLoading
+    ? "neutral"
+    : state.state === "refuel"
       ? (blocksWait ? "risk" : "go")
       : state.state === "wait" || state.state === "elsewhere"
         ? "wait"
@@ -87,7 +100,7 @@ function HeroDecisionCard({
     <M3Card tone={tone} className="decision-card">
       <div className="card-kicker">
         <M3Chip tone={tone}>
-          {STATE_CHIP_LABELS[state.state]}
+          {initialLoading ? "Wird geladen" : STATE_CHIP_LABELS[state.state]}
         </M3Chip>
         <span className="validity-badge numeric">
           <Clock3 size={13} />
@@ -97,8 +110,10 @@ function HeroDecisionCard({
 
       <div className="hero-decision-head">
         <div>
-          <h2>{state.title}</h2>
-          <p className="decision-detail">{state.detail}</p>
+          <h2>{initialLoading ? "Empfehlung wird geladen …" : state.title}</h2>
+          <p className="decision-detail">
+            {initialLoading ? "Aktuelle Stationspreise und Prognose werden abgerufen." : state.detail}
+          </p>
         </div>
         <div className="hero-kpi-block">
           {state.saving != null && state.saving > 0 ? (
@@ -146,7 +161,7 @@ function HeroDecisionCard({
       {whyOpen && (
         <p className="decision-why">{primary?.reason_short || state.detail}</p>
       )}
-      {stations.length === 0 && !offline && (
+      {!overview.loading && !stationsLoading && stations.length === 0 && !offline && (
         <span className="muted-line">Stationsdaten noch nicht verfügbar</span>
       )}
     </M3Card>
@@ -156,10 +171,12 @@ function HeroDecisionCard({
 export function OverviewPage({
   data,
   stations,
+  stationsLoading = false,
   navigate,
 }: {
   data: OverviewState;
   stations: Station[];
+  stationsLoading?: boolean;
   navigate: (tab: "stationen") => void;
 }) {
   const decision = getDecisionView(data.overview, data.offline, stations);
@@ -173,7 +190,12 @@ export function OverviewPage({
 
   return (
     <div className="overview-page">
-      <StatusBanner overview={data.overview} offline={data.offline} error={data.error} />
+      <StatusBanner
+        overview={data.overview}
+        loading={data.loading}
+        offline={data.offline}
+        error={data.error}
+      />
       <div className="overview-grid">
         <div className="overview-primary">
           <HeroDecisionCard
@@ -181,13 +203,15 @@ export function OverviewPage({
             state={decision}
             offline={data.offline}
             stations={stations}
+            stationsLoading={stationsLoading}
           />
-          <PriceHistoryChart overview={data.overview} />
+          <PriceHistoryChart overview={data.overview} loading={data.loading} />
         </div>
         <div className="overview-secondary">
           <TopStationsCard
             stations={stations}
             decision={data.overview?.decide}
+            loading={stationsLoading}
             navigate={navigate}
             onSelectStation={selectStation}
           />

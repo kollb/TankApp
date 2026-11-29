@@ -3,7 +3,7 @@
 .overview-primary, .overview-secondary, .stations-side { display:grid; gap:14px; min-width:0; }
 .overview-secondary > * { min-width:0; }
 
-.decision-card { padding:22px; }
+.decision-card { padding:22px; min-height:236px; display:flex; flex-direction:column; justify-content:space-between; }
 .card-kicker, .section-title, .decision-meta, .decision-actions, .chart-legend, .curve-times {
   display:flex; align-items:center; justify-content:space-between; gap:10px;
 }
@@ -57,13 +57,16 @@
 .section-title { align-items:flex-start; margin-bottom:14px; }
 .section-title > svg { color:var(--text-muted); }
 
-.price-curve { display:block; width:100%; height:auto; min-height:240px; margin:6px 0 4px; overflow:visible; }
-.chart-legend { justify-content:flex-start; flex-wrap:wrap; margin-top:10px; color:var(--text-secondary); font-size:11px; }
+.price-chart-body { min-height:294px; display:flex; flex-direction:column; justify-content:space-between; }
+.price-curve { display:block; width:100%; height:260px; min-height:260px; margin:6px 0 4px; overflow:hidden; }
+.price-curve-empty { min-height:288px; }
+.chart-legend { justify-content:flex-start; flex-wrap:wrap; margin-top:10px; min-height:18px; color:var(--text-secondary); font-size:11px; }
 .chart-legend span { display:flex; gap:5px; }
 .chart-legend b { color:var(--text-primary); font-weight:600; }
 .curve-times { color:var(--text-muted); font-size:10px; }
 
-.tank-meter-block { display:grid; gap:7px; margin-bottom:14px; padding-bottom:12px; border-bottom:1px solid var(--surface-1-border); }
+.top-stations-body { min-height:278px; display:flex; flex-direction:column; justify-content:space-between; }
+.tank-meter-block { display:grid; gap:7px; margin-top:14px; padding-top:12px; border-top:1px solid var(--surface-1-border); }
 .tank-meter-header { display:flex; align-items:center; justify-content:space-between; gap:10px; font-size:12px; color:var(--text-secondary); }
 .tank-meter-header strong { color:var(--text-primary); }
 

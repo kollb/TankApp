@@ -23,6 +23,7 @@ const HORIZON_OPTIONS: Array<{ value: Horizon; label: string }> = [
 
 export interface PriceHistoryChartProps {
   overview: OverviewResponse | null;
+  loading?: boolean;
 }
 
 function buildForecastWindowPoints(
@@ -70,7 +71,7 @@ function downsample<T>(items: T[], maxPoints = 96): T[] {
   return items.filter((_, idx) => idx % step === 0 || idx === items.length - 1);
 }
 
-export function PriceHistoryChart({ overview }: PriceHistoryChartProps) {
+export function PriceHistoryChart({ overview, loading = false }: PriceHistoryChartProps) {
   const { city, fuel } = useAppContext();
   const [horizon, setHorizon] = useState<Horizon>("today");
   const [extendedSeries, setExtendedSeries] = useState<SeriesResponse | null>(null);
@@ -393,9 +394,7 @@ export function PriceHistoryChart({ overview }: PriceHistoryChartProps) {
         points: pointAnnotations,
       },
       legend: {
-        show: forecastMedian.length > 0 || hasBand,
-        position: "top",
-        horizontalAlign: "right",
+        show: false,
       },
     };
   }, [
@@ -425,34 +424,45 @@ export function PriceHistoryChart({ overview }: PriceHistoryChartProps) {
       }
       className="day-curve-card"
     >
-      {count > 0 || forecastMedian.length > 0 ? (
-        <>
-          <ApexChart
-            type={forecastBand.length > 0 ? "rangeArea" : "area"}
-            series={series}
-            options={options}
-            height={260}
-            className="price-curve"
-            ariaLabel={`Preisverlauf mit ${count} Messpunkten`}
-          />
-          <div className="chart-legend">
-            <span>
-              Letzter Messwert <b className="numeric">{euroPerLiter(stats.current)}</b>
-            </span>
-            <span>
-              Tief <b className="numeric">{euroPerLiter(stats.min)}</b>
-            </span>
-            <span>
-              Median <b className="numeric">{euroPerLiter(stats.median)}</b>
-            </span>
-            <span>
-              Stand <b className="numeric">{clockLabel(activeActualPoints.at(-1)?.timestamp)}</b>
-            </span>
+      <div className="price-chart-body">
+        {count > 0 || forecastMedian.length > 0 ? (
+          <>
+            <ApexChart
+              type={forecastBand.length > 0 ? "rangeArea" : "area"}
+              series={series}
+              options={options}
+              height={260}
+              className="price-curve"
+              ariaLabel={`Preisverlauf mit ${count} Messpunkten`}
+            />
+            <div className="chart-legend">
+              <span>
+                Letzter Messwert <b className="numeric">{euroPerLiter(stats.current)}</b>
+              </span>
+              <span>
+                Tief <b className="numeric">{euroPerLiter(stats.min)}</b>
+              </span>
+              <span>
+                Median <b className="numeric">{euroPerLiter(stats.median)}</b>
+              </span>
+              {forecastMedian.length > 0 && (
+                <span>
+                  Prognose <b className="numeric">{euroPerLiter(forecastMedian.at(-1)?.y)}</b>
+                </span>
+              )}
+              <span>
+                Stand <b className="numeric">{clockLabel(activeActualPoints.at(-1)?.timestamp)}</b>
+              </span>
+            </div>
+          </>
+        ) : loading && !overview ? (
+          <div className="empty-state price-curve-empty" aria-busy="true">
+            Preisverlauf wird geladen …
           </div>
-        </>
-      ) : (
-        <div className="empty-state">Noch kein Tagesverlauf vorhanden.</div>
-      )}
+        ) : (
+          <div className="empty-state price-curve-empty">Noch kein Tagesverlauf vorhanden.</div>
+        )}
+      </div>
     </M3Card>
   );
 }
