@@ -76,7 +76,9 @@ function decision(blocked: boolean) {
   return {
     primary: {
       action,
-      station: { id: "station-nord", name: "Test-Tankstelle Nord", price_now: 1.699, maps_url: null },
+      // `city` gehört zum Vertrag: Ohne sie fällt die Verlaufs-Serie auf die
+      // (leere) Präferenz zurück, und ein stationgebundener Abruf unterbleibt.
+      station: { id: "station-nord", name: "Test-Tankstelle Nord", city: "Frankfurt", price_now: 1.699, maps_url: null },
       recommended_window: blocked ? null : { start: "2026-11-28T17:00:00Z", end: "2026-11-28T19:00:00Z", expected_price: 1.667 },
       expected_saving_eur: 4.25,
       p_correct: 0.8,

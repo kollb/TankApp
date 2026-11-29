@@ -166,6 +166,48 @@ describe("AP2 — Preisverlauf 3d/7d ohne Mehrtages-Lücke", () => {
     expect(host!.textContent).toContain("Prognose 48 h");
   });
 
+  it("nutzt die Stadt der Entscheidung, wenn die Präferenz leer ist", async () => {
+    // Regression aus CI: `decide.primary.station.city` trägt die Stadt; ohne
+    // diesen Bezug blieb die Serie bei leerer Präferenz unangefragt, und „7
+    // Tage“ zeigte nur den 24-h-Tagesbestand.
+    const requested: string[] = [];
+    vi.spyOn(api, "get").mockImplementation(async <T,>(path: string) => {
+      requested.push(path);
+      if (path.startsWith("series")) return sevenDaySeries() as T;
+      if (path.startsWith("forecast")) return forecastPayload() as T;
+      return {} as T;
+    });
+
+    const overview = overviewWith({
+      decision_ready: true,
+      primary: {
+        action: "wait",
+        station: { id: "s-1", name: "Demo-Tank Nord", city: "Demostadt", price_now: 1.749 },
+        recommended_window: null,
+        expected_saving_eur: null,
+        p_correct: null,
+        confidence_badge: "low",
+        reason_short: "",
+      },
+      alternatives_nearby: [],
+      valid_until: null,
+    });
+
+    await render(<PriceHistoryChart overview={overview} />);
+    await settle();
+    await act(async () =>
+      Array.from(host!.querySelectorAll("button"))
+        .find((button) => button.textContent?.trim() === "3 Tage")
+        ?.click(),
+    );
+    await settle();
+
+    const call = requested.find((path) => path.includes("hours=72"));
+    expect(call).toBeTruthy();
+    expect(call).toContain("city=Demostadt");
+    expect(call).toContain("station_id=s-1");
+  });
+
   it("nennt bei gescheiterter 3d-Serie den Fehlercode statt eine gestreckte 24-h-Linie", async () => {
     vi.spyOn(api, "get").mockImplementation(async <T,>(path: string) => {
       if (path.startsWith("series")) return { error_code: "influx_read_failed", points: [] } as T;
