@@ -915,7 +915,7 @@ class Handler(SimpleHTTPRequestHandler):
             self.send_header("Cache-Control", "public, max-age=31536000, immutable")
         else:
             self.send_header("Cache-Control", "no-store")
-        # OSM-Kacheln lädt die Karte (web/src/components/StationMap.tsx) als
+        # OSM-Kacheln lädt die Karte (web/src/features/stations/StationLeafletMap.tsx) als
         # <img> von a/b/c.tile.openstreetmap.org — ohne den Host in img-src
         # blockiert der Browser jede Kachel (nur der Radar bleibt nutzbar).
         # `script-src 'self'` bleibt absichtlich ohne 'unsafe-inline': der

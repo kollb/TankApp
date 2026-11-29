@@ -22,7 +22,7 @@ docs/
 ├── betrieb/               INSTALL, BETRIEB, RP2, SPEICHER, STATIONEN-TAUSCH
 ├── referenz/              API, ANALYSE, ENGINE, DATENWERKZEUGE
 ├── architektur/           ARCHITEKTUR
-├── produkt/               KONZEPT, UI, MICROCOPY, GUI-VORLAGEN
+├── produkt/               KONZEPT, UI, MICROCOPY
 ├── planung/               TODO, LUECKEN, REGIME
 ├── adr/                   kurze Entscheidungsakten und ihr Index
 ├── entwicklung/           QUALITAET, PRUEFSTAENDE, DOKUMENTATION
@@ -84,8 +84,8 @@ Prüfberichte mit „V2/V3“ im Dateinamen sind Nachweise verschiedener Prüfun
 nicht allein deshalb identische Duplikate. Ihre Messbelege bleiben erhalten.
 Ein Hashvergleich hat keine bytegleichen Markdown-Duplikate ergeben.
 `sample/good gui` und `sample/good statistic gui` sind mit der
-UI-Konsolidierung (0.78.0) entfernt; die übernommenen Regeln stehen in
-[GUI-Vorlagen](../produkt/GUI-VORLAGEN.md).
+UI-Konsolidierung (0.78.0) entfernt; die übernommenen Regeln sind in
+`web/src/styles.css` und `web/src/components/ui.tsx` umgesetzt.
 
 **Optionale Löschkandidaten, in dieser Änderung nicht gelöscht:**
 `RP2-ANLEITUNG-ALT.md`, `RP2-README-ALT.md`, `RP2-MOCKUP-VERGLEICH.md` und die

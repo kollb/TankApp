@@ -332,7 +332,8 @@ Werten, nicht nur Reihennamen.
   Steuerzeilen sind keine offenen Implementierungszusagen:
   [ADR 0002](../adr/0002-PRODUKTUMFANG.md).
 - Dark/Light, Typografie und Komponenten übernehmen die gestalterische Basis
-  der [GUI-Vorlagen](GUI-VORLAGEN.md), aber keine Demo-Datenlogik.
+  aus `web/src/styles.css` und `web/src/components/ui.tsx`, aber keine
+  Demo-Datenlogik.
 
 ## Änderungen abnehmen
 

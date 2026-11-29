@@ -122,14 +122,6 @@ export interface StationsResponse {
   error_code?: string | null;
 }
 
-export interface SeriesResponse {
-  generated_at?: string;
-  station_id?: string;
-  fuel?: Fuel;
-  points?: DayPoint[];
-  hours?: Array<{ hour: string; value: number | null }>;
-  error_code?: string | null;
-}
 export interface ForecastPoint {
   timestamp: string;
   q50: number | null;
@@ -162,15 +154,6 @@ export interface HeatmapResponse {
   counts?: number[][];
   error_code?: string | null;
 }
-export interface SelectionResponse {
-  generated_at?: string;
-  fuel: Fuel;
-  city?: string | null;
-  count: number;
-  stations: Array<Record<string, unknown> & { station_id: string; name: string }>;
-  error_code?: string | null;
-}
-
 export interface FillRecord {
   id: string;
   station_id: string;
@@ -241,42 +224,4 @@ export interface JobStatus {
   finished_at?: string | null;
   error_code?: string | null;
   [key: string]: unknown;
-}
-export interface JobLogResponse {
-  job: string;
-  available: boolean;
-  count: number;
-  total: number;
-  lines: string[];
-  updated_at: string | null;
-  error_code?: string | null;
-}
-export interface RouteEvaluateResponse {
-  city?: string;
-  fuel?: Fuel;
-  station_id?: string | null;
-  [key: string]: unknown;
-}
-
-/** Response contracts for the current /api/v1 routes; CSV routes return text, not JSON. */
-export interface ApiResponseMap {
-  "/api/v1/overview": OverviewResponse;
-  "/api/v1/health": HealthResponse;
-  "/api/v1/decide": DecisionResponse;
-  "/api/v1/stations": StationsResponse;
-  "/api/v1/series": SeriesResponse;
-  "/api/v1/forecast": ForecastResponse;
-  "/api/v1/last_forecasts": { generated_at?: string; forecasts: ForecastResponse[]; error_code?: string | null };
-  "/api/v1/heatmap": HeatmapResponse;
-  "/api/v1/selection": SelectionResponse;
-  "/api/v1/fills": FillsResponse;
-  "/api/v1/fills/summary": FillsSummaryResponse;
-  "/api/v1/profiles": ProfilesResponse;
-  "/api/v1/episodes": EpisodesResponse;
-  "/api/v1/advice/diary": AdviceDiaryResponse;
-  "/api/v1/stats/summary": StatsSummaryResponse;
-  "/api/v1/collector/status": CollectorStatus;
-  "/api/v1/route/evaluate": RouteEvaluateResponse;
-  "/api/v1/jobs/:job/log": JobLogResponse;
-  "/api/v1/fills.csv": string;
 }

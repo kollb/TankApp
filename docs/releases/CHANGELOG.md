@@ -140,7 +140,7 @@ auf das Urteil beschränkt**
 ## [0.75.0] – 2026-10-05
 
 **UX-Neuentwurf, Batch 3 — kompakte mobile Kopfzeile (C13)**
-([Planung](../planung/UX-NEUENTWURF.md) §13; Freigabe vom 05.10.2026).
+([Planung](../archiv/UX-NEUENTWURF.md) §13; Freigabe vom 05.10.2026).
 
 - **Eine kompakte Zeile unter 1280 px.** Marke, Stadt/Kraftstoff und ein
   vorhandener Alarmstatus bleiben in der Kopfzeile. Der Orts-/Kraftstoff-Chip
@@ -161,7 +161,7 @@ auf das Urteil beschränkt**
 ## [0.74.0] – 2026-10-05
 
 **UX-Neuentwurf, Batch 2 — Vertrauen neu: das Labor beantwortet drei Fragen**
-([Planung](../planung/UX-NEUENTWURF.md) §5, §10; Entscheidungen vom
+([Planung](../archiv/UX-NEUENTWURF.md) §5, §10; Entscheidungen vom
 05.10.2026).
 
 - **Labor: drei Blöcke, sonst nichts.** Block 1 „Kann ich vertrauen?“ trägt
@@ -202,7 +202,7 @@ auf das Urteil beschränkt**
 ## [0.73.0] – 2026-10-04
 
 **UX-Neuentwurf, Batch 1 — „Jetzt“ und „Woche“ antworten statt zu berichten**
-([Planung](../planung/UX-NEUENTWURF.md) §3, §4, §9; Entscheidungen vom
+([Planung](../archiv/UX-NEUENTWURF.md) §3, §4, §9; Entscheidungen vom
 04.10.2026).
 
 - **„Jetzt“: eine Frage, eine Antwort.** Die Karte trägt einen von fünf

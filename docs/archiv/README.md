@@ -49,6 +49,7 @@ Archivierung bedeutet nicht, dass jeder Vorschlag umgesetzt ist. Aktuell sind
 | `UMSETZUNG-B30-12-UHR-BODENKANTE-2026-09-18.md` | Befund bzw. abgeschlossene Bodenkanten-Umsetzung | [Engine](../referenz/ENGINE.md#12-uhr-regel-preiserhöhungen-nur-um-1200-uhr) |
 | `UMSETZUNG-FALLBACK-GUI-V2-2026-09-14.md` | Alte Anleitung oder Fallback-Prüfung | [RP2](../betrieb/RP2.md) |
 | `UMSETZUNG-GUI-NEUENTWURF-2026-09-14.md` | GUI-Prüfung oder abgeschlossene Umsetzung | [UI und Projektstand](../produkt/UI.md) |
+| [UX-NEUENTWURF.md](UX-NEUENTWURF.md) | Historischer UX-Entwurf, Abnahme der Batches 1–3 | [UI](../produkt/UI.md) |
 
 Zum Polling-Bericht gehört der [JSON-Schnappschuss](POLLING-MERGED-2026-09-11.json).
 Das aktive Set liegt dagegen gitignored in `data/analysis/stations/polling.json`.
