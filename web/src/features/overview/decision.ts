@@ -1,6 +1,13 @@
 import type { DecisionResponse, OverviewResponse, Station } from "../../api/types";
 
-export type DecisionState = "refuel" | "wait" | "close" | "compare" | "offline" | "forecast";
+export type DecisionState =
+  | "refuel"
+  | "wait"
+  | "elsewhere"
+  | "close"
+  | "compare"
+  | "offline"
+  | "forecast";
 
 export interface DecisionView {
   state: DecisionState;
@@ -11,6 +18,33 @@ export interface DecisionView {
   validUntil: string | null;
   mapsUrl: string | null;
   saving: number | null;
+}
+
+const BLOCKING_REASON_LABELS: Record<string, string> = {
+  quality_missing: "Prognosegüte wird noch aufgebaut — reiner Preisvergleich aktiv.",
+  m7_pending: "Kalibrierungsfreigabe steht aus — reiner Preisvergleich aktiv.",
+  regime_check_pending: "Markt-Regimeprüfung läuft — reiner Preisvergleich aktiv.",
+  paths_invalid: "Prognosepfade unvollständig — reiner Preisvergleich aktiv.",
+  paths_missing: "Keine vollständigen Prognosepfade verfügbar.",
+  forecast_missing: "Für diese Station liegt noch keine Prognose vor.",
+  price_stale: "Aktueller Preis ist veraltet — Freigabe gesperrt.",
+  station_closed: "Station ist derzeit geschlossen.",
+  stale_data_at_origin: "Modelldaten sind veraltet — Freigabe gesperrt.",
+  model_not_released: "Modellpfad ist nicht für Entscheidungen freigegeben.",
+  quality_gate: "Prognosegüte liegt derzeit unter dem Freigabeschwellenwert.",
+  origin_unknown: "Datenherkunft der Prognose unbekannt — Freigabe gesperrt.",
+  what_if_only: "Hypothetische Mengenangabe — keine Aktionsfreigabe.",
+  tank_full: "Tank ist bereits voll — keine Tankempfehlung.",
+};
+
+export function formatBlockingReason(
+  reason: string | null | undefined,
+  fallback = "Modell derzeit ohne belastbare Empfehlung.",
+): string {
+  if (!reason) return fallback;
+  if (reason in BLOCKING_REASON_LABELS) return BLOCKING_REASON_LABELS[reason];
+  if (/^[a-z0-9_]+$/.test(reason)) return fallback;
+  return reason;
 }
 
 function comparisonView(
@@ -24,7 +58,10 @@ function comparisonView(
     return {
       state: "forecast",
       title: "Keine Prognose",
-      detail: decide?.blocking_reasons?.[0] ?? "Noch keine ausreichenden frischen Preise.",
+      detail: formatBlockingReason(
+        decide?.blocking_reasons?.[0],
+        "Noch keine ausreichenden frischen Preise.",
+      ),
       price: null,
       stationName: null,
       validUntil: null,
@@ -45,7 +82,10 @@ function comparisonView(
     title: close ? "Kaum Unterschied" : "Preisvergleich",
     detail: close
       ? "Die frischen Preise liegen eng beieinander."
-      : decide?.blocking_reasons?.[0] ?? "Keine belastbare Tankempfehlung; günstigster frischer Preis im Vergleich.",
+      : formatBlockingReason(
+          decide?.blocking_reasons?.[0],
+          "Keine belastbare Tankempfehlung; günstigster frischer Preis im Vergleich.",
+        ),
     price: cheapest.price,
     stationName: cheapest.name,
     validUntil: null,
@@ -113,6 +153,18 @@ export function getDecisionView(
       state: "wait",
       title: "Warten",
       detail: primary.reason_short || "Ein späterer Zeitpunkt ist voraussichtlich günstiger.",
+      price: station.price_now,
+      stationName: station.name,
+      validUntil,
+      mapsUrl: station.maps_url ?? null,
+      saving,
+    };
+  }
+  if (primary.action === "refuel_elsewhere") {
+    return {
+      state: "elsewhere",
+      title: "Woanders tanken",
+      detail: primary.reason_short || "Eine andere Station in der Nähe ist netto günstiger.",
       price: station.price_now,
       stationName: station.name,
       validUntil,

@@ -36,11 +36,19 @@ export function ApexChart({
 }: M3ApexChartProps) {
   const merged = useMemo(() => createM3ApexOptions(options), [options]);
 
+  const frameStyle =
+    height != null
+      ? {
+          height: typeof height === "number" ? `${height}px` : height,
+          minHeight: typeof height === "number" ? `${height}px` : height,
+        }
+      : undefined;
+
   if (!canRenderSvgCharts()) {
     return (
       <div
         className={`m3-chart-frame m3-chart-fallback ${className}`.trim()}
-        style={{ minHeight: typeof height === "number" ? `${height}px` : height }}
+        style={frameStyle}
         role="img"
         aria-label={ariaLabel ?? "Diagramm"}
       />
@@ -50,6 +58,7 @@ export function ApexChart({
   return (
     <div
       className={`m3-chart-frame ${className}`.trim()}
+      style={frameStyle}
       role={ariaLabel ? "img" : undefined}
       aria-label={ariaLabel}
     >

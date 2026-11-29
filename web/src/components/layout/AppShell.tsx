@@ -3,10 +3,10 @@ import { api, withQuery } from "../../api/client";
 import type { Station, StationsResponse } from "../../api/types";
 import { useAppContext } from "../../state/AppContext";
 import { OverviewPage } from "../../features/overview/OverviewPage";
+import { LabPage } from "../../features/lab/LabPage";
 import { SettingsPage } from "../../features/settings/SettingsPage";
 import { SystemPage } from "../../features/system/SystemPage";
 
-const LabPage = lazy(() => import("../../features/lab/LabPage").then((m) => ({ default: m.LabPage })));
 const GlossaryPage = lazy(() => import("../../features/glossary/GlossaryPage").then((m) => ({ default: m.GlossaryPage })));
 const StationsPage = lazy(() => import("../../features/stations/StationsPage").then((m) => ({ default: m.StationsPage })));
 import "../../features/overview/overview.css";
@@ -54,12 +54,22 @@ export function AppShell() {
   const { city, fuel, refreshKey } = useAppContext();
   const overview = useOverview();
   const [stations, setStations] = useState<Station[]>([]);
+  const [stationsLoading, setStationsLoading] = useState(true);
 
   useEffect(() => {
     const controller = new AbortController();
+    setStationsLoading(true);
     api.get<StationsResponse>(withQuery("stations", { fuel, city }), controller.signal)
-      .then((payload) => setStations(Array.isArray(payload.stations) ? payload.stations : []))
-      .catch(() => { if (!controller.signal.aborted) setStations([]); });
+      .then((payload) => {
+        setStations(Array.isArray(payload.stations) ? payload.stations : []);
+        setStationsLoading(false);
+      })
+      .catch(() => {
+        if (!controller.signal.aborted) {
+          setStations([]);
+          setStationsLoading(false);
+        }
+      });
     return () => controller.abort();
   }, [city, fuel, refreshKey]);
 
@@ -81,7 +91,12 @@ export function AppShell() {
   const selected = tabs.find((item) => item.id === tab)!;
   const mainNav = tabs.slice(0, 2);
   const menuTabs = tabs.slice(2);
-  const dataAge = overview.overview?.generated_at ?? overview.health?.prices?.fetched_at ?? null;
+  const dataAge =
+    overview.overview?.generated_at ??
+    overview.health?.prices?.fetched_at ??
+    overview.health?.collector?.last_poll_at ??
+    overview.health?.generated_at ??
+    null;
 
   return (
     <div className="app-shell">
@@ -120,13 +135,13 @@ export function AppShell() {
           )}
           <Suspense fallback={null}>
             {tab === "overview" ? (
-              <OverviewPage data={overview} stations={stations} navigate={(next) => go(next)} />
+              <OverviewPage data={overview} stations={stations} stationsLoading={stationsLoading} navigate={(next) => go(next)} />
             ) : tab === "stationen" ? (
               <StationsPage />
             ) : tab === "labor" ? (
               <LabPage />
             ) : tab === "system" ? (
-              <SystemPage health={overview.health} />
+              <SystemPage health={overview.health} stations={stations} />
             ) : tab === "einstellungen" ? (
               <SettingsPage />
             ) : (

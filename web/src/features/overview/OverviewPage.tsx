@@ -4,27 +4,36 @@ import type { OverviewResponse, Station } from "../../api/types";
 import { euroPerLiter, euros, kilometers } from "../../utils/format";
 import { M3Card, M3Chip } from "../../components/ui/index";
 import type { OverviewState } from "../../state/useOverview";
-import { getDecisionView, validityLabel } from "./decision";
+import { formatBlockingReason, getDecisionView, validityLabel } from "./decision";
 import { PriceHistoryChart } from "./PriceHistoryChart";
 import { TopStationsCard } from "./TopStationsCard";
 import { MarketContextCard } from "./MarketContextCard";
 
 function StatusBanner({
   overview,
+  loading,
   offline,
   error,
 }: {
   overview: OverviewResponse | null;
+  loading: boolean;
   offline: boolean;
   error: string | null;
 }) {
+  if (loading && !overview && !offline) {
+    return (
+      <div className="status-banner" role="status">
+        Status wird geprüft …
+      </div>
+    );
+  }
   const decision = overview?.decide;
   const blocked = decision?.decision_ready === false || decision?.primary?.action === "no_advice";
   const regime = decision?.regime_notice?.active ? decision.regime_notice.message : null;
   const text = offline
     ? `Backend offline — ${error ?? "angezeigte Daten können veraltet sein."}`
     : blocked
-      ? decision?.blocking_reasons?.[0] ?? "Modell derzeit ohne belastbare Empfehlung."
+      ? formatBlockingReason(decision?.blocking_reasons?.[0])
       : regime
         ? regime
         : !decision?.primary
@@ -39,14 +48,15 @@ function StatusBanner({
 }
 
 const CONFIDENCE_LABELS: Record<"high" | "medium" | "low", string> = {
-  high: "ziemlich sicher",
-  medium: "eher sicher",
-  low: "unsicher",
+  high: "sehr sicher",
+  medium: "ziemlich sicher",
+  low: "kaum einschätzbar",
 };
 
 const STATE_CHIP_LABELS: Record<ReturnType<typeof getDecisionView>["state"], string> = {
   refuel: "Jetzt tanken",
   wait: "Warten",
+  elsewhere: "Woanders tanken",
   close: "Kaum Unterschied",
   compare: "Preisvergleich",
   forecast: "Keine Prognose",
@@ -58,31 +68,41 @@ function HeroDecisionCard({
   state,
   offline,
   stations,
+  stationsLoading,
 }: {
   overview: OverviewState;
   state: ReturnType<typeof getDecisionView>;
   offline: boolean;
   stations: Station[];
+  stationsLoading: boolean;
 }) {
   const [whyOpen, setWhyOpen] = useState(false);
-  const tone =
-    state.state === "refuel"
-      ? "go"
-      : state.state === "wait"
+  const initialLoading =
+    !offline &&
+    ((overview.loading && !overview.overview) || (stationsLoading && stations.length === 0));
+  const blocksWait = Boolean(overview.overview?.decide?.tank?.blocks_wait);
+  const tone = initialLoading
+    ? "neutral"
+    : state.state === "refuel"
+      ? (blocksWait ? "risk" : "go")
+      : state.state === "wait" || state.state === "elsewhere"
         ? "wait"
         : state.state === "offline"
           ? "risk"
           : "neutral";
-  const expiry = validityLabel(state.validUntil);
+  const expiry = initialLoading ? "—" : validityLabel(state.validUntil);
   const primary = overview.overview?.decide?.primary;
-  const confidence = primary?.confidence_badge ? CONFIDENCE_LABELS[primary.confidence_badge] : null;
-  const distKm = primary?.station?.dist_km;
+  const confidence = !initialLoading && primary?.confidence_badge ? CONFIDENCE_LABELS[primary.confidence_badge] : null;
+  const matchedStation = primary?.station?.id
+    ? stations.find((item) => item.station_id === primary.station.id)
+    : undefined;
+  const distKm = !initialLoading ? (primary?.station?.dist_km ?? matchedStation?.dist_km) : undefined;
 
   return (
     <M3Card tone={tone} className="decision-card">
       <div className="card-kicker">
         <M3Chip tone={tone}>
-          {STATE_CHIP_LABELS[state.state]}
+          {initialLoading ? "Wird geladen" : STATE_CHIP_LABELS[state.state]}
         </M3Chip>
         <span className="validity-badge numeric">
           <Clock3 size={13} />
@@ -92,17 +112,21 @@ function HeroDecisionCard({
 
       <div className="hero-decision-head">
         <div>
-          <h2>{state.title}</h2>
-          <p className="decision-detail">{state.detail}</p>
+          <h2>{initialLoading ? "Empfehlung wird geladen …" : state.title}</h2>
+          <p className="decision-detail">
+            {initialLoading ? "Aktuelle Stationspreise und Prognose werden abgerufen." : state.detail}
+          </p>
         </div>
         <div className="hero-kpi-block">
-          {state.saving != null && state.saving > 0 ? (
+          {!initialLoading && state.saving != null && state.saving > 0 ? (
             <>
               <span className="hero-kpi-main decision-metric numeric">ca. {euros(state.saving)} sparen</span>
               <span className="hero-kpi-sub numeric">Bestpreis {euroPerLiter(state.price)}</span>
             </>
           ) : (
-            <span className="hero-kpi-main decision-metric numeric">{euroPerLiter(state.price)}</span>
+            <span className="hero-kpi-main decision-metric numeric">
+              {initialLoading ? "—" : euroPerLiter(state.price)}
+            </span>
           )}
         </div>
       </div>
@@ -110,7 +134,7 @@ function HeroDecisionCard({
       <div className="decision-meta">
         <span>
           <MapPin size={14} />
-          {state.stationName ?? "Station —"}
+          {initialLoading ? "Station —" : (state.stationName ?? "Station —")}
           {distKm != null && Number.isFinite(distKm) ? ` · ${kilometers(distKm)}` : ""}
         </span>
         {confidence && (
@@ -122,13 +146,13 @@ function HeroDecisionCard({
       </div>
 
       <div className="decision-actions">
-        {state.mapsUrl && (
+        {!initialLoading && state.mapsUrl && (
           <a className="primary-action" href={state.mapsUrl} target="_blank" rel="noreferrer">
             Route <ArrowUpRight size={15} />
           </a>
         )}
         <button
-          className={state.mapsUrl ? "secondary-action" : "primary-action"}
+          className={!initialLoading && state.mapsUrl ? "secondary-action" : "primary-action"}
           type="button"
           aria-expanded={whyOpen}
           onClick={() => setWhyOpen((open) => !open)}
@@ -141,7 +165,7 @@ function HeroDecisionCard({
       {whyOpen && (
         <p className="decision-why">{primary?.reason_short || state.detail}</p>
       )}
-      {stations.length === 0 && !offline && (
+      {!overview.loading && !stationsLoading && stations.length === 0 && !offline && (
         <span className="muted-line">Stationsdaten noch nicht verfügbar</span>
       )}
     </M3Card>
@@ -151,17 +175,31 @@ function HeroDecisionCard({
 export function OverviewPage({
   data,
   stations,
+  stationsLoading = false,
   navigate,
 }: {
   data: OverviewState;
   stations: Station[];
+  stationsLoading?: boolean;
   navigate: (tab: "stationen") => void;
 }) {
   const decision = getDecisionView(data.overview, data.offline, stations);
+  const selectStation = (stationId: string) => {
+    try {
+      localStorage.setItem("tankapp.v2.stations.selected", stationId);
+    } catch {
+      // selection still switches tab
+    }
+  };
 
   return (
     <div className="overview-page">
-      <StatusBanner overview={data.overview} offline={data.offline} error={data.error} />
+      <StatusBanner
+        overview={data.overview}
+        loading={data.loading}
+        offline={data.offline}
+        error={data.error}
+      />
       <div className="overview-grid">
         <div className="overview-primary">
           <HeroDecisionCard
@@ -169,14 +207,17 @@ export function OverviewPage({
             state={decision}
             offline={data.offline}
             stations={stations}
+            stationsLoading={stationsLoading}
           />
-          <PriceHistoryChart overview={data.overview} />
+          <PriceHistoryChart overview={data.overview} loading={data.loading} />
         </div>
         <div className="overview-secondary">
           <TopStationsCard
             stations={stations}
             decision={data.overview?.decide}
+            loading={stationsLoading}
             navigate={navigate}
+            onSelectStation={selectStation}
           />
           <MarketContextCard overview={data.overview} stations={stations} />
         </div>

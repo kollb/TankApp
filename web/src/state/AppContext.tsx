@@ -10,6 +10,8 @@ export interface AppContextValue {
   activeProfile: string;
   setActiveProfile: (value: string) => Promise<void>;
   profiles: ProfilesResponse["profiles"];
+  tankPercent: number | null;
+  setTankPercent: (value: number) => void;
   pollingInterval: number;
   setPollingInterval: (value: number) => void;
   refreshKey: number;
@@ -29,6 +31,16 @@ function readPreference<T>(key: string, fallback: T): T {
     return value === null ? fallback : JSON.parse(value) as T;
   } catch {
     return fallback;
+  }
+}
+function readStoredTankPercent(): number | null {
+  try {
+    const raw = localStorage.getItem("tankapp.tank.percent");
+    if (raw === null) return null;
+    const value = Number(raw);
+    return Number.isFinite(value) ? Math.max(0, Math.min(100, value)) : null;
+  } catch {
+    return null;
   }
 }
 function normalizeCity(value: unknown): string {
@@ -66,8 +78,16 @@ export function AppProvider({ children }: { children: ReactNode }) {
   const [fuel, setFuel] = useStored<Fuel>("fuel", "e10", normalizeFuel);
   const [activeProfile, setActiveProfileStored] = useStored("profile", "", normalizeProfile);
   const [pollingInterval, setPollingInterval] = useStored("pollingInterval", 30_000, normalizePollingInterval);
+  const [tankPercent, setTankPercentState] = useState<number | null>(readStoredTankPercent);
   const [profiles, setProfiles] = useState<ProfilesResponse["profiles"]>([]);
   const [refreshKey, setRefreshKey] = useState(0);
+
+  const setTankPercent = useCallback((value: number) => {
+    const clamped = Number.isFinite(value) ? Math.max(0, Math.min(100, value)) : 50;
+    setTankPercentState(clamped);
+    try { localStorage.setItem("tankapp.tank.percent", String(clamped)); } catch { /* session-only preference */ }
+  }, []);
+
   useEffect(() => {
     const controller = new AbortController();
     api.get<ProfilesResponse>("profiles", controller.signal).then((result) => {
@@ -80,6 +100,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
     }).catch(() => { /* Profiles are optional for the shell. */ });
     return () => controller.abort();
   }, [refreshKey, setActiveProfileStored, setFuel]);
+
   const setActiveProfile = useCallback(async (profileId: string) => {
     const path = profileId ? `profiles/${encodeURIComponent(profileId)}/activate` : "profiles/activate";
     await api.post(path, profileId ? undefined : { active: null });
@@ -87,7 +108,38 @@ export function AppProvider({ children }: { children: ReactNode }) {
     const selected = profiles.find((profile) => profile.id === profileId);
     if (selected) setFuel(selected.fuel);
   }, [profiles, setActiveProfileStored, setFuel]);
-  const value = useMemo<AppContextValue>(() => ({ city, setCity, fuel, setFuel, activeProfile, setActiveProfile, profiles, pollingInterval, setPollingInterval, refreshKey, refresh: () => setRefreshKey((n) => n + 1) }), [city, setCity, fuel, setFuel, activeProfile, setActiveProfile, profiles, pollingInterval, setPollingInterval, refreshKey]);
+
+  const value = useMemo<AppContextValue>(
+    () => ({
+      city,
+      setCity,
+      fuel,
+      setFuel,
+      activeProfile,
+      setActiveProfile,
+      profiles,
+      tankPercent,
+      setTankPercent,
+      pollingInterval,
+      setPollingInterval,
+      refreshKey,
+      refresh: () => setRefreshKey((n) => n + 1),
+    }),
+    [
+      city,
+      setCity,
+      fuel,
+      setFuel,
+      activeProfile,
+      setActiveProfile,
+      profiles,
+      tankPercent,
+      setTankPercent,
+      pollingInterval,
+      setPollingInterval,
+      refreshKey,
+    ],
+  );
   return <Context.Provider value={value}>{children}</Context.Provider>;
 }
 

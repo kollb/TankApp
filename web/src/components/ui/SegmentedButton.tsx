@@ -14,6 +14,7 @@ export interface SegmentedButtonProps<T extends string> {
   onChange: (value: T) => void;
   ariaLabel: string;
   size?: "sm" | "md";
+  mode?: "group" | "tabs";
   className?: string;
 }
 
@@ -23,12 +24,14 @@ export function SegmentedButton<T extends string>({
   onChange,
   ariaLabel,
   size = "md",
+  mode = "group",
   className = "",
 }: SegmentedButtonProps<T>) {
+  const isTabs = mode === "tabs";
   return (
     <div
-      className={`m3-segmented m3-segmented-${size} ${className}`.trim()}
-      role="group"
+      className={`${isTabs ? "segmented " : ""}m3-segmented m3-segmented-${size} ${className}`.trim()}
+      role={isTabs ? "tablist" : "group"}
       aria-label={ariaLabel}
     >
       {options.map((option) => {
@@ -37,9 +40,11 @@ export function SegmentedButton<T extends string>({
           <button
             key={option.value}
             type="button"
+            role={isTabs ? "tab" : undefined}
             className={`m3-segmented-item ${active ? "is-active" : ""}`}
             aria-label={option.shortLabel ? option.label : undefined}
-            aria-pressed={active}
+            aria-pressed={isTabs ? undefined : active}
+            aria-selected={isTabs ? active : undefined}
             disabled={option.disabled}
             onClick={() => onChange(option.value)}
           >

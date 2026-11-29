@@ -1,12 +1,12 @@
 import { describe, expect, it } from "vitest";
 import type { OverviewResponse, Station } from "../../api/types";
-import { getDecisionView, validityLabel } from "./decision";
+import { formatBlockingReason, getDecisionView, validityLabel } from "./decision";
 
 const stations: Station[] = [
   { station_id: "a", city: "Frankfurt", name: "A", price: 1.70, fresh: true, observed_at: null },
   { station_id: "b", city: "Frankfurt", name: "B", price: 1.75, fresh: true, observed_at: null },
 ];
-function response(action: "refuel_now" | "wait" | "no_advice", overrides: Record<string, unknown> = {}): OverviewResponse {
+function response(action: "refuel_now" | "wait" | "refuel_elsewhere" | "no_advice", overrides: Record<string, unknown> = {}): OverviewResponse {
   return {
     generated_at: "2026-11-28T10:00:00Z",
     decide: {
@@ -21,9 +21,19 @@ describe("Übersicht: Entscheidungszustände", () => {
   it("priorisiert Offline vor vorhandenen Daten", () => {
     expect(getDecisionView(response("refuel_now"), true, stations).state).toBe("offline");
   });
-  it("bildet Jetzt tanken und Warten direkt aus der API ab", () => {
+  it("bildet Jetzt tanken, Warten und Woanders tanken direkt aus der API ab", () => {
     expect(getDecisionView(response("refuel_now"), false).state).toBe("refuel");
     expect(getDecisionView(response("wait"), false).state).toBe("wait");
+    expect(getDecisionView(response("refuel_elsewhere"), false)).toMatchObject({
+      state: "elsewhere",
+      title: "Woanders tanken",
+      saving: 2.5,
+    });
+  });
+  it("übersetzt technische Sperrcodes in verständliche Hinweise", () => {
+    expect(formatBlockingReason("quality_missing")).toContain("Prognosegüte");
+    expect(formatBlockingReason("m7_pending")).toContain("Kalibrierungsfreigabe");
+    expect(formatBlockingReason("Kalibrierungsfreigabe steht aus.")).toBe("Kalibrierungsfreigabe steht aus.");
   });
   it("unterscheidet engen Preisbereich von Preisvergleich", () => {
     expect(getDecisionView(response("no_advice"), false, stations).state).toBe("compare");

@@ -1,6 +1,6 @@
 import type { AdviceDiaryResponse } from "../../api/types";
 import { M3Card, M3Chip, SegmentedButton } from "../../components/ui/index";
-import { centsPerLiter, euroPerLiter } from "../../utils/format";
+import { centsPerLiter, clockLabel, dateLabel, euroPerLiter } from "../../utils/format";
 
 const FILTER_OPTIONS = [
   { value: "", label: "Alle" },
@@ -9,10 +9,22 @@ const FILTER_OPTIONS = [
   { value: "void", label: "Offen" },
 ];
 
+const ACTION_LABELS: Record<string, string> = {
+  wait: "Warten",
+  refuel_now: "Jetzt tanken",
+  refuel_elsewhere: "Woanders tanken",
+  no_advice: "Keine Empfehlung",
+};
+
+const OUTCOME_LABELS: Record<string, string> = {
+  win: "richtig",
+  loss: "daneben",
+  tie: "unentschieden",
+  void: "nicht bewertbar",
+};
+
 const num = (v: unknown): number | null =>
   typeof v === "number" && Number.isFinite(v) ? v : null;
-
-const label = (v: unknown) => (v == null || v === "" ? "—" : String(v));
 
 export interface DecisionLogTableProps {
   diary: AdviceDiaryResponse | null;
@@ -68,16 +80,23 @@ export function DecisionLogTable({
                     : entry.outcome === "loss"
                       ? "risk"
                       : "neutral";
+                const stamp = entry.settled_at ?? entry.emitted_at;
+                const actionLabel = ACTION_LABELS[String(entry.action)] ?? String(entry.action || "—");
+                const outcomeLabel = OUTCOME_LABELS[String(entry.outcome)] ?? String(entry.outcome || "—");
 
                 return (
                   <tr key={String(entry.snapshot_id ?? i)}>
-                    <td className="numeric">{label(entry.settled_at).slice(0, 10)}</td>
-                    <td>{label(entry.action)}</td>
+                    <td className="numeric" title={entry.station_name ?? undefined}>
+                      {stamp ? `${dateLabel(stamp)} · ${clockLabel(stamp)}` : "—"}
+                    </td>
+                    <td title={entry.decline_reason ?? undefined}>{actionLabel}</td>
                     <td className="numeric">{euroPerLiter(forecastPrice)}</td>
                     <td className="numeric">{euroPerLiter(actualPrice)}</td>
                     <td className="numeric">{centsPerLiter(diffCt)}</td>
                     <td>
-                      <M3Chip tone={tone}>{label(entry.outcome)}</M3Chip>
+                      <M3Chip tone={tone} title={entry.void_reason ?? undefined}>
+                        {outcomeLabel}
+                      </M3Chip>
                     </td>
                   </tr>
                 );
@@ -86,7 +105,11 @@ export function DecisionLogTable({
           </table>
         </div>
       ) : (
-        <p className="muted-line">Keine abgerechneten Empfehlungen.</p>
+        <p className="muted-line">
+          {diary?.reason === "no_settlements"
+            ? "Empfehlungen vorhanden — erste Abrechnung nach Fensterende."
+            : "Keine abgerechneten Empfehlungen."}
+        </p>
       )}
     </M3Card>
   );

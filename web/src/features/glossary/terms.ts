@@ -105,6 +105,22 @@ export const GLOSSARY: readonly GlossaryTerm[] = [
     long: "Kriterien: mind. 28 Tage mit je ≥ 12 gemeinsamen Zeitpunkten, ≥ 90 % Überlappung, ≥ 99 % Übereinstimmung innerhalb 0,1 ct/L. Solche Paare sind oft Doppel-Source oder Franchise-Überlappung. Die Warnung steht im Selektions-Artefakt und im System-Tab; das Polling-Set wird nie automatisch umgebaut — das braucht Bestätigung.",
     anchor: "preis-zwillinge",
   },
+  {
+    id: "law-floor",
+    term: "12-Uhr-Bodenkante",
+    de: "12-Uhr-Regel",
+    short: "Der 12:00-Uhr-Preispunkt bildet im Tagesverlauf häufig die mittlere Preisreferenz und dient als feste Regelgrenze.",
+    long: "Seit 2026-04-01 dürfen Tankstellen Preise nur noch um 12:00 Uhr erhöhen; Senkungen bleiben jederzeit erlaubt. Die App markiert die 12:00-Uhr-Linie (Europe/Berlin) als Orientierungsanker sowie als Grenze der Prognose-Projektion.",
+    anchor: "12-uhr-regel",
+  },
+  {
+    id: "calibration-gate",
+    term: "Kalibrierungs-Gate",
+    de: "Güte-Gate",
+    short: "Mindestens 100 abgeschlossene Empfehlungen und ein ausreichend guter Brier-Score sind nötig, bevor „Jetzt tanken“/„Warten“ freigegeben wird.",
+    long: "Solange zu wenige belastbare Ergebnisse vorliegen oder die Kalibrierung unter der Basisreferenz liegt, sperrt das Server-Gate aktive Tank- und Warte-Aktionen (no_advice) und zeigt stattdessen einen ehrlichen Preisvergleich.",
+    anchor: "backtest--güte",
+  },
 ] as const;
 
 export function glossaryById(id: string): GlossaryTerm | undefined {

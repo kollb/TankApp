@@ -1,10 +1,26 @@
 export type Fuel = "e10" | "e5" | "diesel";
-export type DecisionAction = "refuel_now" | "wait" | "no_advice";
+export type DecisionAction = "refuel_now" | "wait" | "refuel_elsewhere" | "no_advice";
 
 export interface ApiErrorPayload {
   error_code?: string;
   detail?: string;
   message?: string;
+}
+
+export interface BackupStatus {
+  configured?: boolean;
+  dir?: string | null;
+  count?: number;
+  monthly_count?: number;
+  newest_at?: string | null;
+  verified_newest_at?: string | null;
+  age_hours?: number | null;
+  stale_hours?: number;
+  stale?: boolean;
+  reason?: string | null;
+  verified?: boolean;
+  verified_count?: number;
+  unverified_count?: number;
 }
 
 export interface HealthResponse {
@@ -14,14 +30,28 @@ export interface HealthResponse {
   generated_at?: string | null;
   polling_error?: string | null;
   station_count?: number;
+  influx_configured?: boolean;
+  archive_configured?: boolean;
+  jobs_enabled?: boolean;
   city_options?: Array<{ value: string; label: string }>;
   prices?: { fetched_at?: string | null; [key: string]: unknown };
   collector?: CollectorStatus;
-  jobs?: Record<string, JobStatus>;
-  alarms?: Array<{ code: string; severity: "error" | "warn"; message: string }>;
+  jobs?: Record<string, JobStatus | null>;
+  alarms?: Array<{ code: string; severity: "error" | "warn"; message: string; job?: string }>;
   personal_data?: { read_protected?: boolean; [key: string]: unknown };
   performance?: Record<string, unknown>;
+  backup?: BackupStatus;
   backup_status?: string | null;
+  models?: {
+    published_at?: string | null;
+    count?: number;
+    calibrated?: boolean;
+    decision_ready?: boolean;
+    regime_monitor?: { status?: string; stations_affected?: number };
+    [key: string]: unknown;
+  };
+  selection?: { published_at?: string | null; count?: number; error_code?: string | null };
+  publication?: Record<string, unknown>;
   [key: string]: unknown;
 }
 
@@ -62,8 +92,10 @@ export interface DecisionAlternative {
   last_price?: number | null;
   delta_ct: number | null;
   detour_km: number | null;
+  detour_km_source?: string | null;
   net_eur?: number | null;
   p_worth?: number | null;
+  p_lohnt?: number | null;
   ref_price_fresh?: boolean;
   price_fresh?: boolean;
   maps_url?: string | null;
@@ -71,13 +103,37 @@ export interface DecisionAlternative {
 }
 
 export interface DecisionTank {
+  input?: string;
   range_km?: number | null;
   reserve_range_km?: number | null;
   state?: string | null;
   tank_percent?: number | null;
   tank_capacity_l?: number | null;
+  free_capacity_l?: number | null;
   used_liters?: number | null;
   quantity_mode?: string | null;
+  blocks_wait?: boolean;
+  message?: string | null;
+  [key: string]: unknown;
+}
+
+export interface DecisionQuantity {
+  mode?: string;
+  requested_liters?: number | null;
+  used_liters?: number | null;
+  available_liters?: number | null;
+  adjusted?: boolean;
+  source?: string;
+  notice?: string | null;
+}
+
+export interface DecisionContext {
+  liters?: number | null;
+  liters_requested?: number | null;
+  consumption_l_100km?: number | null;
+  speed_kmh?: number | null;
+  value_of_time_eur_h?: number | null;
+  trip_mode?: string;
   [key: string]: unknown;
 }
 
@@ -100,6 +156,8 @@ export interface DecisionResponse {
   decision_ready?: boolean;
   calibrated?: boolean;
   tank?: DecisionTank | null;
+  quantity?: DecisionQuantity | null;
+  context?: DecisionContext | null;
   blocking_reasons?: string[];
   regime_notice?: { active?: boolean; message?: string; [key: string]: unknown } | null;
   error_code?: string | null;
@@ -114,12 +172,15 @@ export interface DayPoint {
 }
 
 export interface PriceBand {
-  min: number;
-  max: number;
-  median: number;
+  min?: number;
+  max?: number;
+  median?: number;
+  lo?: number;
+  hi?: number;
   q25?: number;
   q75?: number;
-  days?: number;
+  days?: number | null;
+  n_points?: number;
   [key: string]: unknown;
 }
 
@@ -292,8 +353,12 @@ export interface FillRecord {
   tanked_at?: string | null;
   liters: number;
   price_paid: number;
+  price_source?: string;
   fuel: Fuel;
+  compliance?: string | null;
+  saved_vs_always_now_eur?: number | null;
   voided?: boolean;
+  voided_at?: string | null;
   [key: string]: unknown;
 }
 
@@ -309,8 +374,14 @@ export interface BalanceRow {
   fills: number;
   liters: number;
   total_eur: number;
+  avg_eur_per_fill?: number | null;
+  avg_eur_per_liter?: number | null;
   saved_eur: number;
+  saved_net_eur?: number | null;
+  detour_cost_eur?: number | null;
+  n_detour_fills?: number;
   saved_verified_eur?: number;
+  n_prognosis_price?: number;
   baseline_eur: number;
   [key: string]: unknown;
 }
@@ -415,13 +486,30 @@ export interface LiveAdviceStats {
   losses?: number | null;
   ties?: number | null;
   voids?: number | null;
+  n_void?: number | null;
+  n_void_all?: number | null;
   n?: number | null;
+  n_pending?: number | null;
   brier?: number | null;
+  brier_30d?: number | null;
+  brier_all?: number | null;
   n_brier?: number | null;
+  gate_n?: number | null;
+  gate_brier?: number | null;
+  gate_ref_base?: number | null;
+  gate_ref_climate?: number | null;
+  gate_reliability_slope?: number | null;
+  gate_reliability_ok?: boolean;
   gate_status?: string | null;
   gate_context_key?: string | null;
   gate_context?: Record<string, unknown>;
   gate_target_n?: number | null;
+  gate_min_n?: number | null;
+  min_recommendations?: number | null;
+  hit_rate?: number | null;
+  episodes_used_30d?: number | null;
+  episodes_expired_30d?: number | null;
+  episodes_open?: number | null;
   reliability?: CalibrationBin[];
   gate_reliability_bins?: CalibrationBin[];
   [key: string]: unknown;
@@ -515,6 +603,19 @@ export interface JobStatus {
   state?: string;
   started_at?: string | null;
   finished_at?: string | null;
+  last_success_at?: string | null;
+  next_run_at?: string | null;
   error_code?: string | null;
+  progress?: {
+    state?: string;
+    phase?: string;
+    phase_label?: string;
+    step?: number;
+    total?: number;
+    label?: string;
+    pct?: number;
+    elapsed_s?: number;
+    eta_s?: number;
+  } | null;
   [key: string]: unknown;
 }

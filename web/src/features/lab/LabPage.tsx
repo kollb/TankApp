@@ -4,12 +4,14 @@ import type {
   AdviceDiaryResponse,
   ForecastResponse,
   HeatmapResponse,
+  SelectionResponse,
+  SeriesResponse,
   StatsSummaryResponse,
   StationsResponse,
 } from "../../api/types";
 import { useAppContext } from "../../state/AppContext";
 import { M3Card, StatTile } from "../../components/ui/index";
-import { centsPerLiter, countLabel } from "../../utils/format";
+import { centsPerLiter, countLabel, dateLabel, deNumber, percentLabel } from "../../utils/format";
 import { ForecastVsActualChart } from "./ForecastVsActualChart";
 import { WeeklyHeatmapChart } from "./WeeklyHeatmapChart";
 import { CalibrationChart } from "./CalibrationChart";
@@ -22,17 +24,19 @@ const obj = (v: unknown): Obj =>
 const num = (v: unknown): number | null =>
   typeof v === "number" && Number.isFinite(v) ? v : null;
 const label = (v: unknown) => (v == null || v === "" ? "—" : String(v));
-const metric = (v: unknown, digits = 2) =>
-  num(v) == null
-    ? "—"
-    : num(v)!.toLocaleString("de-DE", { maximumFractionDigits: digits });
+const metric = (v: unknown, digits = 2) => deNumber(num(v), digits);
 
 export function LabPage() {
   const { city, fuel, refreshKey } = useAppContext();
   const [stats, setStats] = useState<StatsSummaryResponse | null>(null);
   const [diary, setDiary] = useState<AdviceDiaryResponse | null>(null);
+  const [selection, setSelection] = useState<SelectionResponse | null>(null);
   const [heat, setHeat] = useState<HeatmapResponse | null>(null);
+  const [heatKind, setHeatKind] = useState<"level" | "probability">("level");
   const [forecast, setForecast] = useState<ForecastResponse | null>(null);
+  const [series, setSeries] = useState<SeriesResponse | null>(null);
+  const [selectedStationId, setSelectedStationId] = useState("");
+  const [effectiveCity, setEffectiveCity] = useState("");
   const [outcome, setOutcome] = useState("");
   const [error, setError] = useState("");
 
@@ -51,6 +55,7 @@ export function LabPage() {
     setError("");
     void load<StatsSummaryResponse>(withQuery("stats/summary", { fuel, city }), setStats);
     void load<AdviceDiaryResponse>(withQuery("advice/diary", { limit: 50, outcome }), setDiary);
+    void load<SelectionResponse>(withQuery("selection", { fuel, city }), setSelection);
     return () => controller.abort();
   }, [city, fuel, refreshKey, outcome]);
 
@@ -61,57 +66,94 @@ export function LabPage() {
       .then((v) => {
         if (controller.signal.aborted) return;
         const station = v.stations?.find((s) => s.fresh) ?? v.stations?.[0];
-        const effectiveCity = city || station?.city || v.cities?.[0] || "";
-        if (effectiveCity) {
-          void api
-            .get<HeatmapResponse>(
-              withQuery("heatmap", {
-                city: effectiveCity,
-                fuel,
-                kind: "level",
-                weeks: 6,
-              }),
-              controller.signal,
-            )
-            .then(setHeat)
-            .catch((e) => {
-              if (!controller.signal.aborted) {
-                setHeat(null);
-                setError(e instanceof Error ? e.message : "Daten nicht verfügbar");
-              }
-            });
-        } else {
-          setHeat(null);
-        }
-        if (!station?.station_id || !effectiveCity) {
+        const nextCity = city || station?.city || v.cities?.[0] || "";
+        const nextStationId = station?.station_id ?? "";
+        const stationCity = station?.city || nextCity;
+        setEffectiveCity(nextCity);
+        setSelectedStationId(nextStationId);
+
+        if (!nextStationId || !stationCity) {
           setForecast(null);
+          setSeries(null);
           return;
         }
-        return api
+        void api
           .get<ForecastResponse>(
             withQuery("forecast", {
-              city: station.city || effectiveCity,
-              station_id: station.station_id,
+              city: stationCity,
+              station_id: nextStationId,
               fuel,
             }),
             controller.signal,
           )
-          .then(setForecast);
+          .then(setForecast)
+          .catch(() => {
+            if (!controller.signal.aborted) setForecast(null);
+          });
+        void api
+          .get<SeriesResponse>(
+            withQuery("series", {
+              city: stationCity,
+              station_id: nextStationId,
+              fuel,
+              hours: 168,
+            }),
+            controller.signal,
+          )
+          .then((res) => {
+            if (!controller.signal.aborted && Array.isArray(res?.points)) {
+              setSeries(res);
+            }
+          })
+          .catch(() => {
+            if (!controller.signal.aborted) setSeries(null);
+          });
       })
       .catch(() => {
-        if (!controller.signal.aborted) setForecast(null);
+        if (!controller.signal.aborted) {
+          setForecast(null);
+          setSeries(null);
+        }
       });
     return () => controller.abort();
   }, [city, fuel, refreshKey]);
 
+  useEffect(() => {
+    if (!effectiveCity) {
+      setHeat(null);
+      return;
+    }
+    const controller = new AbortController();
+    api
+      .get<HeatmapResponse>(
+        withQuery("heatmap", {
+          city: effectiveCity,
+          fuel,
+          kind: heatKind,
+          weeks: 6,
+          basis: heatKind === "probability" ? "hour" : undefined,
+        }),
+        controller.signal,
+      )
+      .then(setHeat)
+      .catch((e) => {
+        if (!controller.signal.aborted) {
+          setHeat(null);
+          setError(e instanceof Error ? e.message : "Daten nicht verfügbar");
+        }
+      });
+    return () => controller.abort();
+  }, [effectiveCity, fuel, heatKind, refreshKey]);
+
   const backtest = obj(stats?.backtest);
+  const backtestTotals = obj(backtest.totals);
   const live = obj(stats?.live_advice ?? stats?.live ?? stats?.advice);
   const bins = Array.isArray(live.reliability)
     ? (live.reliability as Obj[])
     : Array.isArray(live.gate_reliability_bins)
       ? (live.gate_reliability_bins as Obj[])
       : [];
-  const gateContext = obj(live.gate_context);
+  const gateContext = obj(live.gate_context ?? stats?.gate_context);
   const cohortSummary = [
     gateContext.fuel,
     gateContext.calibration_mode,
@@ -123,22 +165,47 @@ export function LabPage() {
   const gateStatusSummary = gateStatus.split(" (")[0];
 
   const wins = num(live.wins ?? backtest.wins);
-  const totalDays = num(live.n ?? backtest.daysEval);
+  const totalDays = num(live.n ?? backtestTotals.n ?? backtest.daysEval);
   const hitRatePct =
     wins != null && totalDays != null && totalDays > 0
-      ? `${((wins / totalDays) * 100).toLocaleString("de-DE", { maximumFractionDigits: 1 })} %`
+      ? percentLabel((wins / totalDays) * 100, 1)
       : undefined;
 
-  const sampleN = num(live.n_brier ?? backtest.n) ?? 0;
-  const gateTarget = num(live.gate_min_n) ?? 100;
+  const brierValue = num(live.brier ?? live.brier_30d ?? live.gate_brier ?? live.brier_all ?? backtest.brier);
+  const maeCtValue = num(backtest.mae_ct ?? backtestTotals.mae_ct ?? forecast?.metrics?.mae_ct);
+  const sampleN = num(live.gate_n ?? live.n_brier ?? backtestTotals.n ?? backtest.n) ?? 0;
+  const gateTarget = num(live.min_recommendations ?? live.gate_min_n ?? live.gate_target_n) ?? 100;
 
   const diaryEntries = diary?.entries ?? [];
+  const hasLiveSummaryCounts = live.n != null || live.n_void != null || live.wins != null;
   const breakdown = {
-    win: diaryEntries.filter((e) => e.outcome === "win").length,
-    loss: diaryEntries.filter((e) => e.outcome === "loss").length,
-    tie: diaryEntries.filter((e) => e.outcome === "tie").length,
-    void: diaryEntries.filter((e) => e.outcome === "void" || !e.outcome).length,
+    win: hasLiveSummaryCounts ? (num(live.wins) ?? 0) : diaryEntries.filter((e) => e.outcome === "win").length,
+    loss: hasLiveSummaryCounts ? (num(live.losses) ?? 0) : diaryEntries.filter((e) => e.outcome === "loss").length,
+    tie: hasLiveSummaryCounts ? (num(live.ties) ?? 0) : diaryEntries.filter((e) => e.outcome === "tie").length,
+    void: hasLiveSummaryCounts
+      ? (num(live.n_void ?? live.voids) ?? 0)
+      : diaryEntries.filter((e) => e.outcome === "void" || !e.outcome).length,
   };
+
+  const selectedStationStats =
+    selection?.stations?.find((s) => s.station_id === selectedStationId) ?? selection?.stations?.[0];
+  const deltaSummary =
+    selectedStationStats?.delta_ct != null
+      ? `${centsPerLiter(selectedStationStats.delta_ct)}${
+          selectedStationStats.ci_lo != null && selectedStationStats.ci_hi != null
+            ? ` [${centsPerLiter(selectedStationStats.ci_lo)} … ${centsPerLiter(selectedStationStats.ci_hi)}]`
+            : ""
+        }`
+      : backtest.delta_hat != null
+        ? centsPerLiter(num(backtest.delta_hat))
+        : null;
+  const rawLawFloor =
+    (typeof backtest.law_floor === "string" && backtest.law_floor) ||
+    forecast?.law_floor ||
+    selection?.law_floor ||
+    heat?.law_floor ||
+    null;
+  const picp95 = num(stats?.quality_metrics?.picp_95 ?? forecast?.metrics?.picp95_pct);
 
   return (
     <div className="feature-stack">
@@ -155,14 +222,17 @@ export function LabPage() {
           value={`${metric(wins, 0)} / ${metric(totalDays, 0)}`}
           delta={hitRatePct}
           deltaTone={wins != null && totalDays != null && wins / Math.max(1, totalDays) >= 0.5 ? "go" : "neutral"}
+          detail={live.n_pending != null ? `${countLabel(num(live.n_pending))} offen` : undefined}
         />
         <StatTile
           label="Brier-Score"
-          value={metric(live.brier ?? backtest.brier, 3)}
+          value={metric(brierValue, 3)}
+          detail={live.gate_ref_base != null ? `Basisreferenz ${metric(live.gate_ref_base, 3)}` : undefined}
         />
         <StatTile
           label="Mittlerer Fehler (MAE)"
-          value={centsPerLiter(num(backtest.mae_ct))}
+          value={centsPerLiter(maeCtValue)}
+          detail={picp95 != null ? `95-%-Abdeckung ${percentLabel(picp95, 1)}` : undefined}
         />
         <StatTile
           label="Stichprobe & Gate"
@@ -170,32 +240,36 @@ export function LabPage() {
           progress={{
             value: sampleN,
             max: gateTarget,
-            label: `Gate ${sampleN} / ${gateTarget}`,
+            label: `Gate ${countLabel(sampleN)} / ${countLabel(gateTarget)}`,
           }}
         />
       </div>
 
       <div className="feature-grid">
-        <ForecastVsActualChart forecast={forecast} />
-        <WeeklyHeatmapChart heat={heat} />
+        <ForecastVsActualChart forecast={forecast} series={series} />
+        <WeeklyHeatmapChart
+          heat={heat}
+          kind={heatKind}
+          onKindChange={setHeatKind}
+        />
         <CalibrationChart bins={bins} />
         <M3Card eyebrow="Bilanz" title="Ergebnis-Aufschlüsselung">
           <dl className="kv-list">
             <div>
-              <dt>Richtig (win)</dt>
-              <dd className="numeric">{breakdown.win}</dd>
+              <dt title="Empfehlung traf zu">Richtig</dt>
+              <dd className="numeric">{countLabel(breakdown.win)}</dd>
             </div>
             <div>
-              <dt>Daneben (loss)</dt>
-              <dd className="numeric">{breakdown.loss}</dd>
+              <dt title="Empfehlung lag daneben">Daneben</dt>
+              <dd className="numeric">{countLabel(breakdown.loss)}</dd>
             </div>
             <div>
-              <dt>Unentschieden (tie)</dt>
-              <dd className="numeric">{breakdown.tie}</dd>
+              <dt title="Differenz lag auf der ±1,0 ct/L-Grenze">Unentschieden</dt>
+              <dd className="numeric">{countLabel(breakdown.tie)}</dd>
             </div>
             <div>
-              <dt>Nicht bewertbar (void)</dt>
-              <dd className="numeric">{breakdown.void}</dd>
+              <dt title="Ohne bewertbare Vergleichsdaten">Nicht bewertbar</dt>
+              <dd className="numeric">{countLabel(breakdown.void)}</dd>
             </div>
           </dl>
         </M3Card>
@@ -212,11 +286,12 @@ export function LabPage() {
           <summary>Modell-Pipeline &amp; Vertrag</summary>
           <dl className="kv-list">
             {Object.entries({
-              TANKAPP_DECISION_HOUR: backtest.decisionHour,
-              law_floor: backtest.law_floor,
-              "δ̂": backtest.delta_hat,
-              Modell: backtest.model,
-              Regime: stats?.regime,
+              TANKAPP_DECISION_HOUR: backtest.decisionHour != null ? `${label(backtest.decisionHour)}:00 Uhr` : null,
+              "12-Uhr-Bodenkante": rawLawFloor ? dateLabel(rawLawFloor) : null,
+              "Preis-Abstand (δ̂)": deltaSummary,
+              Modell: forecast?.model_kind ?? backtest.model ?? gateContext.model_contract,
+              "95-%-Band-Treffer (PICP)": picp95 != null ? percentLabel(picp95, 1) : null,
+              Regime: stats?.regime ?? gateContext.regime_ref,
               Kalibrierung: gateStatusSummary,
               Kohorte: cohortSummary,
               "Gate-Status": live.gate_status,
