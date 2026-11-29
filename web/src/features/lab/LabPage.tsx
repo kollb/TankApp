@@ -17,6 +17,7 @@ import { ForecastVsActualChart } from "./ForecastVsActualChart";
 import { WeeklyHeatmapChart } from "./WeeklyHeatmapChart";
 import { CalibrationChart } from "./CalibrationChart";
 import { DecisionLogTable } from "./DecisionLogTable";
+import { LabDiagnosis } from "./LabDiagnosis";
 import "../feature-pages.css";
 
 type Obj = Record<string, unknown>;
@@ -330,6 +331,8 @@ export function LabPage() {
         />
       </div>
 
+      <LabDiagnosis stats={stats} />
+
       <div className="feature-grid">
         <ForecastVsActualChart
           forecast={forecast}
@@ -339,12 +342,13 @@ export function LabPage() {
           onSelectStation={setSelectedStationId}
         />
         <WeeklyHeatmapChart
+          id="lab-heatmap"
           heat={heat}
           loadErrorCode={heatLoadError}
           kind={heatKind}
           onKindChange={setHeatKind}
         />
-        <CalibrationChart bins={bins} />
+        <CalibrationChart id="lab-calibration" bins={bins} />
         <M3Card eyebrow="Bilanz" title="Ergebnis-Aufschlüsselung">
           <dl className="kv-list">
             <div>

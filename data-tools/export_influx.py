@@ -308,9 +308,27 @@ def flux_query(
     stop: dt.datetime,
     cities: list[str],
     station_ids: dict[str, list[str]] | None = None,
+    aggregate_window: str | None = None,
 ) -> str:
+    """Read-only Flux for price rows (or their per-station hourly means).
+
+    ``aggregate_window`` (e.g. ``"1h"``) puts ``aggregateWindow`` **before**
+    the pivot: Buckets are formed per series (station) on the numeric fields,
+    only ``_field == "status"`` (as the hour's last state) and the fuel price
+    (mean) survive the bucket. The resulting row carries the bucket timestamp
+    plus the hour's status/price — long-range panels (heatmap) then parse
+    hundreds of rows instead of tens of thousands of raw poll points. The
+    mean is computed in InfluxDB; the app never sums raw rows itself.
+    ``aggregate_window=None`` (default) is byte-for-byte the previous query.
+    """
     if fuel not in ("e5", "e10", "diesel"):
         raise ExportError("Kraftstoff muss e5, e10 oder diesel sein.")
+    if aggregate_window is not None and not re.fullmatch(
+        r"[1-9][0-9]*(s|m|h|d|w)", aggregate_window
+    ):
+        raise ExportError(
+            "aggregate_window muss eine Flux-Dauer wie 30m, 1h oder 1d sein."
+        )
 
     # json.dumps produces valid Flux string literals, including escaped quotes.
     def quote(value):
@@ -339,13 +357,35 @@ def flux_query(
             "  |> filter(fn: (r) => "
             f"contains(value: r.city, set: {quote(sorted(cities))}))\n"
         )
+    if aggregate_window is None:
+        aggregate = ""
+        aggregate_filter = (
+            f'  |> filter(fn: (r) => r._field == "status"'
+            f" or r._field == {quote(fuel)}"
+            ' or r._field == "city" or r._field == "station")\n'
+        )
+    else:
+        # ``aggregateWindow`` allein liefert den Mittelwert **jedes** Feldes —
+        # auch von ``station``/``city`` (Strings) und von Fremdkraftstoffen.
+        # ``fn: mean`` auf einem String füllt den Bucket mit einer
+        # Typ-Fehlermeldung; die Antwort wäre kein Preis-CSV, sondern ein
+        # Flux-Error und damit pauschal „influx_read_failed“. Deshalb:
+        # erst die Felder auf Status + gewählten Kraftstoff verengen,
+        # dann je Station/Stunde mitteln.
+        aggregate = (
+            '  |> filter(fn: (r) => r._field == "status"'
+            f" or r._field == {quote(fuel)})\n"
+            f"  |> aggregateWindow(every: {aggregate_window}, period: "
+            f"{aggregate_window}, fn: mean, createEmpty: false)\n"
+        )
+        aggregate_filter = ""
     return (
         f"from(bucket: {quote(bucket)})\n"
         f"  |> range(start: time(v: {quote(start.isoformat())}), stop: time(v: {quote(stop.isoformat())}))\n"
         '  |> filter(fn: (r) => r._measurement == "prices")\n'
         f"{tag_filter}"
-        f'  |> filter(fn: (r) => r._field == "status" or r._field == {quote(fuel)}'
-        ' or r._field == "city" or r._field == "station")\n'
+        f"{aggregate_filter}"
+        f"{aggregate}"
         '  |> pivot(rowKey: ["_time"], columnKey: ["_field"], valueColumn: "_value")\n'
         f"{after_pivot}"
         f'  |> keep(columns: ["_time", "city", "station", "station_id", "status", {quote(fuel)}])\n'

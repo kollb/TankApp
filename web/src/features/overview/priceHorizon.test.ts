@@ -1,0 +1,139 @@
+import { describe, expect, it } from "vitest";
+import type { DayPoint, ForecastPoint } from "../../api/types";
+import {
+  actualPointsFor,
+  berlinNoonsBetween,
+  chartWindow,
+  forecastSeries,
+  largestGap,
+  sliceForecastPoints,
+  windowForecast,
+  FORECAST_HORIZON_HOURS,
+} from "./priceHorizon";
+
+const NOW = Date.parse("2026-11-29T09:00:00Z");
+const hourMs = 3600_000;
+
+function iso(offsetHours: number): string {
+  return new Date(NOW + offsetHours * hourMs).toISOString();
+}
+
+function actualSeries(hours: number): DayPoint[] {
+  return Array.from({ length: hours }, (_, index) => ({
+    timestamp: iso(index - hours + 1),
+    price: 1.7 + (index % 7) * 0.005,
+    status: "open",
+  }));
+}
+
+function forecastPoints(hours: number): ForecastPoint[] {
+  return Array.from({ length: hours }, (_, index) => ({
+    timestamp: iso(index),
+    q50: 1.72 + (index % 5) * 0.002,
+    q025: 1.68,
+    q975: 1.76,
+  }));
+}
+
+describe("Preisverlauf: 7-Tage-Fenster ohne Leerlücke", () => {
+  it("zeigt im 7d-Modus sieben Tage Ist-Daten — nicht nur die letzten 24 Stunden", () => {
+    const actual = actualPointsFor("7d", actualSeries(24), actualSeries(168));
+    expect(actual).toHaveLength(168);
+    const spanHours = (actual.at(-1)!.x - actual[0].x) / hourMs;
+    expect(spanHours).toBeGreaterThanOrEqual(167);
+  });
+
+  it("begrenzt die Prognose auf 48 h statt sieben Tage Zukunft", () => {
+    const sliced = sliceForecastPoints(forecastPoints(168), NOW, 48);
+    expect(FORECAST_HORIZON_HOURS["7d"]).toBe(48);
+    expect(sliced).toHaveLength(49);
+    expect(Date.parse(sliced.at(-1)!.timestamp) - NOW).toBeLessThanOrEqual(48 * hourMs);
+    // Kein Punkt der Prognose liegt vor „jetzt“ — der Zeitraum gehört dem Ist-Verlauf.
+    expect(sliced.every((point) => Date.parse(point.timestamp) >= NOW - 60_000)).toBe(true);
+  });
+
+  it("lässt zwischen der letzten Ist-Messung und dem Prognosestart keine mehrtägige Lücke", () => {
+    const actual = actualPointsFor("7d", null, actualSeries(168));
+    const forecast = forecastSeries(sliceForecastPoints(forecastPoints(168), NOW, 48));
+    const gap = largestGap(actual, forecast);
+    // Beide Linien enden/starten bei „jetzt“: keine Übergangslücke.
+    expect(gap.transitionHours).toBeLessThanOrEqual(1);
+    expect(gap.largestGapHours).toBeLessThanOrEqual(1);
+    const window = chartWindow(actual, forecast);
+    expect(window).not.toBeNull();
+    const spanDays = (window!.max - window!.min) / (24 * hourMs);
+    // Sieben Tage zurück plus zwei Tage Prognose — nicht 14 Tage Achse.
+    expect(spanDays).toBeGreaterThanOrEqual(7);
+    expect(spanDays).toBeLessThanOrEqual(9.5);
+  });
+
+  it("benennt eine echte Bestandslücke, statt sie zu glätten", () => {
+    // 72 h Bestand (vor 168 h bis vor 96 h) und die letzten 24 h — dazwischen
+    // 72 h ohne Messung (Collector-Pause). `actualPointsFor` filtert auf das
+    // 168-h-Fenster und lässt das Loch sichtbar.
+    const older = Array.from({ length: 72 }, (_, index) => ({
+      timestamp: iso(index - 168),
+      price: 1.71 + (index % 5) * 0.004,
+      status: "open",
+    }));
+    const recent = Array.from({ length: 24 }, (_, index) => ({
+      timestamp: iso(index - 23),
+      price: 1.72 + (index % 3) * 0.004,
+      status: "open",
+    }));
+    const actual = actualPointsFor("7d", null, [...older, ...recent]);
+    const forecast = forecastSeries(sliceForecastPoints(forecastPoints(168), NOW, 48));
+    const gap = largestGap(actual, forecast);
+    expect(gap.largestGapHours).toBeGreaterThan(60);
+    expect(gap.between).toBe("ist");
+    expect(gap.transitionHours).toBeLessThanOrEqual(1);
+  });
+
+  it("streckt im 3d-Modus nicht die 24-h-Tageskurve und meldet fehlende Serie ehrlich", () => {
+    expect(actualPointsFor("3d", actualSeries(24), null)).toHaveLength(0);
+    expect(actualPointsFor("3d", actualSeries(24), actualSeries(72))).toHaveLength(72);
+    expect(actualPointsFor("today", actualSeries(24), actualSeries(72))).toHaveLength(24);
+  });
+
+  it("fällt ohne Prognosekurve auf die Entscheidungsfenster zurück — ohne Zukunfts-Leerlauf", () => {
+    const windows = [12, 36, 60].map((offset) => ({
+      start: iso(offset),
+      end: iso(offset + 2),
+      expected_price: 1.7 - offset / 1000,
+      expected_saving_eur: null,
+    }));
+    const points = windowForecast(windows, NOW, 48);
+    expect(points.map((point) => point.x).sort((a, b) => a - b)).toEqual(points.map((point) => point.x));
+    expect(points).toHaveLength(2);
+    expect(points.every((point) => point.x <= NOW + 48 * hourMs)).toBe(true);
+  });
+});
+
+describe("Preisverlauf: Mittagsmarken", () => {
+  it("findet 12:00 Europe/Berlin für jeden sichtbaren Tag — auch über die Zeitumstellung", () => {
+    // Fenster 29.11.2026 08:00 bis 05.12.2026 12:00 UTC (Winterzeit, UTC+1).
+    const from = Date.parse("2026-11-29T08:00:00Z");
+    const to = Date.parse("2026-12-05T12:00:00Z");
+    const noons = berlinNoonsBetween(from, to);
+    expect(noons).toHaveLength(7);
+    // Nur Marken im Fenster: 05.12. 11:00 UTC liegt hinter einem Ende um 10:00 UTC.
+    expect(
+      berlinNoonsBetween(from, Date.parse("2026-12-05T10:00:00Z")),
+    ).toHaveLength(6);
+    for (const noon of noons) {
+      expect(new Date(noon).toISOString().slice(11, 16)).toBe("11:00");
+    }
+    // Sommerzeit-Fenster: 12:00 Berlin = 10:00 UTC.
+    const summer = berlinNoonsBetween(
+      Date.parse("2026-07-01T00:00:00Z"),
+      Date.parse("2026-07-02T23:59:00Z"),
+    );
+    expect(summer.map((noon) => new Date(noon).toISOString().slice(11, 16))).toEqual([
+      "10:00",
+      "10:00",
+    ]);
+    // Eine leere/ungültige Spanne liefert keine Marke (keine erfundene Zeit).
+    expect(berlinNoonsBetween(Number.NaN, to)).toEqual([]);
+    expect(berlinNoonsBetween(to, from)).toEqual([]);
+  });
+});

@@ -1,0 +1,113 @@
+// @vitest-environment happy-dom
+import "fake-indexeddb/auto";
+import { act } from "react";
+import { createRoot, type Root } from "react-dom/client";
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
+import { api } from "../../api/client";
+import type { StatsSummaryResponse } from "../../api/types";
+import { LabDiagnosis } from "./LabDiagnosis";
+
+let root: Root | null = null;
+let host: HTMLDivElement | null = null;
+
+async function settle(): Promise<void> {
+  for (let round = 0; round < 3; round += 1) {
+    await act(async () => {
+      await new Promise((resolve) => window.setTimeout(resolve, 0));
+    });
+  }
+}
+
+describe("AP4 — Gate-Status & Pipeline im Labor", () => {
+  beforeAll(() => {
+    (globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+  });
+  afterAll(() => {
+    delete (globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT;
+  });
+  afterEach(() => {
+    if (root) act(() => root?.unmount());
+    root = null;
+    host?.remove();
+    host = null;
+    vi.restoreAllMocks();
+  });
+
+  function stats(overrides: Record<string, unknown> = {}): StatsSummaryResponse {
+    return {
+      generated_at: "2026-11-28T10:00:00Z",
+      quality_metrics: { picp_95: 77.8 },
+      estimated_days_remaining: 84,
+      live_advice: {
+        gate_n: 13,
+        min_recommendations: 100,
+        estimated_days_remaining: 84,
+        last_settled_at: "2026-11-28T06:10:00Z",
+        void_reason_counts: { no_advice: 7, beyond_series_range: 2 },
+        void_reason_counts_all: { no_advice: 11, legacy_no_window: 3 },
+        gate_context: {
+          fuel: "e10",
+          calibration_mode: "raw",
+          decision_contract: "decision-v1-sliding-60m",
+        },
+        ...overrides,
+      },
+    };
+  }
+
+  it("erklärt 77,8 % PICP im raw-Modus als erwartet und nennt die Resttage", async () => {
+    vi.spyOn(api, "get").mockResolvedValue({
+      jobs_enabled: true,
+      jobs: {
+        settlement: {
+          state: "success",
+          last_success_at: new Date(Date.now() - 8 * 60000).toISOString(),
+        },
+        models: { state: "failed", error_detail: "influx_read_failed" },
+      },
+    });
+    host = document.createElement("div");
+    document.body.append(host);
+    root = createRoot(host);
+    await act(async () => root?.render(<LabDiagnosis stats={stats()} />));
+    await settle();
+
+    const text = host.textContent ?? "";
+    expect(text).toContain("Gate-Status & Pipeline");
+    expect(text).toContain("e10 · raw · decision-v1-sliding-60m");
+    expect(text).toContain("Letzter erfolgreicher Lauf: vor 8 min");
+    expect(text).toContain("13 / 100 Empfehlungen gezählt");
+    expect(text).toContain("~84 Tage");
+    expect(text).toContain("77,8 %");
+    expect(text).toContain("Conformal-Gate");
+    expect(text).toContain("kein Prognosefehler");
+    expect(text).toContain("no_advice");
+    expect(text).toContain("beyond_series_range");
+    expect(text).toContain("letzter Fehler: influx_read_failed");
+  });
+
+  it("beziffert ohne Tagesrate keinen Termin statt einen zu raten", async () => {
+    vi.spyOn(api, "get").mockResolvedValue({ jobs_enabled: true, jobs: {} });
+    host = document.createElement("div");
+    document.body.append(host);
+    root = createRoot(host);
+    await act(async () =>
+      root?.render(<LabDiagnosis stats={stats({ estimated_days_remaining: null, gate_n: 4 })} />),
+    );
+    await settle();
+
+    expect(host.textContent).toContain("erst ab zwei Tagesblöcken");
+    expect(host.textContent).not.toContain("~0 Tage");
+  });
+
+  it("zeigt ohne Jobs-Zugriff einen lesbaren Hinweis statt zu schweigen", async () => {
+    vi.spyOn(api, "get").mockRejectedValue(new Error("jobs_unavailable"));
+    host = document.createElement("div");
+    document.body.append(host);
+    root = createRoot(host);
+    await act(async () => root?.render(<LabDiagnosis stats={stats()} />));
+    await settle();
+
+    expect(host.textContent).toContain("Jobs nicht lesbar");
+  });
+});

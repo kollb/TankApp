@@ -4,6 +4,43 @@ Alle nennenswerten Änderungen ab jetzt. Format lose an
 [Keep a Changelog](https://keepachangelog.com/de/1.1.0/) angelehnt;
 Version folgt [Semantic Versioning](https://semver.org/lang/de/).
 
+## [0.80.0] – 2026-11-29
+
+**Wochen-Heatmap liest wieder, Verläufe reichen 7 Tage, Lernphase wird erklärt**
+
+- **Wochen-Heatmap (`Code: influx_read_failed`) behoben.** `app/data.py`
+  aggregiert den 6–8-Wochen-Lesepfad jetzt serverseitig
+  (`aggregateWindow(every: 1h, fn: mean, createEmpty: false)`, zuerst die
+  Feld-Verengung auf `status`/Sorte, dann Mittelwert, dann Pivot). Vorher
+  wurden Rohpunkte gezogen und in Python zur DoW×Stunde-Matrix verdichtet.
+  Fehler tragen `error_detail` (Exception-Typ und bereinigte Meldung, ohne
+  Token/Pfade) und werden als `logger.warning("heatmap_influx_error: …")`
+  protokolliert; `diagnostics.rows_scanned` und
+  `diagnostics.aggregate_window` stehen in der Antwort. Ein leerer
+  `station_id`-Filter fasst wie dokumentiert alle konfigurierten Stationen
+  der Sorte zusammen (`used_stations` zählt dann keine Einzelstation).
+- **„7 Tage“ im Preisverlauf zeigt 7 Tage.** Die Horizont-Umschaltung lädt
+  den Ist-Verlauf über 72 h bzw. 168 h (`/api/v1/series`), begrenzt die
+  Prognose auf 24/48 h ab „jetzt“ und meldet Ladezustand und Fehlercode
+  sichtbar. „Jetzt“, 12:00-Marken je sichtbarem Tag und das
+  Empfehlungsfenster sitzen exakt; Lücken über 6 h werden benannt.
+- **Lernphase statt „kaum einschätzbar“.** Die Entscheidungskarte nennt
+  „Lernphase · Roh-Prognose“ mit einem Satz zum ct/L-Vorteil gegenüber jetzt
+  und dem Kalibrierungsstand (`n / 100`). „Details & Modell-Status im Labor“
+  führt zu `?tab=labor#lab-calibration`; `#lab-status` und `#lab-heatmap`
+  sind aus „Warum?“ verlinkt.
+- **Kalibrierungs-Chart adaptiv.** Unter 40 Beobachtungen vier Quartil-Bins
+  statt zehn 10-%-Bins (stichprobengewichtet), jedes Datenlabel mit
+  `n=<Anzahl>`, unter 30 Beobachtungen der Hinweis „Vorläufige Kurve (n=…) —
+  stabilisiert sich ab ca. 30–50 Tagen.“
+- **Lab-Diagnose „Gate-Status & Pipeline“.** Zeigt letzten Abrechnungs- und
+  Kalibrierungslauf, Resttage bis `n = 100` (aus der Ledger-Rate, ohne Rate
+  ohne Termin), die Void-Gründe (`void_reason_counts`) und die Einordnung,
+  dass PICP 77,8 % im `raw`-Modus der erwartete Zwischenstand ist. Kohorte,
+  Takt der Jobs und Void-Codes sind in
+  [ANALYSE.md](../referenz/ANALYSE.md#gate-kohorte-abrechnung-und-void-gründe-ap4)
+  dokumentiert.
+
 ## [0.79.0] – 2026-11-28
 
 **Preisrealismus, Begründungscodes und Feiertagshinweise**

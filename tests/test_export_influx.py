@@ -744,6 +744,43 @@ def test_uuid_only_query_preserves_id_and_filters_per_city(exporter):
     assert '"station_id"' in q.split("keep(columns:")[1]
 
 
+def test_aggregate_window_narrows_fields_before_mean(exporter):
+    """Wochen-Heatmap: Stunden-Mittel je Station — ohne mean auf Strings.
+
+    ``aggregateWindow(..., fn: mean)`` auf allen Feldern würde ``station`` und
+    ``city`` (Strings) mitteln; InfluxDB antwortet dann mit einem Flux-Fehler
+    statt Preis-CSV, und der Lesepfad meldet pauschal ``influx_read_failed``.
+    Die Query verengt deshalb **vor** der Aggregation auf Status + Kraftstoff,
+    aggregiert je Station/Stunde und pivotet erst danach.
+    """
+    q = exporter.flux_query(
+        "tankapp",
+        "e10",
+        exporter.instant("2026-09-07"),
+        exporter.instant("2026-09-08"),
+        ["A"],
+        {"A": ["uuid-a"]},
+        aggregate_window="1h",
+    )
+    field_filter = q.index('r._field == "status" or r._field == "e10"')
+    assert field_filter < q.index("aggregateWindow")
+    assert 'r._field == "station"' not in q.split("aggregateWindow")[0]
+    assert 'r._field == "city"' not in q.split("aggregateWindow")[0]
+    assert "aggregateWindow(every: 1h, period: 1h, fn: mean, createEmpty: false)" in q
+    assert q.index("aggregateWindow") < q.index("pivot(")
+    assert "to(" not in q and "delete" not in q
+    with pytest.raises(ValueError, match="aggregate_window"):
+        exporter.flux_query(
+            "tankapp",
+            "e10",
+            exporter.instant("2026-09-07"),
+            exporter.instant("2026-09-08"),
+            ["A"],
+            None,
+            aggregate_window="1 hour",
+        )
+
+
 def test_uuid_csv_header_and_status_survive_parser(exporter):
     text = ",_time,city,station,station_id,status,e10\n,2026-09-07T06:00:00Z,Testmarkt,label,station-1,closed,\n"
     rows = list(exporter.parse_flux_csv(io.StringIO(text)))

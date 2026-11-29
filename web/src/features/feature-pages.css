@@ -110,3 +110,13 @@
   .feature-stack { overflow:hidden; }
   .feature-stack .panel { padding:12px; }
 }
+
+/* Deep-Links aus der Übersicht (#lab-status | #lab-calibration | #lab-heatmap). */
+.lab-anchor { scroll-margin-top: 84px; }
+.lab-void-list { margin:0; padding-left:16px; display:grid; gap:4px; }
+.lab-void-list code {
+  font-family:var(--font-mono, ui-monospace, monospace);
+  font-size:11px; color:var(--text-secondary);
+  background:var(--surface-2); border-radius:4px; padding:0 4px;
+}
+.kv-list dd .m3-chip { margin-left:8px; }

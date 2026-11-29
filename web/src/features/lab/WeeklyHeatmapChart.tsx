@@ -10,6 +10,8 @@ export interface WeeklyHeatmapChartProps {
   kind?: "level" | "probability";
   onKindChange?: (kind: "level" | "probability") => void;
   loadErrorCode?: string | null;
+  /** Anker für den Deep-Link aus der Übersicht (`#lab-heatmap`). */
+  id?: string;
 }
 
 const KIND_OPTIONS: Array<{ value: "level" | "probability"; label: string }> = [
@@ -22,6 +24,7 @@ export function WeeklyHeatmapChart({
   kind = "level",
   onKindChange,
   loadErrorCode,
+  id,
 }: WeeklyHeatmapChartProps) {
   const effectiveKind = heat?.kind ?? kind;
 
@@ -153,6 +156,8 @@ export function WeeklyHeatmapChart({
 
   return (
     <M3Card
+      id={id}
+      className={id ? "lab-anchor" : undefined}
       eyebrow="Wochenmuster"
       title={`Wochen-Heatmap · ${effectiveKind === "probability" ? "Günstig-Chance" : "Preisniveau"}`}
       actions={

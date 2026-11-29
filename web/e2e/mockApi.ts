@@ -77,7 +77,7 @@ function decision(blocked: boolean) {
     primary: {
       action,
       station: { id: "station-nord", name: "Test-Tankstelle Nord", price_now: 1.699, maps_url: null },
-      recommended_window: null,
+      recommended_window: blocked ? null : { start: "2026-11-28T17:00:00Z", end: "2026-11-28T19:00:00Z", expected_price: 1.667 },
       expected_saving_eur: 4.25,
       p_correct: 0.8,
       confidence_badge: "medium",
@@ -89,6 +89,9 @@ function decision(blocked: boolean) {
     ],
     valid_until: "2099-01-01T12:00:00Z",
     decision_ready: !blocked,
+    calibrated: false,
+    gate_n: 13,
+    min_recommendations: 100,
     blocking_reasons: blocked ? ["Kalibrierungsfreigabe steht aus."] : [],
     tank: { range_km: 520, reserve_range_km: 70, state: "normal" },
   };
@@ -145,7 +148,7 @@ export async function mockApi(page: Page, options: MockOptions = {}): Promise<Mo
     if (method === "GET" && path === "health") {
       await fulfillJson(route, {
         app: "TankApp",
-        version: "0.79.0",
+        version: "0.80.0",
         commit: "test",
         station_count: 2,
         city_options: [{ value: "Frankfurt", label: "Frankfurt" }],
@@ -207,14 +210,23 @@ export async function mockApi(page: Page, options: MockOptions = {}): Promise<Mo
         city: "Frankfurt",
         fuel: url.searchParams.get("fuel") ?? "e10",
         backtest: { wins: 4, daysEval: 8, brier: 0.15, mae_ct: 3.2, decisionHour: 10, model: "demo" },
+        quality_metrics: { picp_95: 77.8, provisional: true },
+        estimated_days_remaining: 84,
         live_advice: {
           wins: 3,
           n: 6,
           brier: 0.14,
           n_brier: 6,
+          gate_n: 13,
+          min_recommendations: 100,
+          estimated_days_remaining: 84,
           gate_status: "Diagnosewerte verfügbar",
           gate_context_key: "demo",
+          gate_context: { fuel: "e10", calibration_mode: "raw", decision_contract: "decision-v1-sliding-60m" },
           gate_reliability_bins: [{ lo: 0, hi: 0.2, p: 0.1, rate: 0.5, n: 2 }],
+          void_reason_counts: { no_advice: 7, no_realized_price: 2 },
+          void_reason_counts_all: { no_advice: 9 },
+          last_settled_at: "2026-11-28T06:10:00Z",
         },
       });
       return;
@@ -237,12 +249,53 @@ export async function mockApi(page: Page, options: MockOptions = {}): Promise<Mo
       await fulfillJson(route, { generated_at: now, count: 0, entries: [] });
       return;
     }
-    if (method === "GET" && path === "forecast") {
+    if (method === "GET" && path === "series") {
+      const hours = Number(url.searchParams.get("hours") ?? 24);
+      const points = [] as Array<{ timestamp: string; price: number; status: string }>;
+      const base = Date.parse(now);
+      for (let hour = -hours; hour <= 0; hour += 1) {
+        points.push({
+          timestamp: new Date(base + hour * 3_600_000).toISOString(),
+          price: Math.round((1.7 + Math.sin(hour / 9) * 0.05) * 1000) / 1000,
+          status: "open",
+        });
+      }
       await fulfillJson(route, {
         generated_at: now,
-        points: [{ timestamp: now, q50: 1.72, q025: 1.68, q975: 1.76 }],
-        points_3d: [],
-        points_7d: [],
+        station_id: url.searchParams.get("station_id") ?? "station-nord",
+        fuel: url.searchParams.get("fuel") ?? "e10",
+        hours,
+        points,
+      });
+      return;
+    }
+
+    if (method === "GET" && path === "jobs") {
+      await fulfillJson(route, {
+        generated_at: now,
+        jobs_enabled: true,
+        jobs: {
+          settlement: { state: "success", last_success_at: new Date(Date.parse(now) - 12 * 60_000).toISOString() },
+          models: { state: "success", last_success_at: new Date(Date.parse(now) - 300 * 60_000).toISOString() },
+        },
+      });
+      return;
+    }
+
+    if (method === "GET" && path === "forecast") {
+      const base = Date.parse(now);
+      const points = Array.from({ length: 25 }, (_, index) => ({
+        timestamp: new Date(base + index * 3_600_000).toISOString(),
+        q50: Math.round((1.71 + Math.cos(index / 8) * 0.04) * 1000) / 1000,
+        q025: 1.65,
+        q975: 1.77,
+      }));
+      await fulfillJson(route, {
+        generated_at: now,
+        origin: now,
+        points,
+        points_3d: points,
+        points_7d: points,
       });
       return;
     }

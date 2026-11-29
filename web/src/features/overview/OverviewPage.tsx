@@ -1,7 +1,7 @@
 import { useState } from "react";
-import { ArrowUpRight, CalendarClock, Clock3, HelpCircle, Info, MapPin, ShieldCheck, WifiOff } from "lucide-react";
+import { ArrowUpRight, CalendarClock, Clock3, FlaskConical, HelpCircle, Info, MapPin, ShieldCheck, WifiOff } from "lucide-react";
 import type { OverviewResponse, Station } from "../../api/types";
-import { clockLabel, euroPerLiter, euros, kilometers } from "../../utils/format";
+import { clockLabel, countLabel, euroPerLiter, euros, kilometers } from "../../utils/format";
 import { M3Card, M3Chip } from "../../components/ui/index";
 import type { OverviewState } from "../../state/useOverview";
 import { formatBlockingReason, getDecisionView, validityLabel } from "./decision";
@@ -55,12 +55,6 @@ function StatusBanner({
   );
 }
 
-const CONFIDENCE_LABELS: Record<"high" | "medium" | "low", string> = {
-  high: "sehr sicher",
-  medium: "ziemlich sicher",
-  low: "kaum einschätzbar",
-};
-
 const STATE_CHIP_LABELS: Record<ReturnType<typeof getDecisionView>["state"], string> = {
   refuel: "Jetzt tanken",
   wait: "Warten",
@@ -77,12 +71,14 @@ function HeroDecisionCard({
   offline,
   stations,
   stationsLoading,
+  onOpenLab,
 }: {
   overview: OverviewState;
   state: ReturnType<typeof getDecisionView>;
   offline: boolean;
   stations: Station[];
   stationsLoading: boolean;
+  onOpenLab: (anchor: "lab-status" | "lab-calibration" | "lab-heatmap") => void;
 }) {
   const [whyOpen, setWhyOpen] = useState(false);
   const initialLoading =
@@ -100,7 +96,14 @@ function HeroDecisionCard({
           : "neutral";
   const expiry = initialLoading ? "—" : validityLabel(state.validUntil);
   const primary = overview.overview?.decide?.primary;
-  const confidence = !initialLoading && primary?.confidence_badge ? CONFIDENCE_LABELS[primary.confidence_badge] : null;
+  const decide = overview.overview?.decide;
+  // „Lernphase · Roh-Prognose“ nur, solange das Gate nachweislich sammelt —
+  // ohne `calibrated`-Feld wird keine Einordnung behauptet.
+  const confidence =
+    !initialLoading && decide && (typeof decide.calibrated === "boolean" || primary?.confidence_badge)
+      ? state.confidenceLabel
+      : null;
+  const showLearning = !initialLoading && Boolean(state.learningLine || state.biasLine);
   const matchedStation = primary?.station?.id
     ? stations.find((item) => item.station_id === primary.station.id)
     : undefined;
@@ -162,6 +165,22 @@ function HeroDecisionCard({
         )}
       </div>
 
+      {showLearning && (
+        <div className="decision-learning">
+          {state.biasLine && (
+            <p className="decision-bias" data-testid="decision-bias">
+              <Info size={14} aria-hidden="true" />
+              <span>{state.biasLine}</span>
+            </p>
+          )}
+          {state.learningLine && (
+            <p className="muted-line learning-status" data-testid="decision-learning">
+              {state.learningLine}
+            </p>
+          )}
+        </div>
+      )}
+
       <div className="decision-actions">
         {!initialLoading && state.mapsUrl && (
           <a className="primary-action" href={state.mapsUrl} target="_blank" rel="noreferrer">
@@ -177,10 +196,33 @@ function HeroDecisionCard({
           <HelpCircle size={15} />
           Warum?
         </button>
+        <button
+          className="ghost-action"
+          type="button"
+          onClick={() => onOpenLab("lab-calibration")}
+        >
+          <FlaskConical size={15} />
+          Details &amp; Modell-Status im Labor
+        </button>
       </div>
 
       {whyOpen && (
-        <p className="decision-why">{primary?.reason_short || state.detail}</p>
+        <div className="decision-why">
+          <p>{primary?.reason_short || state.detail}</p>
+          <p className="muted-line">
+            <button type="button" className="inline-link" onClick={() => onOpenLab("lab-calibration")}>
+              #lab-calibration
+            </button>
+            {" · "}
+            <button type="button" className="inline-link" onClick={() => onOpenLab("lab-status")}>
+              #lab-status
+            </button>
+            {" · "}
+            <button type="button" className="inline-link" onClick={() => onOpenLab("lab-heatmap")}>
+              #lab-heatmap
+            </button>
+          </p>
+        </div>
       )}
       {!overview.loading && !stationsLoading && stations.length === 0 && !offline && (
         <span className="muted-line">Stationsdaten noch nicht verfügbar</span>
@@ -198,7 +240,7 @@ export function OverviewPage({
   data: OverviewState;
   stations: Station[];
   stationsLoading?: boolean;
-  navigate: (tab: "stationen") => void;
+  navigate: (tab: "stationen" | "labor", anchor?: string) => void;
 }) {
   const decision = getDecisionView(data.overview, data.offline, stations);
   const selectStation = (stationId: string) => {
@@ -225,6 +267,7 @@ export function OverviewPage({
             offline={data.offline}
             stations={stations}
             stationsLoading={stationsLoading}
+            onOpenLab={(anchor) => navigate("labor", anchor)}
           />
           <PriceHistoryChart overview={data.overview} loading={data.loading} />
         </div>

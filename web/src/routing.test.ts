@@ -24,6 +24,16 @@ describe("App-Bereichs-Routing", () => {
       .toBe("/?tab=einstellungen&fuel=diesel");
   });
 
+  it("erzeugt den Labor-Deep-Link aus der Entscheidungskarte mit Anker", () => {
+    // AP3: „Details & Modell-Status im Labor“ → ?tab=labor#lab-calibration
+    expect(urlForTab("/?fuel=e10", "labor")).toBe("/?fuel=e10&tab=labor");
+    expect(`${urlForTab("/?fuel=e10", "labor").split("#")[0]}#lab-calibration`)
+      .toBe("/?fuel=e10&tab=labor#lab-calibration");
+    for (const anchor of ["lab-status", "lab-calibration", "lab-heatmap"]) {
+      expect(`${urlForTab("/", "labor").split("#")[0]}#${anchor}`).toBe(`/?tab=labor#${anchor}`);
+    }
+  });
+
   it("lässt die kanonische Übersichts-Startseite ohne überflüssigen tab", () => {
     expect(urlForTab("/tankapp?fuel=e10#oben", "overview")).toBe("/tankapp?fuel=e10#oben");
     expect(urlForTab("/?tab=week", "overview")).toBe("/?tab=overview");

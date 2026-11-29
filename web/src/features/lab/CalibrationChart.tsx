@@ -3,25 +3,20 @@ import type { ApexOptions } from "apexcharts";
 import { ApexChart, M3_CHART_COLORS } from "../../components/charts";
 import { M3Card } from "../../components/ui/index";
 import { countLabel, percentLabel } from "../../utils/format";
-import { reliabilityBinView } from "./logic";
+import { calibrationBarLabel, calibrationBins } from "./logic";
 
 export interface CalibrationChartProps {
   bins: Array<Record<string, unknown>>;
+  /** Anker für den Deep-Link aus der Übersicht (`#lab-calibration`). */
+  id?: string;
 }
 
-export function CalibrationChart({ bins }: CalibrationChartProps) {
-  const views = useMemo(
-    () => bins.map((bin, idx) => reliabilityBinView(bin, idx)),
-    [bins],
-  );
+export function CalibrationChart({ bins, id }: CalibrationChartProps) {
+  const aggregate = useMemo(() => calibrationBins(bins), [bins]);
+  const { views, totalN, quartile, note } = aggregate;
 
   const hasData = useMemo(
-    () => views.some((v) => v.count > 0 || v.observed != null),
-    [views],
-  );
-
-  const totalCount = useMemo(
-    () => views.reduce((acc, v) => acc + v.count, 0),
+    () => views.some((view) => view.count > 0 || view.observed != null),
     [views],
   );
 
@@ -31,15 +26,15 @@ export function CalibrationChart({ bins }: CalibrationChartProps) {
       {
         name: "Gemessene Trefferquote",
         type: "column",
-        data: views.map((v) =>
-          v.observed != null ? Math.round(v.observed * 1000) / 10 : (null as unknown as number),
+        data: views.map((view) =>
+          view.observed != null ? Math.round(view.observed * 1000) / 10 : (null as unknown as number),
         ),
       },
       {
         name: "Prognostizierte Wahrscheinlichkeit",
         type: "line",
-        data: views.map((v) =>
-          v.predicted != null ? Math.round(v.predicted * 1000) / 10 : (null as unknown as number),
+        data: views.map((view) =>
+          view.predicted != null ? Math.round(view.predicted * 1000) / 10 : (null as unknown as number),
         ),
       },
     ];
@@ -60,11 +55,32 @@ export function CalibrationChart({ bins }: CalibrationChartProps) {
       plotOptions: {
         bar: {
           borderRadius: 6,
-          columnWidth: "52%",
+          columnWidth: quartile ? "46%" : "52%",
         },
       },
+      dataLabels: {
+        // Jede Säule trägt ihre Stichprobe — „67 % (n=3)“ statt eines Werts
+        // ohne Grundlage. Leere Bins bleiben ohne Label.
+        enabled: true,
+        textAnchor: "middle",
+        offsetY: -4,
+        formatter: (_value: string | number, ctx?: { dataPointIndex?: number }) => {
+          const index = ctx?.dataPointIndex ?? -1;
+          const view = index >= 0 ? views[index] : undefined;
+          return view ? calibrationBarLabel(view) : "";
+        },
+        style: {
+          fontSize: "9px",
+          colors: [M3_CHART_COLORS.textSecondary],
+        },
+        background: { enabled: false },
+      },
       xaxis: {
-        categories: views.map((v) => v.range),
+        categories: views.map((view) => view.range),
+        title: {
+          text: quartile ? "Prognostizierte P (Quartile)" : "Prognostizierte P (10-%-Bins)",
+          style: { fontSize: "10px", color: M3_CHART_COLORS.textMuted },
+        },
       },
       yaxis: {
         min: 0,
@@ -77,10 +93,10 @@ export function CalibrationChart({ bins }: CalibrationChartProps) {
       tooltip: {
         y: {
           formatter: (val: number, ctx?: { dataPointIndex?: number }) => {
-            const idx = ctx?.dataPointIndex ?? -1;
-            const n = idx >= 0 ? views[idx]?.count : undefined;
+            const index = ctx?.dataPointIndex ?? -1;
+            const view = index >= 0 ? views[index] : undefined;
             const pct = val != null && Number.isFinite(val) ? percentLabel(val, 1) : "—";
-            return n != null ? `${pct} (n = ${countLabel(n)})` : pct;
+            return view && view.count > 0 ? `${pct} (n = ${countLabel(view.count)})` : pct;
           },
         },
       },
@@ -90,14 +106,20 @@ export function CalibrationChart({ bins }: CalibrationChartProps) {
         horizontalAlign: "right",
       },
     }),
-    [views],
+    [views, quartile],
   );
+
+  const subtitle = totalN > 0
+    ? `Aktive Kohorte · n = ${countLabel(totalN)} bewertet${quartile ? " · 4 Quartil-Bins (weniger als 40 Fälle)" : ""}`
+    : "Aktive Kohorte · noch keine Bewertungen";
 
   return (
     <M3Card
+      id={id}
+      className={id ? "lab-anchor" : undefined}
       eyebrow="Zuverlässigkeit"
       title="Kalibrierung (Reliability)"
-      subtitle={totalCount > 0 ? `Aktive Kohorte · n = ${countLabel(totalCount)} bewertet` : "Aktive Kohorte · noch keine Bewertungen"}
+      subtitle={subtitle}
     >
       <div className="lab-chart-slot lab-chart-slot-250">
         {series.length > 0 ? (
@@ -114,6 +136,12 @@ export function CalibrationChart({ bins }: CalibrationChartProps) {
           </p>
         )}
       </div>
+      {(note || quartile) && (
+        <p className="muted-line" role="note">
+          {note ??
+            "Weniger als 40 Fälle: vier Quartil-Bins statt zehn 10-%-Bins — jede Säule nennt ihre Stichprobe."}
+        </p>
+      )}
     </M3Card>
   );
 }

@@ -1,0 +1,269 @@
+/**
+ * Horizont-Aufbereitung des Preisverlaufs auf der Übersicht.
+ *
+ * Befund (Klick auf „7 Tage“): Die X-Achse zeigte `29.11` bis `05.12` —
+ * links die ~108 Messpunkte der letzten 24 Stunden, rechts sechs Tage
+ * Leerraum bis zur Prognose. Ursache war kein fehlender Abruf, sondern eine
+ * **Darstellungsregel**: Ist-Punkte kamen aus `overview.day` (24 h), die
+ * Prognose aus `points_7d` (168 h) — und die Achse spannte beides zusammen.
+ *
+ * Zwei Regeln folgen daraus, hier als reine Funktionen testbar:
+ *
+ * 1. **Ein Horizont, zwei Teile.** Ist und Prognose decken dasselbe Fenster
+ *    ab: `days` Tage zurück bis `forecastHours` Stunden voraus (48 h ab
+ *    „jetzt“). Die Prognose wird deshalb nie über den Horizont hinaus
+ *    gezeichnet — ein 7-Tage-Fenster zeigt 7 Tage zurück und 2 Tage voraus,
+ *    nicht 7 Tage Zukunft.
+ * 2. **Kein Leerraum.** Fehlt der historische Teil (Request gescheitert),
+ *    wird er benannt (`Störung`), nicht als leere Fläche gezeichnet; fehlt
+ *    der Prognoseteil, bleibt die Ist-Linie ohne angedeutete Zukunft.
+ */
+
+import type { DayPoint, DecisionWindow, ForecastPoint } from "../../api/types";
+import { mapHistoryPoints, type MappedHistoryPoint } from "../../components/charts";
+
+export type Horizon = "today" | "3d" | "7d";
+
+/** Wie weit die Prognose in jedem Modus höchstens reicht. */
+export const FORECAST_HORIZON_HOURS: Record<Horizon, number> = {
+  today: 24,
+  "3d": 48,
+  "7d": 48,
+};
+
+/** Wie weit der Ist-Verlauf in jedem Modus zurückreicht (Stunden). */
+export const HISTORY_HORIZON_HOURS: Record<Horizon, number> = {
+  today: 24,
+  "3d": 72,
+  "7d": 168,
+};
+
+export const HORIZON_EMPTY_HINT: Record<Horizon, string> = {
+  today: "Noch kein Tagesverlauf vorhanden.",
+  "3d": "Für die letzten 3 Tage liegen noch keine Messwerte vor.",
+  "7d": "Für die letzten 7 Tage liegen noch keine Messwerte vor.",
+};
+
+export interface HorizonForecast {
+  median: Array<{ x: number; y: number }>;
+  band: Array<{ x: number; y: [number, number] }>;
+}
+
+function finite(value: unknown): number | null {
+  return typeof value === "number" && Number.isFinite(value) ? value : null;
+}
+
+/**
+ * Prognose auf den Horizont begrenzen, beginnend bei `now`.
+ *
+ * Punkte vor `now` (Bestandsteil einer älteren Kurve) werden verworfen — die
+ * Ist-Linie zeigt diesen Zeitraum. Punkte hinter `hours` fallen weg, damit
+ * keine mehrtägige Lücke zwischen Ist-Linie und Prognose entsteht.
+ */
+export function sliceForecastPoints(
+  points: ForecastPoint[] | undefined | null,
+  now: number,
+  hours: number,
+): ForecastPoint[] {
+  if (!points?.length) return [];
+  const cutoff = now + hours * 3600_000;
+  return points.filter((point) => {
+    const stamp = Date.parse(point.timestamp);
+    return Number.isFinite(stamp) && stamp >= now - 60_000 && stamp <= cutoff;
+  });
+}
+
+/** Prognose-Median und 95-%-Band aus einer Punktekurve (mit Downsampling). */
+export function forecastSeries(
+  points: ForecastPoint[] | undefined | null,
+  maxPoints = 120,
+): HorizonForecast {
+  const source = points ?? [];
+  const step = source.length > maxPoints ? Math.ceil(source.length / maxPoints) : 1;
+  const sampled = source.filter(
+    (_, index) => index % step === 0 || index === source.length - 1,
+  );
+  const median: Array<{ x: number; y: number }> = [];
+  const band: Array<{ x: number; y: [number, number] }> = [];
+  for (const point of sampled) {
+    const x = Date.parse(point.timestamp);
+    if (!Number.isFinite(x)) continue;
+    const q50 = finite(point.q50);
+    if (q50 != null) median.push({ x, y: q50 });
+    const q025 = finite(point.q025);
+    const q975 = finite(point.q975);
+    if (q025 != null && q975 != null) band.push({ x, y: [q025, q975] });
+  }
+  return { median, band };
+}
+
+/** Ersatz-Prognose aus den Entscheidungsfenstern, wenn keine Kurve vorliegt. */
+export function windowForecast(
+  windows: DecisionWindow[] | undefined,
+  now: number,
+  hours = FORECAST_HORIZON_HOURS.today,
+): Array<{ x: number; y: number }> {
+  if (!windows?.length) return [];
+  const cutoff = now + hours * 3600_000;
+  const points: Array<{ x: number; y: number }> = [];
+  for (const window of windows) {
+    const x = Date.parse(window.start);
+    const y = finite(window.expected_price);
+    if (!Number.isFinite(x) || y == null) continue;
+    if (x > cutoff) continue;
+    points.push({ x, y });
+  }
+  points.sort((a, b) => a.x - b.x);
+  return points;
+}
+
+/**
+ * Ist-Punkte des gewählten Horizonts.
+ *
+ * `today` kommt aus `/overview` (`day`, 24 h). Für `3d`/`7d` liefert
+ * `/series` die echten Stundenwerte; fehlt die Antwort (Fehler, Ladephase),
+ * wird **nichts** aus dem 24-h-Bestand gestreckt — die Oberfläche sagt
+ * stattdessen, dass der historische Teil fehlt.
+ */
+export function actualPointsFor(
+  horizon: Horizon,
+  day: DayPoint[] | undefined | null,
+  series: DayPoint[] | undefined | null,
+): MappedHistoryPoint[] {
+  if (horizon === "today") return mapHistoryPoints(day);
+  return mapHistoryPoints(series, HISTORY_HORIZON_HOURS[horizon]);
+}
+
+/**
+ * X-Bereich, der gezeichnet wird: Ist-Bestand und Prognose zusammen, ohne
+ * eingebaute Leerjahre. Gibt `null` zurück, wenn beide Teile leer sind.
+ */
+export function chartWindow(
+  actual: MappedHistoryPoint[],
+  forecast: HorizonForecast,
+): { min: number; max: number } | null {
+  const stamps: number[] = [];
+  for (const point of actual) stamps.push(point.x);
+  for (const point of forecast.median) stamps.push(point.x);
+  for (const point of forecast.band) stamps.push(point.x);
+  if (!stamps.length) return null;
+  return { min: Math.min(...stamps), max: Math.max(...stamps) };
+}
+
+export interface GapReport {
+  /** Größte Lücke zwischen zwei Punkten desselben Abschnitts (Stunden). */
+  largestGapHours: number;
+  /** Abschnitt der größten Lücke (`ist` / `prognose`) oder `null`. */
+  between: "ist" | "prognose" | null;
+  /** Lücke zwischen letzter Ist-Messung und Prognosestart (Stunden). */
+  transitionHours: number;
+}
+
+function segmentGap(
+  points: Array<{ x: number }>,
+  segment: "ist" | "prognose",
+): { hours: number; segment: "ist" | "prognose" } | null {
+  let largest = 0;
+  for (let index = 1; index < points.length; index += 1) {
+    const hours = Math.abs(points[index].x - points[index - 1].x) / 3600_000;
+    if (Number.isFinite(hours) && hours > largest) largest = hours;
+  }
+  return largest > 0 ? { hours: largest, segment } : null;
+}
+
+/**
+ * Ehrlichkeits-Check: Wo klafft im gezeichneten Fenster eine Lücke?
+ *
+ * - `largestGapHours` misst Lücken **innerhalb** einer Linie (Bestandslücke:
+ *   Station geschlossen, Collector-Pause) — sie gehört benannt, nicht geglättet.
+ * - `transitionHours` misst die Strecke zwischen letzter Ist-Messung und
+ *   Prognosestart. Genau dieser Wert war der Befund: mehrere Tage Leerraum
+ *   zwischen 24-h-Ist-Linie und 7-Tage-Prognose.
+ */
+export function largestGap(
+  actual: MappedHistoryPoint[],
+  forecast: HorizonForecast,
+): GapReport {
+  const candidates = [
+    segmentGap(actual, "ist"),
+    segmentGap(forecast.median, "prognose"),
+  ].filter((item): item is { hours: number; segment: "ist" | "prognose" } => item !== null);
+  candidates.sort((a, b) => b.hours - a.hours);
+  const lastActual = actual.length ? actual[actual.length - 1].x : null;
+  const firstForecast = forecast.median.length ? forecast.median[0].x : null;
+  const transitionHours =
+    lastActual != null && firstForecast != null
+      ? Math.max(0, Math.round(((firstForecast - lastActual) / 3600_000) * 10) / 10)
+      : 0;
+  return {
+    largestGapHours: candidates.length
+      ? Math.round(candidates[0].hours * 10) / 10
+      : 0,
+    between: candidates.length ? candidates[0].segment : null,
+    transitionHours,
+  };
+}
+
+/**
+ * Mittagsmarken (12:00 Europe/Berlin) aller Tage im sichtbaren Fenster.
+ *
+ * Der 12-Uhr-Boden der Preisregel ist der Orientierungspunkt des Verlaufs.
+ * Vorher zeichnete der Chart nur „heute 12:00“ — im 7-Tage-Fenster lag die
+ * Marke damit am rechten Rand oder ganz außerhalb. Hier entstehen die
+ * Zeitstempel aus dem Berliner Kalender (DST-sicher), nicht aus der
+ * Browser-Zeitzone.
+ */
+export function berlinNoonsBetween(minMs: number, maxMs: number): number[] {
+  if (!Number.isFinite(minMs) || !Number.isFinite(maxMs) || maxMs < minMs) return [];
+  const dayFormat = new Intl.DateTimeFormat("de-DE", {
+    timeZone: "Europe/Berlin",
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+  });
+  // Nur die Stunde, numerisch: `format()` liefert „13 Uhr“, `formatToParts`
+  // liefert „13“ — sonst bliebe die Zeitumstellung unkorrigiert.
+  const hourFormat = new Intl.DateTimeFormat("de-DE", {
+    timeZone: "Europe/Berlin",
+    hour: "numeric",
+    hour12: false,
+  });
+  const berlinHour = (stamp: number): number => {
+    const part = hourFormat
+      .formatToParts(new Date(stamp))
+      .find((item) => item.type === "hour");
+    return Number(part?.value);
+  };
+  const noonOf = (year: number, month: number, day: number): number => {
+    // Zwei Durchläufe: Der erste schätzt 12:00 UTC, der zweite korrigiert die
+    // Abweichung des Berliner Stundenwerts (Sommer-/Winterzeit).
+    let stamp = Date.UTC(year, month - 1, day, 12, 0, 0, 0);
+    for (let attempt = 0; attempt < 2; attempt += 1) {
+      const hour = berlinHour(stamp);
+      const delta = (Number.isFinite(hour) ? hour : 12) - 12;
+      stamp -= delta * 3600_000;
+    }
+    return stamp;
+  };
+  const noons: number[] = [];
+  // Tagesraster im Berliner Kalender: `Date.UTC`-Tage sind hier nur Schlüssel
+  // (Mitternacht UTC), die Anzeige filtert über den echten Mittag.
+  const cursor = new Date(minMs - 24 * 3600_000);
+  const last = maxMs + 24 * 3600_000;
+  const seen = new Set<string>();
+  while (cursor.getTime() <= last) {
+    const parts = dayFormat.formatToParts(cursor);
+    const pick = (type: string) => parts.find((part) => part.type === type)?.value ?? "";
+    const year = Number(pick("year"));
+    const month = Number(pick("month"));
+    const day = Number(pick("day"));
+    const key = `${year}-${month}-${day}`;
+    if (Number.isFinite(year) && Number.isFinite(month) && Number.isFinite(day) && !seen.has(key)) {
+      seen.add(key);
+      const noon = noonOf(year, month, day);
+      if (noon >= minMs && noon <= maxMs) noons.push(noon);
+    }
+    cursor.setTime(cursor.getTime() + 24 * 3600_000);
+  }
+  return noons;
+}
