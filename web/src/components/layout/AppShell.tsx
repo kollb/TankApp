@@ -108,7 +108,7 @@ export function AppShell() {
         </div>
       </aside>
       <div className="main-column">
-        <TopBar health={overview.health} generatedAt={dataAge} offline={overview.offline} refresh={overview.refresh} />
+        <TopBar health={overview.health} stations={stations} generatedAt={dataAge} offline={overview.offline} refresh={overview.refresh} />
         <main className="page-content">
           <UpdateBanner />
           <h1 className="page-heading">{selected.label}</h1>

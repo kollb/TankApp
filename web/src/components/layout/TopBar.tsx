@@ -1,7 +1,7 @@
 import { useState } from "react";
 import { RefreshCw } from "lucide-react";
 import { ageLabel } from "../../utils/format";
-import type { Fuel, HealthResponse } from "../../api/types";
+import type { Fuel, HealthResponse, Station } from "../../api/types";
 import { useAppContext } from "../../state/AppContext";
 import { M3Chip } from "../ui/M3Chip";
 import { SegmentedButton } from "../ui/SegmentedButton";
@@ -12,7 +12,11 @@ const FUEL_OPTIONS: Array<{ value: Fuel; label: string; shortLabel?: string }> =
   { value: "diesel", label: "Diesel", shortLabel: "DSL" },
 ];
 
-function cityOptions(health: HealthResponse | null, selectedCity: string): Array<{ value: string; label: string }> {
+function cityOptions(
+  health: HealthResponse | null,
+  stations: Station[] | undefined,
+  selectedCity: string,
+): Array<{ value: string; label: string }> {
   const items = health?.city_options;
   const options = Array.isArray(items)
     ? items.flatMap((item) => {
@@ -22,6 +26,15 @@ function cityOptions(health: HealthResponse | null, selectedCity: string): Array
       return typeof value === "string" ? [{ value, label: typeof label === "string" ? label : value }] : [];
     })
     : [];
+  if (options.length === 0 && Array.isArray(stations)) {
+    const seen = new Set<string>();
+    for (const station of stations) {
+      if (typeof station.city === "string" && station.city.trim() && !seen.has(station.city)) {
+        seen.add(station.city);
+        options.push({ value: station.city, label: station.city });
+      }
+    }
+  }
   if (selectedCity && !options.some((option) => option.value === selectedCity)) {
     options.push({ value: selectedCity, label: selectedCity });
   }
@@ -30,18 +43,20 @@ function cityOptions(health: HealthResponse | null, selectedCity: string): Array
 
 export function TopBar({
   health,
+  stations,
   generatedAt,
   offline,
   refresh,
 }: {
   health: HealthResponse | null;
+  stations?: Station[];
   generatedAt?: string | null;
   offline: boolean;
   refresh: () => void;
 }) {
   const app = useAppContext();
   const [profileError, setProfileError] = useState(false);
-  const cities = cityOptions(health, app.city);
+  const cities = cityOptions(health, stations, app.city);
 
   return (
     <header className="topbar">
