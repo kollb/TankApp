@@ -148,6 +148,7 @@ export function LabPage() {
         </p>
       )}
 
+      <h2 className="sr-only">Empirische Güte</h2>
       <div className="lab-kpi-row">
         <StatTile
           label="Trefferquote"

@@ -98,11 +98,11 @@ function HeroDecisionCard({
         <div className="hero-kpi-block">
           {state.saving != null && state.saving > 0 ? (
             <>
-              <span className="hero-kpi-main numeric">ca. {euros(state.saving)} sparen</span>
+              <span className="hero-kpi-main decision-metric numeric">ca. {euros(state.saving)} sparen</span>
               <span className="hero-kpi-sub numeric">Bestpreis {euroPerLiter(state.price)}</span>
             </>
           ) : (
-            <span className="hero-kpi-main numeric">{euroPerLiter(state.price)}</span>
+            <span className="hero-kpi-main decision-metric numeric">{euroPerLiter(state.price)}</span>
           )}
         </div>
       </div>

@@ -1,13 +1,14 @@
-import { useCallback, useEffect, useState } from "react";
+import { lazy, Suspense, useCallback, useEffect, useState } from "react";
 import { api, withQuery } from "../../api/client";
 import type { Station, StationsResponse } from "../../api/types";
 import { useAppContext } from "../../state/AppContext";
 import { OverviewPage } from "../../features/overview/OverviewPage";
-import { LabPage } from "../../features/lab/LabPage";
-import { SettingsPage } from "../../features/settings/SettingsPage";
-import { SystemPage } from "../../features/system/SystemPage";
-import { GlossaryPage } from "../../features/glossary/GlossaryPage";
-import { StationsPage } from "../../features/stations/StationsPage";
+
+const LabPage = lazy(() => import("../../features/lab/LabPage").then((m) => ({ default: m.LabPage })));
+const SettingsPage = lazy(() => import("../../features/settings/SettingsPage").then((m) => ({ default: m.SettingsPage })));
+const SystemPage = lazy(() => import("../../features/system/SystemPage").then((m) => ({ default: m.SystemPage })));
+const GlossaryPage = lazy(() => import("../../features/glossary/GlossaryPage").then((m) => ({ default: m.GlossaryPage })));
+const StationsPage = lazy(() => import("../../features/stations/StationsPage").then((m) => ({ default: m.StationsPage })));
 import "../../features/overview/overview.css";
 import { BookOpen, FlaskConical, Home, MapPin, Menu, Server, Settings } from "lucide-react";
 import { Sheet } from "../ui/Sheet";
@@ -117,19 +118,21 @@ export function AppShell() {
               {overview.error}
             </div>
           )}
-          {tab === "overview" ? (
-            <OverviewPage data={overview} stations={stations} navigate={(next) => go(next)} />
-          ) : tab === "stationen" ? (
-            <StationsPage />
-          ) : tab === "labor" ? (
-            <LabPage />
-          ) : tab === "system" ? (
-            <SystemPage health={overview.health} />
-          ) : tab === "einstellungen" ? (
-            <SettingsPage />
-          ) : (
-            <GlossaryPage />
-          )}
+          <Suspense fallback={null}>
+            {tab === "overview" ? (
+              <OverviewPage data={overview} stations={stations} navigate={(next) => go(next)} />
+            ) : tab === "stationen" ? (
+              <StationsPage />
+            ) : tab === "labor" ? (
+              <LabPage />
+            ) : tab === "system" ? (
+              <SystemPage health={overview.health} />
+            ) : tab === "einstellungen" ? (
+              <SettingsPage />
+            ) : (
+              <GlossaryPage />
+            )}
+          </Suspense>
         </main>
         <nav className="mobile-nav" aria-label="Mobile Navigation">
           {mainNav.map(({ id, label, Icon }) => (

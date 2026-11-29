@@ -276,6 +276,7 @@ export function PriceHistoryChart({ overview }: PriceHistoryChartProps) {
             series={series}
             options={options}
             height={260}
+            className="price-curve"
             ariaLabel={`Preisverlauf mit ${count} Messpunkten`}
           />
           <div className="chart-legend">
