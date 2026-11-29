@@ -73,7 +73,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
     api.get<ProfilesResponse>("profiles", controller.signal).then((result) => {
       const available = Array.isArray(result.profiles) ? result.profiles : [];
       const active = result.active ?? "";
-      setProfiles(available);
+      setProfiles((prev) => (JSON.stringify(prev) === JSON.stringify(available) ? prev : available));
       setActiveProfileStored(active);
       const selected = available.find((profile) => profile.id === active);
       if (selected && readQueryPreference("fuel") === null) setFuel(selected.fuel);

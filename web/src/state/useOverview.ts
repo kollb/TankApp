@@ -23,10 +23,17 @@ export function useOverview(): OverviewState {
   const [updatedAt, setUpdatedAt] = useState<number | null>(null);
   const refreshNow = useCallback(() => refresh(), [refresh]);
 
+  const profile = profiles.find((item) => item.id === activeProfile);
+  const profileLiters = profile?.liters;
+  const profileConsumption = profile?.consumption;
+  const profileSpeedKmh = profile?.speed_kmh;
+  const profileValueOfTime = profile?.time_value_eur_h;
+  const profileMode = profile?.detour_mode;
+  const profileTankCapacityL = profile?.tank_capacity_l;
+
   useEffect(() => {
     let stopped = false;
     let controller: AbortController | null = null;
-    const profile = profiles.find((item) => item.id === activeProfile);
     const load = async () => {
       controller?.abort();
       controller = new AbortController();
@@ -34,12 +41,12 @@ export function useOverview(): OverviewState {
       const overviewPath = withQuery("overview", {
         fuel,
         city,
-        liters: profile?.liters,
-        consumption: profile?.consumption,
-        speed_kmh: profile?.speed_kmh,
-        value_of_time: profile?.time_value_eur_h,
-        mode: profile?.detour_mode,
-        tank_capacity_l: profile?.tank_capacity_l,
+        liters: profileLiters,
+        consumption: profileConsumption,
+        speed_kmh: profileSpeedKmh,
+        value_of_time: profileValueOfTime,
+        mode: profileMode,
+        tank_capacity_l: profileTankCapacityL,
       });
       const signal = controller.signal;
       const [result, healthResult] = await Promise.allSettled([
@@ -63,7 +70,18 @@ export function useOverview(): OverviewState {
     void load();
     const timer = window.setInterval(() => void load(), Math.max(5_000, pollingInterval));
     return () => { stopped = true; controller?.abort(); window.clearInterval(timer); };
-  }, [city, fuel, activeProfile, profiles, pollingInterval, refreshKey]);
+  }, [
+    city,
+    fuel,
+    profileLiters,
+    profileConsumption,
+    profileSpeedKmh,
+    profileValueOfTime,
+    profileMode,
+    profileTankCapacityL,
+    pollingInterval,
+    refreshKey,
+  ]);
 
   return { overview, health, loading, offline, error, updatedAt, refresh: refreshNow };
 }

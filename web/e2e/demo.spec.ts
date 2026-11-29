@@ -9,10 +9,10 @@ test("overview renders the live decision and filled day curve without paths_inva
     response.url().includes("/api/v1/overview") && response.status() === 200,
   );
   await page.goto("/");
-  await expect(page.locator("h1.page-heading")).toHaveText("Übersicht");
-  await expect(page.locator(".decision-card h2")).toBeVisible();
   const response = await overviewResponse;
   const payload = await response.json();
+  await expect(page.locator("h1.page-heading")).toHaveText("Übersicht");
+  await expect(page.locator(".decision-card h2")).toBeVisible();
   expect(response.status()).toBe(200);
   expect(payload.error_code).toBeNull();
   expect(payload.decide?.blocking_reasons ?? []).not.toContain("paths_invalid");
@@ -62,6 +62,8 @@ test("refresh revalidates the real overview ETag with a 304", async ({ page }) =
   await expect(page.locator(".decision-card")).toBeVisible();
   await expect.poll(() => responses.some((response) => response.status() === 200)).toBe(true);
   const initial = responses.find((response) => response.status() === 200)!;
+  await initial.finished();
+  await expect(page.locator(".day-curve-card .empty-state")).toHaveCount(0);
   const etag = initial.headers()["etag"];
   expect(etag, "Demo-Server liefert kein ETag.").toBeTruthy();
 
