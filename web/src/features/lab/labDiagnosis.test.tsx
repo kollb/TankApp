@@ -110,4 +110,70 @@ describe("AP4 — Gate-Status & Pipeline im Labor", () => {
 
     expect(host.textContent).toContain("Jobs nicht lesbar");
   });
+
+  it("zeigt aktiven Fortschrittsbalken während eines laufenden Jobs und lädt Stats nach Abschluss neu", async () => {
+    vi.useFakeTimers();
+    try {
+      let pollCount = 0;
+      vi.spyOn(api, "get").mockImplementation(async <T,>(path: string) => {
+        if (path.startsWith("jobs")) {
+          pollCount += 1;
+          if (pollCount === 1) {
+            return {
+              jobs_enabled: true,
+              jobs: {
+                settlement: {
+                  state: "running",
+                  started_at: "2026-11-29T10:00:00Z",
+                  progress_pct: 40,
+                  current_step: "Empfehlungen abgleichen (2/5)",
+                },
+              },
+            } as T;
+          }
+          return {
+            jobs_enabled: true,
+            jobs: {
+              settlement: {
+                state: "success",
+                last_success_at: "2026-11-29T10:01:00Z",
+                progress_pct: 100,
+              },
+            },
+          } as T;
+        }
+        return {} as T;
+      });
+      const onJobComplete = vi.fn();
+      host = document.createElement("div");
+      document.body.append(host);
+      root = createRoot(host);
+      await act(async () => {
+        root?.render(<LabDiagnosis stats={stats()} onJobComplete={onJobComplete} />);
+        await Promise.resolve();
+      });
+      await act(async () => {
+        await Promise.resolve();
+      });
+
+      const bar = host.querySelector('[role="progressbar"]');
+      expect(bar).not.toBeNull();
+      expect(host.textContent).toContain("Empfehlungen abgleichen (2/5)");
+      expect(onJobComplete).not.toHaveBeenCalled();
+
+      await act(async () => {
+        vi.advanceTimersByTime(2600);
+        await Promise.resolve();
+      });
+      await act(async () => {
+        await Promise.resolve();
+      });
+
+      expect(pollCount).toBeGreaterThanOrEqual(2);
+      expect(onJobComplete).toHaveBeenCalledTimes(1);
+      expect(host.querySelector('[role="progressbar"]')).toBeNull();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 });

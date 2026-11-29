@@ -2301,6 +2301,7 @@ def evaluate_decide(
             "station": {
                 "id": station_id,
                 "name": station_name,
+                "city": station_city,
                 "brand": chosen_station.get("brand") or "",
                 "price_now": round(anchor, 3) if anchor is not None else None,
                 "maps_url": chosen_station.get("maps_url"),

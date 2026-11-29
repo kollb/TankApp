@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { OverviewResponse, Station } from "../../api/types";
-import { formatBlockingReason, getDecisionView, validityLabel } from "./decision";
+import { biasLine, formatBlockingReason, getDecisionView, validityLabel } from "./decision";
 
 const stations: Station[] = [
   { station_id: "a", city: "Frankfurt", name: "A", price: 1.70, fresh: true, observed_at: null },
@@ -59,6 +59,57 @@ describe("Übersicht: Entscheidungszustände", () => {
     expect(getDecisionView(null, false).state).toBe("forecast");
     const blocked = getDecisionView(response("no_advice"), false, []);
     expect(blocked).toMatchObject({ state: "forecast", price: null, stationName: null, saving: null });
+  });
+  it("formuliert aktive und widerspruchsfreie AP5-Hinweise für Jetzt tanken und Warten", () => {
+    const refuelView = getDecisionView(
+      response("refuel_now", {
+        calibrated: false,
+        gate_n: 7,
+        primary: {
+          action: "refuel_now",
+          station: { id: "a", name: "A", price_now: 1.70 },
+          recommended_window: {
+            start: "2026-11-28T16:00:00Z",
+            end: "2026-11-28T18:00:00Z",
+            expected_price: 1.759,
+          },
+          expected_saving_eur: 0,
+          p_correct: null,
+          confidence_badge: "low",
+          reason_short: "Jetzt tanken.",
+        },
+      }),
+      false,
+      stations,
+    );
+    expect(refuelView.confidenceLabel).toBe("Basis-Prognose (Lernphase)");
+    expect(refuelView.learningLine).toBe(
+      "Vorhersage wird noch anhand echter Tankdaten verfeinert (7 von 100 Tagen gesammelt).",
+    );
+    expect(refuelView.biasLine).toBe(
+      "Jetzt tanken lohnt sich: Im Fenster 17:00–19:00 Uhr wird es voraussichtlich ~5,9 ct/L teurer.",
+    );
+
+    const waitLine = biasLine({
+      primary: {
+        action: "wait",
+        station: { id: "a", name: "A", price_now: 1.76 },
+        recommended_window: {
+          start: "2026-11-28T16:00:00Z",
+          end: "2026-11-28T18:00:00Z",
+          expected_price: 1.71,
+        },
+        expected_saving_eur: 2,
+        p_correct: 0.7,
+        confidence_badge: "low",
+        reason_short: "",
+      },
+      alternatives_nearby: [],
+      valid_until: null,
+    });
+    expect(waitLine).toBe(
+      "Warten lohnt sich: Im Fenster 17:00–19:00 Uhr wird es voraussichtlich ~5 ct/L günstiger.",
+    );
   });
 });
 

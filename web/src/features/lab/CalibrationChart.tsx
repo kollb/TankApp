@@ -24,16 +24,23 @@ export function CalibrationChart({ bins, id }: CalibrationChartProps) {
     if (!hasData || totalN <= 0 || totalN >= 20) return null;
     const occupiedBins = views.filter((v) => v.count > 0).length;
     const totalBins = views.length;
-    const validViews = views.filter((v) => v.count > 0 && v.observed != null);
+    const validObserved = views.filter((v) => v.count > 0 && v.observed != null);
+    const obsWeight = validObserved.reduce((sum, v) => sum + v.count, 0);
+    const validPredicted = views.filter((v) => v.count > 0 && v.predicted != null);
+    const predWeight = validPredicted.reduce((sum, v) => sum + v.count, 0);
     const weightedHit =
-      validViews.reduce((sum, v) => sum + (v.observed ?? 0) * v.count, 0) / (totalN || 1);
+      obsWeight > 0
+        ? validObserved.reduce((sum, v) => sum + (v.observed ?? 0) * v.count, 0) / obsWeight
+        : null;
     const weightedPred =
-      validViews.reduce((sum, v) => sum + (v.predicted ?? 0) * v.count, 0) / (totalN || 1);
+      predWeight > 0
+        ? validPredicted.reduce((sum, v) => sum + (v.predicted ?? 0) * v.count, 0) / predWeight
+        : null;
     return {
       occupiedBins,
       totalBins,
-      hitRateStr: percentLabel(weightedHit * 100, 1),
-      predSecStr: percentLabel(weightedPred * 100, 0),
+      hitRateStr: weightedHit != null ? percentLabel(weightedHit * 100, 1) : "—",
+      predSecStr: weightedPred != null ? percentLabel(weightedPred * 100, 0) : "—",
     };
   }, [hasData, totalN, views]);
 
@@ -77,10 +84,19 @@ export function CalibrationChart({ bins, id }: CalibrationChartProps) {
         parentHeightOffset: 0,
       },
       colors: [M3_CHART_COLORS.go, M3_CHART_COLORS.wait, M3_CHART_COLORS.neutral],
+      fill: {
+        opacity: [0.35, 1, 1],
+      },
       stroke: {
         width: [0, 2.5, 2],
         curve: "smooth",
         dashArray: [0, 0, 4],
+      },
+      markers: {
+        size: [0, 6, 0],
+        strokeColors: "#ffffff",
+        strokeWidth: 2,
+        hover: { size: 8 },
       },
       plotOptions: {
         bar: {
@@ -90,12 +106,12 @@ export function CalibrationChart({ bins, id }: CalibrationChartProps) {
       },
       dataLabels: {
         // Jede Säule trägt ihre Stichprobe — „67 % (n=3)“ statt eines Werts
-        // ohne Grundlage. Leere Bins und die Ideal-Linie bleiben ohne Label.
+        // ohne Grundlage. Leere Bins, Prognose-Linie und Ideal-Linie bleiben ohne Label.
         enabled: true,
         textAnchor: "middle",
         offsetY: -4,
         formatter: (_value: string | number, ctx?: { seriesIndex?: number; dataPointIndex?: number }) => {
-          if (ctx?.seriesIndex === 2) return "";
+          if (ctx?.seriesIndex !== 0) return "";
           const index = ctx?.dataPointIndex ?? -1;
           const view = index >= 0 ? views[index] : undefined;
           return view ? calibrationBarLabel(view) : "";
@@ -107,6 +123,7 @@ export function CalibrationChart({ bins, id }: CalibrationChartProps) {
         background: { enabled: false },
       },
       xaxis: {
+        type: "category",
         categories: views.map((view) => view.range),
         title: {
           text: quartile ? "Prognostizierte P (Quartile)" : "Prognostizierte P (10-%-Bins)",
@@ -122,6 +139,12 @@ export function CalibrationChart({ bins, id }: CalibrationChartProps) {
         },
       },
       tooltip: {
+        x: {
+          formatter: (_val: number, ctx?: { dataPointIndex?: number }) => {
+            const index = ctx?.dataPointIndex ?? -1;
+            return (index >= 0 ? views[index]?.range : undefined) ?? "";
+          },
+        },
         y: {
           formatter: (val: number, ctx?: { seriesIndex?: number; dataPointIndex?: number }) => {
             if (ctx?.seriesIndex === 2) {
@@ -130,6 +153,9 @@ export function CalibrationChart({ bins, id }: CalibrationChartProps) {
             const index = ctx?.dataPointIndex ?? -1;
             const view = index >= 0 ? views[index] : undefined;
             const pct = val != null && Number.isFinite(val) ? percentLabel(val, 1) : "—";
+            if (ctx?.seriesIndex === 1) {
+              return view && view.count > 0 ? `${pct} prognostiziert (n = ${countLabel(view.count)})` : pct;
+            }
             return view && view.count > 0 ? `${pct} (n = ${countLabel(view.count)})` : pct;
           },
         },
@@ -160,31 +186,6 @@ export function CalibrationChart({ bins, id }: CalibrationChartProps) {
       title="Kalibrierung (Reliability)"
       subtitle={subtitle}
     >
-      {summaryTile && (
-        <div
-          className="calibration-summary-tile"
-          style={{
-            display: "flex",
-            alignItems: "center",
-            justifyContent: "space-between",
-            flexWrap: "wrap",
-            gap: "6px",
-            padding: "8px 12px",
-            marginBottom: "10px",
-            borderRadius: "6px",
-            background: "var(--surface-high, #21262d)",
-            fontSize: "12px",
-          }}
-        >
-          <span>
-            <strong>Aktive Bins:</strong> {summaryTile.occupiedBins} von {summaryTile.totalBins} belegt ·{" "}
-            {summaryTile.hitRateStr} Treffer bei Ø {summaryTile.predSecStr} Prognose-Sicherheit
-          </span>
-          <span className="muted-line" style={{ fontSize: "11px" }}>
-            (0 Fälle = noch keine Prognosen in diesem Konfidenzbereich)
-          </span>
-        </div>
-      )}
       <div className="lab-chart-slot lab-chart-slot-250">
         {series.length > 0 ? (
           <ApexChart
@@ -200,6 +201,33 @@ export function CalibrationChart({ bins, id }: CalibrationChartProps) {
           </p>
         )}
       </div>
+      {summaryTile && (
+        <div
+          className="calibration-summary-tile"
+          style={{
+            display: "flex",
+            alignItems: "center",
+            justifyContent: "space-between",
+            flexWrap: "wrap",
+            gap: "6px",
+            padding: "8px 12px",
+            marginTop: "10px",
+            marginBottom: "6px",
+            borderRadius: "6px",
+            background: "var(--surface-high, #21262d)",
+            fontSize: "12px",
+          }}
+        >
+          <span>
+            <strong>Aktive Bins:</strong> {summaryTile.occupiedBins} von {summaryTile.totalBins} belegt ·{" "}
+            {summaryTile.hitRateStr} Treffer
+            {summaryTile.predSecStr !== "—" ? ` bei Ø ${summaryTile.predSecStr} Prognose-Sicherheit` : ""}
+          </span>
+          <span className="muted-line" style={{ fontSize: "11px" }}>
+            (0 Fälle = noch keine Prognosen in diesem Konfidenzbereich)
+          </span>
+        </div>
+      )}
       {/* Immer gerendert: Die Zeile trägt ab dem ersten Paint einen Text
           gleicher Höhe. Ein erst nach dem Laden eingefügter Absatz würde das
           Chart-Grid darunter verschieben (CLS-Budget 0,1 in

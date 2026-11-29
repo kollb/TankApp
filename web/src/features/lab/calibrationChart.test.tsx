@@ -89,4 +89,14 @@ describe("AP3 — Kalibrierungs-Chart: Vorläufig-Hinweis im Subtitle", () => {
     expect(summary?.textContent).toContain("88 % Prognose-Sicherheit");
     expect(summary?.textContent).toContain("noch keine Prognosen in diesem Konfidenzbereich");
   });
+
+  it("erfindet bei fehlendem predicted keine „0 % Prognose-Sicherheit“ in der Summary-Kachel", async () => {
+    await renderCard([
+      { lo: 0.75, hi: 1.0, rate: 0.8, n: 5 },
+    ]);
+    const summary = host!.querySelector(".calibration-summary-tile");
+    expect(summary).not.toBeNull();
+    expect(summary?.textContent).toContain("80 % Treffer");
+    expect(summary?.textContent).not.toContain("0 % Prognose-Sicherheit");
+  });
 });

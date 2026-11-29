@@ -89,8 +89,8 @@ def execute(name, settings, progress=None):
         from .settlement import run_settlement_job
 
         if progress:
-            progress.phase("settle", message="Snapshots gegen Preishistorie abrechnen")
-        return run_settlement_job(settings)
+            progress.phase("settle_load", total=1, message="Daten laden")
+        return run_settlement_job(settings, progress=progress)
 
     if name == "archive":
         if progress:
@@ -137,9 +137,13 @@ def execute(name, settings, progress=None):
             # Artefakt behandelte.
             if result.get("error_code") not in (None, "selection_not_available"):
                 return {"state": "waiting", "error_code": result["error_code"]}
+            if progress:
+                progress.phase("publish", total=1, message="Selektion veröffentlichen")
             publish_selection(
                 settings, result["generated_at"], result.get("by_fuel") or {}
             )
+            if progress:
+                progress.step(1, label="Selektion veröffentlicht")
             if not result.get("by_fuel"):
                 return {"state": "waiting", "error_code": "selection_not_available"}
             return {"state": "success", "error_code": None}

@@ -1,5 +1,5 @@
 import { useMemo } from "react";
-import { ArrowUpRight, Fuel } from "lucide-react";
+import { ArrowUpRight, Fuel, Loader2 } from "lucide-react";
 import type { DecisionResponse, Station } from "../../api/types";
 import { M3Card } from "../../components/ui/index";
 import { centsPerLiter, euroPerLiter, euros, kilometers } from "../../utils/format";
@@ -100,7 +100,22 @@ export function TopStationsCard({
             </table>
           </div>
         ) : loading ? (
-          <div className="empty-state top-stations-empty" aria-busy="true">Stationen werden geladen …</div>
+          <div className="empty-state top-stations-empty top-stations-loading" aria-busy="true">
+            <div className="top-stations-loading-head">
+              <Loader2 size={15} className="spin-icon" aria-hidden="true" />
+              <span>Stationen werden geladen …</span>
+            </div>
+            <div className="top-stations-skeleton" aria-hidden="true">
+              {Array.from({ length: 5 }, (_, idx) => (
+                <div className="top-stations-skeleton-row" key={idx}>
+                  <span className="skeleton-bar skeleton-cell" />
+                  <span className="skeleton-bar skeleton-cell" />
+                  <span className="skeleton-bar skeleton-cell" />
+                  <span className="skeleton-bar skeleton-cell" />
+                </div>
+              ))}
+            </div>
+          </div>
         ) : (
           <div className="empty-state top-stations-empty">Keine frischen Preise verfügbar.</div>
         )}

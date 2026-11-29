@@ -1835,12 +1835,36 @@ class LiveData:
             # die Ablage darf davon nichts sehen.
             return dict(cached)
 
+    @staticmethod
+    def _resolve_station_identity(
+        metas: dict, uid: str | None, city: str | None
+    ) -> tuple[str, str]:
+        uid_clean = uid.strip() if isinstance(uid, str) and uid.strip() else None
+        city_clean = city.strip() if isinstance(city, str) and city.strip() else None
+        if uid_clean and city_clean:
+            if (city_clean, uid_clean) in metas:
+                return uid_clean, city_clean
+            raise ValueError("unknown_station")
+        if uid_clean:
+            resolved_city = next((c for (c, s) in metas if s == uid_clean), None)
+            if resolved_city is None:
+                raise ValueError("unknown_station")
+            return uid_clean, resolved_city
+        if city_clean:
+            match = next(((s, c) for (c, s) in metas if c == city_clean), None)
+            if match is None:
+                raise ValueError("unknown_city" if metas else "unknown_station")
+            return match
+        first = next(((s, c) for (c, s) in metas), None)
+        if first is None:
+            raise ValueError("unknown_station")
+        return first
+
     def series(self, uid, city, fuel, hours=24):
         if fuel not in FUELS or not 1 <= hours <= 168:
             raise ValueError("invalid_query")
         metas, problem = metadata(self.settings)
-        if (city, uid) not in metas:
-            raise ValueError("unknown_station")
+        uid, city = self._resolve_station_identity(metas, uid, city)
         if problem or not self.settings.influx_env.is_file():
             # Konfigurationszustand, kein Datenstand: nicht ablegen (billig
             # zu beantworten, und ein Fix wirkt sofort).
@@ -2287,9 +2311,10 @@ class LiveData:
         }
 
     def forecast(self, uid, city, fuel, include_draws: bool = False):
-        metas, _ = metadata(self.settings)
-        if fuel not in FUELS or (city, uid) not in metas:
+        if fuel not in FUELS:
             raise ValueError("unknown_station")
+        metas, _ = metadata(self.settings)
+        uid, city = self._resolve_station_identity(metas, uid, city)
         bundle = publication(self.settings)
         for row in bundle.get("forecasts", []):
             if (

@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useState } from "react";
+import { Loader2 } from "lucide-react";
 import { api, withQuery } from "../../api/client";
 import { listOutbox, removeOutboxEntry, syncOutbox, type OutboxEntry } from "../../api/outbox";
 import type {
@@ -11,7 +12,7 @@ import type {
 } from "../../api/types";
 import { useAppContext } from "../../state/AppContext";
 import { M3Card, M3Chip, SegmentedButton, StatTile } from "../../components/ui/index";
-import { ageLabel, clockLabel, countLabel, dateLabel } from "../../utils/format";
+import { ageLabel, clockLabel, countLabel, dateLabel, percentLabel } from "../../utils/format";
 import "../feature-pages.css";
 
 type SystemTab = "status" | "export" | "api";
@@ -312,7 +313,15 @@ export function SystemPage({
 
                         {(isRunning || (pct != null && pct > 0 && pct < 100)) && (
                           <div className="job-progress-wrap">
-                            {stepText && <span className="muted-line">{stepText}</span>}
+                            <div className="lab-job-progress-head">
+                              <span className="loading-inline">
+                                {isRunning && <Loader2 size={12} className="spin-icon" aria-hidden="true" />}
+                                <span>{stepText || "Wird ausgeführt …"}</span>
+                              </span>
+                              {pct != null && (
+                                <span className="numeric muted-line">{percentLabel(pct, 0)}</span>
+                              )}
+                            </div>
                             <div
                               className="m3-progress-track"
                               role="progressbar"

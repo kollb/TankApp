@@ -53,6 +53,9 @@ PHASE_LABELS = {
     "publish": "Veröffentlichen",
     "sync": "Archiv-Sync",
     "settle": "Empfehlungen abrechnen",
+    "settle_load": "Daten laden",
+    "settle_match": "Empfehlungen abgleichen",
+    "settle_calibrate": "Kalibrierungskurve berechnen",
     "done": "Fertig",
 }
 
@@ -72,6 +75,28 @@ PHASE_WEIGHTS = {
     "selection": 0.95,
     "publish": 0.99,
     "done": 1.0,
+}
+
+JOB_PHASE_SCHEDULES: dict[str, tuple[dict[str, float], list[str]]] = {
+    "settlement": (
+        {
+            "start": 0.0,
+            "settle_load": 0.10,
+            "settle_match": 0.40,
+            "settle": 0.40,
+            "settle_calibrate": 0.75,
+            "done": 1.0,
+        },
+        ["start", "settle_load", "settle_match", "settle_calibrate", "done"],
+    ),
+    "archive": (
+        {"start": 0.0, "sync": 0.15, "done": 1.0},
+        ["start", "sync", "done"],
+    ),
+    "selection": (
+        {"start": 0.0, "selection": 0.10, "publish": 0.90, "done": 1.0},
+        ["start", "selection", "publish", "done"],
+    ),
 }
 
 # Ohne Lebenszeichen gilt ein Job nach dieser Zeit als abgebrochen
@@ -179,8 +204,9 @@ class JobProgress:
     def payload(self) -> dict[str, Any]:
         now = _now()
         elapsed = (now - self.started).total_seconds()
-        base = PHASE_WEIGHTS.get(self.phase_key, 0.0)
-        nxt = PHASE_WEIGHTS.get(_next_phase(self.phase_key), base)
+        weights, order = _job_schedule(self.job)
+        base = weights.get(self.phase_key, 0.0)
+        nxt = weights.get(_next_phase_for(self.phase_key, order), base)
         if self.total > 0 and self.step_index > 0:
             frac = min(1.0, max(0.0, self.step_index / self.total))
             weight = base + (nxt - base) * frac
@@ -272,23 +298,38 @@ def append_log(path, line: str, max_lines: int = 500) -> None:
             pass
 
 
-def _next_phase(phase: str) -> str:
-    order = [
-        "start",
-        "export",
-        "coverage",
-        "archive",
-        "gapfill",
-        "bootstrap",
-        "fit",
-        "selection",
-        "publish",
-        "done",
-    ]
+def _job_schedule(job: str) -> tuple[dict[str, float], list[str]]:
+    if job in JOB_PHASE_SCHEDULES:
+        return JOB_PHASE_SCHEDULES[job]
+    return (
+        PHASE_WEIGHTS,
+        [
+            "start",
+            "export",
+            "coverage",
+            "archive",
+            "gapfill",
+            "bootstrap",
+            "fit",
+            "selection",
+            "publish",
+            "done",
+        ],
+    )
+
+
+def _next_phase_for(phase: str, order: list[str]) -> str:
+    if phase == "settle" and "settle_calibrate" in order:
+        return "settle_calibrate"
     if phase not in order:
         return phase
     index = order.index(phase)
     return order[index + 1] if index + 1 < len(order) else "done"
+
+
+def _next_phase(phase: str) -> str:
+    _, order = _job_schedule("models")
+    return _next_phase_for(phase, order)
 
 
 def read_progress(settings, job: str) -> dict[str, Any] | None:

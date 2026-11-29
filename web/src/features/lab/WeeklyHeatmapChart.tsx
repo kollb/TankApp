@@ -1,4 +1,4 @@
-import { useMemo } from "react";
+import { useMemo, useState } from "react";
 import type { ApexOptions } from "apexcharts";
 import type { HeatmapResponse } from "../../api/types";
 import { ApexChart, M3_CHART_COLORS } from "../../components/charts";
@@ -27,6 +27,15 @@ export function WeeklyHeatmapChart({
   id,
 }: WeeklyHeatmapChartProps) {
   const effectiveKind = heat?.kind ?? kind;
+  const [showNight, setShowNight] = useState(false);
+  const hasNightHours = useMemo(
+    () => Boolean(heat?.hours?.some((hour) => hour < 6)),
+    [heat?.hours],
+  );
+  const hasDayHours = useMemo(
+    () => Boolean(heat?.hours?.some((hour) => hour >= 6)),
+    [heat?.hours],
+  );
 
   const { series, minVal, maxVal, countsByLabel } = useMemo(() => {
     if (!heat?.matrix?.length) {
@@ -37,12 +46,24 @@ export function WeeklyHeatmapChart({
         countsByLabel: new Map<string, number>(),
       };
     }
+    const rawHours = heat.hours ?? [];
+    const filterToDay = !showNight && hasDayHours;
+    const hourIndices = rawHours
+      .map((hour, idx) => ({ hour, idx }))
+      .filter(({ hour }) => (!filterToDay ? true : hour >= 6))
+      .map(({ idx }) => idx);
+    const activeIndices =
+      hourIndices.length > 0
+        ? hourIndices
+        : (heat.matrix[0] ?? []).map((_, idx) => idx);
+
     const allVals: number[] = [];
     const countMap = new Map<string, number>();
     const rows = heat.matrix.map((row, dayIdx) => {
       const dayName = heat.days[dayIdx] ?? `Tag ${dayIdx + 1}`;
-      const data = row.map((val, hourIdx) => {
-        const hourLabel = String(heat.hours[hourIdx] ?? hourIdx).padStart(2, "0");
+      const data = activeIndices.map((hourIdx) => {
+        const val = row[hourIdx];
+        const hourLabel = String(rawHours[hourIdx] ?? hourIdx).padStart(2, "0");
         const xLabel = `${hourLabel}:00`;
         const cnt = heat.counts?.[dayIdx]?.[hourIdx];
         if (typeof cnt === "number" && Number.isFinite(cnt)) {
@@ -77,7 +98,7 @@ export function WeeklyHeatmapChart({
       }
     }
     return { series: rows.reverse(), minVal: min, maxVal: max, countsByLabel: countMap };
-  }, [heat, effectiveKind]);
+  }, [heat, effectiveKind, showNight, hasDayHours]);
 
   const options = useMemo<ApexOptions>(() => {
     const span = maxVal - minVal || (effectiveKind === "probability" ? 40 : 0.2);
@@ -128,12 +149,22 @@ export function WeeklyHeatmapChart({
           style: { fontSize: "10px" },
         },
       },
+      yaxis: {
+        labels: {
+          formatter: (val: number) => (val == null ? "" : String(val)),
+        },
+      },
       legend: {
         show: true,
         position: "bottom",
         fontSize: "11px",
       },
       tooltip: {
+        shared: false,
+        intersect: true,
+        x: {
+          formatter: (val: number) => (val == null ? "" : String(val)),
+        },
         y: {
           formatter: (
             val: number,
@@ -161,14 +192,28 @@ export function WeeklyHeatmapChart({
       eyebrow="Wochenmuster"
       title={`Wochen-Heatmap · ${effectiveKind === "probability" ? "Günstig-Chance" : "Preisniveau"}`}
       actions={
-        onKindChange && (
-          <SegmentedButton
-            options={KIND_OPTIONS}
-            value={kind}
-            onChange={onKindChange}
-            ariaLabel="Heatmap-Modus wählen"
-            size="sm"
-          />
+        (onKindChange || (hasNightHours && hasDayHours)) && (
+          <div className="heatmap-actions">
+            {hasNightHours && hasDayHours && (
+              <button
+                type="button"
+                className="secondary-action heatmap-night-btn"
+                aria-pressed={showNight}
+                onClick={() => setShowNight((prev) => !prev)}
+              >
+                {showNight ? "Tag (06–23 Uhr)" : "Nacht (00–05 Uhr)"}
+              </button>
+            )}
+            {onKindChange && (
+              <SegmentedButton
+                options={KIND_OPTIONS}
+                value={kind}
+                onChange={onKindChange}
+                ariaLabel="Heatmap-Modus wählen"
+                size="sm"
+              />
+            )}
+          </div>
         )
       }
     >

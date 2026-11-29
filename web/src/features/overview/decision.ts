@@ -80,18 +80,18 @@ export function learningLine(decide: DecisionResponse | undefined): string | nul
   if (!decide) return null;
   const target = calibrationTarget(decide);
   if (decide.calibrated === true) {
-    return `Kalibriert (n = ${calibrationSample(decide) ?? target} / ${target}) — Prognose gilt als belastbar.`;
+    return `Kalibriert (${calibrationSample(decide) ?? target} / ${target} Tage) — Prognose gilt als belastbar.`;
   }
   const sample = calibrationSample(decide);
   if (sample == null) return null;
-  return `Kalibrierung sammelt Daten (${sample} / ${target} Tage) — bis dahin Roh-Prognose.`;
+  return `Vorhersage wird noch anhand echter Tankdaten verfeinert (${sample} von ${target} Tagen gesammelt).`;
 }
 
 /**
  * Kurzes Label statt eines isolierten „kaum einschätzbar“.
  *
  * Solange das Gate nachweislich sammelt (`calibrated === false`), gilt für
- * **jede** Konfidenzstufe „Lernphase · Roh-Prognose“: Ein „ziemlich sicher“
+ * **jede** Konfidenzstufe „Basis-Prognose (Lernphase)“: Ein „ziemlich sicher“
  * über einer unkalibrierten Kurve wäre eine Sicherheit, die niemand gemessen
  * hat. Erst mit `calibrated === true` trägt das Badge wieder das Wort.
  */
@@ -102,8 +102,8 @@ export function confidenceLabel(
   if (decide?.calibrated === true) {
     return badge === "high" ? "sehr sicher" : badge === "medium" ? "belastbar" : "kalibriert";
   }
-  if (decide?.calibrated === false) return "Lernphase · Roh-Prognose";
-  if (badge === "low" || badge == null) return "Lernphase";
+  if (decide?.calibrated === false) return "Basis-Prognose (Lernphase)";
+  if (badge === "low" || badge == null) return "Basis-Prognose (Lernphase)";
   return badge === "high" ? "sehr sicher" : "ziemlich sicher";
 }
 
@@ -164,20 +164,32 @@ export function biasLine(
     return fallbackDetail || null;
   }
   const cents = deNumber(Math.abs(bias), 1);
-  const range =
-    window?.start && window?.end
-      ? `${formatClock(window.start)}–${formatClock(window.end)} Uhr`
-      : "im nächsten Fenster";
-  const direction = bias > 0 ? "günstiger" : "teurer";
+  const hasWindow = Boolean(window?.start && window?.end);
+  const range = hasWindow
+    ? `${formatClock(window?.start)}–${formatClock(window?.end)} Uhr`
+    : "im nächsten Fenster";
   if (primary.action === "refuel_now") {
-    return Math.abs(bias) < BIAS_TOLERANCE_CT
-      ? "Aktuell bereits nahe am Tagestief; ein späteres Fenster bringt kaum Ersparnis."
-      : `Später wird es voraussichtlich ~${cents} ct/L ${direction} — jetzt tanken.`;
+    if (Math.abs(bias) < BIAS_TOLERANCE_CT) {
+      return "Aktuell bereits nahe am Tagestief; ein späteres Fenster bringt kaum Ersparnis.";
+    }
+    if (bias > 0) {
+      return hasWindow
+        ? `Jetzt tanken lohnt sich: Im Fenster ${range} wird es voraussichtlich ~${cents} ct/L teurer.`
+        : `Jetzt tanken lohnt sich: Später wird es voraussichtlich ~${cents} ct/L teurer.`;
+    }
+    return `Später könnte es zwar ~${cents} ct/L günstiger werden, jetzt tanken ist aber empfohlen.`;
   }
   if (Math.abs(bias) < BIAS_TOLERANCE_CT) {
     return `Aktuell bereits nahe am Tagestief; bis ${range} kaum Ersparnis erwartet.`;
   }
-  return `Im Fenster ${range} voraussichtlich ~${cents} ct/L ${direction}.`;
+  if (primary.action === "refuel_elsewhere") {
+    return bias > 0
+      ? `Woanders lohnt sich: Dort ist es im Fenster ${range} voraussichtlich ~${cents} ct/L günstiger.`
+      : `Dort wird es im Fenster ${range} voraussichtlich ~${cents} ct/L teurer.`;
+  }
+  return bias > 0
+    ? `Warten lohnt sich: Im Fenster ${range} wird es voraussichtlich ~${cents} ct/L günstiger.`
+    : `Jetzt tanken lohnt sich: Im Fenster ${range} wird es voraussichtlich ~${cents} ct/L teurer.`;
 }
 
 function comparisonView(

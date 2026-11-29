@@ -105,11 +105,11 @@ test("the lab renders the server reliability-bin contract", async ({ page }) => 
 test("AP3/AP4 — the overview teaches the learning phase and deep-links into the lab", async ({ page }) => {
   await mockApi(page);
   await page.goto("/");
-  // Unter 40 Beobachtungen: Lernphase statt isoliertem „kaum einschätzbar“.
-  await expect(page.getByText("Lernphase · Roh-Prognose")).toBeVisible();
+  // Unter 40 Beobachtungen: verständliche Lernphase statt isoliertem „kaum einschätzbar“.
+  await expect(page.getByText("Basis-Prognose (Lernphase)")).toBeVisible();
   await expect(page.getByText("kaum einschätzbar", { exact: true })).toHaveCount(0);
   await expect(page.locator('[data-testid="decision-bias"]')).toContainText("ct/L");
-  await expect(page.locator('[data-testid="decision-learning"]')).toContainText("13 / 100");
+  await expect(page.locator('[data-testid="decision-learning"]')).toContainText("13 von 100");
 
   await page.getByRole("button", { name: /Details & Modell-Status im Labor/ }).click();
   await expect(page).toHaveURL(/tab=labor#lab-calibration/);

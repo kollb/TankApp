@@ -127,3 +127,37 @@
    dem ersten Paint, statt das Chart-Grid darunter zu verschieben. */
 #lab-calibration .m3-card-subtitle { min-height: 2.9em; }
 .lab-note-slot { min-height: 2.9em; margin: 0; }
+.lab-job-progress {
+  display: grid;
+  gap: 6px;
+  margin-bottom: 12px;
+  padding: 10px 12px;
+  border: 1px solid var(--surface-2-border);
+  border-radius: var(--radius-inset);
+  background: var(--surface-2);
+}
+.lab-job-progress-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 12px;
+}
+.lab-job-progress-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--text-primary);
+  font-weight: 600;
+}
+.heatmap-actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.heatmap-night-btn {
+  min-height: 28px;
+  padding: 0 10px;
+  font-size: 11px;
+}
