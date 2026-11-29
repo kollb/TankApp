@@ -1,0 +1,308 @@
+// @vitest-environment happy-dom
+import "fake-indexeddb/auto";
+import { act } from "react";
+import { createRoot, type Root } from "react-dom/client";
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { api } from "../api/client";
+import type { HealthResponse, OverviewResponse, Station } from "../api/types";
+import { AppProvider } from "../state/AppContext";
+import { OverviewPage } from "./overview/OverviewPage";
+import { MarketContextCard } from "./overview/MarketContextCard";
+import { LabPage } from "./lab/LabPage";
+import { SystemPage } from "./system/SystemPage";
+import { GlossaryPage } from "./glossary/GlossaryPage";
+
+const stations: Station[] = [
+  {
+    station_id: "s-1",
+    city: "Demostadt",
+    name: "Demo-Tank Nord",
+    brand: "Demo",
+    price: 1.689,
+    dist_km: 1.4,
+    observed_at: "2026-11-28T10:00:00Z",
+    status: "open",
+    fresh: true,
+    lat: 50.11,
+    lon: 8.68,
+  },
+  {
+    station_id: "s-2",
+    city: "Demostadt",
+    name: "Demo-Tank Süd",
+    brand: "Demo",
+    price: 1.729,
+    dist_km: 2.8,
+    observed_at: "2026-11-28T10:00:00Z",
+    status: "open",
+    fresh: true,
+    lat: 50.1,
+    lon: 8.67,
+  },
+];
+
+let root: Root | null = null;
+let host: HTMLDivElement | null = null;
+
+async function settle(): Promise<void> {
+  await act(async () => {
+    await new Promise((resolve) => window.setTimeout(resolve, 0));
+  });
+}
+
+describe("Paket 1–5 M3 UI & Payload-Verträge", () => {
+  beforeAll(() => {
+    (globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+  });
+
+  afterAll(() => {
+    delete (globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT;
+  });
+
+  beforeEach(() => {
+    localStorage.clear();
+  });
+
+  afterEach(() => {
+    if (root) act(() => root?.unmount());
+    root = null;
+    host?.remove();
+    host = null;
+    vi.restoreAllMocks();
+    localStorage.clear();
+  });
+
+  it("übersetzt technische blocking_reasons, rendert tank.blocks_wait als Risiko-Ton und liest used_liters aus decide.quantity", async () => {
+    vi.spyOn(api, "get").mockResolvedValue({
+      profiles: [{ id: "p1", name: "Pendler", fuel: "e10", liters: 40, tank_capacity_l: 50 }],
+      active: "p1",
+    });
+
+    const overview: OverviewResponse = {
+      generated_at: "2026-11-28T10:00:00Z",
+      decide: {
+        decision_ready: true,
+        blocking_reasons: ["quality_missing"],
+        primary: {
+          action: "refuel_now",
+          station: { id: "s-1", name: "Demo-Tank Nord", price_now: 1.689, dist_km: 1.4 },
+          recommended_window: null,
+          expected_saving_eur: 0,
+          p_correct: null,
+          confidence_badge: "high",
+          reason_short: "Tank fast leer — jetzt direkt tanken.",
+        },
+        alternatives_nearby: [],
+        valid_until: "2026-11-28T11:00:00Z",
+        quantity: { used_liters: 38.5 },
+        tank: { tank_percent: 23, tank_capacity_l: 50, range_km: 145, blocks_wait: true },
+      },
+      fills: { count: 0, fills: [] },
+      stats_summary: {},
+      episodes: { count: 0, episodes: [] },
+      day: { points: [{ timestamp: "2026-11-28T09:00:00Z", price: 1.719 }] },
+    };
+
+    host = document.createElement("div");
+    document.body.append(host);
+    root = createRoot(host);
+    await act(async () =>
+      root?.render(
+        <AppProvider>
+          <OverviewPage
+            data={{
+              overview,
+              health: null,
+              loading: false,
+              offline: false,
+              error: null,
+            }}
+            stations={stations}
+            navigate={vi.fn()}
+          />
+          <MarketContextCard overview={overview} stations={stations} />
+        </AppProvider>,
+      ),
+    );
+    await settle();
+
+    expect(host.querySelector(".decision-card.panel-risk")).not.toBeNull();
+    expect(host.textContent).toContain("38,5 L");
+    expect(host.textContent).toContain("145,0 km");
+    expect(host.textContent).toContain("23");
+    expect(host.textContent).not.toContain("quality_missing");
+  });
+
+  it("zeigt bei quality_missing StatusBanner einen verständlichen Hinweis statt Rohcode", async () => {
+    vi.spyOn(api, "get").mockResolvedValue({ profiles: [], active: "" });
+    const overview: OverviewResponse = {
+      generated_at: "2026-11-28T10:00:00Z",
+      decide: {
+        decision_ready: false,
+        blocking_reasons: ["quality_missing"],
+        primary: {
+          action: "no_advice",
+          station: { id: "s-1", name: "Demo-Tank Nord", price_now: 1.689 },
+          recommended_window: null,
+          expected_saving_eur: null,
+          p_correct: null,
+          confidence_badge: null,
+          reason_short: "",
+        },
+        alternatives_nearby: [],
+        valid_until: null,
+      },
+      fills: { count: 0, fills: [] },
+      stats_summary: {},
+      episodes: { count: 0, episodes: [] },
+      day: null,
+    };
+
+    host = document.createElement("div");
+    document.body.append(host);
+    root = createRoot(host);
+    await act(async () =>
+      root?.render(
+        <AppProvider>
+          <OverviewPage
+            data={{ overview, health: null, loading: false, offline: false, error: null }}
+            stations={stations}
+            navigate={vi.fn()}
+          />
+        </AppProvider>,
+      ),
+    );
+    await settle();
+
+    const banner = host.querySelector('[role="status"]');
+    expect(banner?.textContent).toContain("Prognosegüte wird noch aufgebaut");
+    expect(banner?.textContent).not.toContain("quality_missing");
+  });
+
+  it("bindet in LabPage min_recommendations, backtest.totals.mae_ct, gate_n, delta_ct und deutsches Tagebuch ein", async () => {
+    vi.spyOn(api, "get").mockImplementation(async <T,>(path: string) => {
+      if (path === "profiles") return { profiles: [], active: "" } as T;
+      if (path.startsWith("stats/summary")) {
+        return {
+          backtest: {
+            totals: { mae_ct: 2.34, n: 18 },
+            law_floor: "2026-11-01T12:00:00Z",
+          },
+          quality_metrics: { picp_95: 94.2 },
+          live_advice: {
+            wins: 12,
+            losses: 3,
+            ties: 1,
+            n: 16,
+            n_void: 4,
+            min_recommendations: 100,
+            gate_n: 16,
+            brier: 0.145,
+            gate_status: "Gate offen (16 / 100)",
+            gate_context: {
+              fuel: "e10",
+              calibration_mode: "empirical",
+              decision_contract: "f1_calibrated",
+              regime_ref: "stable",
+            },
+            reliability: [{ bin: "0.7-0.8", pred_mean: 0.74, win_rate: 0.75, n: 8 }],
+          },
+        } as T;
+      }
+      if (path.startsWith("advice/diary")) {
+        return {
+          entries: [
+            {
+              snapshot_id: "snap-1",
+              action: "wait",
+              outcome: "win",
+              price_then: 1.749,
+              price_window: 1.699,
+              emitted_at: "2026-11-28T08:15:00Z",
+              station_name: "Demo-Tank Nord",
+            },
+          ],
+        } as T;
+      }
+      if (path.startsWith("selection")) {
+        return {
+          stations: [{ station_id: "s-1", delta_ct: -3.2, ci_lo: -4.1, ci_hi: -2.4 }],
+        } as T;
+      }
+      if (path.startsWith("stations")) {
+        return { cities: ["Demostadt"], stations } as T;
+      }
+      if (path.startsWith("forecast")) {
+        return {
+          model_kind: "ar2_quantile_v2",
+          points: [{ timestamp: "2026-11-28T11:00:00Z", q50: 1.71, q025: 1.68, q975: 1.75 }],
+        } as T;
+      }
+      if (path.startsWith("heatmap")) {
+        return {
+          kind: "level",
+          days: ["Mo"],
+          hours: [8, 9],
+          matrix: [[1.72, 1.7]],
+        } as T;
+      }
+      return {} as T;
+    });
+
+    host = document.createElement("div");
+    document.body.append(host);
+    root = createRoot(host);
+    await act(async () => root?.render(<AppProvider><LabPage /></AppProvider>));
+    await settle();
+
+    expect(host.textContent).toContain("Gate 16 / 100");
+    expect(host.textContent).toContain("2,3 ct/L");
+    expect(host.textContent).toContain("0,145");
+    expect(host.textContent).toContain("Warten");
+    expect(host.textContent).toContain("richtig");
+    expect(host.textContent).toContain("ar2_quantile_v2");
+    expect(host.textContent).toContain("-3,2 ct/L");
+  });
+
+  it("rendert SystemPage im M3-Dark-Design mit echten Health-Feldern und Outbox-Sync", async () => {
+    vi.spyOn(api, "get").mockResolvedValue({ profiles: [], active: "" });
+    const health: HealthResponse = {
+      version: "0.79.0",
+      commit: "abc1234",
+      station_count: 18,
+      collector: { available: true, last_poll_at: "2026-11-28T10:00:00Z" },
+      models: { count: 12, published_at: "2026-11-28T09:00:00Z" },
+      backup: { configured: true, count: 4, verified: true, newest_at: "2026-11-28T03:00:00Z" },
+      jobs: { collector_poll: { state: "ok" } },
+      alarms: [{ code: "regime_watch", severity: "warn", message: "Preisregime im Blick" }],
+    };
+
+    host = document.createElement("div");
+    document.body.append(host);
+    root = createRoot(host);
+    await act(async () =>
+      root?.render(<AppProvider><SystemPage health={health} stations={stations} /></AppProvider>),
+    );
+    await settle();
+
+    expect(host.textContent).toContain("0.79.0");
+    expect(host.textContent).toContain("Verifiziert");
+    expect(host.textContent).toContain("18");
+    expect(host.textContent).toContain("12");
+    expect(host.textContent).toContain("Preisregime im Blick");
+    expect(host.querySelector('[role="tablist"][aria-label="System"]')).not.toBeNull();
+  });
+
+  it("rendert GlossaryPage mit M3Card, Tabelle, Suche und aufklappbaren Details", async () => {
+    host = document.createElement("div");
+    document.body.append(host);
+    root = createRoot(host);
+    await act(async () => root?.render(<GlossaryPage />));
+    await settle();
+
+    expect(host.querySelector(".table-scroll")).not.toBeNull();
+    expect(host.querySelector("details.glossary-details .glossary-long")).not.toBeNull();
+    expect(host.textContent).toContain("12-Uhr-Regel");
+    expect(host.textContent).toContain("Güte-Gate");
+  });
+});

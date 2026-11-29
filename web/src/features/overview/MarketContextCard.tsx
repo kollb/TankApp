@@ -2,7 +2,8 @@ import { useMemo } from "react";
 import { Gauge } from "lucide-react";
 import type { OverviewResponse, Station } from "../../api/types";
 import { M3Card } from "../../components/ui/index";
-import { ageLabel, euroPerLiter, kilometers } from "../../utils/format";
+import { useAppContext } from "../../state/AppContext";
+import { ageLabel, countLabel, euroPerLiter, kilometers, litersLabel, percentLabel } from "../../utils/format";
 
 export interface MarketContextCardProps {
   overview: OverviewResponse | null;
@@ -10,13 +11,30 @@ export interface MarketContextCardProps {
 }
 
 export function MarketContextCard({ overview, stations }: MarketContextCardProps) {
-  const tank = overview?.decide?.tank;
+  const { activeProfile, profiles, tankPercent: storedTankPercent } = useAppContext();
+  const profile = profiles.find((item) => item.id === activeProfile);
+  const decide = overview?.decide;
+  const tank = decide?.tank;
   const generatedAt = overview?.generated_at;
 
+  const rawPercent = tank?.tank_percent ?? storedTankPercent;
   const tankPercent =
-    tank?.tank_percent != null && Number.isFinite(tank.tank_percent)
-      ? Math.max(0, Math.min(100, tank.tank_percent))
+    rawPercent != null && Number.isFinite(rawPercent)
+      ? Math.max(0, Math.min(100, rawPercent))
       : null;
+
+  const tankCapacity = tank?.tank_capacity_l ?? profile?.tank_capacity_l ?? null;
+  const tankLiters =
+    tankPercent != null && tankCapacity != null && Number.isFinite(tankCapacity)
+      ? (tankCapacity * tankPercent) / 100
+      : null;
+
+  const usedLiters =
+    decide?.quantity?.used_liters ??
+    decide?.context?.liters ??
+    tank?.used_liters ??
+    profile?.liters ??
+    null;
 
   const marketSpread = useMemo(() => {
     const prices = stations
@@ -48,12 +66,22 @@ export function MarketContextCard({ overview, stations }: MarketContextCardProps
         <div className="tank-meter-block">
           <div className="tank-meter-header">
             <span>Tankstand</span>
-            <strong className="numeric">{Math.round(tankPercent)} %</strong>
+            <strong className="numeric">
+              {percentLabel(tankPercent)}
+              {tankLiters != null ? ` · ${litersLabel(tankLiters)}` : ""}
+            </strong>
           </div>
-          <div className="m3-progress-track" role="progressbar" aria-valuenow={Math.round(tankPercent)} aria-valuemin={0} aria-valuemax={100}>
-            <div
-              className={`m3-progress-fill ${tankPercent <= 20 ? "is-danger" : ""}`}
-              style={{ width: `${tankPercent}%` }}
+          <div
+            className="m3-progress-track"
+            role="progressbar"
+            aria-label="Tankstand"
+            aria-valuenow={Math.round(tankPercent)}
+            aria-valuemin={0}
+            aria-valuemax={100}
+          >
+            <span
+              className={`m3-progress-bar ${tankPercent <= 20 ? "m3-progress-risk" : "m3-progress-go"}`}
+              style={{ width: `${Math.round(tankPercent)}%` }}
             />
           </div>
         </div>
@@ -68,11 +96,7 @@ export function MarketContextCard({ overview, stations }: MarketContextCardProps
         </strong>
 
         <span>Benötigte Menge</span>
-        <strong className="numeric">
-          {tank?.used_liters != null && Number.isFinite(tank.used_liters)
-            ? `${tank.used_liters.toFixed(1).replace(".", ",")} L`
-            : "—"}
-        </strong>
+        <strong className="numeric">{litersLabel(usedLiters)}</strong>
 
         <span>Marktspanne (Min / Med / Max)</span>
         <strong className="numeric">
@@ -85,7 +109,7 @@ export function MarketContextCard({ overview, stations }: MarketContextCardProps
         <strong>{generatedAt ? ageLabel(generatedAt) : "—"}</strong>
 
         <span>Frische Preise</span>
-        <strong className="numeric">{marketSpread.count || "—"}</strong>
+        <strong className="numeric">{marketSpread.count ? countLabel(marketSpread.count) : "—"}</strong>
       </div>
     </M3Card>
   );

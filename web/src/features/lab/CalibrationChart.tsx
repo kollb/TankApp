@@ -2,6 +2,7 @@ import { useMemo } from "react";
 import type { ApexOptions } from "apexcharts";
 import { ApexChart, M3_CHART_COLORS } from "../../components/charts";
 import { M3Card } from "../../components/ui/index";
+import { countLabel, percentLabel } from "../../utils/format";
 import { reliabilityBinView } from "./logic";
 
 export interface CalibrationChartProps {
@@ -21,14 +22,14 @@ export function CalibrationChart({ bins }: CalibrationChartProps) {
         name: "Gemessene Trefferquote",
         type: "column",
         data: views.map((v) =>
-          v.observed != null ? Math.round(v.observed * 1000) / 10 : 0,
+          v.observed != null ? Math.round(v.observed * 1000) / 10 : (null as unknown as number),
         ),
       },
       {
         name: "Prognostizierte Wahrscheinlichkeit",
         type: "line",
         data: views.map((v) =>
-          v.predicted != null ? Math.round(v.predicted * 1000) / 10 : 0,
+          v.predicted != null ? Math.round(v.predicted * 1000) / 10 : (null as unknown as number),
         ),
       },
     ];
@@ -64,7 +65,12 @@ export function CalibrationChart({ bins }: CalibrationChartProps) {
       },
       tooltip: {
         y: {
-          formatter: (val: number) => `${val.toFixed(1).replace(".", ",")} %`,
+          formatter: (val: number, ctx?: { dataPointIndex?: number }) => {
+            const idx = ctx?.dataPointIndex ?? -1;
+            const n = idx >= 0 ? views[idx]?.count : undefined;
+            const pct = val != null && Number.isFinite(val) ? percentLabel(val, 1) : "—";
+            return n != null ? `${pct} (n = ${countLabel(n)})` : pct;
+          },
         },
       },
       legend: {

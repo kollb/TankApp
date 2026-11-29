@@ -81,7 +81,12 @@ export function AppShell() {
   const selected = tabs.find((item) => item.id === tab)!;
   const mainNav = tabs.slice(0, 2);
   const menuTabs = tabs.slice(2);
-  const dataAge = overview.overview?.generated_at ?? overview.health?.prices?.fetched_at ?? null;
+  const dataAge =
+    overview.overview?.generated_at ??
+    overview.health?.prices?.fetched_at ??
+    overview.health?.collector?.last_poll_at ??
+    overview.health?.generated_at ??
+    null;
 
   return (
     <div className="app-shell">
@@ -126,7 +131,7 @@ export function AppShell() {
             ) : tab === "labor" ? (
               <LabPage />
             ) : tab === "system" ? (
-              <SystemPage health={overview.health} />
+              <SystemPage health={overview.health} stations={stations} />
             ) : tab === "einstellungen" ? (
               <SettingsPage />
             ) : (

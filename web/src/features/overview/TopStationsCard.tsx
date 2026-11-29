@@ -53,7 +53,7 @@ export function TopStationsCard({
             <tbody>
               {rows.map((station) => {
                 const delta = baseline == null ? null : (station.price! - baseline) * 100;
-                const offer = decision?.alternatives_nearby.find(
+                const offer = decision?.alternatives_nearby?.find(
                   (item) => item.station_id === station.station_id,
                 );
                 const net =
@@ -73,8 +73,18 @@ export function TopStationsCard({
                     }}
                   >
                     <td>
-                      <strong>{station.name}</strong>
-                      <small>{station.brand ?? station.city ?? "—"}</small>
+                      <button
+                        type="button"
+                        className="table-row-button"
+                        onClick={(event) => {
+                          event.stopPropagation();
+                          onSelectStation?.(station.station_id);
+                          navigate("stationen");
+                        }}
+                      >
+                        <strong>{station.name}</strong>
+                        <small>{station.brand ?? station.city ?? "—"}</small>
+                      </button>
                     </td>
                     <td className="numeric">{kilometers(station.dist_km)}</td>
                     <td className="numeric">{euroPerLiter(station.price)}</td>

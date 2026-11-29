@@ -1,6 +1,7 @@
 import { useEffect, useId, useRef, type ReactNode } from "react";
-import { dialog as dialogStyle } from "./ui";
 import { X } from "lucide-react";
+
+const dialogStyle = "rounded-2xl border border-slate-700 bg-slate-900 shadow-2xl";
 
 /** Native modal: focus containment, Escape and focus restoration in one place. */
 export function BottomSheet({

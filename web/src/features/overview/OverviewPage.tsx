@@ -4,7 +4,7 @@ import type { OverviewResponse, Station } from "../../api/types";
 import { euroPerLiter, euros, kilometers } from "../../utils/format";
 import { M3Card, M3Chip } from "../../components/ui/index";
 import type { OverviewState } from "../../state/useOverview";
-import { getDecisionView, validityLabel } from "./decision";
+import { formatBlockingReason, getDecisionView, validityLabel } from "./decision";
 import { PriceHistoryChart } from "./PriceHistoryChart";
 import { TopStationsCard } from "./TopStationsCard";
 import { MarketContextCard } from "./MarketContextCard";
@@ -24,7 +24,7 @@ function StatusBanner({
   const text = offline
     ? `Backend offline — ${error ?? "angezeigte Daten können veraltet sein."}`
     : blocked
-      ? decision?.blocking_reasons?.[0] ?? "Modell derzeit ohne belastbare Empfehlung."
+      ? formatBlockingReason(decision?.blocking_reasons?.[0])
       : regime
         ? regime
         : !decision?.primary
@@ -39,14 +39,15 @@ function StatusBanner({
 }
 
 const CONFIDENCE_LABELS: Record<"high" | "medium" | "low", string> = {
-  high: "ziemlich sicher",
-  medium: "eher sicher",
-  low: "unsicher",
+  high: "sehr sicher",
+  medium: "ziemlich sicher",
+  low: "kaum einschätzbar",
 };
 
 const STATE_CHIP_LABELS: Record<ReturnType<typeof getDecisionView>["state"], string> = {
   refuel: "Jetzt tanken",
   wait: "Warten",
+  elsewhere: "Woanders tanken",
   close: "Kaum Unterschied",
   compare: "Preisvergleich",
   forecast: "Keine Prognose",
@@ -65,10 +66,11 @@ function HeroDecisionCard({
   stations: Station[];
 }) {
   const [whyOpen, setWhyOpen] = useState(false);
+  const blocksWait = Boolean(overview.overview?.decide?.tank?.blocks_wait);
   const tone =
     state.state === "refuel"
-      ? "go"
-      : state.state === "wait"
+      ? (blocksWait ? "risk" : "go")
+      : state.state === "wait" || state.state === "elsewhere"
         ? "wait"
         : state.state === "offline"
           ? "risk"
@@ -76,7 +78,10 @@ function HeroDecisionCard({
   const expiry = validityLabel(state.validUntil);
   const primary = overview.overview?.decide?.primary;
   const confidence = primary?.confidence_badge ? CONFIDENCE_LABELS[primary.confidence_badge] : null;
-  const distKm = primary?.station?.dist_km;
+  const matchedStation = primary?.station?.id
+    ? stations.find((item) => item.station_id === primary.station.id)
+    : undefined;
+  const distKm = primary?.station?.dist_km ?? matchedStation?.dist_km;
 
   return (
     <M3Card tone={tone} className="decision-card">
@@ -158,6 +163,13 @@ export function OverviewPage({
   navigate: (tab: "stationen") => void;
 }) {
   const decision = getDecisionView(data.overview, data.offline, stations);
+  const selectStation = (stationId: string) => {
+    try {
+      localStorage.setItem("tankapp.v2.stations.selected", stationId);
+    } catch {
+      // selection still switches tab
+    }
+  };
 
   return (
     <div className="overview-page">
@@ -177,6 +189,7 @@ export function OverviewPage({
             stations={stations}
             decision={data.overview?.decide}
             navigate={navigate}
+            onSelectStation={selectStation}
           />
           <MarketContextCard overview={data.overview} stations={stations} />
         </div>

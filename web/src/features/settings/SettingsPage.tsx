@@ -10,9 +10,17 @@ import type {
   VehicleProfile,
 } from "../../api/types";
 import { useAppContext } from "../../state/AppContext";
-import { Card } from "../../components/ui/Card";
-import { euros, euroPerLiter } from "../../utils/format";
+import { M3Card, SegmentedButton, StatTile } from "../../components/ui/index";
+import { countLabel, dateLabel, euroPerLiter, euros, litersLabel } from "../../utils/format";
 import "../feature-pages.css";
+
+type SettingsTab = "tank" | "profile" | "fills";
+
+const SETTINGS_TABS: Array<{ value: SettingsTab; label: string }> = [
+  { value: "tank", label: "Fahrzeug & Tank" },
+  { value: "profile", label: "Profile" },
+  { value: "fills", label: "Belege & Bilanz" },
+];
 
 const PROFILE_FIELDS: Array<{
   key: "tank_capacity_l" | "consumption" | "liters" | "time_value_eur_h" | "speed_kmh";
@@ -28,7 +36,15 @@ const PROFILE_FIELDS: Array<{
   { key: "speed_kmh", label: "Durchschnittstempo (km/h)", min: 25, max: 80, step: 1 },
 ];
 
-function readTankPercent(): number {
+const DETOUR_MODE_LABELS: Record<string, string> = {
+  onroute: "Station liegt auf dem Weg",
+  dedicated: "Eigene Fahrt zur Station",
+};
+
+function readInitialTankPercent(contextPercent: number | null): number {
+  if (contextPercent != null && Number.isFinite(contextPercent)) {
+    return Math.max(0, Math.min(100, contextPercent));
+  }
   try {
     const value = Number(localStorage.getItem("tankapp.tank.percent") ?? 50);
     return Number.isFinite(value) ? Math.max(0, Math.min(100, value)) : 50;
@@ -37,29 +53,36 @@ function readTankPercent(): number {
   }
 }
 
-function saveTankPercent(value: number): void {
-  try {
-    localStorage.setItem("tankapp.tank.percent", String(value));
-  } catch {
-    // The slider remains useful for this session when storage is unavailable.
-  }
-}
-
 export function SettingsPage() {
-  const { fuel, setFuel, activeProfile, setActiveProfile, refresh, refreshKey } = useAppContext();
-  const [tab, setTab] = useState<"tank" | "profile" | "fills">("tank");
+  const {
+    fuel,
+    setFuel,
+    activeProfile,
+    setActiveProfile,
+    tankPercent,
+    setTankPercent,
+    refresh,
+    refreshKey,
+  } = useAppContext();
+  const [tab, setTab] = useState<SettingsTab>("tank");
   const [profiles, setProfiles] = useState<VehicleProfile[]>([]);
   const [fills, setFills] = useState<FillsResponse | null>(null);
   const [summary, setSummary] = useState<FillsSummaryResponse | null>(null);
   const [stations, setStations] = useState<StationsResponse["stations"]>([]);
   const [newProfile, setNewProfile] = useState(false);
   const [draft, setDraft] = useState<Partial<VehicleProfile>>({});
-  const [tank, setTank] = useState(readTankPercent);
+  const [tank, setTank] = useState(() => readInitialTankPercent(tankPercent));
   const [station, setStation] = useState("");
   const [liters, setLiters] = useState(40);
   const [price, setPrice] = useState("");
   const [message, setMessage] = useState("");
   const [loadError, setLoadError] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (tankPercent != null && Number.isFinite(tankPercent)) {
+      setTank(Math.max(0, Math.min(100, tankPercent)));
+    }
+  }, [tankPercent]);
 
   useEffect(() => {
     const controller = new AbortController();
@@ -92,6 +115,11 @@ export function SettingsPage() {
   }, [fuel, refreshKey]);
 
   const selected = profiles.find((profile) => profile.id === activeProfile);
+  const estimatedTankLiters =
+    selected?.tank_capacity_l != null && Number.isFinite(selected.tank_capacity_l)
+      ? (selected.tank_capacity_l * tank) / 100
+      : null;
+
   const notify = async (operation: () => Promise<unknown>, success = "Gespeichert.") => {
     try {
       const result = await operation();
@@ -146,133 +174,296 @@ export function SettingsPage() {
 
   return (
     <div className="feature-stack">
-      <div className="segmented" role="tablist" aria-label="Einstellungen">
-        {([["tank", "Fahrzeug & Tank"], ["profile", "Profile"], ["fills", "Belege & Bilanz"]] as const).map(([id, name]) => (
-          <button key={id} role="tab" aria-selected={tab === id} className={tab === id ? "selected" : ""} onClick={() => setTab(id)}>
-            {name}
-          </button>
-        ))}
-      </div>
+      <SegmentedButton
+        mode="tabs"
+        options={SETTINGS_TABS}
+        value={tab}
+        onChange={setTab}
+        ariaLabel="Einstellungen"
+      />
       {loadError && <p role="alert" className="feature-error">{loadError}</p>}
-      {message && <p role="status">{message}</p>}
+      {message && <p role="status" className="status-banner">{message}</p>}
 
       {tab === "tank" && (
-        <Card>
-          <h2>Fahrzeug & Tank</h2>
-          <label>Tankstand · <span className="numeric">{tank}%</span>
-            <input type="range" min="0" max="100" value={tank} onChange={(event) => {
-              const value = Number(event.target.value);
-              setTank(value);
-              saveTankPercent(value);
-            }} />
-          </label>
-          <p className="muted-line">Tankstand wird nur auf diesem Gerät gespeichert.</p>
+        <M3Card
+          eyebrow="Geräteeinstellung"
+          title="Fahrzeug & Tank"
+          subtitle="Tankstand wird nur auf diesem Gerät gespeichert."
+        >
+          <div className="tank-slider-block">
+            <label>
+              <span>
+                Tankstand · <span className="numeric">{tank}%</span>
+                {estimatedTankLiters != null ? ` (${litersLabel(estimatedTankLiters)})` : ""}
+              </span>
+              <input
+                type="range"
+                min="0"
+                max="100"
+                value={tank}
+                onChange={(event) => {
+                  const value = Number(event.target.value);
+                  setTank(value);
+                  setTankPercent(value);
+                }}
+              />
+            </label>
+            <div className="m3-progress-track" aria-hidden="true">
+              <span
+                className={`m3-progress-bar ${tank <= 20 ? "m3-progress-risk" : "m3-progress-go"}`}
+                style={{ width: `${tank}%` }}
+              />
+            </div>
+          </div>
+
           <dl className="kv-list">
             <div><dt>Tankvolumen</dt><dd className="numeric">{selected?.tank_capacity_l ?? "—"} L</dd></div>
             <div><dt>Verbrauch</dt><dd className="numeric">{selected?.consumption ?? "—"} L/100 km</dd></div>
             <div><dt>Durchschnittstempo</dt><dd className="numeric">{selected?.speed_kmh ?? "—"} km/h</dd></div>
-            <div><dt>Umweg-Modus</dt><dd>{selected?.detour_mode ?? "—"}</dd></div>
+            <div>
+              <dt>Umweg-Modus</dt>
+              <dd>{selected?.detour_mode ? (DETOUR_MODE_LABELS[selected.detour_mode] ?? selected.detour_mode) : "—"}</dd>
+            </div>
           </dl>
-          <button type="button" onClick={() => setTab("profile")}>Profil bearbeiten</button>
-        </Card>
+
+          <div className="action-row">
+            <button type="button" className="secondary-action" onClick={() => setTab("profile")}>
+              Profil bearbeiten
+            </button>
+          </div>
+        </M3Card>
       )}
 
       {tab === "profile" && (
-        <Card>
-          <h2>Profile</h2>
-          <label>Aktives Profil
-            <select value={activeProfile} onChange={(event) => {
-              void notify(() => setActiveProfile(event.target.value));
-            }}>
+        <M3Card
+          eyebrow="Konfiguration"
+          title="Profile"
+          actions={
+            <button
+              type="button"
+              className="secondary-action"
+              onClick={() => {
+                setNewProfile(true);
+                setDraft({ fuel });
+              }}
+            >
+              Neues Profil
+            </button>
+          }
+        >
+          <label>
+            Aktives Profil
+            <select
+              value={activeProfile}
+              onChange={(event) => {
+                void notify(() => setActiveProfile(event.target.value));
+              }}
+            >
               <option value="">Keins</option>
-              {profiles.map((profile) => <option key={profile.id} value={profile.id}>{profile.name}</option>)}
+              {profiles.map((profile) => (
+                <option key={profile.id} value={profile.id}>
+                  {profile.name}
+                </option>
+              ))}
             </select>
           </label>
-          <button type="button" onClick={() => { setNewProfile(true); setDraft({ fuel }); }}>Neues Profil</button>
+
           <form className="form-grid" onSubmit={saveProfile}>
-            <label>Name
-              <input required maxLength={40} value={draft.name ?? (newProfile ? "" : selected?.name) ?? ""} onChange={(event) => setDraft({ ...draft, name: event.target.value })} />
+            <label>
+              Name
+              <input
+                required
+                maxLength={40}
+                value={draft.name ?? (newProfile ? "" : selected?.name) ?? ""}
+                onChange={(event) => setDraft({ ...draft, name: event.target.value })}
+              />
             </label>
-            <label>Kraftstoff
-              <select value={draft.fuel ?? (newProfile ? fuel : selected?.fuel ?? fuel)} onChange={(event) => setDraft({ ...draft, fuel: event.target.value as Fuel })}>
-                <option value="e10">E10</option><option value="e5">E5</option><option value="diesel">Diesel</option>
+            <label>
+              Kraftstoff
+              <select
+                value={draft.fuel ?? (newProfile ? fuel : selected?.fuel ?? fuel)}
+                onChange={(event) => setDraft({ ...draft, fuel: event.target.value as Fuel })}
+              >
+                <option value="e10">E10</option>
+                <option value="e5">E5</option>
+                <option value="diesel">Diesel</option>
               </select>
             </label>
             {PROFILE_FIELDS.map((field) => {
               const value = draft[field.key] ?? (newProfile ? undefined : selected?.[field.key]);
               return (
-                <label key={field.key}>{field.label}
+                <label key={field.key}>
+                  {field.label}
                   <input
                     type="number"
                     min={field.min}
                     max={field.max}
                     step={field.step}
                     value={value ?? ""}
-                    onChange={(event) => setDraft({ ...draft, [field.key]: event.target.value ? Number(event.target.value) : undefined })}
+                    onChange={(event) =>
+                      setDraft({
+                        ...draft,
+                        [field.key]: event.target.value ? Number(event.target.value) : undefined,
+                      })
+                    }
                   />
                 </label>
               );
             })}
-            <label>Umweg-Modus
-              <select value={draft.detour_mode ?? (newProfile ? "onroute" : selected?.detour_mode ?? "onroute")} onChange={(event) => setDraft({ ...draft, detour_mode: event.target.value })}>
+            <label>
+              Umweg-Modus
+              <select
+                value={draft.detour_mode ?? (newProfile ? "onroute" : selected?.detour_mode ?? "onroute")}
+                onChange={(event) => setDraft({ ...draft, detour_mode: event.target.value })}
+              >
                 <option value="onroute">Station liegt auf dem Weg</option>
                 <option value="dedicated">Eigene Fahrt zur Station</option>
               </select>
             </label>
-            <button type="submit">{selected && !newProfile ? "Änderungen speichern" : "Profil anlegen"}</button>
-            {newProfile && <button type="button" onClick={() => { setNewProfile(false); setDraft({}); }}>Abbrechen</button>}
+            <div className="form-actions">
+              <button type="submit" className="primary-action">
+                {selected && !newProfile ? "Änderungen speichern" : "Profil anlegen"}
+              </button>
+              {newProfile && (
+                <button
+                  type="button"
+                  className="secondary-action"
+                  onClick={() => {
+                    setNewProfile(false);
+                    setDraft({});
+                  }}
+                >
+                  Abbrechen
+                </button>
+              )}
+              {selected && !newProfile && (
+                <button
+                  className="danger-button"
+                  type="button"
+                  onClick={() => {
+                    if (window.confirm("Profil wirklich löschen?")) {
+                      void notify(
+                        () => api.delete(`profiles/${encodeURIComponent(selected.id)}`),
+                        "Profil gelöscht.",
+                      );
+                    }
+                  }}
+                >
+                  Profil löschen
+                </button>
+              )}
+            </div>
           </form>
-          {selected && !newProfile && (
-            <button className="danger-button" type="button" onClick={() => {
-              if (window.confirm("Profil wirklich löschen?")) {
-                void notify(() => api.delete(`profiles/${encodeURIComponent(selected.id)}`), "Profil gelöscht.");
-              }
-            }}>Profil löschen</button>
-          )}
-        </Card>
+        </M3Card>
       )}
 
       {tab === "fills" && (
         <div className="feature-grid">
-          <Card>
-            <h2>Bilanz</h2>
-            <p className="numeric metric-value">{euros(summary?.overall?.saved_verified_eur ?? null)}</p>
-            <p className="muted-line">Verifizierte Ersparnis · {summary?.n_fills_total ?? "—"} Belege</p>
-            <div className="table-scroll">
-              <table>
-                <thead><tr><th>Datum</th><th>Station</th><th>Liter</th><th>Preis</th></tr></thead>
-                <tbody>{fills?.fills?.map((fill) => (
-                  <tr key={fill.id}>
-                    <td>{fill.tanked_at?.slice(0, 10) ?? "—"}</td>
-                    <td>{fill.station_name ?? fill.station_id}</td>
-                    <td className="numeric">{fill.liters}</td>
-                    <td className="numeric">{euroPerLiter(fill.price_paid)}</td>
-                  </tr>
-                ))}</tbody>
-              </table>
+          <M3Card eyebrow="Rückblick" title="Bilanz">
+            <div className="stat-row-inline">
+              <StatTile
+                label="Verifizierte Ersparnis"
+                value={euros(summary?.overall?.saved_verified_eur ?? null)}
+                detail={`${countLabel(summary?.n_fills_total)} Belege`}
+              />
+              <StatTile
+                label="Getankte Menge"
+                value={litersLabel(summary?.overall?.liters ?? null)}
+                detail={
+                  summary?.overall?.total_eur != null
+                    ? `Ausgaben ${euros(summary.overall.total_eur)}`
+                    : undefined
+                }
+              />
             </div>
-          </Card>
-          <Card>
-            <h2>Beleg erfassen</h2>
+
+            {fills?.fills?.length ? (
+              <div className="table-scroll">
+                <table>
+                  <thead>
+                    <tr>
+                      <th>Datum</th>
+                      <th>Station</th>
+                      <th>Liter</th>
+                      <th>Preis</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {fills.fills.map((fill) => (
+                      <tr key={fill.id}>
+                        <td>{fill.tanked_at ? dateLabel(fill.tanked_at) : "—"}</td>
+                        <td>{fill.station_name ?? fill.station_id}</td>
+                        <td className="numeric">{litersLabel(fill.liters)}</td>
+                        <td className="numeric">{euroPerLiter(fill.price_paid)}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            ) : (
+              <p className="muted-line">Noch keine Tankbelege erfasst.</p>
+            )}
+          </M3Card>
+
+          <M3Card eyebrow="Erfassung" title="Beleg erfassen">
             <form className="form-grid" onSubmit={saveFill}>
-              <label>Station
-                <select required value={station} onChange={(event) => setStation(event.target.value)}>
+              <label>
+                Station
+                <select
+                  required
+                  value={station}
+                  onChange={(event) => setStation(event.target.value)}
+                >
                   <option value="">Station wählen</option>
-                  {stations.map((item) => <option key={item.station_id} value={item.station_id}>{item.name}</option>)}
+                  {stations.map((item) => (
+                    <option key={item.station_id} value={item.station_id}>
+                      {item.name}
+                    </option>
+                  ))}
                 </select>
               </label>
-              <label>Liter
-                <input required type="number" min="5" max="100" step="0.1" value={liters} onChange={(event) => setLiters(Number(event.target.value))} />
+              <label>
+                Liter
+                <input
+                  required
+                  type="number"
+                  min="5"
+                  max="100"
+                  step="0.1"
+                  value={liters}
+                  onChange={(event) => setLiters(Number(event.target.value))}
+                />
               </label>
-              <label>Gezahlter Preis (€/L)
-                <input type="number" min="0.4" max="5" step="0.001" value={price} onChange={(event) => setPrice(event.target.value)} placeholder="Live-Preis verwenden" />
+              <label>
+                Gezahlter Preis (€/L)
+                <input
+                  type="number"
+                  min="0.4"
+                  max="5"
+                  step="0.001"
+                  value={price}
+                  onChange={(event) => setPrice(event.target.value)}
+                  placeholder="Live-Preis verwenden"
+                />
               </label>
-              <button type="submit">Beleg speichern</button>
+              <div className="form-actions">
+                <button type="submit" className="primary-action">
+                  Beleg speichern
+                </button>
+                <button
+                  type="button"
+                  className="secondary-action"
+                  onClick={() =>
+                    void listOutbox()
+                      .then((entries) => setMessage(`${entries.length} Belege in der Outbox`))
+                      .catch(() => setMessage("Outbox konnte nicht gelesen werden"))
+                  }
+                >
+                  Offline-Belege prüfen
+                </button>
+              </div>
             </form>
-            <button type="button" onClick={() => void listOutbox().then((entries) => setMessage(`${entries.length} Belege in der Outbox`)).catch(() => setMessage("Outbox konnte nicht gelesen werden"))}>
-              Offline-Belege prüfen
-            </button>
-          </Card>
+          </M3Card>
         </div>
       )}
     </div>

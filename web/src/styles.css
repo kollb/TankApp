@@ -494,5 +494,3 @@ button.m3-chip:hover { filter: brightness(1.08); }
   .icon-button { min-width: 30px; min-height: 30px; }
   .page-content { padding-inline: 8px; }
 }
-.sparkline { display: block; width: 100%; overflow: visible; }
-.sparkline-empty { color: var(--text-muted); }

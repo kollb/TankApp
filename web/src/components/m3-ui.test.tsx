@@ -68,6 +68,23 @@ describe("M3 UI-Komponenten (Paket 2)", () => {
     expect(html).toContain('aria-label="Diesel"');
     expect(html).toContain('aria-pressed="true"');
     expect(html).toContain("DSL");
+
+    const tabsHtml = renderToStaticMarkup(
+      <SegmentedButton
+        mode="tabs"
+        ariaLabel="Einstellungen"
+        value="a"
+        onChange={vi.fn()}
+        options={[
+          { value: "a", label: "Fahrzeug & Tank" },
+          { value: "b", label: "Profile" },
+        ]}
+      />,
+    );
+    expect(tabsHtml).toContain('role="tablist"');
+    expect(tabsHtml).toContain('role="tab"');
+    expect(tabsHtml).toContain('aria-selected="true"');
+    expect(tabsHtml).toContain("segmented");
   });
 
   it("renders StatTile with delta badge and accessible progress bar", () => {

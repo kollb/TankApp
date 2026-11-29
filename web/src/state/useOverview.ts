@@ -14,7 +14,7 @@ export interface OverviewState {
 }
 
 export function useOverview(): OverviewState {
-  const { city, fuel, activeProfile, profiles, pollingInterval, refreshKey, refresh } = useAppContext();
+  const { city, fuel, activeProfile, profiles, tankPercent, pollingInterval, refreshKey, refresh } = useAppContext();
   const [overview, setOverview] = useState<OverviewResponse | null>(null);
   const [health, setHealth] = useState<HealthResponse | null>(null);
   const [loading, setLoading] = useState(true);
@@ -47,6 +47,7 @@ export function useOverview(): OverviewState {
         value_of_time: profileValueOfTime,
         mode: profileMode,
         tank_capacity_l: profileTankCapacityL,
+        tank_percent: tankPercent ?? undefined,
       });
       const signal = controller.signal;
       const [result, healthResult] = await Promise.allSettled([
@@ -79,6 +80,7 @@ export function useOverview(): OverviewState {
     profileValueOfTime,
     profileMode,
     profileTankCapacityL,
+    tankPercent,
     pollingInterval,
     refreshKey,
   ]);
