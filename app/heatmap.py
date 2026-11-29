@@ -133,7 +133,11 @@ def build_heatmap(
             continue
         dow, hour = _berlin_dow_hour(ts)
         used_stamps.append(stamp)
-        if p.get("station_id") is not None:
+        if p.get("station_id") is not None and (
+            station_id is None or p.get("station_id") == station_id
+        ):
+            # `stations` beschreibt, wessen Preise in der Matrix stehen —
+            # mit Stationsfilter also genau eine Station, nicht die Stadt.
             used_stations.add(p["station_id"])
         cell_prices_all[(dow, hour)].append(price)
         station_key = p.get("station_id")

@@ -102,6 +102,47 @@ test("the lab renders the server reliability-bin contract", async ({ page }) => 
   await expect(page.getByText("Keine Kalibrierungs-Bins verfügbar.")).toHaveCount(0);
 });
 
+test("AP3/AP4 — the overview teaches the learning phase and deep-links into the lab", async ({ page }) => {
+  await mockApi(page);
+  await page.goto("/");
+  // Unter 40 Beobachtungen: Lernphase statt isoliertem „kaum einschätzbar“.
+  await expect(page.getByText("Lernphase · Roh-Prognose")).toBeVisible();
+  await expect(page.getByText("kaum einschätzbar", { exact: true })).toHaveCount(0);
+  await expect(page.locator('[data-testid="decision-bias"]')).toContainText("ct/L");
+  await expect(page.locator('[data-testid="decision-learning"]')).toContainText("13 / 100");
+
+  await page.getByRole("button", { name: /Details & Modell-Status im Labor/ }).click();
+  await expect(page).toHaveURL(/tab=labor#lab-calibration/);
+  const calibration = page.locator("#lab-calibration");
+  await expect(calibration.getByRole("heading", { name: "Kalibrierung (Reliability)" })).toBeVisible();
+  // n=2: vier Quartil-Bins, jeder Balken mit Stichprobe, plus Vorläufig-Hinweis.
+  await expect(calibration).toContainText("n = 2");
+  await expect(calibration).toContainText("Vorläufige Kurve (n=2)");
+
+  const status = page.locator("#lab-status");
+  await expect(status.getByRole("heading", { name: "Gate-Status & Pipeline" })).toBeVisible();
+  await expect(status).toContainText("13 / 100 Empfehlungen gezählt");
+  await expect(status).toContainText("77,8 %");
+  await expect(status).toContainText("no_advice");
+  await expect(page.locator("#lab-heatmap")).toBeVisible();
+});
+
+test("AP2 — the 7-day history is drawn from 168 h, not from the last 24 hours", async ({ page }) => {
+  const api = await mockApi(page);
+  await page.goto("/");
+  await expect(page.locator(".price-curve[role='img']")).toBeVisible();
+  await page.getByRole("group", { name: "Zeitraum wählen" }).getByRole("button", { name: "7 Tage" }).click();
+
+  await expect.poll(() => api.requests.some((request) => request.includes("series?")
+    && request.includes("hours=168"))).toBe(true);
+  await expect(page.locator(".m3-card-subtitle")).toContainText("7 Tage zurück");
+  await expect(page.locator(".m3-card-subtitle")).toContainText("Prognose 48 h");
+  // 168 Ist-Punkte (stündlich) — deutlich mehr als der 24-h-Tagesbestand.
+  const points = await page.locator(".price-chart-body").getAttribute("aria-busy");
+  expect(points).toBe("false");
+  await expect(page.locator(".m3-card-subtitle")).toContainText(/\d{3} Messpunkte/);
+});
+
 test("mobile navigation is labelled, keyboard-dismissible, and has no page overflow", async ({ page }) => {
   test.skip((page.viewportSize()?.width ?? 1440) >= 1200, "Responsive navigation is only shown below 1200 px.");
   await mockApi(page);

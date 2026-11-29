@@ -2,8 +2,7 @@ import { useEffect, useMemo, useState } from "react";
 import type { ApexOptions } from "apexcharts";
 import { api, withQuery } from "../../api/client";
 import type {
-  DecisionWindow,
-  ForecastPoint,
+  DaySeriesResponse,
   ForecastResponse,
   OverviewResponse,
   SeriesResponse,
@@ -13,13 +12,23 @@ import {
   computeDynamicYBounds,
   computeHistoryStats,
   M3_CHART_COLORS,
-  mapHistoryPoints,
 } from "../../components/charts";
 import { M3Card, SegmentedButton } from "../../components/ui/index";
 import { useAppContext } from "../../state/AppContext";
-import { clockLabel, euroPerLiter } from "../../utils/format";
-
-type Horizon = "today" | "3d" | "7d";
+import { clockLabel, euroPerLiter, percentLabel } from "../../utils/format";
+import {
+  actualPointsFor,
+  berlinNoonsBetween,
+  chartWindow,
+  FORECAST_HORIZON_HOURS,
+  forecastSeries,
+  HISTORY_HORIZON_HOURS,
+  HORIZON_EMPTY_HINT,
+  largestGap,
+  sliceForecastPoints,
+  windowForecast,
+  type Horizon,
+} from "./priceHorizon";
 
 const HORIZON_OPTIONS: Array<{ value: Horizon; label: string }> = [
   { value: "today", label: "Heute" },
@@ -32,55 +41,14 @@ export interface PriceHistoryChartProps {
   loading?: boolean;
 }
 
-function buildForecastWindowPoints(
-  windows: DecisionWindow[] | undefined,
-  horizon: Horizon,
-): Array<{ x: number; y: number }> {
-  if (!windows?.length) return [];
-  const limitMs =
-    horizon === "today"
-      ? 24 * 3600_000
-      : horizon === "3d"
-        ? 3 * 24 * 3600_000
-        : 7 * 24 * 3600_000;
-  const now = Date.now();
-  return windows
-    .map((w) => {
-      const t = Date.parse(w.start);
-      if (!Number.isFinite(t) || w.expected_price == null || !Number.isFinite(w.expected_price)) {
-        return null;
-      }
-      if (t - now > limitMs) return null;
-      return { x: t, y: w.expected_price };
-    })
-    .filter((pt): pt is { x: number; y: number } => pt !== null)
-    .sort((a, b) => a.x - b.x);
-}
-
-function sliceHorizonPoints(
-  points: ForecastPoint[] | undefined,
-  hours: number,
-): ForecastPoint[] {
-  if (!points?.length) return [];
-  const firstTs = Date.parse(points[0].timestamp);
-  if (!Number.isFinite(firstTs)) return points;
-  const cutoff = firstTs + hours * 3600_000;
-  return points.filter((pt) => {
-    const t = Date.parse(pt.timestamp);
-    return Number.isFinite(t) && t <= cutoff;
-  });
-}
-
-function downsample<T>(items: T[], maxPoints = 120): T[] {
-  if (items.length <= maxPoints) return items;
-  const step = Math.ceil(items.length / maxPoints);
-  return items.filter((_, idx) => idx % step === 0 || idx === items.length - 1);
-}
+type LoadState = "idle" | "loading" | "ready" | "error";
 
 export function PriceHistoryChart({ overview, loading = false }: PriceHistoryChartProps) {
   const { city, fuel, refreshKey } = useAppContext();
   const [horizon, setHorizon] = useState<Horizon>("today");
   const [extendedSeries, setExtendedSeries] = useState<SeriesResponse | null>(null);
+  const [seriesState, setSeriesState] = useState<LoadState>("idle");
+  const [seriesError, setSeriesError] = useState<string | null>(null);
   const [forecast, setForecast] = useState<ForecastResponse | null>(null);
 
   const stationId = overview?.decide?.primary?.station?.id;
@@ -109,96 +77,105 @@ export function PriceHistoryChart({ overview, loading = false }: PriceHistoryCha
   }, [stationId, stationCity, fuel, refreshKey]);
 
   useEffect(() => {
-    if (horizon === "today" || !stationId || !stationCity) {
+    if (horizon === "today") {
       setExtendedSeries(null);
+      setSeriesState("idle");
+      setSeriesError(null);
+      return;
+    }
+    if (!stationId || !stationCity) {
+      setExtendedSeries(null);
+      setSeriesState("idle");
+      setSeriesError("unknown_station");
       return;
     }
     const controller = new AbortController();
-    const hours = horizon === "3d" ? 72 : 168;
+    // Beim Umschalten sofort den historischen Teil laden (72 h bzw. 168 h) —
+    // nicht erst 24 h Tagesbestand zeigen und die Serie nachschieben.
+    setSeriesState("loading");
+    setSeriesError(null);
+    setExtendedSeries(null);
+    const hours = HISTORY_HORIZON_HOURS[horizon];
     api
       .get<SeriesResponse>(
         withQuery("series", { city: stationCity, station_id: stationId, fuel, hours }),
         controller.signal,
       )
       .then((res) => {
-        if (!controller.signal.aborted && Array.isArray(res?.points)) {
+        if (controller.signal.aborted) return;
+        if (Array.isArray(res?.points) && !res.error_code) {
           setExtendedSeries(res);
+          setSeriesState("ready");
+        } else {
+          setExtendedSeries(null);
+          setSeriesError(res?.error_code ?? "influx_read_failed");
+          setSeriesState("error");
         }
       })
-      .catch(() => {
-        if (!controller.signal.aborted) setExtendedSeries(null);
+      .catch((error: unknown) => {
+        if (controller.signal.aborted) return;
+        setExtendedSeries(null);
+        setSeriesError(error instanceof Error ? error.message : "series_read_failed");
+        setSeriesState("error");
       });
     return () => controller.abort();
   }, [horizon, stationId, stationCity, fuel, refreshKey]);
 
-  const activeActualPoints = useMemo(() => {
-    const raw =
-      horizon !== "today" && extendedSeries?.points?.length
-        ? extendedSeries.points
-        : overview?.day?.points ?? [];
-    return mapHistoryPoints(raw);
-  }, [horizon, extendedSeries, overview?.day?.points]);
+  const daySeries: DaySeriesResponse | null = overview?.day ?? null;
 
-  const { forecastMedian, forecastBand } = useMemo(() => {
-    const rawForecast =
-      horizon === "today"
-        ? forecast?.points
-        : horizon === "3d"
-          ? forecast?.points_3d?.length
-            ? forecast.points_3d
-            : sliceHorizonPoints(forecast?.points_7d, 72)
-          : forecast?.points_7d;
+  const activeActualPoints = useMemo(
+    () =>
+      actualPointsFor(
+        horizon,
+        daySeries?.points,
+        horizon === "today" ? null : extendedSeries?.points,
+      ),
+    [horizon, daySeries?.points, extendedSeries?.points],
+  );
 
-    const sampled = downsample(rawForecast ?? []);
-    const median = sampled
-      .map((pt) => {
-        const x = Date.parse(pt.timestamp);
-        return Number.isFinite(x) && pt.q50 != null && Number.isFinite(pt.q50)
-          ? { x, y: pt.q50 }
-          : null;
-      })
-      .filter((pt): pt is { x: number; y: number } => pt !== null);
+  const forecastHorizon = FORECAST_HORIZON_HOURS[horizon];
 
-    const band = sampled
-      .map((pt) => {
-        const x = Date.parse(pt.timestamp);
-        if (
-          !Number.isFinite(x) ||
-          pt.q025 == null ||
-          pt.q975 == null ||
-          !Number.isFinite(pt.q025) ||
-          !Number.isFinite(pt.q975)
-        ) {
-          return null;
-        }
-        return { x, y: [pt.q025, pt.q975] as [number, number] };
-      })
-      .filter((pt): pt is { x: number; y: [number, number] } => pt !== null);
-
-    if (median.length > 0) {
-      return { forecastMedian: median, forecastBand: band };
-    }
-
-    const src =
+  const forecastData = useMemo(() => {
+    const raw = forecast?.points_7d?.length ? forecast.points_7d : forecast?.points;
+    const sliced = sliceForecastPoints(raw, Date.now(), forecastHorizon);
+    const fromCurve = forecastSeries(sliced);
+    if (fromCurve.median.length > 0) return fromCurve;
+    // Ohne Kurve: nur die echten Entscheidungsfenster, nie eine erfundene Linie.
+    const windows =
       horizon === "today"
         ? overview?.decide?.windows_today ?? overview?.decide?.windows_week
         : overview?.decide?.windows_week ?? overview?.decide?.windows_today;
     return {
-      forecastMedian: buildForecastWindowPoints(src, horizon),
-      forecastBand: [] as Array<{ x: number; y: [number, number] }>,
+      median: windowForecast(windows, Date.now(), forecastHorizon),
+      band: [] as Array<{ x: number; y: [number, number] }>,
     };
-  }, [forecast, horizon, overview?.decide?.windows_today, overview?.decide?.windows_week]);
+  }, [
+    forecast?.points,
+    forecast?.points_7d,
+    forecastHorizon,
+    horizon,
+    overview?.decide?.windows_today,
+    overview?.decide?.windows_week,
+  ]);
 
   const stats = useMemo(() => computeHistoryStats(activeActualPoints), [activeActualPoints]);
+  const window = useMemo(
+    () => chartWindow(activeActualPoints, forecastData),
+    [activeActualPoints, forecastData],
+  );
+  const gaps = useMemo(
+    () => largestGap(activeActualPoints, forecastData),
+    [activeActualPoints, forecastData],
+  );
 
   const forecastMin = useMemo(() => {
-    if (!forecastMedian.length) return null;
-    let minVal = forecastMedian[0].y;
-    for (const pt of forecastMedian) {
+    if (!forecastData.median.length) return null;
+    let minVal = forecastData.median[0].y;
+    for (const pt of forecastData.median) {
       if (pt.y < minVal) minVal = pt.y;
     }
     return minVal;
-  }, [forecastMedian]);
+  }, [forecastData.median]);
 
   const series = useMemo(() => {
     const list: Array<{
@@ -206,17 +183,17 @@ export function PriceHistoryChart({ overview, loading = false }: PriceHistoryCha
       type?: string;
       data: Array<{ x: number; y: number | null | [number, number] }>;
     }> = [];
-    if (forecastBand.length > 0) {
+    if (forecastData.band.length > 0) {
       list.push(
         {
           name: "Q97,5 (95-%-Band)",
           type: "line",
-          data: forecastBand.map((point) => ({ x: point.x, y: point.y[1] })),
+          data: forecastData.band.map((point) => ({ x: point.x, y: point.y[1] })),
         },
         {
           name: "Q2,5 (95-%-Band)",
           type: "line",
-          data: forecastBand.map((point) => ({ x: point.x, y: point.y[0] })),
+          data: forecastData.band.map((point) => ({ x: point.x, y: point.y[0] })),
         },
       );
     }
@@ -225,52 +202,48 @@ export function PriceHistoryChart({ overview, loading = false }: PriceHistoryCha
       type: "area",
       data: activeActualPoints.map((p) => ({ x: p.x, y: p.y })),
     });
-    if (forecastMedian.length > 0) {
+    if (forecastData.median.length > 0) {
       list.push({
         name: "Prognose",
         type: "line",
-        data: forecastMedian,
+        data: forecastData.median,
       });
     }
     return list;
-  }, [activeActualPoints, forecastMedian, forecastBand]);
+  }, [activeActualPoints, forecastData]);
 
   const yBounds = useMemo(() => {
     const values: Array<number | null> = [];
     for (const pt of activeActualPoints) values.push(pt.y);
-    for (const pt of forecastMedian) values.push(pt.y);
-    for (const pt of forecastBand) {
+    for (const pt of forecastData.median) values.push(pt.y);
+    for (const pt of forecastData.band) {
       values.push(pt.y[0], pt.y[1]);
     }
     if (stats.median != null && Number.isFinite(stats.median)) {
       values.push(stats.median);
     }
     return computeDynamicYBounds(values, 0.015);
-  }, [activeActualPoints, forecastMedian, forecastBand, stats.median]);
+  }, [activeActualPoints, forecastData, stats.median]);
 
   const options = useMemo<ApexOptions>(() => {
     const recWindow = overview?.decide?.primary?.recommended_window;
     const recStart = recWindow?.start ? Date.parse(recWindow.start) : NaN;
     const recEnd = recWindow?.end ? Date.parse(recWindow.end) : NaN;
 
-    const noonToday = new Date();
-    noonToday.setHours(12, 0, 0, 0);
-    const noonMs = noonToday.getTime();
-
     const xaxisAnnotations: NonNullable<ApexOptions["annotations"]>["xaxis"] = [];
-    if (Number.isFinite(noonMs) && activeActualPoints.length > 0) {
-      const firstX = activeActualPoints[0].x;
-      const lastX = Math.max(
-        activeActualPoints[activeActualPoints.length - 1].x,
-        forecastMedian[forecastMedian.length - 1]?.x ?? 0,
-      );
-      if (noonMs >= firstX && noonMs <= lastX) {
+    if (window) {
+      // 12-Uhr-Marke je sichtbarem Tag aus dem Berliner Kalender — im 7d-Modus
+      // also eine Marke pro Tag statt nur „heute“ (das lag rechts außerhalb).
+      const noons = berlinNoonsBetween(window.min, window.max);
+      const labelled = noons.length <= 2 ? noons : noons.slice(1, -1);
+      for (const noonMs of noons) {
+        const showLabel = noons.length <= 2 || labelled.includes(noonMs);
         xaxisAnnotations.push({
           x: noonMs,
           borderColor: M3_CHART_COLORS.border,
           strokeDashArray: 4,
           label: {
-            text: "12:00 Regel",
+            text: showLabel ? "12:00 Regel" : "",
             orientation: "horizontal",
             position: "bottom",
             offsetY: -6,
@@ -284,7 +257,12 @@ export function PriceHistoryChart({ overview, loading = false }: PriceHistoryCha
         });
       }
     }
-    if (Number.isFinite(recStart) && Number.isFinite(recEnd) && recEnd > recStart) {
+    if (
+      Number.isFinite(recStart) &&
+      Number.isFinite(recEnd) &&
+      recEnd > recStart &&
+      (!window || (recStart <= window.max && recEnd >= window.min))
+    ) {
       xaxisAnnotations.push({
         x: recStart,
         x2: recEnd,
@@ -303,6 +281,16 @@ export function PriceHistoryChart({ overview, loading = false }: PriceHistoryCha
             fontSize: "10px",
           },
         },
+      });
+    }
+
+    const origin = forecast?.origin ? Date.parse(forecast.origin) : NaN;
+    if (Number.isFinite(origin) && (!window || (origin >= window.min && origin <= window.max))) {
+      xaxisAnnotations.push({
+        x: origin,
+        borderColor: M3_CHART_COLORS.wait,
+        strokeDashArray: 4,
+        label: { text: "Jetzt / Modellstart", style: { color: M3_CHART_COLORS.wait, background: M3_CHART_COLORS.surfaceHigh, fontSize: "10px" } },
       });
     }
 
@@ -352,16 +340,7 @@ export function PriceHistoryChart({ overview, loading = false }: PriceHistoryCha
       });
     }
 
-    const origin = forecast?.origin ? Date.parse(forecast.origin) : NaN;
-    if (Number.isFinite(origin)) {
-      xaxisAnnotations.push({
-        x: origin,
-        borderColor: M3_CHART_COLORS.wait,
-        strokeDashArray: 4,
-        label: { text: "Jetzt / Modellstart", style: { color: M3_CHART_COLORS.wait, background: M3_CHART_COLORS.surfaceHigh, fontSize: "10px" } },
-      });
-    }
-    const hasBand = forecastBand.length > 0;
+    const hasBand = forecastData.band.length > 0;
     const colors = hasBand
       ? [M3_CHART_COLORS.neutral, M3_CHART_COLORS.neutral, M3_CHART_COLORS.wait, M3_CHART_COLORS.go]
       : [M3_CHART_COLORS.wait, M3_CHART_COLORS.go];
@@ -405,6 +384,8 @@ export function PriceHistoryChart({ overview, loading = false }: PriceHistoryCha
       },
       xaxis: {
         type: "datetime",
+        min: window?.min,
+        max: window?.max,
         labels: {
           datetimeUTC: false,
           format: horizon === "today" ? "HH:mm" : "dd.MM HH:mm",
@@ -440,8 +421,8 @@ export function PriceHistoryChart({ overview, loading = false }: PriceHistoryCha
     overview?.decide?.primary?.recommended_window,
     forecast?.origin,
     activeActualPoints,
-    forecastMedian,
-    forecastBand.length,
+    forecastData,
+    window,
     stats,
     horizon,
     yBounds.min,
@@ -449,12 +430,31 @@ export function PriceHistoryChart({ overview, loading = false }: PriceHistoryCha
   ]);
 
   const count = activeActualPoints.length;
+  const forecastCount = forecastData.median.length;
+  const historyMissing = horizon !== "today" && seriesState === "error";
+  const historyLoading = horizon !== "today" && seriesState === "loading";
+  const subtitle = [
+    `${count} Messpunkte`,
+    horizon === "today"
+      ? null
+      : `${Math.round(HISTORY_HORIZON_HOURS[horizon] / 24)} Tage zurück`,
+    forecastCount > 0 ? `Prognose ${Math.round(forecastHorizon)} h` : null,
+  ]
+    .filter(Boolean)
+    .join(" · ");
+
+  const gapHint =
+    gaps.largestGapHours >= 6 && gaps.between
+      ? `Bestandslücke im Verlauf: ${Math.round(gaps.largestGapHours)} h ohne Messung${
+          gaps.between === "ist" ? " (Ist-Linie)" : " (Prognose)"
+        }.`
+      : null;
 
   return (
     <M3Card
       eyebrow="Preisverlauf"
       title="Tages- & Horizontverlauf"
-      subtitle={`${count} Messpunkte`}
+      subtitle={subtitle}
       actions={
         <SegmentedButton
           options={HORIZON_OPTIONS}
@@ -466,8 +466,20 @@ export function PriceHistoryChart({ overview, loading = false }: PriceHistoryCha
       }
       className="day-curve-card"
     >
-      <div className="price-chart-body">
-        {count > 0 || forecastMedian.length > 0 ? (
+      <div className="price-chart-body" aria-busy={historyLoading}>
+        {historyMissing ? (
+          <div className="empty-state price-curve-empty" role="status">
+            <span>
+              Verlauf der letzten {Math.round(HISTORY_HORIZON_HOURS[horizon] / 24)} Tage nicht lesbar
+              — Code: {seriesError ?? "influx_read_failed"}.
+            </span>
+            <span className="muted-line">
+              {forecastCount > 0
+                ? "Die Prognose bleibt sichtbar; der Ist-Verlauf fehlt."
+                : "Es wird keine 24-Stunden-Linie als Ersatz gestreckt."}
+            </span>
+          </div>
+        ) : count > 0 || forecastCount > 0 ? (
           <>
             <ApexChart
               type={"line"}
@@ -494,7 +506,7 @@ export function PriceHistoryChart({ overview, loading = false }: PriceHistoryCha
                   Prognose-Tief <b className="numeric">{euroPerLiter(forecastMin)}</b>
                 </span>
               )}
-              {forecastBand.length > 0 && (
+              {forecastData.band.length > 0 && (
                 <span className="legend-series">
                   <i className="legend-swatch legend-swatch-band" aria-hidden="true" />
                   95-%-Band
@@ -503,14 +515,22 @@ export function PriceHistoryChart({ overview, loading = false }: PriceHistoryCha
               <span>
                 Stand <b className="numeric">{clockLabel(activeActualPoints.at(-1)?.timestamp)}</b>
               </span>
+              {activeActualPoints.length > 0 && stats.validCount < activeActualPoints.length && (
+                <span title="Geschlossene Meldungen tragen keinen Preis und erscheinen als Lücke">
+                  dicht <b className="numeric">{percentLabel((stats.validCount / activeActualPoints.length) * 100, 0)}</b>
+                </span>
+              )}
             </div>
+            {gapHint && <p className="muted-line">{gapHint}</p>}
           </>
-        ) : loading && !overview ? (
+        ) : historyLoading || (loading && !overview) ? (
           <div className="empty-state price-curve-empty" aria-busy="true">
-            Preisverlauf wird geladen …
+            {historyLoading
+              ? `Verlauf der letzten ${Math.round(HISTORY_HORIZON_HOURS[horizon] / 24)} Tage wird geladen …`
+              : "Preisverlauf wird geladen …"}
           </div>
         ) : (
-          <div className="empty-state price-curve-empty">Noch kein Tagesverlauf vorhanden.</div>
+          <div className="empty-state price-curve-empty">{HORIZON_EMPTY_HINT[horizon]}</div>
         )}
       </div>
     </M3Card>

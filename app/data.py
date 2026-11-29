@@ -4,6 +4,7 @@ import datetime as dt
 import hashlib
 import html
 import json
+import logging
 import math
 import os
 import threading
@@ -48,6 +49,14 @@ STRIP_BAND_HOURS = 168
 STRIP_BAND_MIN_DAYS = 3
 STRIP_BAND_MIN_POINTS = 96
 DAY_SERIES_HOURS = 24
+# Wochen-Heatmap: InfluxDB liefert die letzten bis zu 12 Wochen voraggregiert
+# auf **eine Stunde** je Station — nicht den 5-Minuten-Rohpunkt jedes Polls.
+# Das ist der Bucket, den die DoW×Stunde-Matrix ohnehin bildet; ohne ihn
+# zog ein 6-Wochen-Fenster über zehntausende Zeilen und lief in den Read-
+# Timeout (sichtbar als pauschales `influx_read_failed` in der GUI).
+HEATMAP_AGGREGATE_WINDOW = "1h"
+
+logger = logging.getLogger("tankapp.data")
 
 
 def _calibration_active(value: Any) -> bool:
@@ -2408,15 +2417,23 @@ class LiveData:
                 "days": [],
                 "hours": [],
                 "matrix": [],
+                "diagnostics": {"read_error": "influx_not_configured"},
             }
 
+        rows_scanned = 0
         try:
-            cfg = influx.load_config(self.settings.influx_env, timeout=10)
+            cfg = influx.load_config(self.settings.influx_env, timeout=30)
             cfg.validate()
             lookup = influx.station_lookup(self.settings.polling)
             city_stations = [sid for (c, sid) in metas if c == city]
             if not city_stations:
                 raise ValueError("unknown_city")
+            # 6–8 Wochen × bis zu 20 Stationen sind bei 5-Minuten-Polling
+            # zehntausende Rohpunkte. Deshalb aggregiert **InfluxDB** auf
+            # 1-h-Buckets je (station_id, Stunde): Die Heatmap braucht
+            # Wochentag × Stunde, nicht den 5-Minuten-Takt. Die Bucket-Zeit
+            # ist der repräsentative Zeitstempel der Stunde — Median/Mittel
+            # der Zelle bleiben so eine echte Preisbeobachtung.
             query = influx.flux_query(
                 cfg.bucket,
                 fuel,
@@ -2424,19 +2441,24 @@ class LiveData:
                 now,
                 [city],
                 {city: city_stations},
+                aggregate_window=HEATMAP_AGGREGATE_WINDOW,
             )
+            city_station_set = set(city_stations)
             points = []
             for raw in self.query(cfg, query):
+                rows_scanned += 1
                 # `city` is an Influx field (not a tag); older rows may omit it.
                 # The configured UUID set is authoritative and unambiguous.
                 sid = str(raw.get("station_id") or "").strip()
-                if sid not in city_stations:
+                if sid not in city_station_set:
                     continue
                 raw = dict(raw)
                 raw["city"] = city
                 try:
                     row = influx.normalized_row(raw, lookup, fuel)
                 except Exception:
+                    # Eine defekte Zeile ist keine Lesestörung; sie fällt
+                    # gezählt aus, statt die ganze Wochenansicht zu leeren.
                     continue
                 stamp = influx.instant(row["timestamp"])
                 if not start <= stamp <= now:
@@ -2449,34 +2471,42 @@ class LiveData:
                     continue
                 points.append(
                     {
+                        # Bucket-Zeitstempel bleiben unverändert: Er ist die
+                        # ehrliche Reichweite des Bestands. Die Zelle ist die
+                        # Berliner Stunde dieses Zeitstempels; Berlin-Offsets
+                        # sind ganze Stunden, ein Bucket an :00 oder :30 fällt
+                        # damit garantiert in dieselbe Stunde.
                         "timestamp": stamp,
                         "station_id": row["station_id"],
                         "price": price_val,
                     }
                 )
                 if len(points) > 200_000:
-                    raise ValueError("Too many points")
+                    raise ValueError("too_many_points")
         except ValueError as e:
-            if str(e) == "Too many points":
-                return {
-                    "error_code": "too_many_points",
-                    "days": [],
-                    "hours": [],
-                    "matrix": [],
-                }
-            return {
-                "error_code": "influx_read_failed",
-                "days": [],
-                "hours": [],
-                "matrix": [],
-            }
-        except Exception:
-            return {
-                "error_code": "influx_read_failed",
-                "days": [],
-                "hours": [],
-                "matrix": [],
-            }
+            # Eingabe-/Bestandsfehler behalten ihren **eigenen** Code: Ein
+            # unbekannter Ort ist keine Lesestörung, und `influx_read_failed`
+            # hat die GUI bisher in die falsche Richtung suchen lassen.
+            input_code = str(e)
+            if input_code in (
+                "unknown_city",
+                "unknown_station",
+                "invalid_fuel",
+                "invalid_kind",
+                "invalid_weeks",
+                "invalid_basis",
+            ):
+                return self._heatmap_error(input_code, e, rows_scanned=rows_scanned)
+            code = (
+                "too_many_points"
+                if input_code == "too_many_points"
+                else "influx_read_failed"
+            )
+            return self._heatmap_error(code, e, rows_scanned=rows_scanned)
+        except Exception as e:
+            return self._heatmap_error(
+                "influx_read_failed", e, rows_scanned=rows_scanned
+            )
 
         result = build_heatmap(
             points,
@@ -2512,6 +2542,51 @@ class LiveData:
             "law_floor": result["law_floor"],
             "points_before_law": result["points_before_law"],
             "error_code": None,
+        }
+
+    def _heatmap_error(
+        self,
+        code: str,
+        exc: BaseException,
+        rows_scanned: int = 0,
+        aggregate_window: str | None = HEATMAP_AGGREGATE_WINDOW,
+    ):
+        """Benannter Fehler **mit** Ursache und Zählern statt stillem Schlucken.
+
+        Vorher endete jede Ausnahme in ``influx_read_failed`` — Typ, Phase und
+        Anzahl gelesener Zeilen waren verloren, und die GUI konnte nur raten.
+        Die Meldung ist bereinigt (``app/errors.redact``: Pfade, Tokens, URLs),
+        damit sie in der Laboransicht erscheinen darf.
+        """
+        from .errors import public_detail
+
+        logger.warning(
+            "heatmap_influx_error: %s",
+            exc,
+            exc_info=True,
+            extra={"influx_error_code": code, "rows_scanned": rows_scanned},
+        )
+        detail = public_detail(exc)
+        if rows_scanned:
+            detail = f"{detail} · gelesene Zeilen: {rows_scanned}"
+        return {
+            "error_code": code,
+            "days": [],
+            "hours": [],
+            "matrix": [],
+            "diagnostics": {
+                "read_error": code,
+                "error_detail": detail,
+                "error_type": type(exc).__name__,
+                "rows_scanned": rows_scanned,
+                # Nur ein Lesefehler hat eine Abfrage mit Aggregationsfenster;
+                # ein Validierungsfehler log nichts über Influx.
+                "aggregate_window": (
+                    aggregate_window
+                    if code in ("influx_read_failed", "too_many_points")
+                    else None
+                ),
+            },
         }
 
     def selection(self, fuel="e10", city=None):

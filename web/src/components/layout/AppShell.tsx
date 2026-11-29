@@ -27,9 +27,12 @@ const tabs: Array<{ id: TabId; label: string; Icon: typeof Home }> = [
   { id: "glossar", label: "Glossar", Icon: BookOpen },
 ];
 
-function normalizeUrl(tab: TabId, replace = false) {
+function normalizeUrl(tab: TabId, replace = false, anchor?: string) {
   const current = `${window.location.pathname}${window.location.search}${window.location.hash}`;
-  const next = urlForTab(current, tab);
+  const base = urlForTab(current, tab);
+  // Deep-Link aus der Entscheidungskarte: `?tab=labor#lab-calibration`.
+  // Ohne Anker bleibt ein vorhandener Hash unverändert (Share-Links).
+  const next = anchor ? `${base.split("#")[0]}#${anchor}` : base;
   if (replace) window.history.replaceState(null, "", next);
   else if (next !== current) window.history.pushState(null, "", next);
 }
@@ -82,10 +85,16 @@ export function AppShell() {
     return () => window.removeEventListener("popstate", onPopState);
   }, []);
 
-  const go = useCallback((next: TabId) => {
+  const go = useCallback((next: TabId, anchor?: string) => {
     setTab(next);
     setMenuOpen(false);
-    normalizeUrl(next);
+    normalizeUrl(next, false, anchor);
+    if (anchor) {
+      // Erst nach dem Tab-Wechsel scrollen, sonst existiert der Anker noch nicht.
+      window.setTimeout(() => {
+        document.getElementById(anchor)?.scrollIntoView({ behavior: "smooth", block: "start" });
+      }, 60);
+    }
   }, []);
   const closeMenu = useCallback(() => setMenuOpen(false), []);
   const selected = tabs.find((item) => item.id === tab)!;
@@ -135,7 +144,7 @@ export function AppShell() {
           )}
           <Suspense fallback={null}>
             {tab === "overview" ? (
-              <OverviewPage data={overview} stations={stations} stationsLoading={stationsLoading} navigate={(next) => go(next)} />
+              <OverviewPage data={overview} stations={stations} stationsLoading={stationsLoading} navigate={(next, anchor) => go(next, anchor)} />
             ) : tab === "stationen" ? (
               <StationsPage />
             ) : tab === "labor" ? (

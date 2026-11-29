@@ -5,6 +5,11 @@ export interface ReliabilityBinView {
   count: number;
 }
 
+/** Unter dieser Stichprobe werden die Bins zu Quartilen zusammengefasst. */
+export const CALIBRATION_QUARTILE_BELOW = 40;
+/** Unter dieser Stichprobe gilt die Kurve als vorläufig (Hinweis im Chart). */
+export const CALIBRATION_PROVISIONAL_BELOW = 30;
+
 function finiteNumber(value: unknown): number | null {
   return typeof value === "number" && Number.isFinite(value) ? value : null;
 }
@@ -38,4 +43,263 @@ export function reliabilityBinView(bin: Record<string, unknown>, index: number):
       finiteNumber(bin.actual),
     count: finiteNumber(bin.n) ?? finiteNumber(bin.count) ?? 0,
   };
+}
+
+export interface CalibrationAggregate {
+  /** Angezeigte Bins: 10-%-Raster oder 4 Quartile. */
+  views: ReliabilityBinView[];
+  /** Summe der Beobachtungen über alle Bins. */
+  totalN: number;
+  /** `true`, wenn zu Quartilen zusammengefasst wurde. */
+  quartile: boolean;
+  /** `true`, wenn die Kurve als vorläufig gekennzeichnet wird (`totalN < 30`). */
+  provisional: boolean;
+  /** Hinweiszeile unter dem Diagramm — `null`, sobald die Stichprobe trägt. */
+  note: string | null;
+}
+
+const QUARTILE_RANGES = ["0–25 %", "25–50 %", "50–75 %", "75–100 %"];
+
+/**
+ * Adaptive Bin-Breite der Kalibrierung.
+ *
+ * Befund (n = 13): In zehn 10-%-Bins lagen je 0, 1 oder 2 Beobachtungen, die
+ * gemessene Trefferquote sprang zwischen 0 % und 100 % — ein Kamm, der wie ein
+ * Fehler aussah. Unter 40 Beobachtungen werden die Bins deshalb zu vier
+ * Quartilen zusammengefasst (stichprobengewichtet, kein Verwerfen), ab 40
+ * bleibt das 10-%-Raster. Jeder Balken trägt seine Stichprobe (`n=`), und
+ * unter 30 Beobachtungen sagt die Unterzeile, dass die Kurve noch wandert.
+ *
+ * Wichtig für den echten Vertrag: `feedback._reliability_bins` **überspringt
+ * leere Bins**. Bei n = 13 kommen also 4–6 Bins an, nicht zehn — die
+ * Zuordnung zum Quartil läuft deshalb über die Wahrscheinlichkeitsposition
+ * (`lo`/`hi`, sonst der Bin-Text), nie über den Array-Index.
+ *
+ * Zugeordnet wird ein Bin **ganz** (kein Aufteilen von Stichproben): Der
+ * Server schickt feste 0,1-Bins, deshalb kann höchstens der Grenzbin
+ * (0,2–0,3 bzw. 0,5–0,6) eine Quartilsgrenze berühren. Eine ehrliche
+ * Näherung mit sichtbarer Fallzahl ist besser als eine Zerlegung, die
+ * `n = 3,6` behauptet.
+ */
+
+/** Mittelpunkt eines Bins in [0, 1] — Grundlage der Quartil-Zuordnung. */
+function binCenter(bin: Record<string, unknown>, index: number, total: number): number | null {
+  const low = finiteNumber(bin.lo);
+  const high = finiteNumber(bin.hi);
+  if (low != null && high != null) return (low + high) / 2;
+  const label = String(bin.range ?? bin.bin ?? "");
+  const numbers = label.match(/\d+(?:[.,]\d+)?/g);
+  if (numbers && numbers.length >= 2) {
+    const first = Number(numbers[0].replace(",", "."));
+    const second = Number(numbers[1].replace(",", "."));
+    if (Number.isFinite(first) && Number.isFinite(second) && second >= first) {
+      return (first + second) / 2;
+    }
+  }
+  // Ohne Positionsangabe bleibt nur das Raster: gleichmäßige Verteilung.
+  return total > 0 ? (index + 0.5) / total : null;
+}
+
+function averageOf(views: ReliabilityBinView[]): ReliabilityBinView | null {
+  let predictedWeighted = 0;
+  let observedWeighted = 0;
+  let predictedWeight = 0;
+  let count = 0;
+  for (const view of views) {
+    const n = view.count > 0 ? view.count : 0;
+    count += n;
+    if (view.predicted != null && n > 0) {
+      predictedWeighted += view.predicted * n;
+      predictedWeight += n;
+    }
+    if (view.observed != null && n > 0) observedWeighted += view.observed * n;
+  }
+  if (count === 0) return null;
+  return {
+    range: "",
+    predicted: predictedWeight > 0 ? predictedWeighted / predictedWeight : null,
+    observed: count > 0 ? observedWeighted / count : null,
+    count,
+  };
+}
+
+export function calibrationBins(
+  bins: Array<Record<string, unknown>>,
+): CalibrationAggregate {
+  const views = bins.map((bin, index) => reliabilityBinView(bin, index));
+  const totalN = views.reduce((sum, view) => sum + (view.count > 0 ? view.count : 0), 0);
+  const provisional = totalN > 0 && totalN < CALIBRATION_PROVISIONAL_BELOW;
+  const note =
+    totalN > 0 && totalN < CALIBRATION_PROVISIONAL_BELOW
+      ? `Vorläufige Kurve (n=${totalN}) — stabilisiert sich ab ca. 30–50 Tagen.`
+      : null;
+  if (totalN >= CALIBRATION_QUARTILE_BELOW) {
+    return { views, totalN, quartile: false, provisional, note };
+  }
+  const centers = bins.map((bin, index) => binCenter(bin, index, bins.length));
+  if (centers.some((center) => center == null)) {
+    // Ohne Positionsangabe wird nicht geraten: Dann bleiben die echten Bins
+    // stehen (kein erfundenes Quartil, keine verschobene Zuordnung).
+    return { views, totalN, quartile: false, provisional, note };
+  }
+  const groups: ReliabilityBinView[][] = [[], [], [], []];
+  views.forEach((view, index) => {
+    const center = Math.min(0.999_999, Math.max(0, centers[index] as number));
+    groups[Math.floor(center * 4)].push(view);
+  });
+  const quarters: ReliabilityBinView[] = groups.map((group, index) => {
+    const averaged = averageOf(group);
+    return {
+      // Leere Quartile bleiben sichtbar: die Achse zeigt die ganze Skala.
+      range: QUARTILE_RANGES[index],
+      predicted: averaged?.predicted ?? null,
+      observed: averaged?.observed ?? null,
+      count: averaged?.count ?? 0,
+    };
+  });
+  return { views: quarters, totalN, quartile: true, provisional, note };
+}
+
+/** Datenlabel über jedem Balken: Wert und Stichprobe (`67 % (n=3)`). */
+export function calibrationBarLabel(view: ReliabilityBinView): string {
+  if (view.observed == null) return "";
+  const rounded = Math.round(view.observed * 1000) / 10;
+  const pct = Number.isInteger(rounded) ? String(rounded) : `${rounded}`.replace(".", ",");
+  return `${pct} % (n=${view.count})`;
+}
+
+/** Vertragskohorte, für die das Gate zählt (AP4: nachvollziehbar benannt). */
+export const COHORT_LABEL = "e10 · raw · decision-v1-sliding-60m";
+
+/** M7-Schwelle: ab n Tagen gilt die Kalibrierung als aussagekräftig. */
+export const GATE_TARGET_N = 100;
+/** Frühester sinnvoller Wechsel: ab dieser Stichprobe ist die Kurve grob belastbar. */
+export const GATE_EARLY_N = 30;
+
+const VOID_REASON_TEXT: Record<string, string> = {
+  no_advice:
+    "Keine Empfehlung ausgespielt (Gate gesperrt oder reine Beobachtung) — nichts, was gegen einen Preis abrechenbar wäre.",
+  no_emit_price: "Zum Ausspielzeitpunkt fehlte ein Stationspreis als Anker.",
+  legacy_no_window:
+    "Altbestand ohne ISO-Zeitfenster — das Fenster lässt sich nicht rekonstruieren.",
+  beyond_series_range:
+    "Zeitfenster liegt mehr als 168 h zurück; die Preisserie reicht dafür nicht.",
+  no_alt_station:
+    "Empfehlung „woanders tanken“ ohne benannte Alternativstation.",
+  no_station: "Snapshot ohne Stationszuordnung.",
+  no_city: "Snapshot ohne Stadt — Abrechnung gegen eine geratene Stadt wäre falsch.",
+  no_realized_price:
+    "Für das Fenster kam auch nach der Karenz kein realisierter Preis an (Lücke/Station zu).",
+  unknown: "Altbestand ohne Grund — bleibt bewusst unter „unknown“ statt zu fehlen.",
+};
+
+export interface VoidReasonView {
+  reason: string;
+  count: number;
+  text: string;
+}
+
+/** Void-Gründe absteigend nach Häufigkeit, mit lesbarer Erklärung. */
+export function voidReasonViews(counts: Record<string, unknown> | undefined): VoidReasonView[] {
+  if (!counts || typeof counts !== "object") return [];
+  const rows: VoidReasonView[] = [];
+  for (const [reason, raw] of Object.entries(counts)) {
+    const count = typeof raw === "number" && Number.isFinite(raw) ? raw : 0;
+    rows.push({ reason, count, text: VOID_REASON_TEXT[reason] ?? "Grund ohne hinterlegte Erklärung." });
+  }
+  return rows
+    .filter((row) => row.count > 0)
+    .sort((a, b) => b.count - a.count || a.reason.localeCompare(b.reason));
+}
+
+export interface GateCountdown {
+  /** Bereits gezählte Empfehlungen der aktiven Kohorte. */
+  n: number;
+  target: number;
+  /** Geschätzte Resttage bis n = 100 (`null`, wenn die Rate fehlt). */
+  daysRemaining: number | null;
+  /** Einordnung, ab wann ein Wechsel auf kalibriert Sinn ergibt. */
+  text: string;
+  /** `true`, sobald das Gate die Stichprobe erreicht hat. */
+  complete: boolean;
+}
+
+/**
+ * Resttage bis n = 100 aus dem Ledger — nicht aus der Kalenderzeit.
+ *
+ * Ohne belastbare Tagesrate (weniger als zwei Tagesblöcke) existiert keine
+ * Zahl; dann bleibt `daysRemaining` leer und der Text nennt die Rohgröße
+ * „~1 Empfehlung/Tag“ nur als Annahme, nicht als Termin.
+ */
+export function gateCountdown(input: {
+  n: number | null;
+  target?: number | null;
+  estimatedDaysRemaining?: number | null;
+}): GateCountdown {
+  const n = Math.max(0, Math.round(input.n ?? 0));
+  const target =
+    input.target != null && Number.isFinite(input.target) && input.target > 0
+      ? Math.round(input.target)
+      : GATE_TARGET_N;
+  const complete = n >= target;
+  const days =
+    input.estimatedDaysRemaining != null && Number.isFinite(input.estimatedDaysRemaining)
+      ? Math.max(0, Math.round(input.estimatedDaysRemaining))
+      : complete
+        ? 0
+        : null;
+  const parts: string[] = [];
+  if (complete) {
+    parts.push(`Gate-Stichprobe erreicht (${n} / ${target})`);
+  } else {
+    parts.push(`${n} / ${target} Empfehlungen gezählt`);
+    parts.push(
+      days != null
+        ? `noch ~${days} Tage bei gleichbleibender Rate`
+        : "Resttage erst ab zwei Tagesblöcken schätzbar",
+    );
+    if (n >= GATE_EARLY_N) {
+      parts.push(
+        `ab n ≥ ${GATE_EARLY_N} ist die Kurve grob belastbar — voll kalibriert erst ab n = ${target}`,
+      );
+    } else {
+      parts.push(`frühe Einschätzung ab n ≥ ${GATE_EARLY_N}, Freigabe ab n = ${target}`);
+    }
+  }
+  return { n, target, daysRemaining: days, text: parts.join(" · "), complete };
+}
+
+/**
+ * Warum 77,8 % PICP im `raw`-Modus normal ist.
+ *
+ * ``raw`` heißt: Die Intervalle stammen direkt aus der Modellverteilung, das
+ * Isotonic-/Conformal-Gate darf sie noch nicht weiten. Die nominelle
+ * 95-%-Abdeckung wird deshalb systematisch verfehlt, bis die Kalibrierung
+ * öffnet — ein Befund über den Modus, kein Fehler der Prognose.
+ */
+export function picpExplanation(picpPct: number | null | undefined, rawMode: boolean): string | null {
+  if (picpPct == null || !Number.isFinite(picpPct)) return null;
+  const shown = `${picpPct.toLocaleString("de-DE", { maximumFractionDigits: 1 })} %`;
+  if (!rawMode) {
+    return `PICP ${shown} gemessen — Ziel ≥ 90 % der Tagesminima im 95-%-Band.`;
+  }
+  return (
+    `PICP ${shown}: Im Roh-Modus (raw) wird das 95-%-Band nicht geweitet — ` +
+    "das Conformal-Gate greift erst nach der Kalibrierung. Unter 90 % ist hier " +
+    "der erwartete Zustand, kein Prognosefehler."
+  );
+}
+
+/** Text für „letzter Lauf“ eines Jobs (Settlement/Kalibrierung). */
+export function jobRunLine(job: { last_success_at?: string | null; finished_at?: string | null; state?: string; error_detail?: string | null } | undefined): string {
+  if (!job) return "Kein Job-Lauf protokolliert";
+  const stamp = job.last_success_at ?? job.finished_at ?? null;
+  const error = job.error_detail ? ` · letzter Fehler: ${job.error_detail}` : "";
+  if (!stamp) {
+    if (!job.state) return "Kein Job-Lauf protokolliert";
+    return `Noch kein erfolgreicher Lauf (${job.state})${error}`;
+  }
+  const minutes = Math.max(0, Math.round((Date.now() - Date.parse(stamp)) / 60000));
+  const age = minutes < 90 ? `${minutes} min` : `${Math.round(minutes / 60)} h`;
+  return `Letzter erfolgreicher Lauf: vor ${age}${error}`;
 }

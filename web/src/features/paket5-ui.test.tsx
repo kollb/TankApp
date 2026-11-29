@@ -206,6 +206,10 @@ describe("Paket 1–5 M3 UI & Payload-Verträge", () => {
               regime_ref: "stable",
             },
             reliability: [{ bin: "0.7-0.8", pred_mean: 0.74, win_rate: 0.75, n: 8 }],
+            void_reason_counts: { no_advice: 7, no_realized_price: 2 },
+            void_reason_counts_all: { no_advice: 9 },
+            last_settled_at: "2026-11-28T06:10:00Z",
+            estimated_days_remaining: 84,
           },
         } as T;
       }
@@ -246,6 +250,21 @@ describe("Paket 1–5 M3 UI & Payload-Verträge", () => {
           matrix: [[1.72, 1.7]],
         } as T;
       }
+      if (path.startsWith("jobs")) {
+        return {
+          jobs_enabled: true,
+          jobs: {
+            settlement: {
+              state: "success",
+              last_success_at: new Date(Date.now() - 12 * 60000).toISOString(),
+            },
+            models: {
+              state: "success",
+              last_success_at: new Date(Date.now() - 300 * 60000).toISOString(),
+            },
+          },
+        } as T;
+      }
       return {} as T;
     });
 
@@ -262,12 +281,24 @@ describe("Paket 1–5 M3 UI & Payload-Verträge", () => {
     expect(host.textContent).toContain("richtig");
     expect(host.textContent).toContain("ar2_quantile_v2");
     expect(host.textContent).toContain("-3,2 ct/L");
+    // AP4 — Gate-Status & Pipeline: Laufzeit, Resttage, PICP-Einordnung, Voids.
+    expect(host.textContent).toContain("Gate-Status & Pipeline");
+    expect(host.textContent).toContain("Letzter erfolgreicher Lauf: vor 12 min");
+    expect(host.textContent).toContain("16 / 100 Empfehlungen gezählt");
+    expect(host.textContent).toContain("~84 Tage");
+    expect(host.textContent).toContain("PICP 94,2 %");
+    expect(host.textContent).toContain("no_advice");
+    expect(host.textContent).toContain("no_realized_price");
+    // Anker für die Deep-Links aus der Übersicht.
+    expect(host.querySelector("#lab-status")).not.toBeNull();
+    expect(host.querySelector("#lab-calibration")).not.toBeNull();
+    expect(host.querySelector("#lab-heatmap")).not.toBeNull();
   });
 
   it("rendert SystemPage im M3-Dark-Design mit echten Health-Feldern und Outbox-Sync", async () => {
     vi.spyOn(api, "get").mockResolvedValue({ profiles: [], active: "" });
     const health: HealthResponse = {
-      version: "0.79.0",
+      version: "0.80.0",
       commit: "abc1234",
       station_count: 18,
       collector: { available: true, last_poll_at: "2026-11-28T10:00:00Z" },
@@ -285,7 +316,7 @@ describe("Paket 1–5 M3 UI & Payload-Verträge", () => {
     );
     await settle();
 
-    expect(host.textContent).toContain("0.79.0");
+    expect(host.textContent).toContain("0.80.0");
     expect(host.textContent).toContain("Verifiziert");
     expect(host.textContent).toContain("18");
     expect(host.textContent).toContain("12");
@@ -382,7 +413,7 @@ describe("Paket 1–5 M3 UI & Payload-Verträge", () => {
     const postSpy = vi.spyOn(api, "post").mockResolvedValue({ status: "queued", job: "selection" });
 
     const health: HealthResponse = {
-      version: "0.79.0",
+      version: "0.80.0",
       station_count: 2,
       collector: { available: true },
       models: { count: 2 },

@@ -1,8 +1,9 @@
 # TankApp Analyse — Selektion, Modelle, Heatmaps
 
-> Stand: 15.09.2026 · App-Version 0.38.0 — B3-Aggregate, P-Seite aus der
+> Stand: 29.11.2026 · App-Version 0.80.0 — B3-Aggregate, P-Seite aus der
 > Prognoseverteilung (11.09.2026), Hampel-Filter, Rolling-PICP und Güte-Gate
-> enthalten; seit 0.25.0 Coverage-Gate im Polling-Fenster und relativ zum
+> enthalten; seit AP4 mit Gate-Kohorte, Void-Gründen und der PICP-Einordnung
+> für den `raw`-Modus; seit 0.25.0 Coverage-Gate im Polling-Fenster und relativ zum
 > Stadt-Bestwert (B21). Methodik-Nachschlagewerk, keine Checkliste: Einrichten
 > [INSTALL.md](../betrieb/INSTALL.md), rechnen lassen [BETRIEB.md](../betrieb/BETRIEB.md),
 > offene Punkte [LUECKEN.md](../planung/LUECKEN.md) · [TODO.md](../planung/TODO.md).
@@ -27,6 +28,7 @@
   - [Strukturmodell + AR2](#strukturmodell--ar2)
   - [12-Uhr-Regel](#12-uhr-regel)
   - [Backtest & Güte](#backtest--güte)
+  - [Gate-Kohorte, Abrechnung und Void-Gründe (AP4)](#gate-kohorte-abrechnung-und-void-gründe-ap4)
 - [Wahrscheinlichkeiten aus der Prognoseverteilung (P-Seite)](#wahrscheinlichkeiten-aus-der-prognoseverteilung-p-seite)
 - [Umweg-Ökonomie B3.12](#umweg-ökonomie-b312)
 - [Verweise](#verweise)
@@ -370,6 +372,56 @@ Seit 2026-04-01 dürfen Tankstellen Preis nur um 12:00 Uhr erhöhen; Senkungen j
 | Rolling-PICP 7 d | Je Station im Backtest; Tagesmittel mit Hysterese (O4, seit 0.45.0): Badge grün ≥ 93 %, gelb ≥ 90 %, rot < 90 % (nominal 95 %, Wechsel erst 1,5 pp jenseits der Schwelle, < 3 Tage = keine Aussage). Publiziert als `rolling_picp_7d`, in `/v1/decide` als `quality` (inkl. Fallzahl `rolling_picp_7d_days`) |
 | Backtest-Fenster des NAS-Jobs | **21 Tage** statt 7 (`app/refresh.py`), damit das Gate `at_least_21_complete_test_days_per_station` aus dem automatischen Lauf erfüllbar ist |
 | Güte-Gate | Rolling-PICP **rot** → `no_advice` („Keine klare Empfehlung — Prognose derzeit unsicher …“) als Auswertungsschritt 1, *vor* F2/F1 (§4.5) |
+### Gate-Kohorte, Abrechnung und Void-Gründe (AP4)
+
+Das Kalibrierungs-Gate zählt **abgeschlossene, bewertbare** Empfehlungen einer
+Kohorte. Kohorte heißt: Kraftstoff, Kalibrierungs-Modus und Entscheidungsvertrag
+zusammen — im Produktivbetrieb `e10 · raw · decision-v1-sliding-60m`. Ein
+Modell- oder Vertragswechsel startet den Zähler kohortenrein bei 0; ältere
+Settlements bleiben im Archiv, fließen aber nie in die aktive Kalibrierung ein
+(`app/feedback.py::gate_context_key`, `app/gate_context.py`).
+
+**Tagesablauf (Pipeline):**
+
+| Schritt | Ort | Takt | Wirkung auf `n` |
+|---|---|---|---|
+| Modelllauf | `app/model_jobs.py`, `app/refresh.py` | 86400 s | schreibt Prognose + `calibration_candidate`, zählt nichts |
+| Entscheidung/Emit | `app/decide.py` → Snapshot im Ledger | je Poll/Anfrage | erzeugt Snapshot mit `action`, `price_now`, `window_start/end` |
+| Abrechnung | Job-Einstieg `app/settlement.py::run_settlement_job` → `app/feedback.py::settle_snapshots`, Schwellen aus `app/outcomes.py`, Takt aus `app/worker.py` | 1800 s | rechnet fällige Snapshots gegen beobachtete Preise ab → `win`/`loss`/`tie` zählt **+1**, `void` zählt nicht |
+| Kalibrierung | `app/model_jobs.py` | 86400 s | fittet Kurve/Bins, Gate-Status; ändert keine Zählung |
+
+Der Zähler steigt also höchstens so schnell, wie bewertbare Empfehlungen
+fällig werden — bei einer Empfehlung pro Tag und Kohorte sind 100 Tage die
+Untergrenze. `estimated_days_remaining` schätzt die Restzeit aus der
+Tagesrate; unter zwei Tagesblöcken bleibt der Wert `null` statt geraten.
+
+**Void-Gründe** (`feedback._settle_one_snapshot`) — gezählt als
+`void_reason_counts` (30 Tage) und `void_reason_counts_all`:
+
+| Code | Bedeutung |
+|---|---|
+| `no_advice` | Snapshot ohne Empfehlung (Gate gesperrt, reine Beobachtung) |
+| `no_emit_price` | kein Stationspreis als Anker zum Ausspielzeitpunkt |
+| `legacy_no_window` | Altbestand ohne ISO-Fenster, nicht rekonstruierbar |
+| `beyond_series_range` | Fenster älter als 168 h oder außerhalb der Preisserie |
+| `no_alt_station` / `no_station` / `no_city` | Empfehlung ohne belastbare Stations-/Stadtzuordnung |
+| `no_realized_price` | auch nach der Karenz kein realisierter Preis im Fenster |
+| `unknown` | Altbestand ohne Grund — bleibt sichtbar statt zu fehlen |
+
+Viele `void` sind damit **kein Fehler der Empfehlung**, sondern der Datenlage:
+Gerade bevor das Gate öffnet, spielt der Entscheider `no_advice` aus; diese
+Snapshots werden regulär abgerechnet und als Void verbucht. Die Lab-Kachel
+„Gate-Status & Pipeline“ zeigt deshalb neben `n / 100` die Void-Gründe und den
+Zeitstempel der letzten Abrechnung.
+
+**PICP und `raw`:** PICP ist die Trefferquote des 95-%-Bandes (nominal 95 %,
+Gate-Ziel ≥ 90 %). Im Modus `raw` stammen die Intervalle ungeweitet aus der
+Modellverteilung; das isotonische/Conformal-Gate darf sie erst nach dem
+Kalibrierungsnachweis weiten. Eine gemessene PICP von **77,8 %** ist dort der
+erwartete Zwischenstand — ein Befund über den Modus, kein Prognosefehler. Erst
+`pit_24h` (kalibriert) muss das Band auf ≥ 90 % bringen, sonst bleibt das
+Güte-Gate rot.
+
 | Gemessenes Modell (B0, seit 0.56.0; Vertrag seit 0.70.0) | Der Backtest misst per Default `harmonic_ar2` mit **unabhängiger** Ziehung (Stand vor A10/A11). Seit 0.56.0 stehen Mess- und Veröffentlichungsmodell nebeneinander (`backtest_model_kind` neben `model_kind`), dazu PIT-Paare je Station/Horizont und Regime-Marker im Bericht ([ENGINE.md](ENGINE.md#messgrundlagen-b0-seit-0560)). **Normativ ist seit 0.70.0 die Vertragsmatrix** (`app/model_contracts.py`): `decision_release=true` trägt im Produktivbetrieb nur `profile_ar2` (gemeinsame Ziehung, Day-Pair); `harmonic_ar2` und `ensemble` sind Forschungs- und Vergleichspfade ohne Entscheidungsfreigabe ([ENGINE.md](ENGINE.md#modell-vertragsmatrix-m1-seit-0700)). Umschalten des Messmodells ist B3 ([LUECKEN.md](../planung/LUECKEN.md#ausstehender-betriebsnachweis)) |
 
 Cutoff lokale Mitternacht, Trainingsfenster 42 Tage (nicht pauschal verdoppelt; stattdessen

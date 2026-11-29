@@ -3111,6 +3111,33 @@ def compute_advice_stats(
         if s.get("outcome") not in ("win", "loss", "tie")
     )
 
+    # AP4-Diagnose: Warum ist eine Empfehlung „nicht bewertbar“? Die Zählung
+    # je ``void_reason`` macht im Labor sichtbar, ob das Gate an der Datenlage
+    # hängt (``no_realized_price``, ``beyond_series_range``) oder an der
+    # Entscheidung selbst (``no_advice``) — aggregiert, ohne Personenbezug.
+    def _void_counts(rows: list[dict[str, Any]]) -> dict[str, int]:
+        counts: dict[str, int] = {}
+        for row in rows:
+            if row.get("outcome") in ("win", "loss", "tie"):
+                continue
+            reason = str(row.get("void_reason") or "unknown")
+            counts[reason] = counts.get(reason, 0) + 1
+        return dict(sorted(counts.items(), key=lambda item: (-item[1], item[0])))
+
+    all_settlements = store.get("settlements", []) or []
+    void_reason_counts = _void_counts(
+        [row for row in all_settlements if in_window(row)]
+    )
+    void_reason_counts_all = _void_counts(all_settlements)
+    last_settled_at = max(
+        (
+            str(row.get("settled_at"))
+            for row in all_settlements
+            if row.get("settled_at")
+        ),
+        default=None,
+    )
+
     n = len(settlements)
     wins = sum(1 for s in settlements if s.get("outcome") == "win")
     losses = sum(1 for s in settlements if s.get("outcome") == "loss")
@@ -3458,6 +3485,11 @@ def compute_advice_stats(
         "episodes_used_30d": episodes_used_30d,
         "episodes_expired_30d": episodes_expired_30d,
         "episodes_open": episodes_open,
+        # AP4: Void-Gründe (Fenster + Allzeit) und der Zeitstempel der letzten
+        # Abrechnung — die Lab-Diagnose zeigt damit, *warum* n nicht steigt.
+        "void_reason_counts": void_reason_counts,
+        "void_reason_counts_all": void_reason_counts_all,
+        "last_settled_at": last_settled_at,
         "wins": wins,
         "losses": losses,
         "ties": ties,

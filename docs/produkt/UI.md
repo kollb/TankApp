@@ -1,6 +1,6 @@
 # Oberfläche und Interaktion
 
-> Stand: 28.11.2026 · App-Version 0.78.0
+> Stand: 29.11.2026 · App-Version 0.80.0
 > Beschreibt die implementierte Navigation, die Atlas-Referenz und die drei Labor-Blöcke.
 > Neu in 0.60.0: Outbox-Karte in „System“ → Diagnose und Header-Banner für
 > wartende Einträge (I1, [Release 0.60.0](../releases/CHANGELOG.md#0600--2026-09-20)).
@@ -137,11 +137,20 @@ der Browserfall „gesperrt“ ist zusätzlich in `web/e2e/app.spec.ts` sichtbar
 Die Ablaufzeit wird als Berliner Uhrzeit oder Countdown dargestellt. Zahlen
 werden über `web/src/utils/format.ts` mit deutscher Formatierung ausgegeben.
 
-Der Tagesverlauf steht als eigene Karte direkt auf der Übersicht. Wenn keine
-Punkte vorhanden sind, zeigt sie „Noch kein Tagesverlauf vorhanden.“; sie
-erfindet weder Stunden noch Preise. Stationsangebote darunter kommen aus
-frischen, endlichen Preisen. Ein globaler Statushinweis erklärt eine
-Gesperrt- oder Offline-Situation ohne `role="alert"`.
+Der Tagesverlauf steht als eigene Karte direkt auf der Übersicht. Die
+Umschaltung „Heute · 3 Tage · 7 Tage“ lädt den Ist-Verlauf über die ganze
+Spannweite (24 h / 72 h / 168 h über `/api/v1/series`), nicht nur die letzten
+24 Stunden; die Prognose wird unabhängig davon auf höchstens 24 h (Heute) bzw.
+48 h (3/7 Tage) ab „jetzt“ begrenzt. Ist oder Prognose fehlen, benennt die
+Karte das mit Fehlercode („Verlauf nicht lesbar — Code: …“) und zeichnet keine
+Ersatzlinie. Eine Lücke von mehr als sechs Stunden im Verlauf wird als Satz
+ausgewiesen („Bestandslücke im Verlauf: 9 h ohne Messung“). „Jetzt“,
+12:00-Marken je sichtbarem Tag und das Empfehlungsfenster sitzen exakt auf
+ihrer Zeit und werden am Rand nicht abgeschnitten. Wenn keine Punkte vorhanden
+sind, zeigt sie „Noch kein Tagesverlauf vorhanden.“; sie erfindet weder Stunden
+noch Preise. Stationsangebote darunter kommen aus frischen, endlichen Preisen.
+Ein globaler Statushinweis erklärt eine Gesperrt- oder Offline-Situation ohne
+`role="alert"`.
 
 ### Labor: das Angebot bleibt freiwillig
 
@@ -161,6 +170,25 @@ Banner      höchstens einer (offline → keine Prognose → Tankrabatt)
 Antwort     Chip · Überschrift · eine Zahl in € · eine Handlung · „Warum?“
 Tageszeile  Mini-Kurve + Tief + „Heute: …“ — ein Tipp auf die große Kurve
 ```
+
+**Lernphase statt „kaum einschätzbar“:** Solange das Kalibrierungs-Gate
+sammelt (`calibrated !== true`), trägt die Entscheidungskarte das Wort
+„Lernphase · Roh-Prognose“ — und darunter zwei Zeilen mit Inhalt:
+
+1. **Vorteil gegenüber jetzt** als Satz mit Zahl und Zeitfenster, z. B.
+   „Im Fenster 17:00–19:00 Uhr voraussichtlich ~3,2 ct/L günstiger.“ Liegt der
+   Unterschied unter 0,5 ct/L oder erwartet die Empfehlung keinen Vorteil,
+   steht dort „Aktuell bereits nahe am Tagestief; bis 18:00 Uhr kaum Ersparnis
+   erwartet.“ — kein erfundener Vorteil.
+2. **Lernstand** aus dem Gate-Zähler: „Kalibrierung sammelt Daten (13 / 100
+   Tage) · bis dahin Roh-Prognose.“ Ohne Zähler entfällt die Zeile.
+
+Der Knopf „Details & Modell-Status im Labor“ führt als Deep-Link zu
+`?tab=labor#lab-calibration`; aus „Warum?“ heraus sind `#lab-status` und
+`#lab-heatmap` verlinkt. Die Anker sitzen auf den Labor-Karten und beachten die
+Kopfzeilenhöhe (`scroll-margin-top`). Ist die Kohorte kalibriert, verschwindet
+die Lernphasen-Kennzeichnung und das Wort nennt das Ergebnis
+(„belastbar“ / „sehr sicher“).
 
 Was 0.73.0 gestrichen hat und **nicht** zurückkehrt (§7):
 
@@ -213,10 +241,22 @@ Die aktuelle Implementierung liegt in `web/src/features/lab/LabPage.tsx`;
 Anzeige-Felder. Die Seite enthält:
 
 - Kennzahlen zur empirischen Güte und Modell-Pipeline.
-- Kalibrierungs-Bins; fehlende oder ungültige Werte bleiben leer statt durch
-  erfundene Fallback-Zahlen ersetzt zu werden.
+- **Kalibrierungs-Bins mit adaptiver Breite:** Unter 40 Beobachtungen werden
+  die zehn 10-%-Bins zu **vier Quartilen** (0–25 / 25–50 / 50–75 / 75–100 %)
+  zusammengefasst (stichprobengewichtet, nichts wird verworfen); ab 40 gilt
+  wieder das 10-%-Raster. Jede Säule trägt ihr `n` im Datenlabel
+  („67 % (n=3)“) und im Tooltip. Unter 30 Beobachtungen sagt die Unterzeile:
+  „Vorläufige Kurve (n=13) — stabilisiert sich ab ca. 30–50 Tagen.“ Fehlende
+  oder ungültige Werte bleiben leer statt durch erfundene Zahlen ersetzt zu
+  werden.
+- **„Gate-Status & Pipeline“** (`#lab-status`): letzter Abrechnungs- und
+  Kalibrierungslauf aus `/api/v1/jobs`, Resttage bis `n = 100` samt Hinweis
+  „ab n ≥ 30 frühe Einschätzung“, die Void-Gründe des Ledgers und die
+  Einordnung „PICP 77,8 % im raw-Modus ist normal“ (das Conformal-Gate weitet
+  die Intervalle erst nach der Kalibrierung).
 - Prognose-vs.-Ist-Sparkline mit Horizonten 24 h, 3 Tage und 7 Tage.
-- Wochen-Heatmap, filterbares Prognose-Tagebuch und eingeklappte Parameter.
+- Wochen-Heatmap (`#lab-heatmap`), filterbares Prognose-Tagebuch und
+  eingeklappte Parameter.
 
 `web/src/features/lab/logic.test.ts` und der Browserfall in
 `web/e2e/app.spec.ts` halten die Zuordnung `lo`/`hi`, `p`/`rate` und `n` fest.

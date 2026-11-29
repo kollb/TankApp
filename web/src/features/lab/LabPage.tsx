@@ -17,6 +17,7 @@ import { ForecastVsActualChart } from "./ForecastVsActualChart";
 import { WeeklyHeatmapChart } from "./WeeklyHeatmapChart";
 import { CalibrationChart } from "./CalibrationChart";
 import { DecisionLogTable } from "./DecisionLogTable";
+import { LabDiagnosis } from "./LabDiagnosis";
 import "../feature-pages.css";
 
 type Obj = Record<string, unknown>;
@@ -339,12 +340,13 @@ export function LabPage() {
           onSelectStation={setSelectedStationId}
         />
         <WeeklyHeatmapChart
+          id="lab-heatmap"
           heat={heat}
           loadErrorCode={heatLoadError}
           kind={heatKind}
           onKindChange={setHeatKind}
         />
-        <CalibrationChart bins={bins} />
+        <CalibrationChart id="lab-calibration" bins={bins} />
         <M3Card eyebrow="Bilanz" title="Ergebnis-Aufschlüsselung">
           <dl className="kv-list">
             <div>
@@ -366,6 +368,12 @@ export function LabPage() {
           </dl>
         </M3Card>
       </div>
+
+      {/* AP4: unter dem Chart-Grid statt darüber. Die Karte lädt ihre Inhalte
+          asynchron nach; stünde sie oberhalb der Diagramme, würde jede
+          nachgeladene Zeile die Charts nach unten schieben (gemessen:
+          CLS 0,12–0,17 auf ?tab=labor, Budget 0,1). */}
+      <LabDiagnosis stats={stats} />
 
       <DecisionLogTable
         diary={diary}

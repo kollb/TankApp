@@ -1,6 +1,6 @@
 # Prüfstände der technischen Referenzen
 
-> Stand: 28.11.2026 · App-Version 0.79.0
+> Stand: 29.11.2026 · App-Version 0.80.0
 
 ## Inhaltsverzeichnis
 
@@ -11,12 +11,11 @@
 
 Diese Dokumente behalten ihre ursprüngliche fachliche Stand-Zeile. Umzug,
 Linkreparatur oder redaktionelle Neuordnung sind keine Vollabnahme gegen
-0.79.0. Einzelne neuere Abschnitte können zusätzlich gekennzeichnet sein.
+0.80.0. Einzelne neuere Abschnitte können zusätzlich gekennzeichnet sein.
 
 | Dokument | Letzter angegebener Prüfstand |
 |---|---|
 | [0003-MODELL-UND-FREIGABE.md](../adr/0003-MODELL-UND-FREIGABE.md) | 0.70.0 |
-| [ANALYSE.md](../referenz/ANALYSE.md) | 0.38.0 |
 | [API.md](../referenz/API.md) | 0.78.0 |
 | [ARCHITEKTUR.md](../architektur/ARCHITEKTUR.md) | 0.65.0 |
 | [BETRIEB.md](../betrieb/BETRIEB.md) | 0.78.0 |
@@ -32,7 +31,6 @@ Linkreparatur oder redaktionelle Neuordnung sind keine Vollabnahme gegen
 | [RP2.md](../betrieb/RP2.md) | 0.61.0 |
 | [SPEICHER.md](../betrieb/SPEICHER.md) | 0.66.0 |
 | [STATIONEN-TAUSCH.md](../betrieb/STATIONEN-TAUSCH.md) | 0.38.0 |
-| [UI.md](../produkt/UI.md) | 0.78.0 |
 
 ## Pflege
 
