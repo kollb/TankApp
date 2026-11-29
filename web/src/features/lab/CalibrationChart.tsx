@@ -46,6 +46,11 @@ export function CalibrationChart({ bins, id }: CalibrationChartProps) {
         id: "lab-calibration",
         type: "line",
         toolbar: { show: false },
+        // Kein Einflug: Die Karte steht schon im Grid, wenn die Daten
+        // eintreffen — eine 260-ms-Höhenanimation würde als Layout-Shift
+        // gezählt (CLS-Budget 0,1 in web/lighthouserc.json).
+        animations: { enabled: false },
+        parentHeightOffset: 0,
       },
       colors: [M3_CHART_COLORS.go, M3_CHART_COLORS.wait],
       stroke: {
@@ -141,13 +146,17 @@ export function CalibrationChart({ bins, id }: CalibrationChartProps) {
           </p>
         )}
       </div>
-      {quartile && (
-        <p className="muted-line" role="note">
-          {note
+      {/* Immer gerendert: Die Zeile trägt ab dem ersten Paint einen Text
+          gleicher Höhe. Ein erst nach dem Laden eingefügter Absatz würde das
+          Chart-Grid darunter verschieben (CLS-Budget 0,1 in
+          web/lighthouserc.json, gemessen auf ?tab=labor). */}
+      <p className="muted-line lab-note-slot" role="note">
+        {!hasData
+          ? "Die Bins erscheinen nach der ersten abgerechneten Empfehlung."
+          : quartile
             ? "Vier Quartil-Bins statt zehn 10-%-Bins — jede Säule nennt ihre Stichprobe."
-            : "Weniger als 40 Fälle: vier Quartil-Bins statt zehn 10-%-Bins — jede Säule nennt ihre Stichprobe."}
-        </p>
-      )}
+            : "Zehn 10-%-Bins (ab 40 Fällen) — jede Säule nennt ihre Stichprobe."}
+      </p>
     </M3Card>
   );
 }

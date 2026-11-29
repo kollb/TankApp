@@ -36,6 +36,7 @@ const text = (value: unknown): string | null =>
 export function LabDiagnosis({ stats }: { stats: StatsSummaryResponse | null }) {
   const [jobs, setJobs] = useState<JobsResponse | null>(null);
   const [jobsError, setJobsError] = useState<string | null>(null);
+  const [jobsLoaded, setJobsLoaded] = useState(false);
 
   useEffect(() => {
     const controller = new AbortController();
@@ -45,11 +46,13 @@ export function LabDiagnosis({ stats }: { stats: StatsSummaryResponse | null }) 
         if (controller.signal.aborted) return;
         setJobs(payload);
         setJobsError(null);
+        setJobsLoaded(true);
       })
       .catch((error: unknown) => {
         if (controller.signal.aborted) return;
         setJobs(null);
         setJobsError(error instanceof Error ? error.message : "jobs_unavailable");
+        setJobsLoaded(true);
       });
     return () => controller.abort();
   }, []);
@@ -74,7 +77,15 @@ export function LabDiagnosis({ stats }: { stats: StatsSummaryResponse | null }) 
 
   const voidWindow = voidReasonViews(obj(live.void_reason_counts) as Record<string, unknown>);
   const voidAll = voidReasonViews(obj(live.void_reason_counts_all) as Record<string, unknown>);
-  const voidRows = voidWindow.length > 0 ? voidWindow : voidAll;
+  const allVoidRows = voidWindow.length > 0 ? voidWindow : voidAll;
+  // Nur die drei häufigsten Gründe: Der Rest wird gezählt, aber nicht als
+  // Zeile gezeichnet — sonst wächst die Karte mit jedem Altcode und schiebt
+  // das Chart-Grid (CLS-Budget 0,1, gemessen auf ?tab=labor).
+  const voidRows = allVoidRows.slice(0, 3);
+  const voidRest = allVoidRows.length - voidRows.length;
+  const voidRestCount = allVoidRows
+    .slice(3)
+    .reduce((sum, row) => sum + row.count, 0);
   const lastSettled = text(live.last_settled_at);
 
   const settlement = jobs?.jobs?.settlement;
@@ -104,14 +115,24 @@ export function LabDiagnosis({ stats }: { stats: StatsSummaryResponse | null }) 
             {lastSettled
               ? `${dateLabel(lastSettled)} · ${clockLabel(lastSettled)}`
               : "Noch keine Abrechnung im Ledger"}
-            {settlement ? ` — ${jobRunLine(settlement as never)}` : ""}
+            {settlement
+              ? ` — ${jobRunLine(settlement as never)}`
+              : jobsLoaded
+                ? ""
+                : " — Job-Status wird geladen …"}
           </dd>
         </div>
         <div>
           <dt title="Modell-/Kalibrierungslauf: fittet das Gate und schreibt die Quartals-/Bin-Kurve.">
             <Gauge size={13} aria-hidden="true" /> Letzter Kalibrierungslauf
           </dt>
-          <dd>{jobRunLine(calibrationJob as never)}</dd>
+          <dd>
+            {calibrationJob
+              ? jobRunLine(calibrationJob as never)
+              : jobsLoaded
+                ? "Kein Job-Lauf protokolliert"
+                : "Job-Status wird geladen …"}
+          </dd>
         </div>
         <div>
           <dt title="Zähler der aktiven Kohorte: gezählt werden nur bewertbare Settlements (win/loss/tie).">
@@ -129,7 +150,7 @@ export function LabDiagnosis({ stats }: { stats: StatsSummaryResponse | null }) 
             <ShieldAlert size={13} aria-hidden="true" /> 95-%-Band (PICP)
           </dt>
           <dd>
-            {picpText ?? "Keine PICP-Messung verfügbar"}
+            {picpText ?? (stats ? "Keine PICP-Messung verfügbar" : "PICP wird geladen …")}
             {calibrationMode && (
               <M3Chip tone={calibrationMode === "raw" ? "wait" : "go"}>
                 {calibrationMode === "raw" ? "raw — unkalibriert" : calibrationMode}
@@ -143,16 +164,26 @@ export function LabDiagnosis({ stats }: { stats: StatsSummaryResponse | null }) 
           </dt>
           <dd>
             {voidRows.length > 0 ? (
-              <ul className="lab-void-list">
+              <ul className="lab-void-list" data-rows={voidRows.length}>
                 {voidRows.map((row) => (
                   <li key={row.reason}>
                     <code>{row.reason}</code>{" "}
                     <b className="numeric">{countLabel(row.count)}</b> — {row.text}
                   </li>
                 ))}
+                {voidRest > 0 && (
+                  <li className="muted-line">
+                    + {voidRest} weitere {voidRest === 1 ? "Grund" : "Gründe"} ({" "}
+                    <b className="numeric">{countLabel(voidRestCount)}</b> Fälle) im Ledger
+                  </li>
+                )}
               </ul>
+            ) : stats ? (
+              // Mindesthöhe hält den Platz: Die Zeile füllt später dieselbe
+              // Höhe, statt das Grid nach unten zu schieben.
+              <p className="lab-void-empty">Keine Void-Settlements protokolliert</p>
             ) : (
-              "Keine Void-Settlements protokolliert"
+              <p className="lab-void-empty">Void-Gründe werden geladen …</p>
             )}
           </dd>
         </div>

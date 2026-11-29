@@ -113,10 +113,17 @@
 
 /* Deep-Links aus der Übersicht (#lab-status | #lab-calibration | #lab-heatmap). */
 .lab-anchor { scroll-margin-top: 84px; }
-.lab-void-list { margin:0; padding-left:16px; display:grid; gap:4px; }
+.lab-void-list { margin:0; padding-left:16px; display:grid; align-content:start; gap:4px; }
+.lab-void-empty { margin:0; }
 .lab-void-list code {
   font-family:var(--font-mono, ui-monospace, monospace);
   font-size:11px; color:var(--text-secondary);
   background:var(--surface-2); border-radius:4px; padding:0 4px;
 }
 .kv-list dd .m3-chip { margin-left:8px; }
+
+/* CLS-Budget (0,1): Die Kalibrierungskarte wächst nach dem asynchronen Laden
+   um eine Subtitle-Zeile und eine Fußzeile. Beide reservieren ihre Höhe ab
+   dem ersten Paint, statt das Chart-Grid darunter zu verschieben. */
+#lab-calibration .m3-card-subtitle { min-height: 2.9em; }
+.lab-note-slot { min-height: 2.9em; margin: 0; }

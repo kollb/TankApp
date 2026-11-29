@@ -42,6 +42,8 @@ describe("AP3 — Kalibrierungs-Chart: Vorläufig-Hinweis im Subtitle", () => {
     expect(subtitle?.textContent).toContain("Quartil");
     // Die Fallzahl steht auch in der Fußzeile, nicht nur im Subtitle.
     expect(host!.textContent).toContain("Vier Quartil-Bins");
+    // Die Fußzeile ist ab dem ersten Paint da (kein Layout-Sprung).
+    expect(host!.querySelector(".lab-note-slot")).not.toBeNull();
     expect(host!.querySelector("#lab-calibration")).not.toBeNull();
   });
 
@@ -54,6 +56,16 @@ describe("AP3 — Kalibrierungs-Chart: Vorläufig-Hinweis im Subtitle", () => {
     const subtitle = host!.querySelector(".m3-card-subtitle");
     expect(subtitle?.textContent).toContain("n = 32 bewertet");
     expect(subtitle?.textContent).not.toContain("Vorläufige Kurve");
+  });
+
+  it("reserviert Subtitle- und Fußzeilenhöhe schon ohne Daten (CLS-Budget)", async () => {
+    await renderCard([]);
+    const subtitle = host!.querySelector(".m3-card-subtitle");
+    expect(subtitle?.textContent).toContain("noch keine Bewertungen");
+    // Kein leerer Slot: Text mit gleicher Höhe wie im geladenen Zustand.
+    expect(host!.querySelector(".lab-note-slot")?.textContent).toContain(
+      "nach der ersten abgerechneten Empfehlung",
+    );
   });
 
   it("zeigt ab 40 Beobachtungen wieder das 10-%-Raster", async () => {
