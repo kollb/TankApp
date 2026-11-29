@@ -7,8 +7,22 @@
 .lab-chart-slot-250 { height:250px; min-height:250px; }
 .lab-chart-slot-260 { height:260px; min-height:260px; }
 .lab-chart-empty { display:grid; place-items:center; height:100%; width:100%; margin:0; color:var(--text-muted); font-size:12px; text-align:center; }
-.lab-chart-actions { display:flex; flex-wrap:wrap; align-items:center; justify-content:flex-end; gap:8px; }
-.lab-station-select { max-width:200px; font-size:12px; padding:5px 8px; }
+.lab-chart-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+  min-width: 0;
+  max-width: 100%;
+}
+.lab-station-select {
+  min-width: 0;
+  max-width: 100%;
+  width: min(190px, 100%);
+  font-size: 12px;
+  padding: 5px 8px;
+}
 .stat-row-inline { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:10px; margin-bottom:14px; }
 .m3-stat-tile, .m3-stat-value { min-width:0; overflow-wrap:anywhere; }
 
@@ -85,6 +99,9 @@
 @media(max-width:1023px) {
   .feature-grid { grid-template-columns:minmax(0,1fr); }
   .lab-kpi-row { grid-template-columns:repeat(2,minmax(0,1fr)); }
+}
+@media(max-width:600px) {
+  .lab-chart-actions { justify-content: flex-start; }
 }
 @media(max-width:480px) {
   .lab-kpi-row, .stat-row-inline { grid-template-columns:minmax(0,1fr); }
