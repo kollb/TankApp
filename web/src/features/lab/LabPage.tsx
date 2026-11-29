@@ -242,6 +242,40 @@ export function LabPage() {
     heat?.law_floor ||
     null;
   const picp95 = num(stats?.quality_metrics?.picp_95 ?? forecast?.metrics?.picp95_pct);
+  const remainingDays =
+    estimatedDaysRemaining != null && estimatedDaysRemaining > 0
+      ? estimatedDaysRemaining
+      : Math.max(0, gateTarget - sampleN);
+  const decisionContract =
+    typeof gateContext.decision_contract === "string" && gateContext.decision_contract
+      ? gateContext.decision_contract
+      : null;
+  const calibrationMode =
+    typeof gateContext.calibration_mode === "string" && gateContext.calibration_mode
+      ? gateContext.calibration_mode
+      : null;
+  const gateDetailParts: string[] = [];
+  if (totalDays != null && totalDays > 0) {
+    gateDetailParts.push(
+      `Gesamt-Tagebuch: ${countLabel(totalDays)} Tage${wins != null ? ` (${countLabel(wins)} Treffer)` : ""}`,
+    );
+  }
+  if (sampleN >= gateTarget) {
+    gateDetailParts.push("Gate-Mindeststichprobe erreicht");
+  } else {
+    gateDetailParts.push(
+      `ca. 1 Empfehlung/Tag → Freigabe in ~${countLabel(remainingDays)} Tagen`,
+    );
+  }
+  const gateDetail = gateDetailParts.join(" · ");
+  const picpDisplay =
+    picp95 != null
+      ? `${percentLabel(picp95, 1)} (Ziel: ≥ 90 %${
+          calibrationMode === "raw" || sampleN < gateTarget
+            ? " · unkalibrierter Roh-Modus"
+            : ""
+        })`
+      : null;
 
   return (
     <div className="feature-stack">
@@ -276,14 +310,10 @@ export function LabPage() {
         />
         <StatTile
           label="Stichprobe & Gate"
-          value={countLabel(sampleN)}
-          detail={
-            sampleN >= gateTarget
-              ? "Gate-Mindeststichprobe erreicht"
-              : estimatedDaysRemaining != null && estimatedDaysRemaining > 0
-                ? `Noch ca. ${countLabel(estimatedDaysRemaining)} Tage bis Gate`
-                : undefined
-          }
+          value={`${countLabel(sampleN)} / ${countLabel(gateTarget)}`}
+          delta={decisionContract ? `Kohorte ${decisionContract}` : undefined}
+          deltaTone="neutral"
+          detail={gateDetail || undefined}
           progress={{
             value: sampleN,
             max: gateTarget,
@@ -343,11 +373,13 @@ export function LabPage() {
               "12-Uhr-Bodenkante": rawLawFloor ? dateLabel(rawLawFloor) : null,
               "Preis-Abstand (δ̂)": deltaSummary,
               Modell: forecast?.model_kind ?? backtest.model ?? gateContext.model_contract,
-              "95-%-Band-Treffer (PICP)": picp95 != null ? percentLabel(picp95, 1) : null,
+              "95-%-Band-Treffer (PICP)": picpDisplay,
               Regime: stats?.regime ?? gateContext.regime_ref,
               Kalibrierung: gateStatusSummary,
               Kohorte: cohortSummary,
-              "Gate-Status": live.gate_status,
+              "Gate-Status": live.gate_status
+                ? `${String(live.gate_status)} — Zähler startet nach Modell-/Vertragswechsel kohortenrein bei 0`
+                : null,
               Modellvertrag: live.gate_context_key,
             }).map(([k, v]) => (
               <div key={k}>

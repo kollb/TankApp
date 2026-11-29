@@ -1,7 +1,13 @@
 import { useMemo, useState } from "react";
 import type { ApexOptions } from "apexcharts";
 import type { ForecastPoint, ForecastResponse, SeriesResponse, Station } from "../../api/types";
-import { ApexChart, M3_CHART_COLORS } from "../../components/charts";
+import {
+  ApexChart,
+  computeDynamicYBounds,
+  computeHistoryStats,
+  M3_CHART_COLORS,
+  mapHistoryPoints,
+} from "../../components/charts";
 import { M3Card, SegmentedButton } from "../../components/ui/index";
 import { euroPerLiter } from "../../utils/format";
 
@@ -74,23 +80,21 @@ export function ForecastVsActualChart({
   }, [forecast, horizon]);
 
   const observedPoints = useMemo(() => {
-    if (!observedSeries?.points?.length) return [];
     const hours = horizon === "24h" ? 24 : horizon === "3d" ? 72 : 168;
-    const now = Date.now();
-    const minTs = now - hours * 3600_000;
-    return observedSeries.points
-      .map((pt) => {
-        const x = Date.parse(pt.timestamp);
-        if (!Number.isFinite(x) || pt.price == null || !Number.isFinite(pt.price)) return null;
-        if (x < minTs) return null;
-        return { x, y: pt.price };
-      })
-      .filter((pt): pt is { x: number; y: number } => pt !== null)
-      .sort((a, b) => a.x - b.x);
+    return mapHistoryPoints(observedSeries?.points, hours);
   }, [observedSeries, horizon]);
 
+  const observedStats = useMemo(() => computeHistoryStats(observedPoints), [observedPoints]);
+
+  const forecastMin = useMemo(() => {
+    const medians = points
+      .map((p) => p.q50)
+      .filter((v): v is number => v != null && Number.isFinite(v));
+    return medians.length ? Math.min(...medians) : null;
+  }, [points]);
+
   const chartSeries = useMemo(() => {
-    const list: Array<{ name: string; type?: string; data: Array<{ x: number; y: number }> }> = [];
+    const list: Array<{ name: string; type?: string; data: Array<{ x: number; y: number | null }> }> = [];
     const medianData = points
       .filter((p): p is typeof p & { q50: number } => p.q50 != null)
       .map((p) => ({ x: p.x, y: p.q50 }));
@@ -112,7 +116,10 @@ export function ForecastVsActualChart({
     const inlineActual = points
       .filter((p): p is typeof p & { actual: number } => p.actual != null)
       .map((p) => ({ x: p.x, y: p.actual }));
-    const actualData = inlineActual.length > 0 ? inlineActual : observedPoints;
+    const actualData =
+      inlineActual.length > 0
+        ? inlineActual
+        : observedPoints.map((p) => ({ x: p.x, y: p.y }));
     if (actualData.length > 0) {
       list.push({ name: "Ist-Preis", type: "line", data: actualData });
     }
@@ -120,21 +127,13 @@ export function ForecastVsActualChart({
   }, [points, observedPoints]);
 
   const yBounds = useMemo(() => {
-    const vals: number[] = [];
+    const vals: Array<number | null> = [];
     for (const s of chartSeries) {
       for (const pt of s.data) {
-        if (Number.isFinite(pt.y)) vals.push(pt.y);
+        vals.push(pt.y);
       }
     }
-    if (!vals.length) return { min: undefined, max: undefined };
-    const rawMin = Math.min(...vals);
-    const rawMax = Math.max(...vals);
-    const span = Math.max(rawMax - rawMin, 0.02);
-    const pad = Math.max(span * 0.14, 0.01);
-    return {
-      min: Math.floor((rawMin - pad) * 100) / 100,
-      max: Math.ceil((rawMax + pad) * 100) / 100,
-    };
+    return computeDynamicYBounds(vals, 0.015);
   }, [chartSeries]);
 
   const options = useMemo<ApexOptions>(
@@ -225,6 +224,19 @@ export function ForecastVsActualChart({
           />
         ) : (
           <p className="muted-line lab-chart-empty">Für diesen Horizont keine Prognose verfügbar.</p>
+        )}
+      </div>
+      <div className="chart-legend">
+        <span>
+          Aktueller Ist-Preis <b className="numeric">{euroPerLiter(observedStats.current)}</b>
+        </span>
+        <span>
+          Zeitraum-Tief <b className="numeric">{euroPerLiter(observedStats.min)}</b>
+        </span>
+        {forecastMin != null && (
+          <span>
+            Prognose-Tief <b className="numeric">{euroPerLiter(forecastMin)}</b>
+          </span>
         )}
       </div>
       <p className="muted-line">Ist-Werte werden nur bei vorhandenen Messungen gezeigt.</p>

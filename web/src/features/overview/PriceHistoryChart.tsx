@@ -8,7 +8,13 @@ import type {
   OverviewResponse,
   SeriesResponse,
 } from "../../api/types";
-import { ApexChart, M3_CHART_COLORS } from "../../components/charts";
+import {
+  ApexChart,
+  computeDynamicYBounds,
+  computeHistoryStats,
+  M3_CHART_COLORS,
+  mapHistoryPoints,
+} from "../../components/charts";
 import { M3Card, SegmentedButton } from "../../components/ui/index";
 import { useAppContext } from "../../state/AppContext";
 import { clockLabel, euroPerLiter } from "../../utils/format";
@@ -130,17 +136,7 @@ export function PriceHistoryChart({ overview, loading = false }: PriceHistoryCha
       horizon !== "today" && extendedSeries?.points?.length
         ? extendedSeries.points
         : overview?.day?.points ?? [];
-    return raw
-      .map((pt) => ({
-        x: Date.parse(pt.timestamp),
-        y: pt.price,
-        timestamp: pt.timestamp,
-      }))
-      .filter(
-        (pt): pt is { x: number; y: number; timestamp: string } =>
-          Number.isFinite(pt.x) && pt.y != null && Number.isFinite(pt.y),
-      )
-      .sort((a, b) => a.x - b.x);
+    return mapHistoryPoints(raw);
   }, [horizon, extendedSeries, overview?.day?.points]);
 
   const { forecastMedian, forecastBand } = useMemo(() => {
@@ -193,32 +189,22 @@ export function PriceHistoryChart({ overview, loading = false }: PriceHistoryCha
     };
   }, [forecast, horizon, overview?.decide?.windows_today, overview?.decide?.windows_week]);
 
-  const stats = useMemo(() => {
-    if (!activeActualPoints.length) {
-      return {
-        min: null as number | null,
-        minPt: null as { x: number; y: number } | null,
-        median: null as number | null,
-        current: null as number | null,
-      };
+  const stats = useMemo(() => computeHistoryStats(activeActualPoints), [activeActualPoints]);
+
+  const forecastMin = useMemo(() => {
+    if (!forecastMedian.length) return null;
+    let minVal = forecastMedian[0].y;
+    for (const pt of forecastMedian) {
+      if (pt.y < minVal) minVal = pt.y;
     }
-    let minPt = activeActualPoints[0];
-    for (const pt of activeActualPoints) {
-      if (pt.y < minPt.y) minPt = pt;
-    }
-    const sorted = activeActualPoints.map((p) => p.y).sort((a, b) => a - b);
-    const mid = Math.floor(sorted.length / 2);
-    const median =
-      sorted.length % 2 === 0 ? (sorted[mid - 1] + sorted[mid]) / 2 : sorted[mid];
-    const current = activeActualPoints[activeActualPoints.length - 1]?.y ?? null;
-    return { min: minPt.y, minPt, median, current };
-  }, [activeActualPoints]);
+    return minVal;
+  }, [forecastMedian]);
 
   const series = useMemo(() => {
     const list: Array<{
       name: string;
       type?: string;
-      data: Array<{ x: number; y: number | [number, number] }>;
+      data: Array<{ x: number; y: number | null | [number, number] }>;
     }> = [];
     if (forecastBand.length > 0) {
       list.push({
@@ -243,7 +229,7 @@ export function PriceHistoryChart({ overview, loading = false }: PriceHistoryCha
   }, [activeActualPoints, forecastMedian, forecastBand]);
 
   const yBounds = useMemo(() => {
-    const values: number[] = [];
+    const values: Array<number | null> = [];
     for (const pt of activeActualPoints) values.push(pt.y);
     for (const pt of forecastMedian) values.push(pt.y);
     for (const pt of forecastBand) {
@@ -252,15 +238,7 @@ export function PriceHistoryChart({ overview, loading = false }: PriceHistoryCha
     if (stats.median != null && Number.isFinite(stats.median)) {
       values.push(stats.median);
     }
-    if (!values.length) return { min: undefined, max: undefined };
-    const rawMin = Math.min(...values);
-    const rawMax = Math.max(...values);
-    const span = Math.max(rawMax - rawMin, 0.02);
-    const pad = Math.max(span * 0.16, 0.012);
-    return {
-      min: Math.floor((rawMin - pad) * 100) / 100,
-      max: Math.ceil((rawMax + pad) * 100) / 100,
-    };
+    return computeDynamicYBounds(values, 0.015);
   }, [activeActualPoints, forecastMedian, forecastBand, stats.median]);
 
   const options = useMemo<ApexOptions>(() => {
@@ -485,18 +463,18 @@ export function PriceHistoryChart({ overview, loading = false }: PriceHistoryCha
             <div className="chart-legend">
               <span className="legend-series">
                 <i className="legend-swatch legend-swatch-actual" aria-hidden="true" />
-                Ist-Preis <b className="numeric">{euroPerLiter(stats.current)}</b>
+                Aktueller Ist-Preis <b className="numeric">{euroPerLiter(stats.current)}</b>
               </span>
               <span>
-                Tief <b className="numeric">{euroPerLiter(stats.min)}</b>
+                Zeitraum-Tief <b className="numeric">{euroPerLiter(stats.min)}</b>
               </span>
               <span>
                 Median <b className="numeric">{euroPerLiter(stats.median)}</b>
               </span>
-              {forecastMedian.length > 0 && (
+              {forecastMin != null && (
                 <span className="legend-series">
                   <i className="legend-swatch legend-swatch-forecast" aria-hidden="true" />
-                  Prognose <b className="numeric">{euroPerLiter(forecastMedian.at(-1)?.y)}</b>
+                  Prognose-Tief <b className="numeric">{euroPerLiter(forecastMin)}</b>
                 </span>
               )}
               {forecastBand.length > 0 && (
