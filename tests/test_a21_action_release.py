@@ -635,3 +635,44 @@ def test_uebersicht_cache_zeigt_keine_abgelaufene_freigabe(settings):
     again = live.overview(params, etag="fester-etag")
     cached = live.overview(params, etag="fester-etag")
     assert cached is again
+
+
+def test_komplett_ungestuetzter_nachtblock_ist_nicht_paths_invalid(settings):
+    """O44 + A21-B1.4: Komplette ``None``-Blockspalten (Nachtstunden) sperren nicht."""
+    _seed_m7(settings)
+    row = _evidence_row()
+    row["draws_24h"] = {
+        "n": 4,
+        "block_minutes": 120,
+        "blocks": BLOCKS,
+        "minima": [
+            [1.61, 1.70, None],
+            [1.60, 1.71, None],
+            [1.70, 1.68, None],
+            [1.62, 1.71, None],
+        ],
+        "nowcast": [1.68, 1.69, 1.70, 1.71],
+        "shared": True,
+    }
+    _publish(settings, row)
+    body = _decide(_live(settings))
+    assert "paths_invalid" not in body["blocking_reasons"]
+    assert body["decision_ready"] is True
+
+
+def test_komplett_leere_minima_spalten_sind_paths_invalid(settings):
+    """Ohne einen einzigen gestützten Block greift ``paths_invalid``."""
+    _seed_m7(settings)
+    row = _evidence_row()
+    row["draws_24h"] = {
+        "n": 2,
+        "block_minutes": 120,
+        "blocks": BLOCKS,
+        "minima": [[None, None, None], [None, None, None]],
+        "nowcast": [1.68, 1.69],
+        "shared": True,
+    }
+    _publish(settings, row)
+    body = _decide(_live(settings))
+    assert "paths_invalid" in body["blocking_reasons"]
+    assert body["decision_ready"] is False

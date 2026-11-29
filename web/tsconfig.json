@@ -20,6 +20,8 @@
     "src/state/useOverview.ts",
     "src/components/layout/**/*.tsx",
     "src/components/ui/**/*.tsx",
+    "src/components/charts/**/*.ts",
+    "src/components/charts/**/*.tsx",
     "src/utils/**/*.ts",
     "src/readToken.ts",
     "vite.config.ts",

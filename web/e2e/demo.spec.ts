@@ -4,7 +4,7 @@ import { expect, test, type Response } from "@playwright/test";
 // page.route here: browser requests go to ops/quality/demo_server.py and its
 // generated data, so these specs cover the server-to-GUI contract.
 
-test("overview renders the live decision and an honest unscoped day state", async ({ page }) => {
+test("overview renders the live decision and filled day curve without paths_invalid", async ({ page }) => {
   const overviewResponse = page.waitForResponse((response) =>
     response.url().includes("/api/v1/overview") && response.status() === 200,
   );
@@ -15,12 +15,26 @@ test("overview renders the live decision and an honest unscoped day state", asyn
   const payload = await response.json();
   expect(response.status()).toBe(200);
   expect(payload.error_code).toBeNull();
+  expect(payload.decide?.blocking_reasons ?? []).not.toContain("paths_invalid");
 
-  // The current shell has no selected station while the city is unscoped, so
-  // the server deliberately returns no day series. Keep that honest state in
-  // the UI instead of accepting a fabricated or stale chart.
-  expect(payload.day).toBeNull();
-  await expect(page.locator(".day-curve-card .empty-state")).toHaveText("Noch kein Tagesverlauf vorhanden.");
+  expect(payload.day).toBeTruthy();
+  expect(payload.day.points.length).toBeGreaterThan(0);
+  await expect(page.locator(".day-curve-card")).toBeVisible();
+  await expect(page.locator(".day-curve-card .empty-state")).toHaveCount(0);
+  await expect(page.getByRole("alert")).toHaveCount(0);
+});
+
+test("lab endpoints respond with HTTP 200 against the demo server", async ({ page }) => {
+  const badStatuses: Array<{ url: string; status: number }> = [];
+  page.on("response", (response) => {
+    if (response.url().includes("/api/v1/") && response.status() >= 400) {
+      badStatuses.push({ url: response.url(), status: response.status() });
+    }
+  });
+  await page.goto("/?tab=labor");
+  await expect(page.locator("h1.page-heading")).toHaveText("Labor");
+  await expect(page.getByRole("heading", { name: "Empirische Güte" })).toBeVisible();
+  await expect.poll(() => badStatuses).toEqual([]);
   await expect(page.getByRole("alert")).toHaveCount(0);
 });
 

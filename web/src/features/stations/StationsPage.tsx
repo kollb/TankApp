@@ -2,7 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import L from "leaflet";
 import "leaflet/dist/leaflet.css";
 import { Pin, RefreshCw, Route } from "lucide-react";
-import { api } from "../../api/client";
+import { api, buildQuery } from "../../api/client";
 import type { DecisionResponse, Fuel, Station, StationsResponse } from "../../api/types";
 import { useAppContext } from "../../state/AppContext";
 import { useOverview } from "../../state/useOverview";
@@ -18,10 +18,7 @@ const pinnedKey = "tankapp.v2.stations.pinned";
 const stored = (key: string) => { try { return localStorage.getItem(key) ?? ""; } catch { return ""; } };
 
 function queryString(city: string, fuel: Fuel, stationId?: string, liters = 40): string {
-  const params = new URLSearchParams({ fuel, liters: String(liters) });
-  if (city) params.set("city", city);
-  if (stationId) params.set("station_id", stationId);
-  return params.toString();
+  return buildQuery({ fuel, liters, city, station_id: stationId });
 }
 
 export function StationsPage() {

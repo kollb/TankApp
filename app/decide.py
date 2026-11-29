@@ -264,26 +264,58 @@ def _has_future_point(points: list[dict[str, Any]], now: dt.datetime) -> bool:
 def _paths_reason(draws_24h: Any) -> str | None:
     """``paths_missing``/``paths_invalid``/None — Pfade = veröffentlichte Draws.
 
-    Die Minima sind die Simulationspfade der Fensterminima (2-D: Block ×
-    Ziehung). Fehlende Pfade sind **kein** Freigabegrund mehr (Issue 201:
+    Die Minima sind die Simulationspfade der Fensterminima (2-D: Ziehung ×
+    Block). Fehlende Pfade sind **kein** Freigabegrund mehr (Issue 201:
     „fehlende Pfade → Median-Potenzial trotzdem prädiktive Aktion“ war der
     Bug) — nichtendliche Werte sind ein eigener Sperrgrund statt einer
     stillen ``None`` in der Prozent-Rechnung.
+
+    O44: Komplette ``None``-Blockspalten (z. B. geschlossene Nachtstunden
+    oder Polling-Lücken) sind zulässig — sie tragen für diese Uhrzeit
+    keine Aussage. Teilweise ``None``/nichtendliche Werte innerhalb eines
+    gestützten Blocks bleiben dagegen ``paths_invalid``.
     """
     minima = draws_24h.get("minima") if isinstance(draws_24h, dict) else None
     if not minima:
         return "paths_missing"
-    for block in minima:
-        entries = block if isinstance(block, (list, tuple)) else [block]
+    if not isinstance(minima, (list, tuple)):
+        return "paths_invalid"
+    rows: list[list[Any]] = []
+    width: int | None = None
+    for draw in minima:
+        entries = list(draw) if isinstance(draw, (list, tuple)) else [draw]
         if not entries:
             return "paths_invalid"
-        for value in entries:
+        if width is None:
+            width = len(entries)
+        elif len(entries) != width:
+            return "paths_invalid"
+        rows.append(entries)
+    if not rows or not width:
+        return "paths_missing"
+    any_supported_block = False
+    for col in range(width):
+        none_count = 0
+        for row in rows:
+            value = row[col]
+            if value is None:
+                none_count += 1
+                continue
+            if isinstance(value, bool):
+                return "paths_invalid"
             try:
                 number = float(value)
             except (TypeError, ValueError):
                 return "paths_invalid"
             if not math.isfinite(number):
                 return "paths_invalid"
+        if none_count == len(rows):
+            continue
+        if none_count > 0:
+            return "paths_invalid"
+        any_supported_block = True
+    if not any_supported_block:
+        return "paths_invalid"
     return None
 
 

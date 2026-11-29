@@ -1,7 +1,8 @@
 import { useEffect, useState } from "react";
-import { api } from "../../api/client";
+import { api, withQuery } from "../../api/client";
 import { listOutbox, removeOutboxEntry, syncOutbox, type OutboxEntry } from "../../api/outbox";
 import type { HealthResponse } from "../../api/types";
+import { useAppContext } from "../../state/AppContext";
 import { Card } from "../../components/ui/Card";
 import "../feature-pages.css";
 
@@ -11,6 +12,7 @@ const endpoints = [
   "decide",
   "stations",
   "stats/summary",
+  "selection",
   "collector/status",
   "profiles",
   "fills",
@@ -20,6 +22,7 @@ const endpoints = [
 ];
 
 export function SystemPage({ health }: { health: HealthResponse | null }) {
+  const { city, fuel } = useAppContext();
   const [tab, setTab] = useState<"status" | "export" | "api">("status");
   const [outbox, setOutbox] = useState<OutboxEntry[]>([]);
   const [endpoint, setEndpoint] = useState("health");
@@ -31,7 +34,13 @@ export function SystemPage({ health }: { health: HealthResponse | null }) {
 
   const run = async () => {
     try {
-      const data = await api.get<unknown>(endpoint);
+      const effectiveCity = city || health?.city_options?.[0]?.value || "";
+      const path = endpoint === "heatmap"
+        ? withQuery("heatmap", { city: effectiveCity, fuel, kind: "level", weeks: 6 })
+        : ["overview", "decide", "stations", "stats/summary", "selection"].includes(endpoint)
+          ? withQuery(endpoint, { fuel, city })
+          : endpoint;
+      const data = await api.get<unknown>(path);
       setResult(JSON.stringify(data, null, 2));
     } catch (error) {
       setResult(error instanceof Error ? error.message : String(error));

@@ -19,9 +19,9 @@ describe("Theme-Bootstrap der aktuellen App", () => {
   it("setzt das dunkle App-Theme vor dem ersten Paint und stimmt mit den CSS-Tokens überein", () => {
     expect(boot).toContain('document.documentElement.classList.remove("light")');
     expect(boot).toContain('document.documentElement.classList.add("dark")');
-    expect(boot).toContain('content", "#0E1113"');
+    expect(boot).toContain('content", "#0D1014"');
     expect(boot).not.toContain("localStorage");
     expect(styles).toMatch(/:root\s*\{[^}]*color-scheme:\s*dark/s);
-    expect(styles).toContain("--surface-bg: #0E1113");
+    expect(styles).toContain("--surface-bg: #0D1014");
   });
 });

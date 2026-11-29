@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from "react";
-import { api, ApiError } from "../api/client";
+import { api, ApiError, withQuery } from "../api/client";
 import type { HealthResponse, OverviewResponse } from "../api/types";
 import { useAppContext } from "./AppContext";
 
@@ -14,7 +14,7 @@ export interface OverviewState {
 }
 
 export function useOverview(): OverviewState {
-  const { city, fuel, pollingInterval, refreshKey, refresh } = useAppContext();
+  const { city, fuel, activeProfile, profiles, pollingInterval, refreshKey, refresh } = useAppContext();
   const [overview, setOverview] = useState<OverviewResponse | null>(null);
   const [health, setHealth] = useState<HealthResponse | null>(null);
   const [loading, setLoading] = useState(true);
@@ -26,15 +26,24 @@ export function useOverview(): OverviewState {
   useEffect(() => {
     let stopped = false;
     let controller: AbortController | null = null;
+    const profile = profiles.find((item) => item.id === activeProfile);
     const load = async () => {
       controller?.abort();
       controller = new AbortController();
       setLoading(true);
-      const query = new URLSearchParams({ fuel });
-      if (city) query.set("city", city);
+      const overviewPath = withQuery("overview", {
+        fuel,
+        city,
+        liters: profile?.liters,
+        consumption: profile?.consumption,
+        speed_kmh: profile?.speed_kmh,
+        value_of_time: profile?.time_value_eur_h,
+        mode: profile?.detour_mode,
+        tank_capacity_l: profile?.tank_capacity_l,
+      });
       const signal = controller.signal;
       const [result, healthResult] = await Promise.allSettled([
-        api.get<OverviewResponse>(`overview?${query}`, signal),
+        api.get<OverviewResponse>(overviewPath, signal),
         api.get<HealthResponse>("health", signal),
       ]);
       if (stopped || signal.aborted) return;
@@ -54,7 +63,7 @@ export function useOverview(): OverviewState {
     void load();
     const timer = window.setInterval(() => void load(), Math.max(5_000, pollingInterval));
     return () => { stopped = true; controller?.abort(); window.clearInterval(timer); };
-  }, [city, fuel, pollingInterval, refreshKey]);
+  }, [city, fuel, activeProfile, profiles, pollingInterval, refreshKey]);
 
   return { overview, health, loading, offline, error, updatedAt, refresh: refreshNow };
 }

@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { api } from "../../api/client";
+import { api, withQuery } from "../../api/client";
 import type { AdviceDiaryResponse, ForecastResponse, HeatmapResponse, StatsSummaryResponse, StationsResponse } from "../../api/types";
 import { useAppContext } from "../../state/AppContext";
 import { Card } from "../../components/ui/Card";
@@ -26,20 +26,39 @@ export function LabPage() {
   const [error, setError] = useState("");
   useEffect(() => {
     const controller = new AbortController();
-    const query = new URLSearchParams({ fuel }); if (city) query.set("city", city);
     const load = async <T,>(path: string, setter: (v: T | null) => void) => {
       try { setter(await api.get<T>(path, controller.signal)); } catch (e) { if (!controller.signal.aborted) { setter(null); setError(e instanceof Error ? e.message : "Daten nicht verfügbar"); } }
     };
     setError("");
-    void load<StatsSummaryResponse>(`stats/summary?${query}`, setStats);
-    void load<HeatmapResponse>(`heatmap?${query}&kind=level&weeks=6`, setHeat);
-    void load<AdviceDiaryResponse>(`advice/diary?limit=50${outcome ? `&outcome=${outcome}` : ""}`, setDiary);
+    void load<StatsSummaryResponse>(withQuery("stats/summary", { fuel, city }), setStats);
+    void load<AdviceDiaryResponse>(withQuery("advice/diary", { limit: 50, outcome }), setDiary);
     return () => controller.abort();
   }, [city, fuel, refreshKey, outcome]);
   useEffect(() => {
     const controller = new AbortController();
-    const query = new URLSearchParams({ fuel }); if (city) query.set("city", city);
-    api.get<StationsResponse>(`stations?${query}`, controller.signal).then(v => { const station = v.stations?.find(s => s.fresh)?.station_id ?? v.stations?.[0]?.station_id; if (!station) { setForecast(null); return; } query.set("station_id",station); return api.get<ForecastResponse>(`forecast?${query}`, controller.signal).then(setForecast); }).catch(() => { if (!controller.signal.aborted) setForecast(null); });
+    api.get<StationsResponse>(withQuery("stations", { fuel, city }), controller.signal).then((v) => {
+      if (controller.signal.aborted) return;
+      const station = v.stations?.find((s) => s.fresh) ?? v.stations?.[0];
+      const effectiveCity = city || station?.city || v.cities?.[0] || "";
+      if (effectiveCity) {
+        void api.get<HeatmapResponse>(withQuery("heatmap", {
+          city: effectiveCity,
+          fuel,
+          kind: "level",
+          weeks: 6,
+        }), controller.signal)
+          .then(setHeat)
+          .catch((e) => { if (!controller.signal.aborted) { setHeat(null); setError(e instanceof Error ? e.message : "Daten nicht verfügbar"); } });
+      } else {
+        setHeat(null);
+      }
+      if (!station?.station_id || !effectiveCity) { setForecast(null); return; }
+      return api.get<ForecastResponse>(withQuery("forecast", {
+        city: station.city || effectiveCity,
+        station_id: station.station_id,
+        fuel,
+      }), controller.signal).then(setForecast);
+    }).catch(() => { if (!controller.signal.aborted) setForecast(null); });
     return () => controller.abort();
   }, [city, fuel, refreshKey]);
   const backtest = obj(stats?.backtest);

@@ -3171,16 +3171,22 @@ class LiveData:
 
         decide_params = dict(params)
         day_res = None
+        explicit_unknown_station = False
+        metas, metas_problem = metadata(self.settings)
         if station_id:
-            metas, problem = metadata(self.settings)
-            known = problem is None and any(uid == station_id for (_c, uid) in metas)
-            if not known:
+            station_city = (
+                next((c for (c, uid) in metas if uid == station_id), None)
+                if metas_problem is None
+                else None
+            )
+            if station_city is None:
                 # Station veraltet (z. B. nach Stations-Tausch): decide wählt
                 # selbst eine Station, die Tageskurve entfällt — der Rest des
                 # Alltags bleibt voll funktionsfähig.
                 decide_params.pop("station_id", None)
-            elif city:
-                day_res = self.day_with_band(station_id, city, fuel)
+                explicit_unknown_station = True
+            else:
+                day_res = self.day_with_band(station_id, city or station_city, fuel)
 
         from . import metrics, read_state
         from .feedback import ArchiveCorrupted, StoreCorrupted, StoreTooLarge
@@ -3199,6 +3205,23 @@ class LiveData:
 
         with metrics.measure("decide"):
             decide_res = self.decide(decide_params, read=bundle)
+        if (
+            day_res is None
+            and not explicit_unknown_station
+            and isinstance(decide_res, dict)
+            and not decide_res.get("error_code")
+        ):
+            primary_sid = ((decide_res.get("primary") or {}).get("station") or {}).get(
+                "id"
+            )
+            if primary_sid and metas_problem is None:
+                primary_city = next(
+                    (c for (c, uid) in metas if uid == primary_sid), None
+                )
+                if primary_city:
+                    day_res = self.day_with_band(
+                        primary_sid, city or primary_city, fuel
+                    )
         fills_res = self.fills()
         summary_params = {"fuel": fuel}
         if city:

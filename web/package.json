@@ -16,9 +16,13 @@
     "build:rp2": "vite build --config vite.rp2.config.ts"
   },
   "dependencies": {
+    "@fontsource/inter": "^5.3.0",
+    "@fontsource/jetbrains-mono": "^5.3.0",
+    "apexcharts": "^8.9.2",
     "leaflet": "^1.9.4",
     "lucide-react": "^1.49.0",
     "react": "19.3.0",
+    "react-apexcharts": "^2.2.1",
     "react-dom": "19.3.0"
   },
   "devDependencies": {
