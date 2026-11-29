@@ -387,7 +387,7 @@ Settlements bleiben im Archiv, fließen aber nie in die aktive Kalibrierung ein
 |---|---|---|---|
 | Modelllauf | `app/model_jobs.py`, `app/refresh.py` | 86400 s | schreibt Prognose + `calibration_candidate`, zählt nichts |
 | Entscheidung/Emit | `app/decide.py` → Snapshot im Ledger | je Poll/Anfrage | erzeugt Snapshot mit `action`, `price_now`, `window_start/end` |
-| Abrechnung | `app/outcomes.py`/`app/settlement.py` (Job `settlement`) | 1800 s | rechnet fällige Snapshots gegen beobachtete Preise ab → `win`/`loss`/`tie` zählt **+1**, `void` zählt nicht |
+| Abrechnung | Job-Einstieg `app/settlement.py::run_settlement_job` → `app/feedback.py::settle_snapshots`, Schwellen aus `app/outcomes.py`, Takt aus `app/worker.py` | 1800 s | rechnet fällige Snapshots gegen beobachtete Preise ab → `win`/`loss`/`tie` zählt **+1**, `void` zählt nicht |
 | Kalibrierung | `app/model_jobs.py` | 86400 s | fittet Kurve/Bins, Gate-Status; ändert keine Zählung |
 
 Der Zähler steigt also höchstens so schnell, wie bewertbare Empfehlungen

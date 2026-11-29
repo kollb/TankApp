@@ -71,15 +71,53 @@ describe("Labor: adaptive Bin-Breite der Kalibrierung", () => {
   });
 
   it("gewichtet Prognose und Trefferquote mit der Stichprobe je Bin", () => {
+    // Bin 0,2–0,3 (Index 2) hat den Mittelpunkt 0,25 und gehört damit ins
+    // **zweite** Quartil (25–50 %). Die alte, indexbasierte Zuordnung legte
+    // ihn ins erste und verschob die Grenze um eine Bin-Breite.
     const result = calibrationBins(tenBins([0, 0, 3, 0, 0, 0, 0, 0, 0, 0]));
-    const firstQuarter = result.views[0];
-    expect(firstQuarter.count).toBe(3);
-    // Beobachtet: Bin 2 (Index 2) liefert rate 1,0 bei n = 3.
-    expect(firstQuarter.observed).toBe(1);
-    expect(firstQuarter.predicted).toBeCloseTo(0.25, 5);
-    // Leere Quartile bleiben leer statt 0 % zu erfinden.
-    expect(result.views[1].observed).toBeNull();
-    expect(result.views[1].predicted).toBeNull();
+    expect(result.views[0].count).toBe(0);
+    const secondQuarter = result.views[1];
+    expect(secondQuarter.count).toBe(3);
+    expect(secondQuarter.observed).toBe(1);
+    expect(secondQuarter.predicted).toBeCloseTo(0.25, 5);
+    // Leere Quartile bleiben sichtbar, aber ohne erfundene 0 %.
+    expect(result.views[0].observed).toBeNull();
+    expect(result.views[0].predicted).toBeNull();
+  });
+
+  it("fasst die echten, lückenhaften Server-Bins zusammen (n = 13 → 4–6 Bins)", () => {
+    // `feedback._reliability_bins` überspringt leere Bins: Bei n = 13 kommen
+    // keine zehn Bins an. Genau dieser Fall blieb vorher im Kamm stecken,
+    // weil die Zusammenfassung zehn Bins verlangte.
+    const sparse = [
+      { lo: 0.0, hi: 0.1, p: 0.05, rate: 1.0, n: 1 },
+      { lo: 0.3, hi: 0.4, p: 0.35, rate: 0.5, n: 6 },
+      { lo: 0.6, hi: 0.7, p: 0.65, rate: 0.0, n: 2 },
+      { lo: 0.9, hi: 1.0, p: 0.95, rate: 1.0, n: 4 },
+    ];
+    const result = calibrationBins(sparse);
+    expect(result.totalN).toBe(13);
+    expect(result.quartile).toBe(true);
+    expect(result.views.map((view) => view.range)).toEqual([
+      "0–25 %",
+      "25–50 %",
+      "50–75 %",
+      "75–100 %",
+    ]);
+    // Wahrscheinlichkeitsposition, nicht Array-Index: 0,9–1,0 landet im
+    // letzten Quartil, auch wenn es das dritte Element im Array ist.
+    expect(result.views.map((view) => view.count)).toEqual([1, 6, 2, 4]);
+    expect(result.views.reduce((sum, view) => sum + view.count, 0)).toBe(13);
+    expect(result.views[3].observed).toBeCloseTo(1, 5);
+  });
+
+  it("liest die Position auch aus dem Bin-Text, wenn lo/hi fehlen", () => {
+    const result = calibrationBins([
+      { range: "0,7–0,8", pred_mean: 0.74, win_rate: 0.5, n: 4 },
+      { range: "0,3–0,4", pred_mean: 0.34, win_rate: 1, n: 6 },
+    ]);
+    expect(result.quartile).toBe(true);
+    expect(result.views.map((view) => view.count)).toEqual([0, 6, 0, 4]);
   });
 
   it("beschriftet jeden Balken mit Wert und Stichprobe", () => {

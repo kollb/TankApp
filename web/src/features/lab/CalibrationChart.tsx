@@ -109,9 +109,14 @@ export function CalibrationChart({ bins, id }: CalibrationChartProps) {
     [views, quartile],
   );
 
-  const subtitle = totalN > 0
-    ? `Aktive Kohorte · n = ${countLabel(totalN)} bewertet${quartile ? " · 4 Quartil-Bins (weniger als 40 Fälle)" : ""}`
-    : "Aktive Kohorte · noch keine Bewertungen";
+  // Der Vorläufig-Hinweis gehört in den Subtitle (Brief AP3): Dort steht die
+  // Einordnung der Kurve, nicht nur die Fallzahl.
+  const subtitleParts = [
+    totalN > 0 ? `Aktive Kohorte · n = ${countLabel(totalN)} bewertet` : "Aktive Kohorte · noch keine Bewertungen",
+    quartile ? "4 Quartil-Bins (weniger als 40 Fälle)" : null,
+    note,
+  ].filter(Boolean);
+  const subtitle = subtitleParts.join(" · ");
 
   return (
     <M3Card
@@ -136,10 +141,11 @@ export function CalibrationChart({ bins, id }: CalibrationChartProps) {
           </p>
         )}
       </div>
-      {(note || quartile) && (
+      {quartile && (
         <p className="muted-line" role="note">
-          {note ??
-            "Weniger als 40 Fälle: vier Quartil-Bins statt zehn 10-%-Bins — jede Säule nennt ihre Stichprobe."}
+          {note
+            ? "Vier Quartil-Bins statt zehn 10-%-Bins — jede Säule nennt ihre Stichprobe."
+            : "Weniger als 40 Fälle: vier Quartil-Bins statt zehn 10-%-Bins — jede Säule nennt ihre Stichprobe."}
         </p>
       )}
     </M3Card>

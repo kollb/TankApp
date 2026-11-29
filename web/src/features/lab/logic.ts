@@ -60,12 +60,52 @@ export interface CalibrationAggregate {
 
 const QUARTILE_RANGES = ["0–25 %", "25–50 %", "50–75 %", "75–100 %"];
 
-function weighted(views: ReliabilityBinView[], start: number, end: number): ReliabilityBinView {
+/**
+ * Adaptive Bin-Breite der Kalibrierung.
+ *
+ * Befund (n = 13): In zehn 10-%-Bins lagen je 0, 1 oder 2 Beobachtungen, die
+ * gemessene Trefferquote sprang zwischen 0 % und 100 % — ein Kamm, der wie ein
+ * Fehler aussah. Unter 40 Beobachtungen werden die Bins deshalb zu vier
+ * Quartilen zusammengefasst (stichprobengewichtet, kein Verwerfen), ab 40
+ * bleibt das 10-%-Raster. Jeder Balken trägt seine Stichprobe (`n=`), und
+ * unter 30 Beobachtungen sagt die Unterzeile, dass die Kurve noch wandert.
+ *
+ * Wichtig für den echten Vertrag: `feedback._reliability_bins` **überspringt
+ * leere Bins**. Bei n = 13 kommen also 4–6 Bins an, nicht zehn — die
+ * Zuordnung zum Quartil läuft deshalb über die Wahrscheinlichkeitsposition
+ * (`lo`/`hi`, sonst der Bin-Text), nie über den Array-Index.
+ *
+ * Zugeordnet wird ein Bin **ganz** (kein Aufteilen von Stichproben): Der
+ * Server schickt feste 0,1-Bins, deshalb kann höchstens der Grenzbin
+ * (0,2–0,3 bzw. 0,5–0,6) eine Quartilsgrenze berühren. Eine ehrliche
+ * Näherung mit sichtbarer Fallzahl ist besser als eine Zerlegung, die
+ * `n = 3,6` behauptet.
+ */
+
+/** Mittelpunkt eines Bins in [0, 1] — Grundlage der Quartil-Zuordnung. */
+function binCenter(bin: Record<string, unknown>, index: number, total: number): number | null {
+  const low = finiteNumber(bin.lo);
+  const high = finiteNumber(bin.hi);
+  if (low != null && high != null) return (low + high) / 2;
+  const label = String(bin.range ?? bin.bin ?? "");
+  const numbers = label.match(/\d+(?:[.,]\d+)?/g);
+  if (numbers && numbers.length >= 2) {
+    const first = Number(numbers[0].replace(",", "."));
+    const second = Number(numbers[1].replace(",", "."));
+    if (Number.isFinite(first) && Number.isFinite(second) && second >= first) {
+      return (first + second) / 2;
+    }
+  }
+  // Ohne Positionsangabe bleibt nur das Raster: gleichmäßige Verteilung.
+  return total > 0 ? (index + 0.5) / total : null;
+}
+
+function averageOf(views: ReliabilityBinView[]): ReliabilityBinView | null {
   let predictedWeighted = 0;
   let observedWeighted = 0;
   let predictedWeight = 0;
   let count = 0;
-  for (const view of views.slice(start, end)) {
+  for (const view of views) {
     const n = view.count > 0 ? view.count : 0;
     count += n;
     if (view.predicted != null && n > 0) {
@@ -74,24 +114,15 @@ function weighted(views: ReliabilityBinView[], start: number, end: number): Reli
     }
     if (view.observed != null && n > 0) observedWeighted += view.observed * n;
   }
+  if (count === 0) return null;
   return {
-    range: QUARTILE_RANGES[Math.floor(start / 2.5)] ?? `${start}–${end}`,
+    range: "",
     predicted: predictedWeight > 0 ? predictedWeighted / predictedWeight : null,
     observed: count > 0 ? observedWeighted / count : null,
     count,
   };
 }
 
-/**
- * Adaptive Bin-Breite der Kalibrierung.
- *
- * Befund (n = 13): In zehn 10-%-Bins lagen je 0, 1 oder 2 Beobachtungen, die
- * gemessene Trefferquote sprang zwischen 0 % und 100 % — ein Kamm, der wie ein
- * Fehler aussah. Unter 40 Beobachtungen werden die Bins deshalb zu vier
- * Quartilen zusammengefasst (gewichteter Mittelwert, kein Verwerfen), ab 40
- * bleibt das 10-%-Raster. Jeder Balken trägt seine Stichprobe (`n=`), und
- * unter 30 Beobachtungen sagt die Unterzeile, dass die Kurve noch wandert.
- */
 export function calibrationBins(
   bins: Array<Record<string, unknown>>,
 ): CalibrationAggregate {
@@ -102,16 +133,30 @@ export function calibrationBins(
     totalN > 0 && totalN < CALIBRATION_PROVISIONAL_BELOW
       ? `Vorläufige Kurve (n=${totalN}) — stabilisiert sich ab ca. 30–50 Tagen.`
       : null;
-  if (views.length !== 10 || totalN >= CALIBRATION_QUARTILE_BELOW) {
+  if (totalN >= CALIBRATION_QUARTILE_BELOW) {
     return { views, totalN, quartile: false, provisional, note };
   }
-  // 10 Bins à ein Zehntel Wahrscheinlichkeit → je 2,5 Bins ein Quartil.
-  const quarters: ReliabilityBinView[] = [];
-  for (let index = 0; index < 4; index += 1) {
-    const start = Math.round((index * views.length) / 4);
-    const end = Math.round(((index + 1) * views.length) / 4);
-    quarters.push(weighted(views, start, end));
+  const centers = bins.map((bin, index) => binCenter(bin, index, bins.length));
+  if (centers.some((center) => center == null)) {
+    // Ohne Positionsangabe wird nicht geraten: Dann bleiben die echten Bins
+    // stehen (kein erfundenes Quartil, keine verschobene Zuordnung).
+    return { views, totalN, quartile: false, provisional, note };
   }
+  const groups: ReliabilityBinView[][] = [[], [], [], []];
+  views.forEach((view, index) => {
+    const center = Math.min(0.999_999, Math.max(0, centers[index] as number));
+    groups[Math.floor(center * 4)].push(view);
+  });
+  const quarters: ReliabilityBinView[] = groups.map((group, index) => {
+    const averaged = averageOf(group);
+    return {
+      // Leere Quartile bleiben sichtbar: die Achse zeigt die ganze Skala.
+      range: QUARTILE_RANGES[index],
+      predicted: averaged?.predicted ?? null,
+      observed: averaged?.observed ?? null,
+      count: averaged?.count ?? 0,
+    };
+  });
   return { views: quarters, totalN, quartile: true, provisional, note };
 }
 

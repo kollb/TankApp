@@ -31,8 +31,10 @@ Version folgt [Semantic Versioning](https://semver.org/lang/de/).
   sind aus „Warum?“ verlinkt.
 - **Kalibrierungs-Chart adaptiv.** Unter 40 Beobachtungen vier Quartil-Bins
   statt zehn 10-%-Bins (stichprobengewichtet), jedes Datenlabel mit
-  `n=<Anzahl>`, unter 30 Beobachtungen der Hinweis „Vorläufige Kurve (n=…) —
-  stabilisiert sich ab ca. 30–50 Tagen.“
+  `n=<Anzahl>`. Die Zuordnung läuft über die Wahrscheinlichkeitsposition,
+  nicht über den Array-Index — der Server überspringt leere Bins, bei n = 13
+  kommen also 4–6 statt zehn an. Unter 30 Beobachtungen nennt der **Subtitle**
+  „Vorläufige Kurve (n=…) — stabilisiert sich ab ca. 30–50 Tagen.“
 - **Lab-Diagnose „Gate-Status & Pipeline“.** Zeigt letzten Abrechnungs- und
   Kalibrierungslauf, Resttage bis `n = 100` (aus der Ledger-Rate, ohne Rate
   ohne Termin), die Void-Gründe (`void_reason_counts`) und die Einordnung,
