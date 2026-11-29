@@ -44,7 +44,7 @@ export function DecisionLogTable({
     <M3Card
       eyebrow="Protokoll"
       title="Prognose-Tagebuch"
-      subtitle={entries.length > 0 ? `${countLabel(entries.length)} Einträge` : undefined}
+      subtitle={entries.length > 0 ? `${countLabel(entries.length)} Einträge` : "\u00A0"}
       actions={
         <SegmentedButton
           options={FILTER_OPTIONS}

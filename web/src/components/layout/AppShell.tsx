@@ -4,9 +4,9 @@ import type { Station, StationsResponse } from "../../api/types";
 import { useAppContext } from "../../state/AppContext";
 import { OverviewPage } from "../../features/overview/OverviewPage";
 import { LabPage } from "../../features/lab/LabPage";
-import { SettingsPage } from "../../features/settings/SettingsPage";
-import { SystemPage } from "../../features/system/SystemPage";
 
+const SettingsPage = lazy(() => import("../../features/settings/SettingsPage").then((m) => ({ default: m.SettingsPage })));
+const SystemPage = lazy(() => import("../../features/system/SystemPage").then((m) => ({ default: m.SystemPage })));
 const GlossaryPage = lazy(() => import("../../features/glossary/GlossaryPage").then((m) => ({ default: m.GlossaryPage })));
 const StationsPage = lazy(() => import("../../features/stations/StationsPage").then((m) => ({ default: m.StationsPage })));
 import "../../features/overview/overview.css";
