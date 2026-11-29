@@ -64,7 +64,7 @@ test("the overview renders current prices and never releases a blocked action", 
   await expect(page.getByRole("heading", { name: "Übersicht", exact: true })).toBeVisible();
   await expect(page.locator(".decision-card h2")).toHaveText("Preisvergleich");
   await expect(page.locator(".decision-metric")).toHaveText("1,699 €/L");
-  await expect(page.getByRole("status")).toContainText("Kalibrierungsfreigabe steht aus.");
+  await expect(page.locator(".status-banner[role='status']")).toContainText("Kalibrierungsfreigabe steht aus.");
   await expect(page.getByText(/Erwarteter Vorteil/)).toHaveCount(0);
   await expect(page.locator(".price-curve[role='img']")).toBeVisible();
 });
