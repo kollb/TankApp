@@ -23,53 +23,78 @@ export function WeeklyHeatmapChart({
 }: WeeklyHeatmapChartProps) {
   const effectiveKind = heat?.kind ?? kind;
 
-  const { series, minVal, maxVal } = useMemo(() => {
+  const { series, minVal, maxVal, countsByLabel } = useMemo(() => {
     if (!heat?.matrix?.length) {
       return {
         series: [],
         minVal: effectiveKind === "probability" ? 0 : 1.5,
         maxVal: effectiveKind === "probability" ? 100 : 2.0,
+        countsByLabel: new Map<string, number>(),
       };
     }
-    let min = Infinity;
-    let max = -Infinity;
+    const allVals: number[] = [];
+    const countMap = new Map<string, number>();
     const rows = heat.matrix.map((row, dayIdx) => {
+      const dayName = heat.days[dayIdx] ?? `Tag ${dayIdx + 1}`;
       const data = row.map((val, hourIdx) => {
         const hourLabel = String(heat.hours[hourIdx] ?? hourIdx).padStart(2, "0");
-        if (val != null && Number.isFinite(val)) {
-          if (val < min) min = val;
-          if (val > max) max = val;
-          return { x: `${hourLabel}:00`, y: val };
+        const xLabel = `${hourLabel}:00`;
+        const cnt = heat.counts?.[dayIdx]?.[hourIdx];
+        if (typeof cnt === "number" && Number.isFinite(cnt)) {
+          countMap.set(`${dayName}__${xLabel}`, cnt);
         }
-        return { x: `${hourLabel}:00`, y: null as unknown as number };
+        if (val != null && Number.isFinite(val)) {
+          allVals.push(val);
+          return { x: xLabel, y: val };
+        }
+        return { x: xLabel, y: null as unknown as number };
       });
       return {
-        name: heat.days[dayIdx] ?? `Tag ${dayIdx + 1}`,
+        name: dayName,
         data,
       };
     });
-    if (!Number.isFinite(min) || !Number.isFinite(max) || min === max) {
-      min = effectiveKind === "probability" ? 0 : 1.5;
-      max = effectiveKind === "probability" ? 100 : 2.0;
+    let min = effectiveKind === "probability" ? 0 : 1.5;
+    let max = effectiveKind === "probability" ? 100 : 2.0;
+    if (allVals.length > 0) {
+      const sorted = [...allVals].sort((a, b) => a - b);
+      const loIdx = Math.floor(sorted.length * 0.03);
+      const hiIdx = Math.min(sorted.length - 1, Math.ceil(sorted.length * 0.97) - 1);
+      min = sorted[loIdx];
+      max = sorted[hiIdx];
+      if (min === max) {
+        min = sorted[0];
+        max = sorted[sorted.length - 1];
+      }
+      if (min === max) {
+        min = effectiveKind === "probability" ? Math.max(0, min - 10) : min - 0.05;
+        max = effectiveKind === "probability" ? Math.min(100, max + 10) : max + 0.05;
+      }
     }
-    return { series: rows.reverse(), minVal: min, maxVal: max };
+    return { series: rows.reverse(), minVal: min, maxVal: max, countsByLabel: countMap };
   }, [heat, effectiveKind]);
 
   const options = useMemo<ApexOptions>(() => {
     const span = maxVal - minVal || (effectiveKind === "probability" ? 40 : 0.2);
-    const t1 = minVal + span * 0.33;
-    const t2 = minVal + span * 0.66;
+    const s1 = minVal + span * 0.2;
+    const s2 = minVal + span * 0.4;
+    const s3 = minVal + span * 0.6;
+    const s4 = minVal + span * 0.8;
     const ranges =
       effectiveKind === "probability"
         ? [
-            { from: minVal - 1, to: t1, name: "Selten günstig", color: M3_CHART_COLORS.risk },
-            { from: t1, to: t2, name: "Mittel", color: M3_CHART_COLORS.wait },
-            { from: t2, to: maxVal + 1, name: "Oft günstig", color: M3_CHART_COLORS.go },
+            { from: -100, to: s1, name: "Selten", color: "#B91C1C" },
+            { from: s1, to: s2, name: "Unter Ø", color: "#D97706" },
+            { from: s2, to: s3, name: "Mittel", color: "#475569" },
+            { from: s3, to: s4, name: "Häufig", color: "#2563EB" },
+            { from: s4, to: 1000, name: "Oft günstig", color: "#16A34A" },
           ]
         : [
-            { from: minVal - 0.5, to: t1, name: "Günstig", color: M3_CHART_COLORS.go },
-            { from: t1, to: t2, name: "Mittel", color: M3_CHART_COLORS.wait },
-            { from: t2, to: maxVal + 0.5, name: "Teuer", color: M3_CHART_COLORS.risk },
+            { from: -10, to: s1, name: "Sehr günstig", color: "#15803D" },
+            { from: s1, to: s2, name: "Günstig", color: "#22C55E" },
+            { from: s2, to: s3, name: "Mittel", color: "#2563EB" },
+            { from: s3, to: s4, name: "Erhöht", color: "#D97706" },
+            { from: s4, to: 100, name: "Teuer", color: "#DC2626" },
           ];
 
     return {
@@ -81,12 +106,13 @@ export function WeeklyHeatmapChart({
       dataLabels: { enabled: false },
       stroke: {
         width: 1,
-        colors: [M3_CHART_COLORS.surface],
+        colors: [M3_CHART_COLORS.bg],
       },
       plotOptions: {
         heatmap: {
-          shadeIntensity: 0.4,
+          shadeIntensity: 0.12,
           radius: 3,
+          useFillColorAsStroke: false,
           colorScale: { ranges },
         },
       },
@@ -97,18 +123,31 @@ export function WeeklyHeatmapChart({
           style: { fontSize: "10px" },
         },
       },
+      legend: {
+        show: true,
+        position: "bottom",
+        fontSize: "11px",
+      },
       tooltip: {
         y: {
-          formatter: (val: number) =>
-            val != null && Number.isFinite(val)
-              ? effectiveKind === "probability"
-                ? percentLabel(val, 1)
-                : euroPerLiter(val)
-              : "—",
+          formatter: (
+            val: number,
+            ctx?: { seriesIndex?: number; dataPointIndex?: number; w?: { globals?: { seriesNames?: string[]; labels?: string[] } } },
+          ) => {
+            if (val == null || !Number.isFinite(val)) return "—";
+            const formatted =
+              effectiveKind === "probability" ? percentLabel(val, 1) : euroPerLiter(val);
+            const sIdx = ctx?.seriesIndex ?? -1;
+            const dIdx = ctx?.dataPointIndex ?? -1;
+            const dayName = sIdx >= 0 ? ctx?.w?.globals?.seriesNames?.[sIdx] : undefined;
+            const xLabel = dIdx >= 0 ? series[0]?.data?.[dIdx]?.x : undefined;
+            const cnt = dayName && xLabel ? countsByLabel.get(`${dayName}__${xLabel}`) : undefined;
+            return cnt != null ? `${formatted} (n = ${cnt})` : formatted;
+          },
         },
       },
     };
-  }, [minVal, maxVal, effectiveKind]);
+  }, [minVal, maxVal, effectiveKind, countsByLabel, series]);
 
   return (
     <M3Card

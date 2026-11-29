@@ -6,6 +6,7 @@ import type {
   HeatmapResponse,
   SelectionResponse,
   SeriesResponse,
+  Station,
   StatsSummaryResponse,
   StationsResponse,
 } from "../../api/types";
@@ -35,6 +36,7 @@ export function LabPage() {
   const [heatKind, setHeatKind] = useState<"level" | "probability">("level");
   const [forecast, setForecast] = useState<ForecastResponse | null>(null);
   const [series, setSeries] = useState<SeriesResponse | null>(null);
+  const [stationsList, setStationsList] = useState<Station[]>([]);
   const [selectedStationId, setSelectedStationId] = useState("");
   const [effectiveCity, setEffectiveCity] = useState("");
   const [outcome, setOutcome] = useState("");
@@ -65,58 +67,69 @@ export function LabPage() {
       .get<StationsResponse>(withQuery("stations", { fuel, city }), controller.signal)
       .then((v) => {
         if (controller.signal.aborted) return;
-        const station = v.stations?.find((s) => s.fresh) ?? v.stations?.[0];
-        const nextCity = city || station?.city || v.cities?.[0] || "";
-        const nextStationId = station?.station_id ?? "";
-        const stationCity = station?.city || nextCity;
+        const list = Array.isArray(v.stations) ? v.stations : [];
+        setStationsList(list);
+        const preferred =
+          list.find((s) => s.station_id === selectedStationId) ??
+          list.find((s) => s.fresh) ??
+          list[0];
+        const nextCity = city || preferred?.city || v.cities?.[0] || "";
+        const nextStationId = preferred?.station_id ?? "";
         setEffectiveCity(nextCity);
         setSelectedStationId(nextStationId);
-
-        if (!nextStationId || !stationCity) {
-          setForecast(null);
-          setSeries(null);
-          return;
-        }
-        void api
-          .get<ForecastResponse>(
-            withQuery("forecast", {
-              city: stationCity,
-              station_id: nextStationId,
-              fuel,
-            }),
-            controller.signal,
-          )
-          .then(setForecast)
-          .catch(() => {
-            if (!controller.signal.aborted) setForecast(null);
-          });
-        void api
-          .get<SeriesResponse>(
-            withQuery("series", {
-              city: stationCity,
-              station_id: nextStationId,
-              fuel,
-              hours: 168,
-            }),
-            controller.signal,
-          )
-          .then((res) => {
-            if (!controller.signal.aborted && Array.isArray(res?.points)) {
-              setSeries(res);
-            }
-          })
-          .catch(() => {
-            if (!controller.signal.aborted) setSeries(null);
-          });
       })
       .catch(() => {
         if (!controller.signal.aborted) {
+          setStationsList([]);
           setForecast(null);
           setSeries(null);
         }
       });
     return () => controller.abort();
   }, [city, fuel, refreshKey]);
+
+  useEffect(() => {
+    const chosen = stationsList.find((s) => s.station_id === selectedStationId);
+    const stationCity = chosen?.city || effectiveCity || city;
+    if (!selectedStationId || !stationCity) {
+      setForecast(null);
+      setSeries(null);
+      return;
+    }
+    const controller = new AbortController();
+    void api
+      .get<ForecastResponse>(
+        withQuery("forecast", {
+          city: stationCity,
+          station_id: selectedStationId,
+          fuel,
+        }),
+        controller.signal,
+      )
+      .then(setForecast)
+      .catch(() => {
+        if (!controller.signal.aborted) setForecast(null);
+      });
+    void api
+      .get<SeriesResponse>(
+        withQuery("series", {
+          city: stationCity,
+          station_id: selectedStationId,
+          fuel,
+          hours: 168,
+        }),
+        controller.signal,
+      )
+      .then((res) => {
+        if (!controller.signal.aborted && Array.isArray(res?.points)) {
+          setSeries(res);
+        }
+      })
+      .catch(() => {
+        if (!controller.signal.aborted) setSeries(null);
+      });
+    return () => controller.abort();
+  }, [stationsList, selectedStationId, effectiveCity, city, fuel, refreshKey]);
 
   useEffect(() => {
     if (!effectiveCity) {
@@ -147,6 +160,7 @@ export function LabPage() {
 
   const backtest = obj(stats?.backtest);
   const backtestTotals = obj(backtest.totals);
+  const qualityMetrics = obj(stats?.quality_metrics);
   const live = obj(stats?.live_advice ?? stats?.live ?? stats?.advice);
   const bins = Array.isArray(live.reliability)
     ? (live.reliability as Obj[])
@@ -171,10 +185,32 @@ export function LabPage() {
       ? percentLabel((wins / totalDays) * 100, 1)
       : undefined;
 
-  const brierValue = num(live.brier ?? live.brier_30d ?? live.gate_brier ?? live.brier_all ?? backtest.brier);
-  const maeCtValue = num(backtest.mae_ct ?? backtestTotals.mae_ct ?? forecast?.metrics?.mae_ct);
+  const brierValue = num(
+    live.brier_score ??
+      live.brier ??
+      live.brier_30d ??
+      live.gate_brier ??
+      live.brier_all ??
+      qualityMetrics.brier_score ??
+      backtest.brier,
+  );
+  const maeCtValue = num(
+    backtestTotals.mae_ct ??
+      backtest.mae_ct ??
+      qualityMetrics.mae_ct ??
+      live.mae_ct ??
+      forecast?.metrics?.mae_ct,
+  );
+  const isProvisional = Boolean(
+    live.provisional ?? backtestTotals.provisional ?? qualityMetrics.provisional,
+  );
   const sampleN = num(live.gate_n ?? live.n_brier ?? backtestTotals.n ?? backtest.n) ?? 0;
   const gateTarget = num(live.min_recommendations ?? live.gate_min_n ?? live.gate_target_n) ?? 100;
+  const estimatedDaysRemaining = num(
+    live.estimated_days_remaining ??
+      gateContext.estimated_days_remaining ??
+      stats?.estimated_days_remaining,
+  );
 
   const diaryEntries = diary?.entries ?? [];
   const hasLiveSummaryCounts = live.n != null || live.n_void != null || live.wins != null;
@@ -227,16 +263,27 @@ export function LabPage() {
         <StatTile
           label="Brier-Score"
           value={metric(brierValue, 3)}
+          delta={brierValue != null && isProvisional ? "vorläufig" : undefined}
+          deltaTone="neutral"
           detail={live.gate_ref_base != null ? `Basisreferenz ${metric(live.gate_ref_base, 3)}` : undefined}
         />
         <StatTile
           label="Mittlerer Fehler (MAE)"
           value={centsPerLiter(maeCtValue)}
+          delta={maeCtValue != null && isProvisional ? "vorläufig" : undefined}
+          deltaTone="neutral"
           detail={picp95 != null ? `95-%-Abdeckung ${percentLabel(picp95, 1)}` : undefined}
         />
         <StatTile
           label="Stichprobe & Gate"
           value={countLabel(sampleN)}
+          detail={
+            sampleN >= gateTarget
+              ? "Gate-Mindeststichprobe erreicht"
+              : estimatedDaysRemaining != null && estimatedDaysRemaining > 0
+                ? `Noch ca. ${countLabel(estimatedDaysRemaining)} Tage bis Gate`
+                : undefined
+          }
           progress={{
             value: sampleN,
             max: gateTarget,
@@ -246,7 +293,13 @@ export function LabPage() {
       </div>
 
       <div className="feature-grid">
-        <ForecastVsActualChart forecast={forecast} series={series} />
+        <ForecastVsActualChart
+          forecast={forecast}
+          series={series}
+          stations={stationsList}
+          selectedStationId={selectedStationId}
+          onSelectStation={setSelectedStationId}
+        />
         <WeeklyHeatmapChart
           heat={heat}
           kind={heatKind}

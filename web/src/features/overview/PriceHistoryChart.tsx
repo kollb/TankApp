@@ -65,7 +65,7 @@ function sliceHorizonPoints(
   });
 }
 
-function downsample<T>(items: T[], maxPoints = 96): T[] {
+function downsample<T>(items: T[], maxPoints = 120): T[] {
   if (items.length <= maxPoints) return items;
   const step = Math.ceil(items.length / maxPoints);
   return items.filter((_, idx) => idx % step === 0 || idx === items.length - 1);
@@ -242,6 +242,27 @@ export function PriceHistoryChart({ overview, loading = false }: PriceHistoryCha
     return list;
   }, [activeActualPoints, forecastMedian, forecastBand]);
 
+  const yBounds = useMemo(() => {
+    const values: number[] = [];
+    for (const pt of activeActualPoints) values.push(pt.y);
+    for (const pt of forecastMedian) values.push(pt.y);
+    for (const pt of forecastBand) {
+      values.push(pt.y[0], pt.y[1]);
+    }
+    if (stats.median != null && Number.isFinite(stats.median)) {
+      values.push(stats.median);
+    }
+    if (!values.length) return { min: undefined, max: undefined };
+    const rawMin = Math.min(...values);
+    const rawMax = Math.max(...values);
+    const span = Math.max(rawMax - rawMin, 0.02);
+    const pad = Math.max(span * 0.16, 0.012);
+    return {
+      min: Math.floor((rawMin - pad) * 100) / 100,
+      max: Math.ceil((rawMax + pad) * 100) / 100,
+    };
+  }, [activeActualPoints, forecastMedian, forecastBand, stats.median]);
+
   const options = useMemo<ApexOptions>(() => {
     const recWindow = overview?.decide?.primary?.recommended_window;
     const recStart = recWindow?.start ? Date.parse(recWindow.start) : NaN;
@@ -265,6 +286,9 @@ export function PriceHistoryChart({ overview, loading = false }: PriceHistoryCha
           strokeDashArray: 4,
           label: {
             text: "12:00 Regel",
+            orientation: "horizontal",
+            position: "bottom",
+            offsetY: -6,
             borderColor: M3_CHART_COLORS.border,
             style: {
               color: M3_CHART_COLORS.textSecondary,
@@ -283,7 +307,10 @@ export function PriceHistoryChart({ overview, loading = false }: PriceHistoryCha
         opacity: 0.14,
         borderColor: M3_CHART_COLORS.go,
         label: {
-          text: "Empfohlenes Fenster",
+          text: "Empf. Fenster",
+          orientation: "horizontal",
+          position: "top",
+          offsetY: 4,
           borderColor: M3_CHART_COLORS.go,
           style: {
             color: M3_CHART_COLORS.go,
@@ -302,6 +329,10 @@ export function PriceHistoryChart({ overview, loading = false }: PriceHistoryCha
         strokeDashArray: 4,
         label: {
           text: `Median ${euroPerLiter(stats.median)}`,
+          position: "left",
+          textAnchor: "start",
+          offsetX: 6,
+          offsetY: -4,
           borderColor: M3_CHART_COLORS.border,
           style: {
             color: M3_CHART_COLORS.textSecondary,
@@ -325,6 +356,7 @@ export function PriceHistoryChart({ overview, loading = false }: PriceHistoryCha
         },
         label: {
           text: `Tief ${euroPerLiter(stats.minPt.y)}`,
+          offsetY: -12,
           borderColor: M3_CHART_COLORS.go,
           style: {
             color: M3_CHART_COLORS.go,
@@ -351,6 +383,15 @@ export function PriceHistoryChart({ overview, loading = false }: PriceHistoryCha
         id: "overview-price-history",
         type: hasBand ? "rangeArea" : "area",
         toolbar: { show: false },
+        parentHeightOffset: 0,
+      },
+      grid: {
+        padding: {
+          top: 14,
+          right: 12,
+          bottom: 6,
+          left: 8,
+        },
       },
       colors,
       stroke: {
@@ -376,6 +417,10 @@ export function PriceHistoryChart({ overview, loading = false }: PriceHistoryCha
         },
       },
       yaxis: {
+        min: yBounds.min,
+        max: yBounds.max,
+        tickAmount: 5,
+        forceNiceScale: false,
         labels: {
           formatter: (val: number) => euroPerLiter(val),
         },
@@ -404,6 +449,8 @@ export function PriceHistoryChart({ overview, loading = false }: PriceHistoryCha
     forecastBand.length,
     stats,
     horizon,
+    yBounds.min,
+    yBounds.max,
   ]);
 
   const count = activeActualPoints.length;
@@ -436,8 +483,9 @@ export function PriceHistoryChart({ overview, loading = false }: PriceHistoryCha
               ariaLabel={`Preisverlauf mit ${count} Messpunkten`}
             />
             <div className="chart-legend">
-              <span>
-                Aktuell <b className="numeric">{euroPerLiter(stats.current)}</b>
+              <span className="legend-series">
+                <i className="legend-swatch legend-swatch-actual" aria-hidden="true" />
+                Ist-Preis <b className="numeric">{euroPerLiter(stats.current)}</b>
               </span>
               <span>
                 Tief <b className="numeric">{euroPerLiter(stats.min)}</b>
@@ -446,8 +494,15 @@ export function PriceHistoryChart({ overview, loading = false }: PriceHistoryCha
                 Median <b className="numeric">{euroPerLiter(stats.median)}</b>
               </span>
               {forecastMedian.length > 0 && (
-                <span>
+                <span className="legend-series">
+                  <i className="legend-swatch legend-swatch-forecast" aria-hidden="true" />
                   Prognose <b className="numeric">{euroPerLiter(forecastMedian.at(-1)?.y)}</b>
+                </span>
+              )}
+              {forecastBand.length > 0 && (
+                <span className="legend-series">
+                  <i className="legend-swatch legend-swatch-band" aria-hidden="true" />
+                  95-%-Band
                 </span>
               )}
               <span>

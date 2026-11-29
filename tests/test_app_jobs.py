@@ -1742,3 +1742,97 @@ def test_refresh_measures_the_pre_law_share_of_the_training_stock(model_setup):
     assert law["gapfill_events_before_law"] == 0
     assert law["by_fuel"]["e10"]["points"] == law["points_total"]
     assert law["by_fuel"]["e10"]["points_before_law"] == 0
+
+
+def test_unified_jobs_endpoint_and_conflict_on_running(tmp_path):
+    """Paket 4: GET /api/v1/jobs und POST /api/v1/jobs/run inkl. 409 bei laufendem Job."""
+    import datetime as dt
+    import threading
+    import urllib.error
+    import urllib.request
+    from app.data import LiveData
+    from app.server import Scheduler, make_server
+
+    settings = _manual_settings(tmp_path)
+    jobs_dir = settings.runtime / "jobs"
+    jobs_dir.mkdir(parents=True, exist_ok=True)
+    now_iso = dt.datetime.now(dt.timezone.utc).isoformat()
+    (jobs_dir / "models.json").write_text(
+        json.dumps({"state": "running", "started_at": now_iso}),
+        encoding="utf-8",
+    )
+    (jobs_dir / "models.progress.json").write_text(
+        json.dumps(
+            {
+                "job": "models",
+                "state": "running",
+                "phase": "fit",
+                "phase_label": "Modelle fitten + Backtest",
+                "step": 3,
+                "total": 10,
+                "label": "Frankfurt",
+                "pct": 53.0,
+                "updated_at": now_iso,
+                "done": False,
+            }
+        ),
+        encoding="utf-8",
+    )
+    (jobs_dir / "models.log").write_text(
+        "2026-11-29T10:00:00Z models: [53 %] Modelle fitten 3/10\n",
+        encoding="utf-8",
+    )
+
+    data = LiveData(settings, query=lambda *_: [])
+    scheduler = Scheduler(settings)
+    data.jobs_enabled = True
+    data.scheduler = scheduler
+    server = make_server(settings, "127.0.0.1", 0, data)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    base = f"http://127.0.0.1:{server.server_port}"
+
+    def req(method, path, body=None):
+        raw = json.dumps(body).encode("utf-8") if body is not None else None
+        headers = {"Content-Type": "application/json"} if raw is not None else {}
+        request = urllib.request.Request(
+            base + path, data=raw, headers=headers, method=method
+        )
+        try:
+            with urllib.request.urlopen(request, timeout=5) as response:
+                return json.load(response), response.status
+        except urllib.error.HTTPError as error:
+            return json.load(error), error.code
+
+    try:
+        payload, status = req("GET", "/api/v1/jobs?lines=50")
+        assert status == 200
+        assert payload["jobs_enabled"] is True
+        models_job = payload["jobs"]["models"]
+        assert models_job["last_status"] == "running"
+        assert models_job["progress_pct"] == 53.0
+        assert "Modelle fitten + Backtest (3/10)" in models_job["current_step"]
+        assert len(models_job["logs"]) == 1
+
+        # Normaler Start via /api/v1/jobs/run
+        payload, status = req("POST", "/api/v1/jobs/run", {"job": "selection"})
+        assert status == 200 and payload == {"status": "queued", "job": "selection"}
+
+        # Unbekannter Job -> 400
+        payload, status = req("POST", "/api/v1/jobs/run", {"job": "backup"})
+        assert status == 400 and payload == {"error_code": "invalid_query"}
+
+        # Laufender Job -> 409 Conflict
+        class _RunningProc:
+            def poll(self):
+                return None
+
+        scheduler.processes["models"] = _RunningProc()
+        payload, status = req("POST", "/api/v1/jobs/run", {"job": "models"})
+        assert status == 409
+        assert payload["status"] == "running"
+        assert payload["error_code"] == "job_already_running"
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join(timeout=2)

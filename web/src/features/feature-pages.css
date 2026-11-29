@@ -7,6 +7,8 @@
 .lab-chart-slot-250 { height:250px; min-height:250px; }
 .lab-chart-slot-260 { height:260px; min-height:260px; }
 .lab-chart-empty { display:grid; place-items:center; height:100%; width:100%; margin:0; color:var(--text-muted); font-size:12px; text-align:center; }
+.lab-chart-actions { display:flex; flex-wrap:wrap; align-items:center; justify-content:flex-end; gap:8px; }
+.lab-station-select { max-width:200px; font-size:12px; padding:5px 8px; }
 .stat-row-inline { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:10px; margin-bottom:14px; }
 .m3-stat-tile, .m3-stat-value { min-width:0; overflow-wrap:anywhere; }
 
@@ -53,6 +55,24 @@
 .outbox-row {
   display:flex; justify-content:space-between; align-items:center; gap:8px;
   padding:8px 0; border-bottom:1px solid var(--surface-1-border); overflow-wrap:anywhere; font-size:12px;
+}
+.job-list { display:grid; gap:10px; }
+.job-row {
+  display:grid; gap:8px; padding:10px 12px;
+  border:1px solid var(--surface-1-border); border-radius:var(--radius-inset);
+  background:var(--surface-2);
+}
+.job-row-head { display:flex; align-items:flex-start; justify-content:space-between; flex-wrap:wrap; gap:8px; }
+.job-row-head strong { display:block; font-size:13px; }
+.job-row-actions { display:flex; align-items:center; flex-wrap:wrap; gap:6px; }
+.job-run-btn, .job-log-btn { min-height:28px; padding:0 10px; font-size:11px; }
+.job-progress-wrap { display:grid; gap:4px; }
+.job-error-line { font-size:11px; }
+.job-log-view {
+  max-height:220px; overflow:auto; margin:0; padding:8px 10px;
+  border:1px solid var(--surface-2-border); border-radius:var(--radius-control);
+  background:var(--surface-1); color:var(--text-secondary);
+  font-size:11px; line-height:1.45; white-space:pre-wrap; word-break:break-word;
 }
 .alarm-list { list-style:none; margin:0; padding:0; display:grid; gap:8px; font-size:12px; color:var(--text-secondary); }
 .alarm-list li { display:flex; align-items:center; gap:8px; flex-wrap:wrap; }

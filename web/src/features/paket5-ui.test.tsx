@@ -305,4 +305,108 @@ describe("Paket 1–5 M3 UI & Payload-Verträge", () => {
     expect(host.textContent).toContain("12-Uhr-Regel");
     expect(host.textContent).toContain("Güte-Gate");
   });
+
+  it("zeigt vorläufige Metriken, Resttage bis Gate und Stationsauswahl im Labor (Paket 3)", async () => {
+    vi.spyOn(api, "get").mockImplementation(async <T,>(path: string) => {
+      if (path === "profiles") return { profiles: [], active: "" } as T;
+      if (path.startsWith("stats/summary")) {
+        return {
+          backtest: { totals: { mae_ct: 1.85, n: 8, provisional: true } },
+          quality_metrics: { picp_95: 92.0, brier_score: 0.162, mae_ct: 1.85, provisional: true },
+          live_advice: {
+            wins: 6,
+            losses: 2,
+            ties: 0,
+            n: 8,
+            n_void: 1,
+            min_recommendations: 100,
+            gate_n: 8,
+            brier_score: 0.162,
+            provisional: true,
+            estimated_days_remaining: 14,
+            gate_status: "provisional",
+            reliability: [],
+          },
+          estimated_days_remaining: 14,
+        } as T;
+      }
+      if (path.startsWith("advice/diary")) return { entries: [] } as T;
+      if (path.startsWith("selection")) return { stations: [] } as T;
+      if (path.startsWith("stations")) return { cities: ["Demostadt"], stations } as T;
+      if (path.startsWith("forecast")) return { model_kind: "profile_ar2", points: [] } as T;
+      if (path.startsWith("heatmap")) return { kind: "level", days: [], hours: [], matrix: [] } as T;
+      return {} as T;
+    });
+
+    host = document.createElement("div");
+    document.body.append(host);
+    root = createRoot(host);
+    await act(async () => root?.render(<AppProvider><LabPage /></AppProvider>));
+    await settle();
+
+    expect(host.textContent).toContain("vorläufig");
+    expect(host.textContent).toContain("0,162");
+    expect(host.textContent).toContain("1,9 ct/L");
+    expect(host.textContent).toContain("Noch ca. 14 Tage bis Gate");
+    expect(host.querySelector('select[aria-label="Station für Prognose wählen"]')).not.toBeNull();
+  });
+
+  it("lädt /api/v1/jobs im System-Tab, zeigt Fortschritt/Logs und startet Jobs via POST (Paket 4)", async () => {
+    const getSpy = vi.spyOn(api, "get").mockImplementation(async <T,>(path: string) => {
+      if (path === "profiles") return { profiles: [], active: "" } as T;
+      if (path.startsWith("jobs")) {
+        return {
+          jobs_enabled: true,
+          gui_job_start: true,
+          jobs: {
+            models: {
+              state: "running",
+              last_status: "running",
+              progress_pct: 55,
+              current_step: "Modelle fitten (5/9)",
+              logs: ["2026-11-29T10:00:00Z models: [55 %] Modelle fitten 5/9"],
+            },
+            selection: {
+              state: "success",
+              last_status: "success",
+              progress_pct: 100,
+              logs: [],
+            },
+          },
+        } as T;
+      }
+      return {} as T;
+    });
+    const postSpy = vi.spyOn(api, "post").mockResolvedValue({ status: "queued", job: "selection" });
+
+    const health: HealthResponse = {
+      version: "0.79.0",
+      station_count: 2,
+      collector: { available: true },
+      models: { count: 2 },
+      jobs: {},
+    };
+
+    host = document.createElement("div");
+    document.body.append(host);
+    root = createRoot(host);
+    await act(async () =>
+      root?.render(<AppProvider><SystemPage health={health} stations={stations} /></AppProvider>),
+    );
+    await settle();
+
+    expect(getSpy).toHaveBeenCalledWith("jobs?lines=100", expect.anything());
+    expect(host.textContent).toContain("Modelle fitten (5/9)");
+    expect(host.textContent).toContain("Logs (1)");
+
+    const startButtons = Array.from(host.querySelectorAll("button")).filter(
+      (btn) => btn.textContent?.trim() === "Starten",
+    );
+    expect(startButtons.length).toBeGreaterThanOrEqual(1);
+    await act(async () => {
+      startButtons[0].dispatchEvent(new MouseEvent("click", { bubbles: true }));
+    });
+    await settle();
+    expect(postSpy).toHaveBeenCalledWith("jobs/run", { job: "selection" });
+  });
 });

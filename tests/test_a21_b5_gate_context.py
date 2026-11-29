@@ -583,3 +583,64 @@ def test_snapshot_and_settlement_carry_gate_context(settings):
         key: live_context[key] for key in live_context if not key.startswith("_")
     }
     assert fresh[-1]["regime_scenario_pending"] is True  # Okt-Szenario sichtbar
+
+
+def test_provisional_metrics_and_estimated_days_remaining(settings):
+    """Paket 1: Vorläufige Metriken ab n >= 5 (provisional=True bei n < 100) + Resttage."""
+    from app.stats_summary import evaluate_stats_summary
+
+    # 8 Empfehlungen über 4 Tage -> Rate 2/Tag -> ca. 46 Resttage, provisional=True
+    rows = _skill_rows(1)[:8]
+    # Verteile 8 Zeilen über 4 unterschiedliche Tage für Sammelrate
+    spread_rows = [(i // 2, 12 + (i % 2), r[2], r[3]) for i, r in enumerate(rows)]
+    live_context = statistical_gate_context(
+        _evidence_row(), "e10", NOW, settings.regimes
+    )
+    store = _store(spread_rows, live_context)
+    for ep in store["episodes"]:
+        for snap in ep["snapshots"]:
+            snap["expected_min_price"] = 1.65
+    for st in store["settlements"]:
+        st["p_realized"] = 1.66
+    full_store = {**_empty_feedback_store(), **store}
+    advice = compute_advice_stats(full_store, now=NOW, gate_context=live_context)
+    assert advice["gate_n"] == 8
+    assert advice["brier_score"] == advice["gate_brier"]
+    assert advice["provisional"] is True
+    assert advice["mae_ct"] == pytest.approx(1.0, abs=0.05)
+    assert isinstance(advice["estimated_days_remaining"], int)
+    assert advice["estimated_days_remaining"] > 0
+
+    path = settings.runtime / "feedback" / "store.json"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(full_store), encoding="utf-8")
+    _publish(settings, _evidence_row())
+    summary = evaluate_stats_summary(_live(settings), {"fuel": "e10"})
+    assert summary["quality_metrics"]["provisional"] is True
+    assert summary["quality_metrics"]["brier_score"] == advice["brier_score"]
+    assert summary["quality_metrics"]["mae_ct"] == advice["mae_ct"]
+    assert (
+        summary["gate_context"]["estimated_days_remaining"]
+        == advice["estimated_days_remaining"]
+    )
+    assert summary["estimated_days_remaining"] == advice["estimated_days_remaining"]
+
+    # Unter n=5 bleiben vorläufiger Brier und MAE None
+    tiny_advice = compute_advice_stats(
+        {**_empty_feedback_store(), **_store(spread_rows[:3], live_context)},
+        now=NOW,
+        gate_context=live_context,
+    )
+    assert tiny_advice["brier_score"] is None
+    assert tiny_advice["mae_ct"] is None
+    assert tiny_advice["provisional"] is False
+
+    # Bei n >= 100 ist provisional False und estimated_days_remaining == 0
+    full_rows = _skill_rows(15)  # 120 Zeilen
+    full_advice = compute_advice_stats(
+        {**_empty_feedback_store(), **_store(full_rows, live_context)},
+        now=NOW,
+        gate_context=live_context,
+    )
+    assert full_advice["provisional"] is False
+    assert full_advice["estimated_days_remaining"] == 0

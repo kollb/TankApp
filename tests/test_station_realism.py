@@ -131,3 +131,18 @@ def test_short_history_is_insufficient_and_unpenalised():
     assert stab["status"] == "insufficient"
     assert stability_discount_eur(stab) == 0.0
     assert stability_discount_eur(None) == 0.0
+
+
+def test_closed_night_outlier_mask_flags_sparse_night_spikes():
+    from app.station_realism import closed_night_outlier_mask
+
+    base_day = dt.datetime(2026, 9, 10, 12, 0, tzinfo=dt.timezone.utc)
+    points = [
+        (base_day, 1.72),
+        (base_day + dt.timedelta(hours=2), 1.70),
+        (base_day + dt.timedelta(hours=12), 2.05),  # 00:00 UTC (Nacht-Ausreißer)
+    ]
+    mask = closed_night_outlier_mask(
+        points, open_counts_by_slot=[40, 40, 3], min_slot_days=7
+    )
+    assert mask == [False, False, True]

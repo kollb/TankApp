@@ -15,8 +15,18 @@ export function CalibrationChart({ bins }: CalibrationChartProps) {
     [bins],
   );
 
+  const hasData = useMemo(
+    () => views.some((v) => v.count > 0 || v.observed != null),
+    [views],
+  );
+
+  const totalCount = useMemo(
+    () => views.reduce((acc, v) => acc + v.count, 0),
+    [views],
+  );
+
   const series = useMemo(() => {
-    if (!views.length) return [];
+    if (!views.length || !hasData) return [];
     return [
       {
         name: "Gemessene Trefferquote",
@@ -33,7 +43,7 @@ export function CalibrationChart({ bins }: CalibrationChartProps) {
         ),
       },
     ];
-  }, [views]);
+  }, [views, hasData]);
 
   const options = useMemo<ApexOptions>(
     () => ({
@@ -59,6 +69,7 @@ export function CalibrationChart({ bins }: CalibrationChartProps) {
       yaxis: {
         min: 0,
         max: 100,
+        tickAmount: 5,
         labels: {
           formatter: (val: number) => `${Math.round(val)} %`,
         },
@@ -86,9 +97,10 @@ export function CalibrationChart({ bins }: CalibrationChartProps) {
     <M3Card
       eyebrow="Zuverlässigkeit"
       title="Kalibrierung (Reliability)"
+      subtitle={totalCount > 0 ? `n = ${countLabel(totalCount)} bewertet` : undefined}
     >
       <div className="lab-chart-slot lab-chart-slot-250">
-        {views.length > 0 ? (
+        {series.length > 0 ? (
           <ApexChart
             type="line"
             series={series}
@@ -97,7 +109,9 @@ export function CalibrationChart({ bins }: CalibrationChartProps) {
             ariaLabel="Kalibrierungs-Diagramm: prognostizierte vs. gemessene Trefferquote"
           />
         ) : (
-          <p className="muted-line lab-chart-empty">Keine Kalibrierungs-Bins verfügbar.</p>
+          <p className="muted-line lab-chart-empty">
+            Noch keine kalibrierten Empfehlungen (ab 1 abgerechneten Prognose).
+          </p>
         )}
       </div>
     </M3Card>

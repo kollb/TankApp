@@ -1,7 +1,7 @@
 import { useState } from "react";
-import { ArrowUpRight, Clock3, HelpCircle, MapPin, ShieldCheck } from "lucide-react";
+import { ArrowUpRight, CalendarClock, Clock3, HelpCircle, Info, MapPin, ShieldCheck, WifiOff } from "lucide-react";
 import type { OverviewResponse, Station } from "../../api/types";
-import { euroPerLiter, euros, kilometers } from "../../utils/format";
+import { clockLabel, euroPerLiter, euros, kilometers } from "../../utils/format";
 import { M3Card, M3Chip } from "../../components/ui/index";
 import type { OverviewState } from "../../state/useOverview";
 import { formatBlockingReason, getDecisionView, validityLabel } from "./decision";
@@ -23,7 +23,8 @@ function StatusBanner({
   if (loading && !overview && !offline) {
     return (
       <div className="status-banner" role="status">
-        Status wird geprüft …
+        <Info size={15} className="status-banner-icon" aria-hidden="true" />
+        <span>Status wird geprüft …</span>
       </div>
     );
   }
@@ -40,9 +41,16 @@ function StatusBanner({
           ? "Keine Prognose verfügbar."
           : null;
   if (!text) return null;
+  const bannerClass = offline
+    ? "status-banner status-banner-risk"
+    : regime || blocked
+      ? "status-banner status-banner-info"
+      : "status-banner";
+  const Icon = offline ? WifiOff : Info;
   return (
-    <div className="status-banner" role="status" title={text}>
-      {text}
+    <div className={bannerClass} role="status" title={text}>
+      <Icon size={15} className="status-banner-icon" aria-hidden="true" />
+      <span>{text}</span>
     </div>
   );
 }
@@ -137,6 +145,15 @@ function HeroDecisionCard({
           {initialLoading ? "Station —" : (state.stationName ?? "Station —")}
           {distKm != null && Number.isFinite(distKm) ? ` · ${kilometers(distKm)}` : ""}
         </span>
+        {!initialLoading &&
+          overview.overview?.decide?.decision_ready !== false &&
+          primary?.recommended_window?.start &&
+          primary?.recommended_window?.end && (
+            <span>
+              <CalendarClock size={14} />
+              {`${clockLabel(primary.recommended_window.start)}–${clockLabel(primary.recommended_window.end)} Uhr`}
+            </span>
+          )}
         {confidence && (
           <span>
             <ShieldCheck size={14} />

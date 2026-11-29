@@ -628,6 +628,8 @@ _METRIC_KNOWN_ROUTES = frozenset(
         "/api/v1/profiles",
         "/api/v1/stats/summary",
         "/api/v1/day",
+        "/api/v1/jobs",
+        "/api/v1/jobs/run",
     )
 )
 _METRIC_ROUTE_PREFIXES = (
@@ -1080,6 +1082,14 @@ class Handler(SimpleHTTPRequestHandler):
         # Nur die vier bekannten Jobs, nur deren Logdatei, zeilenweise bereinigt
         # (app/errors.redact). Damit ist „fehlgeschlagen“ im GUI erklärbar,
         # ohne Pfade, Token oder Konfigurationsinhalte herauszugeben.
+        if norm_path == "/api/v1/jobs":
+            raw_lines = value("lines", "100")
+            try:
+                lines = int(raw_lines) if raw_lines is not None else 100
+            except (TypeError, ValueError):
+                raise ValueError("invalid_query")
+            return self.data.jobs_status(lines=lines)
+
         if norm_path.startswith("/api/v1/jobs/") and norm_path.endswith("/log"):
             name = norm_path[len("/api/v1/jobs/") : -len("/log")]
             if name not in INTERVALS:
@@ -1300,6 +1310,29 @@ class Handler(SimpleHTTPRequestHandler):
         # und nur wenn der Dienst überhaupt Jobs fährt (--jobs). Der Body wird
         # ignoriert — der Ablauf entscheidet, nicht der Aufrufer. Wer den
         # Knopf abschalten will: TANKAPP_GUI_JOB_START=0.
+        if norm_path == "/api/v1/jobs/run":
+            name = str(payload.get("job") or "models").strip()
+            scheduler = getattr(self.data, "scheduler", None)
+            if (
+                not getattr(self.data, "jobs_enabled", False)
+                or not getattr(self.data.settings, "gui_job_start", True)
+                or scheduler is None
+            ):
+                self.json({"error_code": "not_found"}, 404)
+                return
+            if name not in INTERVALS:
+                self.json({"error_code": "invalid_query"}, 400)
+                return
+            res = scheduler.manual(name)
+            if res.get("status") == "running":
+                self.json({**res, "error_code": "job_already_running"}, 409)
+                return
+            if res.get("status") == "debounced":
+                self.json({**res, "error_code": "debounced"}, 429)
+                return
+            self.json(res, 200)
+            return
+
         if norm_path.startswith("/api/v1/jobs/") and norm_path.endswith("/run"):
             name = norm_path[len("/api/v1/jobs/") : -len("/run")]
             scheduler = getattr(self.data, "scheduler", None)
@@ -1313,7 +1346,11 @@ class Handler(SimpleHTTPRequestHandler):
                 # nicht — dieselbe Regel wie beim Webhook-Endpunkt.
                 self.json({"error_code": "not_found"}, 404)
                 return
-            self.json(scheduler.manual(name), 200)
+            res = scheduler.manual(name)
+            if res.get("status") == "running":
+                self.json({**res, "error_code": "job_already_running"}, 409)
+                return
+            self.json(res, 200)
             return
 
         if norm_path == "/api/v1/collector/heartbeat":
