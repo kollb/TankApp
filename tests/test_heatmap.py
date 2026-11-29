@@ -148,6 +148,7 @@ def test_heatmap_returns_full_matrix_from_fourteen_mocked_days(heat_settings):
     field_filter = seen["query"].split("aggregateWindow")[0]
     assert 'r._field == "station"' not in field_filter
     assert 'r._field == "city"' not in field_filter
+    assert 'r._field == "status"' not in field_filter
 
 
 def test_heatmap_station_filter_and_empty_station_filter_merge_all(heat_settings):
@@ -185,6 +186,9 @@ def test_heatmap_read_error_is_named_with_detail_and_warning(heat_settings, capl
         heat = live.heatmap("Frankfurt", "e10", "level", weeks=2)
 
     assert heat["error_code"] == "influx_read_failed"
+    assert heat["detail"] is not None
+    assert heat["reason"] is not None
+    assert "timeout" in heat["detail"]
     diagnostics = heat["diagnostics"]
     assert diagnostics["read_error"] == "influx_read_failed"
     assert diagnostics["error_type"] == "OSError"
@@ -195,6 +199,63 @@ def test_heatmap_read_error_is_named_with_detail_and_warning(heat_settings, capl
     assert any(
         "heatmap_influx_error" in record.getMessage() for record in caplog.records
     )
+
+
+def test_heatmap_multi_station_records_with_closed_night_window(heat_settings):
+    """Multi-Station-Records mit geschlossenem Nachtfenster (22:00–06:00)."""
+    rows = []
+    for day in range(14):
+        base = NOW - dt.timedelta(days=day)
+        for hour in range(24):
+            stamp = base.replace(hour=hour, minute=0, second=0, microsecond=0)
+            # Nachtfenster 22:00 bis 05:00 Uhr: Station One meldet 'closed' ohne Preis,
+            # Station Two liefert im geschlossenen Nachtfenster gar keine Zeilen
+            if 22 <= hour or hour < 6:
+                rows.append(
+                    {
+                        "_time": stamp.isoformat(),
+                        "city": "Frankfurt",
+                        "station_id": UID,
+                        "station": "Station One",
+                        "status": "closed",
+                        "e10": "",
+                    }
+                )
+            else:
+                price_one = round(1.65 + 0.05 * abs(12 - hour) / 12, 3)
+                price_two = round(1.68 + 0.04 * abs(12 - hour) / 12, 3)
+                rows.append(
+                    raw_price(stamp, UID, "Frankfurt", price_one, status="open")
+                )
+                rows.append(
+                    raw_price(stamp, OTHER, "Frankfurt", price_two, status="open")
+                )
+
+    def query(cfg, flux):
+        yield from rows
+
+    live = LiveData(heat_settings, query=query, clock=lambda: NOW)
+    heat = live.heatmap("Frankfurt", "e10", "level", weeks=2)
+
+    assert heat["error_code"] is None
+    assert heat["points"] > 0
+    assert heat["stations"] == 2
+    assert len(heat["matrix"]) == 7
+    assert all(len(row) == 24 for row in heat["matrix"])
+
+    # Stunden im Tagfenster (z. B. 12 Uhr) tragen Werte und Messpunkte
+    assert any(heat["matrix"][d][12] is not None for d in range(7))
+    assert any(heat["counts"][d][12] > 0 for d in range(7))
+
+    # Stunden im geschlossenen Nachtfenster (z. B. 2 Uhr) haben keine offenen Preise
+    assert all(heat["matrix"][d][2] is None for d in range(7))
+    assert all(heat["counts"][d][2] == 0 for d in range(7))
+
+    # Einzelstation-Filter schränkt Punkte und Stationen ein
+    heat_single = live.heatmap("Frankfurt", "e10", "level", weeks=2, station_id=UID)
+    assert heat_single["error_code"] is None
+    assert heat_single["stations"] == 1
+    assert heat_single["points"] < heat["points"]
 
 
 def test_heatmap_endpoint_serves_matrix_and_diagnostics(heat_settings):

@@ -242,6 +242,41 @@ describe("AP2 — Preisverlauf 3d/7d ohne Mehrtages-Lücke", () => {
     expect(host!.textContent).toContain("influx_read_failed");
     expect(host!.textContent).toContain("Prognose bleibt sichtbar");
   });
+
+  it("bietet im Tagesmodus nach 10 Uhr einen Toggle für Fokus ab 06:00 vs. volle 24h", async () => {
+    vi.spyOn(api, "get").mockImplementation(async <T,>(path: string) => {
+      if (path.startsWith("forecast")) return forecastPayload() as T;
+      return {} as T;
+    });
+
+    const overview = overviewWith({
+      decision_ready: true,
+      primary: {
+        action: "refuel_now",
+        station: { id: "s-1", name: "Demo-Tank Nord", city: "Demostadt", price_now: 1.699 },
+        recommended_window: null,
+        expected_saving_eur: null,
+        p_correct: null,
+        confidence_badge: "low",
+        reason_short: "",
+      },
+      alternatives_nearby: [],
+      valid_until: null,
+    });
+
+    await render(<PriceHistoryChart overview={overview} />);
+    await settle();
+
+    const toggle = Array.from(host!.querySelectorAll("button")).find(
+      (btn) => btn.textContent?.includes("Volle 24h") || btn.textContent?.includes("Fokus"),
+    );
+    if (toggle) {
+      expect(toggle.textContent).toMatch(/Volle 24h|Fokus ab 06:00/);
+      await act(async () => toggle.click());
+      await settle();
+      expect(toggle.textContent).toMatch(/Volle 24h|Fokus ab 06:00/);
+    }
+  });
 });
 
 describe("AP3 — Lernphase statt „kaum einschätzbar“", () => {

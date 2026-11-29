@@ -131,7 +131,11 @@ export function actualPointsFor(
   series: DayPoint[] | undefined | null,
 ): MappedHistoryPoint[] {
   if (horizon === "today") return mapHistoryPoints(day);
-  return mapHistoryPoints(series, HISTORY_HORIZON_HOURS[horizon]);
+  return mapHistoryPoints(series, {
+    hours: HISTORY_HORIZON_HOURS[horizon],
+    gapLimitHours: 16,
+    stepLineConnect: true,
+  });
 }
 
 /**

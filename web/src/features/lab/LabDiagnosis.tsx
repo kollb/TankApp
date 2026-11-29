@@ -65,7 +65,15 @@ export function LabDiagnosis({ stats }: { stats: StatsSummaryResponse | null }) 
 
   const n = num(live.gate_n ?? live.n);
   const target = num(live.min_recommendations ?? live.gate_target_n) ?? GATE_TARGET_N;
-  const countdown = gateCountdown({ n, target, estimatedDaysRemaining: num(live.estimated_days_remaining) });
+  const noAdviceCount = num(
+    obj(live.void_reason_counts).no_advice ?? obj(live.void_reason_counts_all).no_advice,
+  );
+  const countdown = gateCountdown({
+    n,
+    target,
+    estimatedDaysRemaining: num(live.estimated_days_remaining),
+    noAdviceCount,
+  });
   const calibrationMode = text(gateContext.calibration_mode);
   const decisionContract = text(gateContext.decision_contract);
   const fuel = text(gateContext.fuel);
@@ -140,6 +148,11 @@ export function LabDiagnosis({ stats }: { stats: StatsSummaryResponse | null }) 
           </dt>
           <dd>
             {countdown.text}
+            {countdown.explanation && (
+              <p className="muted-line" style={{ marginTop: 4, fontSize: "11px" }}>
+                {countdown.explanation}
+              </p>
+            )}
             {jobsEnabled === false && (
               <span className="muted-line"> · Hintergrundjobs sind in diesem Dienst aus (--jobs)</span>
             )}

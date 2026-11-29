@@ -2454,6 +2454,8 @@ class LiveData:
                     continue
                 raw = dict(raw)
                 raw["city"] = city
+                if not raw.get("status"):
+                    raw["status"] = "open"
                 try:
                     row = influx.normalized_row(raw, lookup, fuel)
                 except Exception:
@@ -2571,6 +2573,8 @@ class LiveData:
             detail = f"{detail} · gelesene Zeilen: {rows_scanned}"
         return {
             "error_code": code,
+            "detail": detail,
+            "reason": detail,
             "days": [],
             "hours": [],
             "matrix": [],

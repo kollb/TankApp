@@ -222,6 +222,8 @@ export interface GateCountdown {
   text: string;
   /** `true`, sobald das Gate die Stichprobe erreicht hat. */
   complete: boolean;
+  /** Erklärung bei n = 0 zur Transparenz im Labor. */
+  explanation?: string | null;
 }
 
 /**
@@ -235,6 +237,7 @@ export function gateCountdown(input: {
   n: number | null;
   target?: number | null;
   estimatedDaysRemaining?: number | null;
+  noAdviceCount?: number | null;
 }): GateCountdown {
   const n = Math.max(0, Math.round(input.n ?? 0));
   const target =
@@ -266,7 +269,15 @@ export function gateCountdown(input: {
       parts.push(`frühe Einschätzung ab n ≥ ${GATE_EARLY_N}, Freigabe ab n = ${target}`);
     }
   }
-  return { n, target, daysRemaining: days, text: parts.join(" · "), complete };
+
+  const res: GateCountdown = { n, target, daysRemaining: days, text: parts.join(" · "), complete };
+  if (n === 0 && input.noAdviceCount != null) {
+    res.explanation =
+      input.noAdviceCount > 0
+        ? `Aktuell wurden ${input.noAdviceCount} Prüfzeitpunkte als „Keine Empfehlung“ (Ersparnis unter Schwelle / vor 12-Uhr-Regel) gewertet. Gezählt werden nur Tage mit aktiver Kauf- oder Warte-Empfehlung.`
+        : "Aktuell wurden Prüfzeitpunkte als „Keine Empfehlung“ (Ersparnis unter Schwelle / vor 12-Uhr-Regel) gewertet. Gezählt werden nur Tage mit aktiver Kauf- oder Warte-Empfehlung.";
+  }
+  return res;
 }
 
 /**

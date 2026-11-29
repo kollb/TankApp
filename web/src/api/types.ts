@@ -344,6 +344,8 @@ export interface HeatmapResponse {
   law_floor?: string | null;
   points_before_law?: number | null;
   error_code?: string | null;
+  detail?: string | null;
+  reason?: string | null;
 }
 
 export interface FillRecord {

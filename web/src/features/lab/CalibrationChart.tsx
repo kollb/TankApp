@@ -20,6 +20,23 @@ export function CalibrationChart({ bins, id }: CalibrationChartProps) {
     [views],
   );
 
+  const summaryTile = useMemo(() => {
+    if (!hasData || totalN <= 0 || totalN >= 20) return null;
+    const occupiedBins = views.filter((v) => v.count > 0).length;
+    const totalBins = views.length;
+    const validViews = views.filter((v) => v.count > 0 && v.observed != null);
+    const weightedHit =
+      validViews.reduce((sum, v) => sum + (v.observed ?? 0) * v.count, 0) / (totalN || 1);
+    const weightedPred =
+      validViews.reduce((sum, v) => sum + (v.predicted ?? 0) * v.count, 0) / (totalN || 1);
+    return {
+      occupiedBins,
+      totalBins,
+      hitRateStr: percentLabel(weightedHit * 100, 1),
+      predSecStr: percentLabel(weightedPred * 100, 0),
+    };
+  }, [hasData, totalN, views]);
+
   const series = useMemo(() => {
     if (!views.length || !hasData) return [];
     return [
@@ -37,8 +54,15 @@ export function CalibrationChart({ bins, id }: CalibrationChartProps) {
           view.predicted != null ? Math.round(view.predicted * 1000) / 10 : (null as unknown as number),
         ),
       },
+      {
+        name: "Ideal-Kalibrierung",
+        type: "line",
+        data: quartile
+          ? [12.5, 37.5, 62.5, 87.5]
+          : [5, 15, 25, 35, 45, 55, 65, 75, 85, 95],
+      },
     ];
-  }, [views, hasData]);
+  }, [views, hasData, quartile]);
 
   const options = useMemo<ApexOptions>(
     () => ({
@@ -52,10 +76,11 @@ export function CalibrationChart({ bins, id }: CalibrationChartProps) {
         animations: { enabled: false },
         parentHeightOffset: 0,
       },
-      colors: [M3_CHART_COLORS.go, M3_CHART_COLORS.wait],
+      colors: [M3_CHART_COLORS.go, M3_CHART_COLORS.wait, M3_CHART_COLORS.neutral],
       stroke: {
-        width: [0, 2.5],
+        width: [0, 2.5, 2],
         curve: "smooth",
+        dashArray: [0, 0, 4],
       },
       plotOptions: {
         bar: {
@@ -65,11 +90,12 @@ export function CalibrationChart({ bins, id }: CalibrationChartProps) {
       },
       dataLabels: {
         // Jede Säule trägt ihre Stichprobe — „67 % (n=3)“ statt eines Werts
-        // ohne Grundlage. Leere Bins bleiben ohne Label.
+        // ohne Grundlage. Leere Bins und die Ideal-Linie bleiben ohne Label.
         enabled: true,
         textAnchor: "middle",
         offsetY: -4,
-        formatter: (_value: string | number, ctx?: { dataPointIndex?: number }) => {
+        formatter: (_value: string | number, ctx?: { seriesIndex?: number; dataPointIndex?: number }) => {
+          if (ctx?.seriesIndex === 2) return "";
           const index = ctx?.dataPointIndex ?? -1;
           const view = index >= 0 ? views[index] : undefined;
           return view ? calibrationBarLabel(view) : "";
@@ -97,7 +123,10 @@ export function CalibrationChart({ bins, id }: CalibrationChartProps) {
       },
       tooltip: {
         y: {
-          formatter: (val: number, ctx?: { dataPointIndex?: number }) => {
+          formatter: (val: number, ctx?: { seriesIndex?: number; dataPointIndex?: number }) => {
+            if (ctx?.seriesIndex === 2) {
+              return val != null ? `${percentLabel(val, 1)} (Ziel-Ideal)` : "—";
+            }
             const index = ctx?.dataPointIndex ?? -1;
             const view = index >= 0 ? views[index] : undefined;
             const pct = val != null && Number.isFinite(val) ? percentLabel(val, 1) : "—";
@@ -131,6 +160,31 @@ export function CalibrationChart({ bins, id }: CalibrationChartProps) {
       title="Kalibrierung (Reliability)"
       subtitle={subtitle}
     >
+      {summaryTile && (
+        <div
+          className="calibration-summary-tile"
+          style={{
+            display: "flex",
+            alignItems: "center",
+            justifyContent: "space-between",
+            flexWrap: "wrap",
+            gap: "6px",
+            padding: "8px 12px",
+            marginBottom: "10px",
+            borderRadius: "6px",
+            background: "var(--surface-high, #21262d)",
+            fontSize: "12px",
+          }}
+        >
+          <span>
+            <strong>Aktive Bins:</strong> {summaryTile.occupiedBins} von {summaryTile.totalBins} belegt ·{" "}
+            {summaryTile.hitRateStr} Treffer bei Ø {summaryTile.predSecStr} Prognose-Sicherheit
+          </span>
+          <span className="muted-line" style={{ fontSize: "11px" }}>
+            (0 Fälle = noch keine Prognosen in diesem Konfidenzbereich)
+          </span>
+        </div>
+      )}
       <div className="lab-chart-slot lab-chart-slot-250">
         {series.length > 0 ? (
           <ApexChart

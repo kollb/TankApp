@@ -71,4 +71,22 @@ describe("historySeries mapping", () => {
     expect(bounds.min).toBeCloseTo(1.694, 3);
     expect(bounds.max).toBeCloseTo(1.804, 3);
   });
+
+  it("connects points across night closures in stepLineConnect mode up to gapLimitHours", () => {
+    const raw = [
+      { timestamp: "2026-07-10T21:00:00Z", price: 1.729 },
+      { timestamp: "2026-07-10T22:00:00Z", price: null, status: "closed" },
+      { timestamp: "2026-07-11T02:00:00Z", price: null, status: "closed" },
+      { timestamp: "2026-07-11T06:00:00Z", price: 1.759 },
+      // Große Lücke > 16 h (z. B. 24 h ohne Meldung)
+      { timestamp: "2026-07-12T10:00:00Z", price: 1.709 },
+    ];
+    const mapped = mapHistoryPoints(raw, { stepLineConnect: true, gapLimitHours: 16 });
+    // Nachtfenster 21:00 bis 06:00 (9 h) bleibt verbunden (kein null-Bruch)
+    expect(mapped[0].y).toBe(1.729);
+    expect(mapped[1].y).toBe(1.759);
+    // Lücke von 06:00 bis 10:00 am Folgetag (28 h > 16 h) erhält einen null-Bruch
+    expect(mapped[2].y).toBeNull();
+    expect(mapped[3].y).toBe(1.709);
+  });
 });
