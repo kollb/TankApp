@@ -2021,12 +2021,14 @@ class LiveData:
 
     def jobs_status(self, lines: int = 100):
         """Vereinheitlichter Job-Status inkl. Fortschritt und Log-Auszug (GET /api/v1/jobs)."""
-        from .worker import INTERVALS
+        from .worker import INTERVALS, ON_DEMAND_JOBS
 
         job_errors = self.job_errors.copy()
         triggers = self.trigger_info()
         jobs: dict[str, Any] = {}
-        for name in INTERVALS:
+        # A21-B5.4: Knopf-Jobs (Replay) stehen neben den Intervall-Jobs im
+        # selben Status — ohne Kalenderplatz, mit Fortschritt und Log.
+        for name in (*INTERVALS, *ON_DEMAND_JOBS):
             base = {
                 **public_job(self.settings, name),
                 **(

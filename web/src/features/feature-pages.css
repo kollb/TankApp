@@ -127,6 +127,28 @@
    dem ersten Paint, statt das Chart-Grid darunter zu verschieben. */
 #lab-calibration .m3-card-subtitle { min-height: 2.9em; }
 .lab-note-slot { min-height: 2.9em; margin: 0; }
+/* A21-B5.4: Labor-Knopf „Historie nachrechnen“ — zwei Startpunkte, die
+   Vorläufigkeit der Stufe steht als Chip direkt darüber. */
+.lab-replay-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 6px;
+}
+
+.lab-replay-actions button {
+  min-height: 30px;
+  padding: 4px 10px;
+  font-size: 12px;
+  border-radius: 10px;
+  border: 1px solid var(--surface-2-border);
+  background: var(--surface-2);
+  color: var(--text-primary);
+}
+
+.lab-replay-actions button:hover:not(:disabled) { background: var(--surface-3); }
+.lab-replay-actions button:disabled { opacity: 0.55; cursor: not-allowed; }
+
 .lab-job-progress {
   display: grid;
   gap: 6px;

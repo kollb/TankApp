@@ -11,6 +11,7 @@ tests/test_b0_pit_regime.py
 tests/test_b2_calibration.py
 tests/test_b30_law_floor.py
 tests/test_b3_daypair.py
+tests/test_b5_replay_calibration.py
 tests/test_backtest.py
 tests/test_backtest_cache.py
 tests/test_bootstrap.py

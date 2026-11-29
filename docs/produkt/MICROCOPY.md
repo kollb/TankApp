@@ -147,3 +147,25 @@ Ausgemusterte Wörter (Ratchet `microcopy.test.ts`): Draw-Potenzial, Medianbetra
 ## 7. Prüfung
 
 `web/src/microcopy.test.ts` prüft paarige `„…“`, verbotene Entities, ausgemusterte Wörter, Tagebuch-Ergebnisworte (nie „Treffer“/„Fehler“), fehlende Ausrufezeichen und die Zeitwert-Automatik; `web/src/format-convention.test.ts` prüft die Zahlenformatter; `web/src/guide.test.ts` prüft die Übersetzungstabelle Technik → Alltag in den Guide-Quellen. Wer eine Formulierung braucht, findet sie hier — oder ergänzt sie hier zuerst.
+
+## 8. Kalibrierungsstufen und Historie nachrechnen (seit 0.81.0)
+
+Die Stufe steht als Chip neben „Tage bis n = 100“; sie nennt immer ihren
+Zähler, damit „Aktiv“ nicht wie eine Vollfreigabe aussieht.
+
+| Situation | Text |
+|---|---|
+| Stufe 1 (`n < 30`) | `Sammeln läuft (n=12/30)` |
+| Stufe 2 (`30 ≤ n < 100`) | `Aktiv (vorläufig kalibriert · n=42/100)` |
+| Stufe 3 (`n ≥ 100`) | `Aktiv (voll kalibriert)` |
+| Herkunft der Zählung | `davon 30 aus dem Replay, 12 live — gezählt wird gemeinsam, getrennt ausgewiesen.` |
+| Startknopf (Standard) | `Historie nachrechnen (seit 01.07.2026)` |
+| Startknopf (weiter zurück) | `ab 01.04.2026` |
+| Nach dem Start | `Replay seit 2026-04-01 gestartet — Fortschritt oben.` |
+| Schon aktiv | `Es läuft bereits ein Replay — Fortschritt oben.` |
+| Fehlschlag | `Replay nicht gestartet (<Code>).` |
+| Laufender Job | `Historie nachrechnen: Tag 45/150 · 2026-08-14` |
+
+„Replay“ bleibt hier Fachwort der Laborfläche (wie „Kalibrierung“); in
+Alltagstexten steht „Historie nachrechnen“. Kein Ausrufezeichen, keine
+Prozentzahl ohne Nenner.

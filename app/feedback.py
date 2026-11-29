@@ -27,11 +27,15 @@ from polling_plan import atomic_json, collector_lock
 from .data import PRICE_PLAUSIBLE_MAX, PRICE_PLAUSIBLE_MIN, metadata
 from .gate_context import (
     GATE_CONTRACT_FIELDS,
+    GATE_EARLY_MIN_N,
+    GATE_FULL_MIN_N,
     POOLING_POLICY,
     STATISTICAL_CONTRACT_VERSION,
     UNKNOWN,
     describe_gate_context,
     gate_context_key,
+    gate_stage,
+    gate_stage_label,
     normalize_gate_context,
     same_gate_context,
 )
@@ -126,7 +130,10 @@ P_PRIOR_WEIGHT = 10
 # wären 100 Settlements ~100 Tage, M7 soll aber nach ~4 Wochen Live-Betrieb
 # schaltbar sein (§13). Beide Schwellen gehen über ``stats_summary`` an die
 # GUI, damit dort keine zweite Wahrheit entsteht.
-M7_MIN_RECOMMENDATIONS = 100
+# A21-B5.4: Die volle Freigabe ist genau die Grenze aus
+# ``app/gate_context.py`` (``GATE_FULL_MIN_N``) — eine Quelle für Nenner,
+# Gate-Status und GUI (``GATE_EARLY_MIN_N`` = 30 ist die vorläufige Stufe).
+M7_MIN_RECOMMENDATIONS = GATE_FULL_MIN_N
 PROVISIONAL_MIN_RECOMMENDATIONS = 5
 # A9 (0.31.0): Ab so vielen aktiven Füllungen ist das persönliche
 # Tankzeit-Profil w(h) belastbar (Konzept §5.5 Schicht C) — darunter
@@ -155,6 +162,14 @@ CLOCK_HOUR_SOURCES = ("beleg", "server", "abgeleitet", "default")
 # (keine Schätzung — fällt aus Zähler und Nenner). Das M7-Gate rechnet
 # ausschließlich über ``verteilung``.
 P_SOURCES = ("verteilung", "basisrate", "keine")
+# A21-B5.4: Herkunft der Evidenz je Snapshot/Settlement. ``live`` (Default für
+# Altbestand) = im Betrieb ausgespielt, ``replay`` = aus dem historischen
+# Point-in-Time-Replay nachgerechnet. Das Gate zählt beide **gemeinsam**
+# (dieselbe Verteilungs-P, derselbe Entscheidungsvertrag) — die Trennung
+# bleibt im Audit und in der Laboranzeige sichtbar, damit „n=120“ nicht
+# verschweigt, dass ein Teil davon Historie ist.
+ADVICE_SOURCES = ("live", "replay")
+DEFAULT_ADVICE_SOURCE = "live"
 # B2: Zeitpunktgebundene technische Forecast-Schicht im Advice-Ledger. Nur
 # ``raw`` und ``pit_24h`` sind A/B-Messgruppen; Altbestand bleibt ``unknown``.
 FORECAST_CALIBRATION_STATES = ("raw", "pit_24h", "unknown")
@@ -184,6 +199,10 @@ GATE_BLOCK_DAYS = 1
 # Referenzwert geprüft, nicht ihr Punktwert gegen eine frei gewählte Grenze.
 # B2-Fix: Zusätzlich |slope-1|<0.3 und CI-Breite<1.0 – sonst wäre ein
 # Intervall [-5, 5] immer „ok“ (enthält 1), aber ohne Aussagekraft.
+# A21-B5.4: Toleranz des Mittel-Bias auf der vorläufigen Stufe. +10 pp bei
+# Steigung 1 war schon vorher kein „kalibriert“ (M5) — die vorläufige Freigabe
+# übernimmt dieselbe Grenze, statt das alte Urteil zu unterbieten.
+GATE_EARLY_MAX_BIAS = 0.10
 GATE_RELIABILITY_SLOPE_TARGET = 1.0
 GATE_RELIABILITY_SLOPE_MAX_ABS_DEV = 0.3
 GATE_RELIABILITY_SLOPE_MAX_CI_WIDTH = 1.0
@@ -661,6 +680,11 @@ def _empty_feedback_store() -> dict[str, Any]:
         "fills": [],
         "settlements": [],
         "audit": [],
+        # A21-B5.4: leere Replay-/Kalibrierungsbereiche — ein Erststart hat
+        # keine Historie, aber die Bereiche existieren, damit Schreibpfade
+        # nicht raten müssen.
+        "replay": {"schema_version": 1, "settlements": [], "runs": []},
+        "calibration": {},
     }
 
 
@@ -1192,7 +1216,7 @@ def load_store(settings) -> dict[str, Any]:
     # B2: erst auf die aktuelle Schema-Version bringen — ein Altbestand
     # ohne ``schema_version`` wird dadurch nie mehr still falsch gelesen.
     store = migrate_store(raw)
-    return {
+    loaded = {
         "schema_version": store["schema_version"],
         "episodes": store.get("episodes") or [],
         "fills": store.get("fills") or [],
@@ -1201,6 +1225,31 @@ def load_store(settings) -> dict[str, Any]:
         # sonst ginge die Nachvollziehbarkeit eines Stornos still verloren.
         "audit": store.get("audit") or [],
     }
+    # A21-B5.4: Replay-Evidenz und Früh-Kalibrierung sind eigene, auditierbare
+    # Bereiche. Sie werden geprüft übernommen — nie in die Live-Sammlungen
+    # gemischt und nie still verworfen.
+    replay = store.get("replay")
+    if isinstance(replay, dict):
+        entries = replay.get("settlements")
+        loaded["replay"] = {
+            **replay,
+            "settlements": (
+                [entry for entry in entries if isinstance(entry, dict)]
+                if isinstance(entries, list)
+                else []
+            ),
+            "runs": (
+                replay.get("runs") if isinstance(replay.get("runs"), list) else []
+            ),
+        }
+    calibration = store.get("calibration")
+    if isinstance(calibration, dict):
+        loaded["calibration"] = {
+            str(key): value
+            for key, value in calibration.items()
+            if isinstance(value, dict)
+        }
+    return loaded
 
 
 def save_store(settings, store: dict[str, Any]) -> None:
@@ -1346,6 +1395,19 @@ def snapshot_p_source(snap: dict[str, Any] | None) -> str:
     return "keine"
 
 
+def snapshot_source(snap: dict[str, Any] | None) -> str:
+    """Herkunft eines Snapshots (``live``/``replay``) — Altbestand ist ``live``.
+
+    ``live`` heißt „im Betrieb ausgespielt“; das ist für Altbestand die
+    einzige belegte Aussage (die Zeilen sind entstanden, als es keinen Replay
+    gab). ``replay`` markiert nachgerechnete Historie.
+    """
+    if not isinstance(snap, dict):
+        return DEFAULT_ADVICE_SOURCE
+    source = str(snap.get("source") or "").strip().lower()
+    return source if source in ADVICE_SOURCES else DEFAULT_ADVICE_SOURCE
+
+
 def snapshot_calibration_state(snap: dict[str, Any] | None) -> str:
     """B2-A/B-Gruppe am Emit-Zeitpunkt, mit ehrlichem Altbestand-Fallback."""
     if not isinstance(snap, dict):
@@ -1398,6 +1460,7 @@ def select_gate_cohort(advice: dict[str, Any], context: Any) -> dict[str, Any]:
         normalize_gate_context(context),
         rows=[],
         has_other=bool(advice.get("gate_cohorts")),
+        calibration=advice.get("early_calibration"),
     )
     return {
         "context": normalize_gate_context(context),
@@ -1429,6 +1492,15 @@ _GATE_VIEW_KEYS = (
     "n_day_blocks",
     "statistical_verdict",
     "calibrated",
+    "calibrated_early",
+    "release_ready",
+    "gate_stage",
+    "gate_stage_label",
+    "gate_n_live",
+    "gate_n_replay",
+    "gate_min_early",
+    "gate_min_full",
+    "early_calibration",
     "gate_status",
     "brier_score",
     "provisional",
@@ -2760,11 +2832,33 @@ def _empty_gate_block(
     has_other: bool = False,
     n_all: int = 0,
     now: dt.datetime | None = None,
+    calibration: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Leeres Gate-Ergebnis — für Kohorten ohne jede passende Evidenz."""
     return _gate_stats_for_rows(
-        context, rows or [], has_other=has_other, n_all=n_all, now=now
+        context,
+        rows or [],
+        has_other=has_other,
+        n_all=n_all,
+        now=now,
+        calibration=calibration,
     )
+
+
+def store_early_calibration(
+    store: dict[str, Any], context_key: str | None
+) -> dict[str, Any] | None:
+    """Früh-Kalibrierungsartefakt **dieser** Kohorte aus dem Store.
+
+    Der Replay-Job legt je Kohorte ein Artefakt unter ``store["calibration"]``
+    ab (``app/calibration_job.py``): Isotonic-Kurve, Conformal-Faktor und das
+    gemessene PICP. Das Gate liest es hier — fremde Kohorten öffnen nichts.
+    """
+    entries = store.get("calibration") if isinstance(store, dict) else None
+    if not isinstance(entries, dict) or not context_key:
+        return None
+    entry = entries.get(context_key)
+    return dict(entry) if isinstance(entry, dict) else None
 
 
 def _gate_stats_for_rows(
@@ -2774,6 +2868,7 @@ def _gate_stats_for_rows(
     has_other: bool = False,
     n_all: int = 0,
     now: dt.datetime | None = None,
+    calibration: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """M7-Gate über **eine** Vertragskohorte (A21-B5.1, Issue 211).
 
@@ -2789,6 +2884,11 @@ def _gate_stats_for_rows(
     aktuelle Kohorte nicht rückwirkend für nachgewiesen (Issue 211).
     """
     gate_n = len(rows)
+    # A21-B5.4: Live und Replay zählen **gemeinsam** (dieselbe Verteilungs-P,
+    # derselbe Entscheidungsvertrag) — die Aufteilung bleibt sichtbar, damit
+    # „n=140“ im Audit nicht als reiner Live-Betrieb gelesen wird.
+    gate_n_replay = sum(1 for row in rows if row.get("source") == "replay")
+    gate_n_live = gate_n - gate_n_replay
     gate_brier = round(sum(row["sq"] for row in rows) / gate_n, 4) if gate_n else None
     gate_wins = sum(float(row["outcome"]) >= 1.0 for row in rows)
     gate_mae_values = [row["mae_ct"] for row in rows if row.get("mae_ct") is not None]
@@ -2961,6 +3061,37 @@ def _gate_stats_for_rows(
             "Verteilungs-P)"
         )
     calibrated = statistical_verdict and provenance_complete
+    # A21-B5.4: Vorläufige Stufe (30 ≤ n < 100). Sie öffnet nur, wenn
+    # (a) der Vertragskontext vollständig ist, (b) für **diese** Kohorte eine
+    # zeitgetrennt abgenommene Früh-Kalibrierung vorliegt (Isotonic +
+    # Conformal, ``app/calibration_job.py``) und (c) der Punkt-Brier die
+    # bessere naive Referenz schlägt sowie der Mittel-Bias unter 10 pp
+    # bleibt. Die Block-Intervalle sind bei n < 100 zu breit, um allein zu
+    # tragen — deshalb diese drei sichtbaren Bedingungen statt eines
+    # weichgespülten Gesamturteils.
+    early_entry = calibration if isinstance(calibration, dict) else {}
+    early_calibration_ready = early_entry.get("status") == "accepted_early"
+    early_statistics_ok = bool(
+        gate_skill_diff is not None
+        and gate_skill_diff < 0
+        and (gate_bias is None or abs(gate_bias) <= GATE_EARLY_MAX_BIAS)
+    )
+    calibrated_early = bool(
+        GATE_EARLY_MIN_N <= gate_n < M7_MIN_RECOMMENDATIONS
+        and provenance_complete
+        and early_calibration_ready
+        and early_statistics_ok
+    )
+    stage = gate_stage(gate_n, calibrated=calibrated, calibrated_early=calibrated_early)
+    if calibrated_early:
+        gate_status = (
+            f"{gate_stage_label(stage, gate_n)} — vorläufig kalibriert: "
+            f"n={gate_n} (voll ab {M7_MIN_RECOMMENDATIONS}), "
+            f"Brier {_de(gate_brier)} < Basis {_de(gate_ref_base)} "
+            f"/ Klima {_de(gate_ref_climate)}, Bias {_de(gate_bias)}; "
+            "Isotonic-Kurve und Conformal-Weitung sind aktiv, das Urteil "
+            "gilt bis zur vollen Stufe."
+        )
     brier_score = gate_brier if gate_n >= PROVISIONAL_MIN_RECOMMENDATIONS else None
     provisional = (
         gate_n >= PROVISIONAL_MIN_RECOMMENDATIONS and gate_n < M7_MIN_RECOMMENDATIONS
@@ -3005,9 +3136,114 @@ def _gate_stats_for_rows(
         "provenance_complete": provenance_complete,
         "statistical_verdict": statistical_verdict,
         "calibrated": calibrated,
-        "release_ready": calibrated,
+        # A21-B5.4: Zwei-Stufen-Freigabe. ``release_ready`` ist die
+        # Aktionsfreigabe der Entscheidungskette (vorläufig oder voll);
+        # ``calibrated`` bleibt die volle Stufe, ``calibrated_early`` die
+        # vorläufige — beide getrennt benannt, nie stillschweigend gleich.
+        "calibrated_early": calibrated_early,
+        "release_ready": calibrated or calibrated_early,
+        "gate_stage": stage,
+        "gate_stage_label": gate_stage_label(stage, gate_n),
+        "gate_n_live": gate_n_live,
+        "gate_n_replay": gate_n_replay,
+        "gate_min_early": GATE_EARLY_MIN_N,
+        "gate_min_full": M7_MIN_RECOMMENDATIONS,
+        "early_calibration": (
+            {
+                "status": early_entry.get("status"),
+                "context_key": early_entry.get("context_key"),
+                "picp": early_entry.get("picp"),
+                "picp_target": early_entry.get("picp_target"),
+                "conformal_factor": early_entry.get("conformal_factor"),
+                "isotonic": early_entry.get("isotonic"),
+                "built_at": early_entry.get("built_at"),
+                "source": early_entry.get("source"),
+            }
+            if early_entry
+            else None
+        ),
         "gate_status": gate_status,
     }
+
+
+def gate_row_from(
+    snap: dict[str, Any] | None, settlement: dict[str, Any] | None
+) -> dict[str, Any] | None:
+    """Eine Gate-Zeile aus Snapshot + Settlement — oder ``None``.
+
+    Eine Zeile ist nur zulässig, wenn der Snapshot eine **Verteilungs-P**
+    trägt und das Settlement abgerechnet ist (``win``/``loss``/``tie``).
+    Dieselbe Regel gilt für Live- und Replay-Evidenz: Beide werden über
+    diesen Helfer gebaut, damit das Gate nicht zwei Messdefinitionen
+    nebeneinander hat (A21-B5.4).
+    """
+    if not isinstance(snap, dict) or not isinstance(settlement, dict):
+        return None
+    if settlement.get("outcome") not in ("win", "loss", "tie"):
+        return None
+    if snapshot_p_source(snap) != "verteilung":
+        return None
+    p_correct = _to_float(snap.get("p_correct"))
+    if p_correct is None or not math.isfinite(p_correct):
+        return None
+    p_val = min(1.0, max(0.0, float(p_correct)))
+    is_win = outcome_credit(settlement.get("outcome"))
+    day, hour, weekday = _emit_day_cell(snap)
+    row_context = snapshot_gate_context(snap)
+    p_real = _finite_price(settlement.get("p_realized"))
+    p_exp = _finite_price(snap.get("expected_min_price"))
+    if p_exp is None:
+        p_exp = _finite_price(snap.get("expected_price"))
+    mae_ct = (
+        abs(p_real - p_exp) * 100.0
+        if p_real is not None and p_exp is not None
+        else None
+    )
+    return {
+        "day": day,
+        "cell": (hour, weekday) if hour is not None else None,
+        "outcome": is_win,
+        "p": p_val,
+        "sq": (p_val - is_win) ** 2,
+        "mae_ct": mae_ct,
+        "context": row_context,
+        "context_key": gate_context_key(row_context),
+        # A21-B5.4: Herkunft der Zeile (live/replay) — gezählt wird
+        # gemeinsam, ausgewiesen getrennt.
+        "source": snapshot_source(snap),
+        "action": snap.get("action"),
+        "emitted_at": snap.get("emitted_at"),
+    }
+
+
+def advice_gate_rows(store: dict[str, Any]) -> list[dict[str, Any]]:
+    """Alle Gate-Zeilen eines Stores — Live-Ledger **und** Replay-Bereich.
+
+    Ein Lesehelfer für Kalibrierungs-Job und Diagnose: dieselbe
+    Messdefinition wie ``compute_advice_stats`` (``gate_row_from``), ohne die
+    Anzeige-Kennzahlen mitzurechnen.
+    """
+    snapshots_by_id = {
+        snap.get("id"): snap
+        for ep in store.get("episodes", [])
+        for snap in (ep.get("snapshots") or [])
+    }
+    rows: list[dict[str, Any]] = []
+    for settlement in (
+        s
+        for s in store.get("settlements", [])
+        if s.get("outcome") in ("win", "loss", "tie")
+    ):
+        row = gate_row_from(
+            snapshots_by_id.get(settlement.get("snapshot_id")), settlement
+        )
+        if row is not None:
+            rows.append(row)
+    for entry in (store.get("replay") or {}).get("settlements") or []:
+        row = gate_row_from(entry.get("snapshot") or {}, entry)
+        if row is not None:
+            rows.append(row)
+    return rows
 
 
 def compute_advice_stats(
@@ -3286,31 +3522,28 @@ def compute_advice_stats(
         # O6: Gate-Zeilen mit Block- und Zellenschlüssel für Intervall und
         # Referenzen — dieselbe Grundgesamtheit wie gate_sq (Verteilung).
         # A21-B5.1: plus Vertragskontext für die Kohortenbildung.
+        # A21-B5.4: derselbe Zeilenbau wie für Replay-Evidenz
+        # (``gate_row_from``) — eine Messdefinition, zwei Quellen.
         if source == "verteilung":
-            day, hour, weekday = _emit_day_cell(snap)
-            row_context = snapshot_gate_context(snap)
-            p_real = _finite_price(s.get("p_realized"))
-            p_exp = _finite_price((snap or {}).get("expected_min_price"))
-            if p_exp is None:
-                p_exp = _finite_price((snap or {}).get("expected_price"))
-            mae_ct = (
-                abs(p_real - p_exp) * 100.0
-                if p_real is not None and p_exp is not None
-                else None
-            )
-            gate_rows.append(
-                {
-                    "day": day,
-                    "cell": (hour, weekday) if hour is not None else None,
-                    "outcome": is_win,
-                    "p": p_val,
-                    "sq": sq_error,
-                    "mae_ct": mae_ct,
-                    "context": row_context,
-                    "context_key": gate_context_key(row_context),
-                    "emitted_at": snap.get("emitted_at"),
-                }
-            )
+            gate_row = gate_row_from(snap, s)
+            if gate_row is not None:
+                gate_rows.append(gate_row)
+    # A21-B5.4: Replay-Evidenz aus ``store["replay"]`` — eigener, auditierbarer
+    # Bereich, damit historische Tage weder das Tagebuch noch die
+    # 30-Tage-Anzeige füllen. Das **Gate** zählt sie mit: dieselbe
+    # Verteilungs-P, derselbe Entscheidungsvertrag, derselbe Abrechnungsweg
+    # (``gate_row_from``).
+    replay_entries = (store.get("replay") or {}).get("settlements") or []
+    replay_gate_rows: list[dict[str, Any]] = []
+    for entry in replay_entries:
+        row = gate_row_from(entry.get("snapshot") or {}, entry)
+        if row is not None:
+            replay_gate_rows.append(row)
+    gate_rows.extend(replay_gate_rows)
+    replay_days = len(
+        {row["day"] for row in replay_gate_rows if row.get("day") is not None}
+    )
+    replay_wins = sum(1 for row in replay_gate_rows if float(row["outcome"]) >= 1.0)
     n_brier_all = len(brier_all_sq)
     brier_all = round(sum(brier_all_sq) / n_brier_all, 4) if n_brier_all > 0 else None
 
@@ -3337,7 +3570,7 @@ def compute_advice_stats(
     # erfolgt über ``gate_context`` (Freigabepfade) oder — ohne Angabe —
     # über die jüngste Gate-Zeile; Altbestand ohne Herkunft bleibt als
     # ``unknown``-Kohorte sichtbar, öffnet aber keine Vertragsfreigabe.
-    n_all = len(settlements_all)
+    n_all = len(settlements_all) + len(replay_gate_rows)
     mae_errors_ct: list[float] = []
     for s in settlements_all:
         snap = snapshots_by_id.get(s.get("snapshot_id"))
@@ -3367,7 +3600,12 @@ def compute_advice_stats(
                 "context_key": key,
                 "gate_pooling_policy": POOLING_POLICY,
                 **_gate_stats_for_rows(
-                    entry_context, rows, has_other=False, n_all=n_all, now=now
+                    entry_context,
+                    rows,
+                    has_other=False,
+                    n_all=n_all,
+                    now=now,
+                    calibration=store_early_calibration(store, key),
                 ),
             }
         )
@@ -3396,6 +3634,7 @@ def compute_advice_stats(
                 has_other=bool(gate_rows),
                 n_all=n_all,
                 now=now,
+                calibration=store_early_calibration(store, want_key),
             ),
         }
     fallback_brier = (
@@ -3424,6 +3663,12 @@ def compute_advice_stats(
         "n_void_all": n_void_all,
         "n_brier": n_brier,
         "n_all": n_all,
+        # A21-B5.4: Replay-Evidenz getrennt ausgewiesen — ``n_all``/das Gate
+        # zählen sie mit, das Tagebuch und die 30-Tage-Zahlen nicht.
+        "replay_n": len(replay_gate_rows),
+        "replay_days": replay_days,
+        "replay_wins": replay_wins,
+        "replay_settlements": len(replay_entries),
         "n_brier_all": n_brier_all,
         "brier_all": brier_all,
         "brier_score": brier_score,
@@ -3530,6 +3775,18 @@ def compute_advice_stats(
         "elsewhere_hits": elsewhere_hits,
         "brier_30d": brier_30d,
         "calibrated": selected["calibrated"],
+        # A21-B5.4: Zwei-Stufen-Freigabe an der Oberfläche. ``release_ready``
+        # ist die Aktionsfreigabe (vorläufig oder voll), ``gate_stage`` die
+        # Stufe, ``gate_n_live``/``gate_n_replay`` die ehrliche Aufteilung.
+        "calibrated_early": selected.get("calibrated_early", False),
+        "release_ready": selected.get("release_ready", False),
+        "gate_stage": selected.get("gate_stage"),
+        "gate_stage_label": selected.get("gate_stage_label"),
+        "gate_n_live": selected.get("gate_n_live", 0),
+        "gate_n_replay": selected.get("gate_n_replay", 0),
+        "gate_min_early": selected.get("gate_min_early", GATE_EARLY_MIN_N),
+        "gate_min_full": selected.get("gate_min_full", M7_MIN_RECOMMENDATIONS),
+        "early_calibration": selected.get("early_calibration"),
         "statistical_verdict": selected["statistical_verdict"],
         "gate_status": selected["gate_status"],
         # Schwellen des Zähl-Gates mitliefern: Die GUI zeigt damit „n von 100

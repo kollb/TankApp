@@ -1029,3 +1029,30 @@ Mehrtage-Backtests +3 d/+7 d und Rolling-PICP 7 d mit Badge (§3.3.3/§3.4);
 NAS-Job Backtest 21 d statt 7 d.)*
 
 </details>
+
+## Früh-Kalibrierung (seit 0.81.0)
+
+Die PIT-Kalibrierung (`engine/calibration.py`) braucht 500 PIT-Punkte und
+eine zeitgetrennte Abnahme. Für die vorläufige Stufe gilt ein kleineres, aber
+nicht weicheres Verfahren (`engine/conformal.py`, `app/calibration_job.py`):
+
+- **Isotonic (PAVA)** über `(p, y)`-Paare der Gate-Evidenz: monoton nicht
+  fallende Zuordnung der ausgespielten Wahrscheinlichkeit auf die beobachtete
+  Trefferquote, ohne Glättung (Pooling benachbarter Verletzer).
+- **Split-Conformal** über die Nichtkonformität `s = 1 − p(y)`: Das
+  `⌈(n+1)·(1−α)⌉`-Quantil `q` der Lernmenge bestimmt die Vorhersagemengen;
+  auf der Prüfmenge wird die Abdeckung gemessen (Ziel **PICP ≥ 90 %**).
+  `conformal_threshold = 1 − q` beschreibt, wie weit die Zuordnung weiten
+  musste — er ersetzt keine Entscheidungsschwelle.
+- **Zeitliche Trennung:** frühere zwei Drittel der **Tage** lernen, das
+  letzte Drittel prüft. Ohne diese Trennung bleibt das Artefakt abgelehnt
+  (`missing_temporal_split`); eine In-Sample-Abdeckung ist kein Nachweis.
+- **Ablehnung ist ein Ergebnis:** `rejected_validation`, wenn der
+  Isotonic-Schritt den Brier auf der Prüfmenge verschlechtert oder die
+  Abdeckung unter 90 % bleibt. Die Stufe bleibt dann `raw`.
+- **Ablage:** `store["calibration"][<context_key>]` mit Status, Kurve,
+  Quantil, PICP, Brier vor/nach und Herkunft (`source: replay|live`).
+
+Die Kurve kalibriert die **Ereigniswahrscheinlichkeit** der Entscheidung,
+nicht die Quantilsverteilung der Pfade; ab `n ≥ 100` gilt weiter die volle
+PIT-Stufe. Grenze: [LUECKEN](../planung/LUECKEN.md).

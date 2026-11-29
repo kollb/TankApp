@@ -1,6 +1,6 @@
 # Projektstand und Grenzen
 
-> Stand: 29.11.2026 · App-Version 0.80.0
+> Stand: 29.11.2026 · App-Version 0.81.0
 > Abgleich von Produktkonzept, Konfiguration und Release-Stand.
 > Kein Nachweis eines neuen Hardwaretests oder einer neuen Live-Daten-Messung.
 
@@ -147,6 +147,8 @@ Qualitätsregel erzeugt ohne Parameteränderung keine zusätzliche Aufgabe.
 |---|---|
 | M7 und Kalibrierung | Genügend abgerechnete echte Advice, bestandene Brier-/Reliability-Gates und Beobachtung über Betriebszeit; technische PIT-Kalibrierung allein reicht nicht. A21-B5.1 (0.68.0) bindet die Freigabe an Vertragskohorten — strenge Kohorten starten die Statistik neu (bis n ≥ 100 je Kohorte vergehen real Wochen/Monate); das ist der eingegangene Trade-off gegen unsauberes Pooling fremder Historie |
 | Modellgüte | Vergleich auf echtem Bestand je Station/Horizont, einschließlich alternativer Kerne; keine neue Abnahme durch diese Dokuänderung |
+| A21-B5.4 Replay-Evidenz | Der Replay-Job (0.81.0) ist technisch abgenommen (Tests: Ablage, Idempotenz, gemeinsame Zählung, Stufen), aber **noch nicht gegen echte InfluxDB-Historie gefahren** — im Sandkasten fehlt der Zugang. Erwartung: ~150–240 abgerechnete Tage je Kohorte; tatsächliches `n`, Verteilung der Aktionen und `decline_reason`s stehen erst nach dem Betriebslauf fest. Trockenlauf im Sandkasten (Ersatzdaten, 10 Tage): 10/10 Folds ohne Fehler, aber `no_advice` an jedem Tag mit `decline_reasons = {quality_gate: 10}` — der Rolling-PICP des Ersatzbestands liegt außerhalb der Toleranz, die Tabelle schweigt also zu Recht. Ohne InfluxDB: 9 Tage, 9 `fold_error` (`Keine Daten für e10 …`), 0 Evidenz. Ein Lauf gegen Ersatzdaten ist Regression, kein Betriebsnachweis |
+| A21-B5.4 Früh-Kalibrierung | Die vorläufige Stufe kalibriert die **Ereigniswahrscheinlichkeit** der Entscheidung (Isotonic + Split-Conformal, PICP ≥ 90 %, zeitgetrennt). Sie ersetzt die PIT-Kurve der Pfade nicht: Ab `n ≥ 100` und akzeptierter PIT-Abnahme gilt weiter die volle Stufe. Die Conformal-Weitung weitet die Vorhersagemenge, nicht die Entscheidungsschwelle — der Schwellenregler (M7) bleibt unverändert |
 | A21-B5.3 Replay-Freigabe | Der Walk-forward-/Replay-Harness misst Produktionsketten-Ausgänge gegen vorab festgelegte Margen; der Ersatzbestand (Rolle synthetic) ist Regression, **kein** Abnahmebeweis. Offen: einmaliger Freigabelauf mit äußerem, zeitlich unangetastetem Abnahmeset (Rolle acceptance) — bis dahin sind alle Replay-Zahlen Entwicklungsstand |
 | A21-B5.4 NAS/Pi-Betriebsabnahme | **Blocker: fehlender Zugang ist ein Blocker, kein erfolgreicher Test.** Messrezept/Tooling liegen vor (`docs/betrieb/BETRIEBSABNAHME.md`, `data-tools/ops_acceptance.py`); gemessen ist nichts — weder p95 ≤ 300 ms LAN noch Pollkadenz noch RPO/RTO. Der Audit-Befund Overview p95 2,00 s bleibt die einzige bekannte Messung |
 | A21-B5.2 Missingness | Die Ablation ist reproduzierbar, aber synthetisch (Einzelrealisierung, PICP unter Nominal); seit 0.70.0 fährt sie echte Lückenmuster (`--gap-pattern-from`, `real_gaps`) und mehrere Seeds, und die Publikation trägt `data_quality`. Kein Policy-Wechsel ohne robusten Nachweis über echte Lückenmuster — Default bleibt zero_fill |

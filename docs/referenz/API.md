@@ -270,6 +270,7 @@ frei (GUI-Polling).
 | `POST /api/v1/jobs/trigger` | **Issue 50** | Uploader-Webhook: Inferenz-Job nach sicherem InfluxDB-Write (Debounce + Idempotenz) |
 | `GET /api/v1/jobs/{job}/log?lines=200` | **B6** | Letzte Zeilen von `runtime/jobs/{job}.log` — dieselbe Datei wie `tail -f` auf dem NAS |
 | `POST /api/v1/jobs/{job}/run` | **B6** | Startknopf des GUI: Job jetzt ausführen (ohne Passwort; nur bei laufendem Job-Betrieb, abschaltbar per `TANKAPP_GUI_JOB_START=0`) |
+| `POST /api/lab/replay` | **A21-B5.4** | Historie nachrechnen: `{"from_date": "2026-07-01"` \| `"2026-04-01"}` startet den Replay-Job (202 = gestartet, 409 = läuft bereits, 400 = `invalid_from_date`); Fortschritt über `GET /api/v1/jobs` |
 | `GET /api/v1/route/evaluate?...` | **B3.12** | Umweg-Ökonomie serverseitig |
 
 ## Decide (B4 Primär)
@@ -1640,6 +1641,28 @@ curl -s -X POST http://nas:1355/api/v1/jobs/trigger \
 - Mehrere Trigger während eines Laufs werden zusammengeführt (nur die neueste `watermark` bleibt gemerkt); fehlschlägt der Webhook beim Uploader, läuft alles unverändert intervallbasiert weiter (keine neue harte Abhängigkeit)
 
 ## Job starten (POST, B6 — Startknopf)
+
+### Historie nachrechnen (A21-B5.4, seit 0.81.0)
+
+`POST /api/lab/replay` startet den Replay-Job asynchron. Der Body ist optional;
+`from_date` liegt zwischen `2026-04-01` (Bodenkante der 12-Uhr-Regel) und
+gestern, `to_date` (optional) ist der letzte eingeschlossene Tag.
+
+```bash
+curl -s -X POST http://nas:1355/api/lab/replay \
+  -H 'Content-Type: application/json' -d '{"from_date":"2026-07-01"}'
+# {"status":"started","job":"replay","from_date":"2026-07-01"}
+```
+
+Fortschritt und Log laufen über dieselben Dateien wie die Intervall-Jobs:
+`GET /api/v1/jobs` → `jobs.replay` (`state`, `progress_pct`,
+`current_step` = „Tag 45/150 · 2026-08-14“, `logs`), Dateien
+`runtime/jobs/replay.json`, `runtime/jobs/replay.progress.json`,
+`runtime/jobs/replay.log`. Fehlerfälle: `404 not_found` (Job-Betrieb oder
+`TANKAPP_GUI_JOB_START=0`), `400 invalid_from_date`, `409
+job_already_running`. Nach dem Lauf läuft die Früh-Kalibrierung automatisch,
+sobald `n ≥ 30`; das Ergebnis steht in `store["calibration"]` und im
+`gate_stage` der Statistik (`raw` / `calibrated_early` / `calibrated`).
 
 `POST /api/v1/jobs/{job}/run` — der Startknopf der Job-Karten im System-Tab.
 **Bewusst ohne Passwort**: Er wirkt nur im selben NAS-Webauftritt und nur,

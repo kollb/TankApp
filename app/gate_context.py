@@ -93,6 +93,91 @@ POOLING_POLICY = "stations_cities_within_contract_cohort"
 # bleibt Szenario (A14) — siehe Moduldocstring.
 CONFIRMED_REGIME_STATUSES = ("detected", "in_force")
 
+# A21-B5.4: Zwei-Stufen-Freigabe. Die M7-Evidenz reift in drei Stufen; die
+# Zahlen sind die **einzige** Quelle für Nenner und UI-Text (``app/feedback.py``
+# leitet ``M7_MIN_RECOMMENDATIONS`` hieraus ab, ``app/thresholds.py`` und die
+# GUI lesen dieselben Konstanten über die API).
+#
+# * ``raw``            — unkalibriert, Sammeln läuft (n < 30).
+# * ``calibrated_early`` — vorläufig kalibriert (30 ≤ n < 100): Isotonic-Kurve
+#   und Conformal-Weitung sind aktiv, die Freigabe ist ausdrücklich als
+#   vorläufig gekennzeichnet. Ein historischer Replay füllt diese Stufe in
+#   einem Lauf, statt Monate Live-Betrieb abzuwarten.
+# * ``calibrated``     — voll kalibriert (n ≥ 100): volle Freigabe.
+GATE_EARLY_MIN_N = 30
+GATE_FULL_MIN_N = 100
+
+GATE_STAGE_RAW = "raw"
+GATE_STAGE_EARLY = "calibrated_early"
+GATE_STAGE_FULL = "calibrated"
+GATE_STAGES = (GATE_STAGE_RAW, GATE_STAGE_EARLY, GATE_STAGE_FULL)
+
+
+def gate_stage(
+    gate_n: Any,
+    *,
+    calibrated: bool = False,
+    calibrated_early: bool = False,
+) -> str:
+    """Stufe des Gates aus Fallzahl und Freigabe-Urteil.
+
+    Die Stufe folgt der **Fallzahl**, die Freigabe dem Urteil: Ein n ≥ 30
+    ohne vollständigen Vertragskontext bleibt ``raw`` (die GUI zeigt dann
+    weiter „Sammeln läuft“ statt einer Freigabe, die es nicht gibt).
+    """
+    try:
+        n = int(gate_n or 0)
+    except (TypeError, ValueError):
+        n = 0
+    if calibrated:
+        return GATE_STAGE_FULL
+    # ``n`` allein öffnet keine Stufe: Ohne vollständige Herkunft bleibt es
+    # beim Sammeln, auch wenn der Zähler schon über der Schwelle liegt.
+    if calibrated_early and n >= GATE_EARLY_MIN_N:
+        return GATE_STAGE_EARLY
+    return GATE_STAGE_RAW
+
+
+def gate_stage_label(
+    stage: str,
+    gate_n: Any,
+    *,
+    early_min: int = GATE_EARLY_MIN_N,
+    full_min: int = GATE_FULL_MIN_N,
+) -> str:
+    """Menschliche Stufenbezeichnung — dieselbe Sprache wie ``MICROCOPY.md``.
+
+    Ehrlich und knapp: Die vorläufige Stufe nennt ihren Nenner und ihre
+    Vorläufigkeit im selben Satz, damit „Aktiv“ nicht wie eine Vollfreigabe
+    aussieht.
+    """
+    try:
+        n = int(gate_n or 0)
+    except (TypeError, ValueError):
+        n = 0
+    if stage == GATE_STAGE_FULL:
+        return "Aktiv (voll kalibriert)"
+    if stage == GATE_STAGE_EARLY:
+        return f"Aktiv (vorläufig kalibriert · n={n}/{full_min})"
+    return f"Sammeln läuft (n={n}/{early_min})"
+
+
+def gate_stage_note(stage: str) -> str:
+    """Kurze Erklärung, was die Stufe technisch bedeutet (API/Feld ``note``)."""
+    if stage == GATE_STAGE_FULL:
+        return "Voll kalibriert: Isotonic-Kurve, Conformal-Weitung und M7-Skill-Nachweis tragen."
+    if stage == GATE_STAGE_EARLY:
+        return (
+            "Vorläufig kalibriert: Isotonic-Kurve und Conformal-Weitung "
+            "(Ziel-PICP ≥ 90 %) sind aktiv; die Freigabe endet mit dem "
+            "nächsten Modellwechsel und wird ab n = 100 voll."
+        )
+    return (
+        "Unkalibriert: Es wird gesammelt; die Preise sind unverfälscht, "
+        "aber eine Empfehlung braucht die Kalibrierungsstufe."
+    )
+
+
 _BERLIN = ZoneInfo("Europe/Berlin")
 
 

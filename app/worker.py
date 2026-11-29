@@ -20,6 +20,11 @@ from .errors import public_detail
 from .progress import JobProgress, append_log
 
 
+# A21-B5.4: Jobs ohne Intervall. Der Replay läuft auf Knopfdruck (Labor) —
+# er hat keinen Kalenderplatz, muss aber im Job-Status und im Fortschritt
+# sichtbar sein, sonst wäre ein 150-Tage-Lauf unsichtbar.
+ON_DEMAND_JOBS = ("replay",)
+
 INTERVALS = {
     "archive": 3600,
     "models": 86400,

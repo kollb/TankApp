@@ -1,6 +1,6 @@
 # Oberfläche und Interaktion
 
-> Stand: 29.11.2026 · App-Version 0.80.0
+> Stand: 29.11.2026 · App-Version 0.81.0
 > Beschreibt die implementierte Navigation, die Atlas-Referenz und die drei Labor-Blöcke.
 > Neu in 0.60.0: Outbox-Karte in „System“ → Diagnose und Header-Banner für
 > wartende Einträge (I1, [Release 0.60.0](../releases/CHANGELOG.md#0600--2026-09-20)).
@@ -151,6 +151,28 @@ sind, zeigt sie „Noch kein Tagesverlauf vorhanden.“; sie erfindet weder Stun
 noch Preise. Stationsangebote darunter kommen aus frischen, endlichen Preisen.
 Ein globaler Statushinweis erklärt eine Gesperrt- oder Offline-Situation ohne
 `role="alert"`.
+
+### Labor: Kalibrierungsstufe und „Historie nachrechnen“ (seit 0.81.0)
+
+Die Karte „Gate-Status & Pipeline“ nennt die Stufe neben „Tage bis n = 100“
+(§8 der [Microcopy](MICROCOPY.md#8-kalibrierungsstufen-und-historie-nachrechnen-seit-0810)):
+
+- `Sammeln läuft (n=12/30)` — unkalibriert, die Preise bleiben vergleichbar.
+- `Aktiv (vorläufig kalibriert · n=42/100)` — Isotonic-Kurve und
+  Conformal-Weitung sind aktiv, die Freigabe ist ausdrücklich vorläufig.
+- `Aktiv (voll kalibriert)` — volle Stufe ab `n = 100`.
+
+Unter der Stufe stehen zwei Startknöpfe („Historie nachrechnen (seit
+01.07.2026)“ und „ab 01.04.2026“). Ein Lauf zeigt den Fortschritt als
+„Historie nachrechnen: Tag 45/150 · 2026-08-14“ mit Prozentbalken — derselbe
+Balken wie bei den Modell-Jobs — und lädt die Kennzahlen (n, Kalibrierungs-
+Chart, PICP, Stufe) nach Abschluss automatisch neu. Die Herkunft der Zählung
+steht als Satz darunter („davon 30 aus dem Replay, 12 live“), damit ein
+gemeinsamer Zähler nicht als reiner Live-Betrieb gelesen wird.
+
+Ohne Job-Betrieb (oder mit `TANKAPP_GUI_JOB_START=0`) existieren die Knöpfe
+nicht; ein zweiter Start meldet statt eines Fehlers „Es läuft bereits ein
+Replay — Fortschritt oben.“.
 
 ### Labor: das Angebot bleibt freiwillig
 
