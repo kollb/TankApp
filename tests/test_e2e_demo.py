@@ -154,6 +154,17 @@ def test_overview_liefert_entscheidung_und_gefüllte_tageskurve(demo_server, dem
     assert payload["stats_summary"]["error_code"] is None
 
 
+def test_overview_ohne_station_waehlt_tagesverlauf_und_ohne_paths_invalid(demo_server):
+    """Unscoped ``/api/v1/overview?fuel=e10`` liefert Tageskurve und kein ``paths_invalid``."""
+    status, _headers, body = _get(f"{demo_server}/api/v1/overview?fuel={FUEL}")
+    assert status == 200
+    payload = json.loads(body)
+    assert payload["error_code"] is None
+    assert "paths_invalid" not in (payload["decide"].get("blocking_reasons") or [])
+    day = payload["day"]
+    assert day is not None and day["n_points"] > 0 and len(day["points"]) > 0
+
+
 def test_overview_revalidiert_mit_echtem_etag(demo_server):
     """B7 ohne Mock: Der echte Server antwortet auf ``If-None-Match`` mit 304.
 

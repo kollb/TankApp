@@ -1,6 +1,1 @@
-import type { HTMLAttributes, ReactNode } from "react";
-
-export type CardTone = "go" | "wait" | "risk" | "neutral";
-export function Card({ children, className = "", tone, ...props }: HTMLAttributes<HTMLElement> & { children: ReactNode; tone?: CardTone }) {
-  return <section className={`panel ${tone ? `panel-${tone}` : ""} ${className}`.trim()} {...props}>{children}</section>;
-}
+export { M3Card as Card, type M3CardProps as CardProps, type M3Tone as CardTone } from "./M3Card";

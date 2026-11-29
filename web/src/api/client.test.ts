@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { api, ApiError, request } from "./client";
+import { api, ApiError, buildQuery, request, withQuery } from "./client";
 import { setReadToken } from "../readToken";
 
 const fetchMock = vi.fn<typeof fetch>();
@@ -86,5 +86,13 @@ describe("API client", () => {
       payload: "upstream unavailable",
       message: "API-Anfrage fehlgeschlagen (503)",
     });
+  });
+
+  it("buildQuery and withQuery omit empty, null, and undefined parameters", () => {
+    expect(buildQuery({ fuel: "e10", city: "", station_id: null, liters: undefined, kind: "level" }))
+      .toBe("fuel=e10&kind=level");
+    expect(withQuery("heatmap", { city: "Frankfurt", fuel: "e10", station_id: "" }))
+      .toBe("heatmap?city=Frankfurt&fuel=e10");
+    expect(withQuery("health", { city: "" })).toBe("health");
   });
 });

@@ -108,6 +108,28 @@ export async function request<T>(path: string, options: RequestOptions = {}): Pr
   return payload as T;
 }
 
+export type QueryParamValue = string | number | boolean | null | undefined;
+
+/**
+ * Builds a clean query string that omits empty strings, null, and undefined
+ * values so backend routes never receive invalid blank parameters (e.g. `?city=`).
+ */
+export function buildQuery(params: Record<string, QueryParamValue>): string {
+  const search = new URLSearchParams();
+  for (const [key, value] of Object.entries(params)) {
+    if (value === undefined || value === null) continue;
+    const text = typeof value === "boolean" ? (value ? "1" : "0") : String(value).trim();
+    if (!text) continue;
+    search.set(key, text);
+  }
+  return search.toString();
+}
+
+export function withQuery(path: string, params: Record<string, QueryParamValue>): string {
+  const query = buildQuery(params);
+  return query ? `${path}?${query}` : path;
+}
+
 export const api = {
   get: <T>(path: string, signal?: AbortSignal) => request<T>(path, { method: "GET", signal }),
   post: <T>(path: string, body: unknown, signal?: AbortSignal) => request<T>(path, { method: "POST", body, signal }),

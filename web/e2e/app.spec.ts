@@ -3,7 +3,7 @@ import { mockApi } from "./mockApi";
 
 async function navigateTo(page: Page, label: string): Promise<void> {
   const width = page.viewportSize()?.width ?? 1440;
-  if (width < 1024) {
+  if (width < 1200) {
     const mobile = page.getByRole("navigation", { name: "Mobile Navigation" });
     if (label === "Übersicht" || label === "Stationen") {
       await mobile.getByRole("button", { name: label, exact: true }).click();
@@ -27,7 +27,7 @@ test("current routes retain aliases, browser history, and active navigation", as
   await navigateTo(page, "Stationen");
   await expect(page.getByRole("heading", { level: 1, name: "Stationen", exact: true })).toBeVisible();
   await expect.poll(() => new URL(page.url()).searchParams.get("tab")).toBe("stationen");
-  const stationNav = (page.viewportSize()?.width ?? 1440) < 1024
+  const stationNav = (page.viewportSize()?.width ?? 1440) < 1200
     ? page.getByRole("navigation", { name: "Mobile Navigation" }).getByRole("button", { name: "Stationen", exact: true })
     : page.getByRole("complementary", { name: "Hauptnavigation" }).getByRole("button", { name: "Stationen", exact: true });
   await expect(stationNav).toHaveAttribute("aria-current", "page");
@@ -35,7 +35,7 @@ test("current routes retain aliases, browser history, and active navigation", as
   await page.goBack();
   await expect(page.getByRole("heading", { level: 1, name: "Einstellungen", exact: true })).toBeVisible();
   await expect.poll(() => new URL(page.url()).searchParams.get("tab")).toBe("einstellungen");
-  const settingsNav = (page.viewportSize()?.width ?? 1440) < 1024
+  const settingsNav = (page.viewportSize()?.width ?? 1440) < 1200
     ? page.getByRole("navigation", { name: "Mobile Navigation" }).getByRole("button", { name: "Menü", exact: true })
     : page.getByRole("complementary", { name: "Hauptnavigation" }).getByRole("button", { name: "Einstellungen", exact: true });
   await expect(settingsNav).toHaveAttribute("aria-current", "page");
@@ -50,7 +50,9 @@ test("explicit share-link filters override saved preferences and the active prof
   await page.goto("/?city=Frankfurt&fuel=e10&tab=labor");
 
   await expect(page.getByRole("combobox", { name: "Stadt" })).toHaveValue("Frankfurt");
-  await expect(page.getByRole("combobox", { name: "Kraftstoff" }).first()).toHaveValue("e10");
+  await expect(
+    page.getByRole("group", { name: "Kraftstoff" }).getByRole("button", { name: "E10", exact: true }),
+  ).toHaveAttribute("aria-pressed", "true");
   await expect.poll(() => api.requests.some((request) =>
     request.includes("stats/summary?fuel=e10&city=Frankfurt"),
   )).toBe(true);
@@ -73,7 +75,9 @@ test("activating a profile also updates the selected fuel for station requests",
   await page.getByRole("tab", { name: "Profile", exact: true }).click();
   await page.getByRole("combobox", { name: "Aktives Profil" }).selectOption("diesel-car");
 
-  await expect(page.getByRole("combobox", { name: "Kraftstoff" }).first()).toHaveValue("diesel");
+  await expect(
+    page.getByRole("group", { name: "Kraftstoff" }).getByRole("button", { name: "Diesel", exact: true }),
+  ).toHaveAttribute("aria-pressed", "true");
   await expect.poll(() => api.activeProfileId).toBe("diesel-car");
   await expect.poll(() => api.requests.some((request) => request.includes("stations?fuel=diesel"))).toBe(true);
   await expect(page.getByRole("status")).toContainText("Gespeichert.");
@@ -83,7 +87,9 @@ test("activating a profile also updates the selected fuel for station requests",
   await expect.poll(() => page.evaluate(() => localStorage.getItem("tankapp.v2.fuel"))).toBe('"diesel"');
   await page.reload();
   await expect(page.getByRole("combobox", { name: "Stadt" })).toHaveValue("Frankfurt");
-  await expect(page.getByRole("combobox", { name: "Kraftstoff" }).first()).toHaveValue("diesel");
+  await expect(
+    page.getByRole("group", { name: "Kraftstoff" }).getByRole("button", { name: "Diesel", exact: true }),
+  ).toHaveAttribute("aria-pressed", "true");
   await page.getByRole("tab", { name: "Profile", exact: true }).click();
   await expect(page.getByRole("combobox", { name: "Aktives Profil" })).toHaveValue("diesel-car");
 });
@@ -100,7 +106,7 @@ test("the lab renders the server reliability-bin contract", async ({ page }) => 
 });
 
 test("mobile navigation is labelled, keyboard-dismissible, and has no page overflow", async ({ page }) => {
-  test.skip((page.viewportSize()?.width ?? 1440) >= 1024, "Responsive navigation is only shown below 1024 px.");
+  test.skip((page.viewportSize()?.width ?? 1440) >= 1200, "Responsive navigation is only shown below 1200 px.");
   await mockApi(page);
   await page.goto("/");
   const nav = page.getByRole("navigation", { name: "Mobile Navigation" });
@@ -133,7 +139,7 @@ test("mobile navigation is labelled, keyboard-dismissible, and has no page overf
 });
 
 test("every current page fits the narrow mobile viewport", async ({ page }) => {
-  test.skip((page.viewportSize()?.width ?? 1440) >= 1024, "Responsive layouts are only shown below 1024 px.");
+  test.skip((page.viewportSize()?.width ?? 1440) >= 1200, "Responsive layouts are only shown below 1200 px.");
   await mockApi(page);
   const views = [
     { tab: "overview", title: "Übersicht", ready: ".decision-card" },

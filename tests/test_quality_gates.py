@@ -196,8 +196,8 @@ def test_e2e_demo_suite_ist_keine_mock_suite():
     assert "page.route(" not in spec, "die unmocked Suite darf keine Routen mocken"
     assert "/api/v1/overview" in spec
     assert ".decision-card" in spec, "die aktuelle Entscheidungsansicht fehlt"
-    assert ".day-curve-card" in spec, "der ehrliche Tageskurven-Zustand fehlt"
-    assert "Noch kein Tagesverlauf vorhanden." in spec
+    assert ".day-curve-card" in spec, "die aktuelle Tageskurve fehlt"
+    assert "paths_invalid" in spec
     assert "/api/v1/stations" in spec and ".station-row" in spec
     assert "payload.stations" in spec, (
         "Stationsnamen kommen nicht aus der echten Antwort"

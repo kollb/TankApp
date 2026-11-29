@@ -46,5 +46,5 @@ export function applyAppTheme(theme: "dark" | "light"): void {
   const root = document.documentElement;
   root.classList.toggle("light", theme === "light");
   root.classList.toggle("dark", theme === "dark");
-  document.querySelector<HTMLMetaElement>('meta[name="theme-color"]')?.setAttribute("content", theme === "dark" ? "#0E1113" : "#f5fbf5");
+  document.querySelector<HTMLMetaElement>('meta[name="theme-color"]')?.setAttribute("content", theme === "dark" ? "#0D1014" : "#f5fbf5");
 }
