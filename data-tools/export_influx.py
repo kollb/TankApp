@@ -365,20 +365,27 @@ def flux_query(
             ' or r._field == "city" or r._field == "station")\n'
         )
     else:
-        # ``aggregateWindow`` allein liefert den Mittelwert **jedes** Feldes —
-        # auch von ``station``/``city`` (Strings) und von Fremdkraftstoffen.
-        # ``fn: mean`` auf einem String füllt den Bucket mit einer
-        # Typ-Fehlermeldung; die Antwort wäre kein Preis-CSV, sondern ein
-        # Flux-Error und damit pauschal „influx_read_failed“. Deshalb:
-        # erst die Felder auf Status + gewählten Kraftstoff verengen,
-        # dann je Station/Stunde mitteln.
+        # ``aggregateWindow`` allein liefert den Mittelwert **jedes** Feldes.
+        # String-Felder wie ``status``, ``station``, ``city`` können nicht mit
+        # ``fn: mean`` gemittelt werden (Flux-Typfehler -> influx_read_failed).
+        # Deshalb vor der Aggregation strikt auf den numerischen Kraftstoff-
+        # preis filtern, je Station/Stunde mitteln und pivotieren.
+        # Fehlende Metaspalten (status/station/city) werden anschließend
+        # typ-sicher gesetzt, damit das Preis-Schema (PRICE_COLUMNS) erfüllt bleibt.
+        default_city = quote(cities[0] if len(cities) == 1 else "")
         aggregate = (
-            '  |> filter(fn: (r) => r._field == "status"'
-            f" or r._field == {quote(fuel)})\n"
+            f"  |> filter(fn: (r) => r._field == {quote(fuel)})\n"
             f"  |> aggregateWindow(every: {aggregate_window}, period: "
             f"{aggregate_window}, fn: mean, createEmpty: false)\n"
         )
         aggregate_filter = ""
+    after_aggregate_enrichment = ""
+    if aggregate_window is not None:
+        after_aggregate_enrichment = (
+            '  |> set(key: "status", value: "open")\n'
+            '  |> set(key: "station", value: "")\n'
+            f'  |> set(key: "city", value: {default_city})\n'
+        )
     return (
         f"from(bucket: {quote(bucket)})\n"
         f"  |> range(start: time(v: {quote(start.isoformat())}), stop: time(v: {quote(stop.isoformat())}))\n"
@@ -387,6 +394,7 @@ def flux_query(
         f"{aggregate_filter}"
         f"{aggregate}"
         '  |> pivot(rowKey: ["_time"], columnKey: ["_field"], valueColumn: "_value")\n'
+        f"{after_aggregate_enrichment}"
         f"{after_pivot}"
         f'  |> keep(columns: ["_time", "city", "station", "station_id", "status", {quote(fuel)}])\n'
         '  |> sort(columns: ["_time"])\n'

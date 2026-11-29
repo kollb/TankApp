@@ -182,7 +182,7 @@ export function WeeklyHeatmapChart({
             ariaLabel="Wochen-Heatmap nach Wochentag und Stunde"
           />
         ) : (
-          <p className="muted-line lab-chart-empty">Keine Messwerte verfügbar.{" "}Code: {heat?.error_code ?? loadErrorCode ?? "—"} · Punkte: {heat?.points ?? 0} · vor Regel: {heat?.points_before_law ?? 0} · Zeitraum: {heat?.range_from ?? "—"} – {heat?.range_to ?? "—"}</p>
+          <p className="muted-line lab-chart-empty">Keine Messwerte verfügbar.{" "}Code: {heat?.error_code ?? loadErrorCode ?? "—"}{heat?.detail ? ` (${heat.detail})` : heat?.reason ? ` (${heat.reason})` : ""} · Punkte: {heat?.points ?? 0} · vor Regel: {heat?.points_before_law ?? 0} · Zeitraum: {heat?.range_from ?? "—"} – {heat?.range_to ?? "—"}</p>
         )}
       </div>
     </M3Card>

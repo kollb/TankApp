@@ -76,4 +76,17 @@ describe("AP3 — Kalibrierungs-Chart: Vorläufig-Hinweis im Subtitle", () => {
     expect(host!.textContent).toContain("n = 40 bewertet");
     expect(host!.textContent).not.toContain("Quartil-Bins");
   });
+
+  it("zeigt bei totalN < 20 eine Zusammenfassungs-Kachel für aktive und leere Bins", async () => {
+    await renderCard([
+      { lo: 0.75, hi: 1.0, p: 0.88, rate: 0.923, n: 13 },
+    ]);
+    const summary = host!.querySelector(".calibration-summary-tile");
+    expect(summary).not.toBeNull();
+    expect(summary?.textContent).toContain("Aktive Bins:");
+    expect(summary?.textContent).toContain("1 von 4 belegt");
+    expect(summary?.textContent).toContain("92,3 % Treffer");
+    expect(summary?.textContent).toContain("88 % Prognose-Sicherheit");
+    expect(summary?.textContent).toContain("noch keine Prognosen in diesem Konfidenzbereich");
+  });
 });

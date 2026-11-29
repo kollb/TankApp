@@ -747,11 +747,12 @@ def test_uuid_only_query_preserves_id_and_filters_per_city(exporter):
 def test_aggregate_window_narrows_fields_before_mean(exporter):
     """Wochen-Heatmap: Stunden-Mittel je Station — ohne mean auf Strings.
 
-    ``aggregateWindow(..., fn: mean)`` auf allen Feldern würde ``station`` und
-    ``city`` (Strings) mitteln; InfluxDB antwortet dann mit einem Flux-Fehler
-    statt Preis-CSV, und der Lesepfad meldet pauschal ``influx_read_failed``.
-    Die Query verengt deshalb **vor** der Aggregation auf Status + Kraftstoff,
-    aggregiert je Station/Stunde und pivotet erst danach.
+    ``aggregateWindow(..., fn: mean)`` auf allen Feldern würde ``station``,
+    ``city`` und ``status`` (Strings) mitteln; InfluxDB antwortet dann mit
+    einem Flux-Fehler statt Preis-CSV, und der Lesepfad meldet pauschal
+    ``influx_read_failed``. Die Query verengt deshalb **vor** der Aggregation
+    strikt auf den numerischen Kraftstoff, aggregiert je Station/Stunde und
+    pivotet erst danach.
     """
     q = exporter.flux_query(
         "tankapp",
@@ -762,8 +763,9 @@ def test_aggregate_window_narrows_fields_before_mean(exporter):
         {"A": ["uuid-a"]},
         aggregate_window="1h",
     )
-    field_filter = q.index('r._field == "status" or r._field == "e10"')
+    field_filter = q.index('r._field == "e10"')
     assert field_filter < q.index("aggregateWindow")
+    assert 'r._field == "status"' not in q.split("aggregateWindow")[0]
     assert 'r._field == "station"' not in q.split("aggregateWindow")[0]
     assert 'r._field == "city"' not in q.split("aggregateWindow")[0]
     assert "aggregateWindow(every: 1h, period: 1h, fn: mean, createEmpty: false)" in q

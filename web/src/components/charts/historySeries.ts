@@ -25,6 +25,12 @@ export interface HistoryStats {
   validCount: number;
 }
 
+export interface MapHistoryOptions {
+  hours?: number;
+  gapLimitHours?: number;
+  stepLineConnect?: boolean;
+}
+
 function finiteOrNull(value: unknown): number | null {
   return typeof value === "number" && Number.isFinite(value) ? value : null;
 }
@@ -34,13 +40,26 @@ function finiteOrNull(value: unknown): number | null {
  * - Preserves each timestamp's actual `price` (or `min` / `median` if present).
  * - Keeps `y: null` when no measurement is available so ApexCharts renders a gap
  *   instead of copying a constant fallback price into the past.
+ * - In stepLineConnect mode (used for 3d/7d), connects valid price points across
+ *   night closures up to gapLimitHours (default 16h), inserting null breaks only
+ *   when an actual prolonged outage exceeds the gap limit.
  * - Optionally filters to the last `hours` relative to the latest timestamp.
  */
 export function mapHistoryPoints(
   rawPoints: RawHistoryPoint[] | undefined | null,
-  hours?: number,
+  hoursOrOptions?: number | MapHistoryOptions,
+  legacyOptions?: MapHistoryOptions,
 ): MappedHistoryPoint[] {
   if (!rawPoints?.length) return [];
+
+  const opts: MapHistoryOptions =
+    typeof hoursOrOptions === "number"
+      ? { hours: hoursOrOptions, ...legacyOptions }
+      : (hoursOrOptions ?? {});
+
+  const hours = opts.hours;
+  const gapLimitHours = opts.gapLimitHours ?? 16;
+  const stepLineConnect = opts.stepLineConnect ?? false;
 
   const parsed: MappedHistoryPoint[] = [];
   for (const pt of rawPoints) {
@@ -63,13 +82,47 @@ export function mapHistoryPoints(
 
   parsed.sort((a, b) => a.x - b.x);
 
+  let filtered = parsed;
   if (hours != null && hours > 0 && parsed.length > 0) {
     const latestX = parsed[parsed.length - 1].x;
     const minTs = latestX - hours * 3600_000;
-    return parsed.filter((pt) => pt.x >= minTs);
+    filtered = parsed.filter((pt) => pt.x >= minTs);
   }
 
-  return parsed;
+  if (!stepLineConnect) {
+    return filtered;
+  }
+
+  // StepLine-Verbindung für 3d/7d: Reguläre Preisbeobachtungen über Nachtschließungen
+  // hinweg verbinden. Nur Lücken, die gapLimitHours (z. B. 16h) überschreiten,
+  // erhalten einen null-Punkt als sichtbare Unterbrechung.
+  const valid = filtered.filter(
+    (pt): pt is { x: number; y: number; timestamp: string } =>
+      pt.y != null && Number.isFinite(pt.y),
+  );
+  if (!valid.length) return filtered;
+
+  const result: MappedHistoryPoint[] = [];
+  const maxGapMs = gapLimitHours * 3600_000;
+
+  for (let i = 0; i < valid.length; i++) {
+    const curr = valid[i];
+    result.push(curr);
+    if (i < valid.length - 1) {
+      const next = valid[i + 1];
+      const gapMs = next.x - curr.x;
+      if (gapMs > maxGapMs) {
+        // Echter Messausfall über das Gap-Limit hinaus: Chart-Unterbrechung
+        result.push({
+          x: curr.x + 1,
+          y: null,
+          timestamp: new Date(curr.x + 1).toISOString(),
+        });
+      }
+    }
+  }
+
+  return result;
 }
 
 export function computeHistoryStats(points: MappedHistoryPoint[]): HistoryStats {

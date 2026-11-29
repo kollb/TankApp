@@ -46,10 +46,50 @@ type LoadState = "idle" | "loading" | "ready" | "error";
 export function PriceHistoryChart({ overview, loading = false }: PriceHistoryChartProps) {
   const { city, fuel, refreshKey } = useAppContext();
   const [horizon, setHorizon] = useState<Horizon>("today");
+  const [todayFull24h, setTodayFull24h] = useState(false);
   const [extendedSeries, setExtendedSeries] = useState<SeriesResponse | null>(null);
   const [seriesState, setSeriesState] = useState<LoadState>("idle");
   const [seriesError, setSeriesError] = useState<string | null>(null);
   const [forecast, setForecast] = useState<ForecastResponse | null>(null);
+
+  const currentBerlinHour = useMemo(() => {
+    try {
+      const parts = new Intl.DateTimeFormat("de-DE", {
+        timeZone: "Europe/Berlin",
+        hour: "numeric",
+        hour12: false,
+      }).formatToParts(new Date());
+      const h = Number(parts.find((p) => p.type === "hour")?.value);
+      return Number.isFinite(h) ? h : 12;
+    } catch {
+      return 12;
+    }
+  }, []);
+
+  const berlin6amToday = useMemo(() => {
+    try {
+      const now = new Date();
+      const datePart = new Intl.DateTimeFormat("en-CA", {
+        timeZone: "Europe/Berlin",
+        year: "numeric",
+        month: "2-digit",
+        day: "2-digit",
+      }).format(now);
+      const dummy = new Date(`${datePart}T06:00:00Z`);
+      const h = Number(
+        new Intl.DateTimeFormat("de-DE", {
+          timeZone: "Europe/Berlin",
+          hour: "numeric",
+          hour12: false,
+        })
+          .formatToParts(dummy)
+          .find((p) => p.type === "hour")?.value ?? 6,
+      );
+      return dummy.getTime() - (h - 6) * 3600_000;
+    } catch {
+      return Date.now() - 14 * 3600_000;
+    }
+  }, []);
 
   const stationId = overview?.decide?.primary?.station?.id;
   const stationCity = overview?.decide?.primary?.station?.city ?? city;
@@ -340,6 +380,67 @@ export function PriceHistoryChart({ overview, loading = false }: PriceHistoryCha
       });
     }
 
+    // Nächtliche Bestandslücken / Ruhephasen (> 3 h ohne Preisänderung) dezent kennzeichnen
+    if (activeActualPoints.length >= 2) {
+      let runStart = activeActualPoints[0];
+      for (let i = 1; i < activeActualPoints.length; i++) {
+        const prev = activeActualPoints[i - 1];
+        const curr = activeActualPoints[i];
+        const flatOrNull =
+          (prev.y == null && curr.y == null) ||
+          (prev.y != null && curr.y != null && Math.abs(prev.y - curr.y) < 0.0001);
+        if (!flatOrNull) {
+          const durationH = (prev.x - runStart.x) / 3600_000;
+          if (durationH >= 3) {
+            xaxisAnnotations.push({
+              x: runStart.x,
+              x2: prev.x,
+              fillColor: M3_CHART_COLORS.neutral,
+              opacity: 0.08,
+              borderColor: M3_CHART_COLORS.neutral,
+              strokeDashArray: 4,
+              label: {
+                text: "Nachtruhe / keine Änderung",
+                orientation: "horizontal",
+                position: "top",
+                offsetY: 20,
+                borderColor: "transparent",
+                style: {
+                  color: M3_CHART_COLORS.textMuted,
+                  background: "transparent",
+                  fontSize: "9px",
+                },
+              },
+            });
+          }
+          runStart = curr;
+        }
+      }
+      const last = activeActualPoints[activeActualPoints.length - 1];
+      if ((last.x - runStart.x) / 3600_000 >= 3) {
+        xaxisAnnotations.push({
+          x: runStart.x,
+          x2: last.x,
+          fillColor: M3_CHART_COLORS.neutral,
+          opacity: 0.08,
+          borderColor: M3_CHART_COLORS.neutral,
+          strokeDashArray: 4,
+          label: {
+            text: "Nachtruhe / keine Änderung",
+            orientation: "horizontal",
+            position: "top",
+            offsetY: 20,
+            borderColor: "transparent",
+            style: {
+              color: M3_CHART_COLORS.textMuted,
+              background: "transparent",
+              fontSize: "9px",
+            },
+          },
+        });
+      }
+    }
+
     const hasBand = forecastData.band.length > 0;
     const colors = hasBand
       ? [M3_CHART_COLORS.neutral, M3_CHART_COLORS.neutral, M3_CHART_COLORS.wait, M3_CHART_COLORS.go]
@@ -350,6 +451,18 @@ export function PriceHistoryChart({ overview, loading = false }: PriceHistoryCha
     const fillTypes = hasBand
       ? (["solid", "solid", "gradient", "solid"] as const)
       : (["gradient", "solid"] as const);
+
+    // 3d/7d nutzt für Tankstellenpreise eine saubere Step-Line statt smooth Kurven
+    const istCurve = horizon === "today" ? "smooth" : "stepline";
+    const strokeCurves = hasBand
+      ? (["smooth", "smooth", istCurve, "smooth"] as const)
+      : ([istCurve, "smooth"] as const);
+
+    const canFocusToday = horizon === "today" && currentBerlinHour >= 10;
+    const effectiveXMin =
+      canFocusToday && !todayFull24h
+        ? Math.max(berlin6amToday, window?.min ?? berlin6amToday)
+        : window?.min;
 
     return {
       chart: {
@@ -368,7 +481,7 @@ export function PriceHistoryChart({ overview, loading = false }: PriceHistoryCha
       },
       colors,
       stroke: {
-        curve: "smooth",
+        curve: [...strokeCurves],
         width: strokeWidths,
         dashArray,
       },
@@ -384,7 +497,7 @@ export function PriceHistoryChart({ overview, loading = false }: PriceHistoryCha
       },
       xaxis: {
         type: "datetime",
-        min: window?.min,
+        min: effectiveXMin,
         max: window?.max,
         labels: {
           datetimeUTC: false,
@@ -427,6 +540,9 @@ export function PriceHistoryChart({ overview, loading = false }: PriceHistoryCha
     horizon,
     yBounds.min,
     yBounds.max,
+    currentBerlinHour,
+    berlin6amToday,
+    todayFull24h,
   ]);
 
   const count = activeActualPoints.length;
@@ -456,13 +572,26 @@ export function PriceHistoryChart({ overview, loading = false }: PriceHistoryCha
       title="Tages- & Horizontverlauf"
       subtitle={subtitle}
       actions={
-        <SegmentedButton
-          options={HORIZON_OPTIONS}
-          value={horizon}
-          onChange={setHorizon}
-          ariaLabel="Zeitraum wählen"
-          size="sm"
-        />
+        <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
+          {horizon === "today" && currentBerlinHour >= 10 && (
+            <button
+              type="button"
+              className="inline-link"
+              onClick={() => setTodayFull24h((prev) => !prev)}
+              title="Zwischen Fokus ab 06:00 Uhr und vollen 24 Stunden umschalten"
+              style={{ fontSize: "11px" }}
+            >
+              {todayFull24h ? "Fokus ab 06:00" : "Volle 24h"}
+            </button>
+          )}
+          <SegmentedButton
+            options={HORIZON_OPTIONS}
+            value={horizon}
+            onChange={setHorizon}
+            ariaLabel="Zeitraum wählen"
+            size="sm"
+          />
+        </div>
       }
       className="day-curve-card"
     >
