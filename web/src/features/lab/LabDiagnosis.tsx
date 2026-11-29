@@ -77,6 +77,8 @@ export function LabDiagnosis({
   const [displayPct, setDisplayPct] = useState<number>(0);
   const wasRunningRef = useRef(false);
   const activeRunKeyRef = useRef<string | null>(null);
+  const onJobCompleteRef = useRef(onJobComplete);
+  onJobCompleteRef.current = onJobComplete;
 
   const fetchJobs = useCallback(async (signal?: AbortSignal) => {
     try {
@@ -113,10 +115,10 @@ export function LabDiagnosis({
 
   useEffect(() => {
     if (wasRunningRef.current && !anyRunning) {
-      onJobComplete?.();
+      onJobCompleteRef.current?.();
     }
     wasRunningRef.current = anyRunning;
-  }, [anyRunning, onJobComplete]);
+  }, [anyRunning]);
 
   useEffect(() => {
     if (!anyRunning) return;
