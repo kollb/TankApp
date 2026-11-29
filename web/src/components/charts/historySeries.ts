@@ -1,9 +1,14 @@
 export interface RawHistoryPoint {
-  timestamp: string;
+  timestamp?: string | null;
+  ts?: string | number | null;
+  time?: string | number | null;
+  stamp?: string | number | null;
   price?: number | null;
   min?: number | null;
   median?: number | null;
+  value?: number | null;
   status?: string;
+  [key: string]: unknown;
 }
 
 export interface MappedHistoryPoint {
@@ -39,13 +44,21 @@ export function mapHistoryPoints(
 
   const parsed: MappedHistoryPoint[] = [];
   for (const pt of rawPoints) {
-    const x = Date.parse(pt.timestamp);
+    const rawTimestamp = pt.timestamp ?? pt.ts ?? pt.time ?? pt.stamp;
+    const epochMs = typeof rawTimestamp === "number"
+      ? (Math.abs(rawTimestamp) < 1_000_000_000_000 ? rawTimestamp * 1000 : rawTimestamp)
+      : null;
+    const timestamp = epochMs != null && Number.isFinite(epochMs) && Math.abs(epochMs) <= 8.64e15
+      ? new Date(epochMs).toISOString()
+      : typeof rawTimestamp === "string" ? rawTimestamp : "";
+    const x = Date.parse(timestamp);
     if (!Number.isFinite(x)) continue;
     const y =
       finiteOrNull(pt.price) ??
       finiteOrNull(pt.min) ??
-      finiteOrNull(pt.median);
-    parsed.push({ x, y, timestamp: pt.timestamp });
+      finiteOrNull(pt.median) ??
+      finiteOrNull(pt.value);
+    parsed.push({ x, y, timestamp });
   }
 
   parsed.sort((a, b) => a.x - b.x);

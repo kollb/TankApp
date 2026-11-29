@@ -2765,6 +2765,10 @@ def _gate_stats_for_rows(
     """
     gate_n = len(rows)
     gate_brier = round(sum(row["sq"] for row in rows) / gate_n, 4) if gate_n else None
+    gate_wins = sum(float(row["outcome"]) >= 1.0 for row in rows)
+    gate_mae_values = [row["mae_ct"] for row in rows if row.get("mae_ct") is not None]
+    gate_mae_n = len(gate_mae_values)
+    gate_mae_ct = round(sum(gate_mae_values) / gate_mae_n, 2) if gate_mae_n else None
     provenance_complete = gate_provenance_complete(context)
     day_blocks: dict[Any, list[float]] = {}
     reliability_blocks: dict[Any, list[dict[str, float]]] = {}
@@ -2939,6 +2943,10 @@ def _gate_stats_for_rows(
     estimated_days_remaining = _estimated_days_remaining(rows, n_day_blocks, now=now)
     return {
         "gate_n": gate_n,
+        "gate_wins": gate_wins,
+        "gate_hit_rate": round(gate_wins / gate_n, 4) if gate_n else None,
+        "gate_mae_ct": gate_mae_ct,
+        "gate_mae_n": gate_mae_n,
         "gate_brier": gate_brier,
         "brier_score": brier_score,
         "provisional": provisional,
@@ -3229,6 +3237,15 @@ def compute_advice_stats(
         if source == "verteilung":
             day, hour, weekday = _emit_day_cell(snap)
             row_context = snapshot_gate_context(snap)
+            p_real = _finite_price(s.get("p_realized"))
+            p_exp = _finite_price((snap or {}).get("expected_min_price"))
+            if p_exp is None:
+                p_exp = _finite_price((snap or {}).get("expected_price"))
+            mae_ct = (
+                abs(p_real - p_exp) * 100.0
+                if p_real is not None and p_exp is not None
+                else None
+            )
             gate_rows.append(
                 {
                     "day": day,
@@ -3236,6 +3253,7 @@ def compute_advice_stats(
                     "outcome": is_win,
                     "p": p_val,
                     "sq": sq_error,
+                    "mae_ct": mae_ct,
                     "context": row_context,
                     "context_key": gate_context_key(row_context),
                     "emitted_at": snap.get("emitted_at"),
@@ -3379,6 +3397,10 @@ def compute_advice_stats(
         # (``n_all``, ``brier_all_by_source``, …) bleibt unabhängig davon
         # vollständig.
         "gate_n": selected["gate_n"],
+        "gate_wins": selected["gate_wins"],
+        "gate_hit_rate": selected["gate_hit_rate"],
+        "gate_mae_ct": selected["gate_mae_ct"],
+        "gate_mae_n": selected["gate_mae_n"],
         "gate_brier": selected["gate_brier"],
         # O6: Intervall (Block-Bootstrap über Tagesblöcke, 95 %), beide naive
         # Referenzen auf derselben Grundgesamtheit und die Fenstergröße —

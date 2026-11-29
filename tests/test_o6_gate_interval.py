@@ -53,13 +53,16 @@ def _store(rows):
                 "action": "wait",
                 "p_correct": p,
                 "p_source": "verteilung",
+                "expected_price": 1.8,
                 "gate_context": dict(CONTEXT),
                 "emitted_at": (NOW - dt.timedelta(days=day))
                 .replace(hour=hour, minute=0, second=0, microsecond=0)
                 .isoformat(),
             }
         )
-        settlements.append({"snapshot_id": f"s{i}", "outcome": outcome})
+        settlements.append(
+            {"snapshot_id": f"s{i}", "outcome": outcome, "p_realized": 1.8}
+        )
     return {"episodes": [{"id": "ep", "snapshots": snaps}], "settlements": settlements}
 
 
@@ -87,6 +90,10 @@ def test_gate_opens_when_upper_bound_beats_both_references():
     advice = compute_advice_stats(_store(_skill_rows()))
     assert advice["gate_n"] == 160
     assert advice["gate_brier"] == 0.1875
+    assert advice["gate_wins"] == 80
+    assert advice["gate_hit_rate"] == 0.5
+    assert advice["gate_mae_ct"] == 0.0
+    assert advice["gate_mae_n"] == 160
     assert advice["gate_brier_ci"] == [0.1875, 0.1875]
     assert advice["gate_ref_base"] == 0.25
     assert advice["gate_ref_climate"] is not None

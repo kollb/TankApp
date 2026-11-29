@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { api, withQuery } from "../../api/client";
+import { api, ApiError, withQuery } from "../../api/client";
 import type {
   AdviceDiaryResponse,
   ForecastResponse,
@@ -33,6 +33,7 @@ export function LabPage() {
   const [diary, setDiary] = useState<AdviceDiaryResponse | null>(null);
   const [selection, setSelection] = useState<SelectionResponse | null>(null);
   const [heat, setHeat] = useState<HeatmapResponse | null>(null);
+  const [heatLoadError, setHeatLoadError] = useState<string | null>(null);
   const [heatKind, setHeatKind] = useState<"level" | "probability">("level");
   const [forecast, setForecast] = useState<ForecastResponse | null>(null);
   const [series, setSeries] = useState<SeriesResponse | null>(null);
@@ -134,9 +135,11 @@ export function LabPage() {
   useEffect(() => {
     if (!effectiveCity) {
       setHeat(null);
+      setHeatLoadError("unknown_city");
       return;
     }
     const controller = new AbortController();
+    setHeatLoadError(null);
     api
       .get<HeatmapResponse>(
         withQuery("heatmap", {
@@ -152,6 +155,7 @@ export function LabPage() {
       .catch((e) => {
         if (!controller.signal.aborted) {
           setHeat(null);
+          setHeatLoadError(e instanceof ApiError ? (e.code ?? `http_${e.status || "error"}`) : "backend_unavailable");
           setError(e instanceof Error ? e.message : "Daten nicht verfügbar");
         }
       });
@@ -205,6 +209,10 @@ export function LabPage() {
     live.provisional ?? backtestTotals.provisional ?? qualityMetrics.provisional,
   );
   const sampleN = num(live.gate_n ?? live.n_brier ?? backtestTotals.n ?? backtest.n) ?? 0;
+  const cohortWins = num(live.gate_wins);
+  const cohortHitRate = num(live.gate_hit_rate ?? (sampleN > 0 && cohortWins != null ? cohortWins / sampleN : null));
+  const cohortMae = num(live.gate_mae_ct);
+  const cohortMaeN = num(live.gate_mae_n) ?? 0;
   const gateTarget = num(live.min_recommendations ?? live.gate_min_n ?? live.gate_target_n) ?? 100;
   const estimatedDaysRemaining = num(
     live.estimated_days_remaining ??
@@ -292,7 +300,7 @@ export function LabPage() {
           value={`${metric(wins, 0)} / ${metric(totalDays, 0)}`}
           delta={hitRatePct}
           deltaTone={wins != null && totalDays != null && wins / Math.max(1, totalDays) >= 0.5 ? "go" : "neutral"}
-          detail={`Archiv · alle Verträge, n=${countLabel(totalDays ?? 0)}${live.n_pending != null ? ` · ${countLabel(num(live.n_pending))} offen` : ""}`}
+          detail={`Archiv · alle Verträge, n=${countLabel(totalDays ?? 0)}${sampleN > 0 ? ` · aktive Kohorte: ${metric(cohortWins, 1)} / ${countLabel(sampleN)}${cohortHitRate != null ? ` (${percentLabel(cohortHitRate * 100, 1)})` : ""}` : ""}${live.n_pending != null ? ` · ${countLabel(num(live.n_pending))} offen` : ""}`}
         />
         <StatTile
           label="Brier-Score"
@@ -306,7 +314,7 @@ export function LabPage() {
           value={centsPerLiter(maeCtValue)}
           delta={maeCtValue != null && isProvisional ? "vorläufig" : undefined}
           deltaTone="neutral"
-          detail={`Archiv · alle Verträge, n=${countLabel(totalDays ?? 0)}${picp95 != null ? ` · 95-%-Abdeckung ${percentLabel(picp95, 1)}` : ""}`}
+          detail={`Archiv · alle Verträge, n=${countLabel(totalDays ?? 0)}${sampleN > 0 && cohortMae != null ? ` · aktive Kohorte: ${centsPerLiter(cohortMae)} (n=${countLabel(cohortMaeN)})` : ""}${picp95 != null ? ` · 95-%-Abdeckung ${percentLabel(picp95, 1)}` : ""}`}
         />
         <StatTile
           label="Stichprobe & Gate"
@@ -332,6 +340,7 @@ export function LabPage() {
         />
         <WeeklyHeatmapChart
           heat={heat}
+          loadErrorCode={heatLoadError}
           kind={heatKind}
           onKindChange={setHeatKind}
         />

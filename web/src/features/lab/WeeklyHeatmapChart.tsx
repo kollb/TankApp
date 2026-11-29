@@ -9,6 +9,7 @@ export interface WeeklyHeatmapChartProps {
   heat: HeatmapResponse | null;
   kind?: "level" | "probability";
   onKindChange?: (kind: "level" | "probability") => void;
+  loadErrorCode?: string | null;
 }
 
 const KIND_OPTIONS: Array<{ value: "level" | "probability"; label: string }> = [
@@ -20,6 +21,7 @@ export function WeeklyHeatmapChart({
   heat,
   kind = "level",
   onKindChange,
+  loadErrorCode,
 }: WeeklyHeatmapChartProps) {
   const effectiveKind = heat?.kind ?? kind;
 
@@ -175,7 +177,7 @@ export function WeeklyHeatmapChart({
             ariaLabel="Wochen-Heatmap nach Wochentag und Stunde"
           />
         ) : (
-          <p className="muted-line lab-chart-empty">Keine Messwerte verfügbar.{" "}Code: {heat?.error_code ?? "—"} · Punkte: {heat?.points ?? 0} · vor Regel: {heat?.points_before_law ?? 0} · Zeitraum: {heat?.range_from ?? "—"} – {heat?.range_to ?? "—"}</p>
+          <p className="muted-line lab-chart-empty">Keine Messwerte verfügbar.{" "}Code: {heat?.error_code ?? loadErrorCode ?? "—"} · Punkte: {heat?.points ?? 0} · vor Regel: {heat?.points_before_law ?? 0} · Zeitraum: {heat?.range_from ?? "—"} – {heat?.range_to ?? "—"}</p>
         )}
       </div>
     </M3Card>
