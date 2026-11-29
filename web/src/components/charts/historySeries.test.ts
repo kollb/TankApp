@@ -50,6 +50,22 @@ describe("historySeries mapping", () => {
     expect(mapped24h.map((p) => p.y)).toEqual([1.759, 1.719]);
   });
 
+  it("accepts timestamp aliases and value prices without reusing a fallback", () => {
+    const mapped = mapHistoryPoints([
+      { ts: "2026-07-10T08:00:00Z", value: 1.729 },
+      { time: "2026-07-10T09:00:00Z", price: 1.869 },
+      { stamp: "2026-07-10T10:00:00Z", min: 1.799 },
+      { timestamp: "2026-07-10T11:00:00Z", value: null },
+    ]);
+    expect(mapped.map(({ y }) => y)).toEqual([1.729, 1.869, 1.799, null]);
+    expect(mapped.map(({ timestamp }) => timestamp)).toEqual([
+      "2026-07-10T08:00:00Z",
+      "2026-07-10T09:00:00Z",
+      "2026-07-10T10:00:00Z",
+      "2026-07-10T11:00:00Z",
+    ]);
+  });
+
   it("scales Y-axis bounds dynamically with +/- 0.015 €/L padding", () => {
     const bounds = computeDynamicYBounds([1.729, 1.789, 1.709, null]);
     expect(bounds.min).toBeCloseTo(1.694, 3);

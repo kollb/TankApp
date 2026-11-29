@@ -1904,8 +1904,13 @@ class LiveData:
             with metrics.measure("history"):
                 rows = list(self.query(cfg, query))
             for raw in rows:
-                if raw.get("station_id") != uid or raw.get("city") != city:
+                # station_id is the UUID selected from polling.json. `city` is
+                # an Influx field and may be absent in older points; trust the
+                # scoped UUID query, but never accept a different station.
+                if str(raw.get("station_id") or "").strip() != uid:
                     raise ValueError("Wrong identity")
+                raw = dict(raw)
+                raw["city"] = city
                 row = influx.normalized_row(raw, lookup, fuel)
                 stamp = influx.instant(row["timestamp"])
                 if not now - dt.timedelta(hours=hours) <= stamp <= now:
@@ -2422,8 +2427,13 @@ class LiveData:
             )
             points = []
             for raw in self.query(cfg, query):
-                if raw.get("city") != city:
+                # `city` is an Influx field (not a tag); older rows may omit it.
+                # The configured UUID set is authoritative and unambiguous.
+                sid = str(raw.get("station_id") or "").strip()
+                if sid not in city_stations:
                     continue
+                raw = dict(raw)
+                raw["city"] = city
                 try:
                     row = influx.normalized_row(raw, lookup, fuel)
                 except Exception:
