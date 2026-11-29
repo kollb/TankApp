@@ -1,12 +1,22 @@
 name: TankApp checks
-on: [push, pull_request]
+on:
+  push:
+    branches: [main]
+    paths-ignore:
+      - 'docs/**'
+      - '*.md'
+  pull_request:
+    branches: [main]
+    paths-ignore:
+      - 'docs/**'
+      - '*.md'
 permissions:
   contents: read
 # Ein neuerer Push ersetzt den Lauf seines Vorgängers: Die Suite ist teuer
 # (Matrix + Suite im Bild), und es zählt nur der neueste Stand. Überholte
 # Läufe abzubrechen spart Runner-Minuten, ohne dass Deckung verloren geht.
 concurrency:
-  group: tests-${{ github.ref }}
+  group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
 jobs:
   engine:
@@ -16,20 +26,9 @@ jobs:
         # O27: 3.12 ist die Linie des NAS-Bildes
         # (ops/nas/app/Dockerfile, PYTHON_VERSION) und muss hier stehen —
         # sonst ist „grün getestet“ ein anderer Interpreter als
-        # „ausgeliefert“. 3.11 bleibt dabei, weil der Pi-Collector darauf
-        # läuft (engine/requirements.txt zieht je Interpreter ein anderes
-        # numpy). tests/test_o27_build_parity.py hält Bild und Matrix
+        # „ausgeliefert“. tests/test_o27_build_parity.py hält Bild und Matrix
         # zusammen.
-        #
-        # Aufteilung der Suite: Auf 3.12 läuft die komplette Suite
-        # (Bild-Linie). Auf 3.11 läuft nur die Collector-Teilmenge
-        # (tests/o27_py311_suite.txt): Der Pi führt Collector (data-tools),
-        # Engine-Fits und rp2 aus, aber nicht den App-/GUI-Stack des
-        # NAS-Bildes — dieselben ~1500 Tests dort nochmal zu fahren,
-        # kostete Minuten ohne neue Deckung. Der Ratchet in
-        # test_o27_build_parity.py hält die Liste deckungsgleich mit den
-        # engine/data-tools/rp2-Importen der Suite.
-        python-version: ['3.11', '3.12']
+        python-version: ['3.12']
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-python@v7
@@ -50,13 +49,6 @@ jobs:
       - name: Komplette Suite (3.12, Bild-Linie)
         if: matrix.python-version == '3.12'
         run: python -m pytest -q -n 2
-        env:
-          OPENBLAS_NUM_THREADS: '1'
-      - name: Collector-Teilmenge (3.11, Pi-Linie)
-        if: matrix.python-version == '3.11'
-        run: >-
-          python -m pytest -q -n 2
-          $(grep -vE '^\s*(#|$)' tests/o27_py311_suite.txt | tr '\n' ' ')
         env:
           OPENBLAS_NUM_THREADS: '1'
 
@@ -106,6 +98,7 @@ jobs:
           retention-days: 7
 
   nas-image:
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7

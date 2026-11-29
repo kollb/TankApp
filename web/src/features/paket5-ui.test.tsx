@@ -347,7 +347,9 @@ describe("Paket 1–5 M3 UI & Payload-Verträge", () => {
     expect(host.textContent).toContain("vorläufig");
     expect(host.textContent).toContain("0,162");
     expect(host.textContent).toContain("1,9 ct/L");
-    expect(host.textContent).toContain("Noch ca. 14 Tage bis Gate");
+    expect(host.textContent).toContain("8 / 100");
+    expect(host.textContent).toContain("Gesamt-Tagebuch: 8 Tage (6 Treffer)");
+    expect(host.textContent).toContain("Freigabe in ~14 Tagen");
     expect(host.querySelector('select[aria-label="Station für Prognose wählen"]')).not.toBeNull();
   });
 

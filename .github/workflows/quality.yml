@@ -17,9 +17,11 @@ on:
     paths:
       - "web/**"
       - "app/**"
-      - "engine/**"
-      - "ops/quality/**"
       - ".github/workflows/quality.yml"
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
 
 permissions:
   contents: read

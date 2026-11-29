@@ -11,3 +11,11 @@ export {
   M3_CHART_COLORS,
   M3_SERIES_PALETTE,
 } from "./apexTheme";
+export {
+  computeDynamicYBounds,
+  computeHistoryStats,
+  mapHistoryPoints,
+  type HistoryStats,
+  type MappedHistoryPoint,
+  type RawHistoryPoint,
+} from "./historySeries";

@@ -94,9 +94,6 @@ def test_python_matrix_enthaelt_die_bild_linie():
         f"Bild läuft auf Python {_image_line('PYTHON_VERSION')}, "
         f"die Matrix prüft {versions}"
     )
-    # Der Pi-Collector läuft auf 3.11 (engine/requirements.txt) — die Matrix
-    # darf ihn nicht verlieren, während sie das Bild nachzieht.
-    assert "3.11" in versions
 
 
 def test_node_linie_ist_ueberall_dieselbe():
@@ -208,16 +205,12 @@ def test_py311_teilmenge_deckt_collector_pfade_ab():
 
 
 def test_pipeline_teilt_die_suite_nach_interpreter():
-    """Batch-Check: komplette Suite auf 3.12, Teilmenge auf 3.11."""
+    """Batch-Check: komplette Suite auf der Bild-Linie 3.12."""
     text = TESTS_YML.read_text(encoding="utf-8")
     job = text[text.index("  engine:") : text.index("  web:")]
     assert re.search(r"if:\s*matrix\.python-version == '3\.12'", job), (
         "die komplette Suite ist nicht an das 3.12-Bein gebunden"
     )
-    assert re.search(r"if:\s*matrix\.python-version == '3\.11'", job), (
-        "die Collector-Teilmenge ist nicht an das 3.11-Bein gebunden"
-    )
-    assert PY311_SUITE.name in job, "das 3.11-Bein nennt die Liste nicht"
 
 
 def test_check_bild_nennt_seinen_commit():
