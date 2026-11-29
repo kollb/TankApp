@@ -1568,9 +1568,18 @@ def test_forecast_exposes_only_a_valid_active_b2_calibration(app_settings):
 def test_series_day_and_heatmap_preserve_distinct_influx_prices(app_settings):
     later = NOW + dt.timedelta(hours=2)
     rows = [
-        {**raw(value="1.729", age=15), "_time": (later - dt.timedelta(minutes=15)).isoformat()},
-        {**raw(value="1.869", age=10), "_time": (later - dt.timedelta(minutes=10)).isoformat()},
-        {**raw(value="1.799", age=5), "_time": (later - dt.timedelta(minutes=5)).isoformat()},
+        {
+            **raw(value="1.729", age=15),
+            "_time": (later - dt.timedelta(minutes=15)).isoformat(),
+        },
+        {
+            **raw(value="1.869", age=10),
+            "_time": (later - dt.timedelta(minutes=10)).isoformat(),
+        },
+        {
+            **raw(value="1.799", age=5),
+            "_time": (later - dt.timedelta(minutes=5)).isoformat(),
+        },
     ]
     live = LiveData(app_settings, query=lambda *_: rows, clock=lambda: later)
 
