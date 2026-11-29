@@ -494,6 +494,10 @@ export interface LiveAdviceStats {
   brier_30d?: number | null;
   brier_all?: number | null;
   n_brier?: number | null;
+  brier_score?: number | null;
+  mae_ct?: number | null;
+  provisional?: boolean;
+  estimated_days_remaining?: number | null;
   gate_n?: number | null;
   gate_brier?: number | null;
   gate_ref_base?: number | null;
@@ -529,8 +533,12 @@ export interface StatsSummaryResponse {
     top3_hit_rate?: number | null;
     mase_sprungfrei?: number | null;
     picp_95?: number | null;
+    brier_score?: number | null;
+    mae_ct?: number | null;
+    provisional?: boolean;
     cusum_drift?: { status?: string; max_cusum?: number | null; threshold?: number };
   };
+  estimated_days_remaining?: number | null;
   live_phase?: {
     as_of?: string | null;
     stations?: number;
@@ -601,11 +609,17 @@ export interface CollectorStatus {
 
 export interface JobStatus {
   state?: string;
+  last_status?: string;
+  last_error?: string | null;
+  progress_pct?: number | null;
+  current_step?: string | null;
   started_at?: string | null;
   finished_at?: string | null;
   last_success_at?: string | null;
   next_run_at?: string | null;
   error_code?: string | null;
+  error_detail?: string | null;
+  logs?: string[];
   progress?: {
     state?: string;
     phase?: string;
@@ -618,4 +632,19 @@ export interface JobStatus {
     eta_s?: number;
   } | null;
   [key: string]: unknown;
+}
+
+export interface JobsResponse {
+  generated_at?: string;
+  jobs_enabled?: boolean;
+  gui_job_start?: boolean;
+  jobs?: Record<string, JobStatus>;
+  error_code?: string | null;
+}
+
+export interface JobRunResponse {
+  status: string;
+  job?: string;
+  retry_after?: number;
+  error_code?: string;
 }

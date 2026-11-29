@@ -1,7 +1,14 @@
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import { api, withQuery } from "../../api/client";
 import { listOutbox, removeOutboxEntry, syncOutbox, type OutboxEntry } from "../../api/outbox";
-import type { HealthResponse, Station, StationsResponse } from "../../api/types";
+import type {
+  HealthResponse,
+  JobRunResponse,
+  JobsResponse,
+  JobStatus,
+  Station,
+  StationsResponse,
+} from "../../api/types";
 import { useAppContext } from "../../state/AppContext";
 import { M3Card, M3Chip, SegmentedButton, StatTile } from "../../components/ui/index";
 import { ageLabel, clockLabel, countLabel, dateLabel } from "../../utils/format";
@@ -17,6 +24,7 @@ const SYSTEM_TABS: Array<{ value: SystemTab; label: string }> = [
 
 const endpoints = [
   "health",
+  "jobs",
   "overview",
   "decide",
   "stations",
@@ -30,12 +38,20 @@ const endpoints = [
   "heatmap",
 ];
 
+const JOB_LABELS: Record<string, string> = {
+  models: "Modelle & Prognosen",
+  archive: "Archiv-Abgleich",
+  selection: "Stations-Selektion",
+  settlement: "Empfehlungs-Abrechnung",
+  collector_poll: "Collector-Abruf",
+};
+
 function jobTone(state: string | undefined): "go" | "wait" | "risk" | "neutral" {
   if (!state) return "neutral";
   const s = state.toLowerCase();
-  if (["ok", "idle", "succeeded", "ready"].includes(s)) return "go";
+  if (["ok", "idle", "success", "succeeded", "ready"].includes(s)) return "go";
   if (["running", "queued", "pending"].includes(s)) return "wait";
-  if (["error", "failed", "stale"].includes(s)) return "risk";
+  if (["error", "failed", "aborted", "stale", "partial"].includes(s)) return "risk";
   return "neutral";
 }
 
@@ -60,6 +76,9 @@ export function SystemPage({
   const { city, fuel } = useAppContext();
   const [tab, setTab] = useState<SystemTab>("status");
   const [outbox, setOutbox] = useState<OutboxEntry[]>([]);
+  const [jobsState, setJobsState] = useState<JobsResponse | null>(null);
+  const [triggeringJob, setTriggeringJob] = useState<string | null>(null);
+  const [openLogJob, setOpenLogJob] = useState<string | null>(null);
   const [endpoint, setEndpoint] = useState("health");
   const [result, setResult] = useState("");
   const [message, setMessage] = useState("");
@@ -67,6 +86,61 @@ export function SystemPage({
   const reload = () =>
     void listOutbox().then(setOutbox).catch((error) => setMessage(String(error)));
   useEffect(reload, []);
+
+  const loadJobs = useCallback(async (signal?: AbortSignal) => {
+    try {
+      const res = await api.get<JobsResponse>("jobs?lines=100", signal);
+      if (!signal?.aborted && res && typeof res.jobs === "object" && res.jobs !== null) {
+        setJobsState(res);
+      }
+    } catch {
+      // Fallback auf health.jobs, falls älterer Server oder Mock ohne /api/v1/jobs
+    }
+  }, []);
+
+  useEffect(() => {
+    const controller = new AbortController();
+    void loadJobs(controller.signal);
+    return () => controller.abort();
+  }, [loadJobs]);
+
+  const effectiveJobs: Record<string, JobStatus | null> =
+    jobsState?.jobs && Object.keys(jobsState.jobs).length > 0
+      ? jobsState.jobs
+      : (health?.jobs ?? {});
+
+  const anyJobRunning = Object.values(effectiveJobs).some((j) =>
+    ["running", "queued", "pending"].includes(String(j?.state ?? "").toLowerCase()),
+  );
+
+  useEffect(() => {
+    if (!anyJobRunning || tab !== "status") return;
+    const timer = window.setInterval(() => {
+      void loadJobs();
+    }, 2500);
+    return () => window.clearInterval(timer);
+  }, [anyJobRunning, tab, loadJobs]);
+
+  const triggerJob = async (jobName: string) => {
+    setTriggeringJob(jobName);
+    try {
+      const res = await api.post<JobRunResponse>("jobs/run", { job: jobName });
+      setMessage(
+        res?.status === "queued"
+          ? `Job „${JOB_LABELS[jobName] ?? jobName}“ wurde eingereiht.`
+          : `Job-Status: ${res?.status ?? "ok"}`,
+      );
+      setOpenLogJob(jobName);
+      await loadJobs();
+    } catch (error) {
+      const msg = error instanceof Error ? error.message : String(error);
+      setMessage(msg.includes("409") || msg.includes("running")
+        ? `Job „${JOB_LABELS[jobName] ?? jobName}“ läuft bereits.`
+        : `Job-Start fehlgeschlagen: ${msg}`);
+    } finally {
+      setTriggeringJob(null);
+    }
+  };
 
   const run = async () => {
     try {
@@ -172,17 +246,100 @@ export function SystemPage({
               </dl>
 
               <h3>Jobs</h3>
-              {Object.entries(health?.jobs ?? {}).length > 0 ? (
-                <dl className="kv-list">
-                  {Object.entries(health?.jobs ?? {}).map(([name, job]) => (
-                    <div key={name}>
-                      <dt>{name}</dt>
-                      <dd>
-                        <M3Chip tone={jobTone(job?.state)}>{job?.state ?? "—"}</M3Chip>
-                      </dd>
-                    </div>
-                  ))}
-                </dl>
+              {Object.entries(effectiveJobs).length > 0 ? (
+                <div className="job-list">
+                  {Object.entries(effectiveJobs).map(([name, job]) => {
+                    const stateStr = String(job?.last_status ?? job?.state ?? "—");
+                    const isRunning = ["running", "queued", "pending"].includes(
+                      stateStr.toLowerCase(),
+                    );
+                    const pct =
+                      typeof job?.progress_pct === "number"
+                        ? job.progress_pct
+                        : typeof job?.progress?.pct === "number"
+                          ? job.progress.pct
+                          : null;
+                    const stepText =
+                      job?.current_step ??
+                      (job?.progress?.phase_label
+                        ? `${job.progress.phase_label}${
+                            job.progress.total ? ` (${job.progress.step ?? 0}/${job.progress.total})` : ""
+                          }`
+                        : null);
+                    const errText = job?.last_error ?? job?.error_detail ?? job?.error_code;
+                    const canStart =
+                      Boolean(jobsState?.jobs_enabled ?? true) &&
+                      Boolean(jobsState?.gui_job_start ?? true) &&
+                      ["models", "archive", "selection", "settlement"].includes(name);
+                    const logs = Array.isArray(job?.logs) ? job.logs : [];
+                    const logsOpen = openLogJob === name;
+
+                    return (
+                      <div className="job-row" key={name}>
+                        <div className="job-row-head">
+                          <div>
+                            <strong>{JOB_LABELS[name] ?? name}</strong>
+                            <small className="muted-line">
+                              {name}
+                              {job?.last_success_at
+                                ? ` · letzter Erfolg ${ageLabel(job.last_success_at)}`
+                                : ""}
+                            </small>
+                          </div>
+                          <div className="job-row-actions">
+                            <M3Chip tone={jobTone(stateStr)}>{stateStr}</M3Chip>
+                            {canStart && (
+                              <button
+                                type="button"
+                                className="secondary-action job-run-btn"
+                                disabled={isRunning || triggeringJob === name}
+                                onClick={() => void triggerJob(name)}
+                              >
+                                {isRunning ? "Läuft …" : "Starten"}
+                              </button>
+                            )}
+                            {logs.length > 0 && (
+                              <button
+                                type="button"
+                                className="secondary-action job-log-btn"
+                                onClick={() => setOpenLogJob(logsOpen ? null : name)}
+                              >
+                                {logsOpen ? "Logs ausblenden" : `Logs (${logs.length})`}
+                              </button>
+                            )}
+                          </div>
+                        </div>
+
+                        {(isRunning || (pct != null && pct > 0 && pct < 100)) && (
+                          <div className="job-progress-wrap">
+                            {stepText && <span className="muted-line">{stepText}</span>}
+                            <div
+                              className="m3-progress-track"
+                              role="progressbar"
+                              aria-label={`${name} Fortschritt`}
+                              aria-valuenow={Math.round(pct ?? 0)}
+                              aria-valuemin={0}
+                              aria-valuemax={100}
+                            >
+                              <span
+                                className="m3-progress-bar m3-progress-wait"
+                                style={{ width: `${Math.round(pct ?? 0)}%` }}
+                              />
+                            </div>
+                          </div>
+                        )}
+
+                        {errText && (
+                          <p className="feature-error job-error-line">{errText}</p>
+                        )}
+
+                        {logsOpen && logs.length > 0 && (
+                          <pre className="job-log-view">{logs.join("\n")}</pre>
+                        )}
+                      </div>
+                    );
+                  })}
+                </div>
               ) : (
                 <p className="muted-line">Keine Job-Daten.</p>
               )}

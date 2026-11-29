@@ -282,7 +282,14 @@ a { color: inherit; }
 .m3-card-titles { display: grid; gap: 2px; min-width: 0; }
 .m3-card-title { margin: 0; font-size: 17px; font-weight: 700; letter-spacing: -.015em; overflow-wrap: anywhere; }
 .m3-card-subtitle { margin: 0; color: var(--text-secondary); font-size: 12px; line-height: 1.4; }
-.m3-card-actions { display: flex; align-items: center; gap: 8px; flex-shrink: 0; }
+.m3-card-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  max-width: 100%;
+}
 
 .badge {
   display: inline-flex;

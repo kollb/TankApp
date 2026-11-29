@@ -18,7 +18,11 @@ import datetime as dt
 from typing import Any
 
 from .data import metadata
-from .feedback import advice_for_context
+from .feedback import (
+    M7_MIN_RECOMMENDATIONS,
+    PROVISIONAL_MIN_RECOMMENDATIONS,
+    advice_for_context,
+)
 from .gate_context import statistical_gate_context
 from .read_state import ReadBundle, load_bundle
 
@@ -293,6 +297,7 @@ def _build_backtest_from_publication(
         all_eval, default_eps, default_liters, include_contract=True
     )
     n_total = total_score["n"]
+    totals_mae_ct = _safe_median([s["mae_ct"] for s in station_scores])
     totals: dict[str, Any] = {
         "smart": total_score["sum_smart_eur"] if n_total else None,
         "commit": total_score["sum_commit_eur"] if n_total else None,
@@ -311,7 +316,10 @@ def _build_backtest_from_publication(
         "hitFreq": total_score["hit_freq"] if n_total else None,
         "pAvg": total_score["p_avg"],
         "potShare": total_score["pot_share"],
-        "mae_ct": _safe_median([s["mae_ct"] for s in station_scores]),
+        "mae_ct": totals_mae_ct,
+        "provisional": bool(
+            totals_mae_ct is not None and n_total < M7_MIN_RECOMMENDATIONS
+        ),
         "mase": _safe_median([s["mase"] for s in station_scores]),
         "picp_95": _safe_median([s["picp_95"] for s in station_scores]),
     }
@@ -542,12 +550,44 @@ def evaluate_stats_summary(
         )
         gate_source = "requested"
 
-    # Güte-Kacheln: aus engine/current.json, sonst None
+    # Güte-Kacheln: aus engine/current.json + vorläufige Metriken (n >= 5)
     quality_metrics = _quality_metrics_from_publication(pub)
+    bt_totals = backtest.get("totals") or {}
+    bt_mae = bt_totals.get("mae_ct")
+    bt_n = bt_totals.get("n") or 0
+    if bt_mae is not None:
+        qm_mae_ct = bt_mae
+    else:
+        qm_mae_ct = live_advice.get("mae_ct")
+    qm_brier = live_advice.get("brier_score")
+    gate_n_val = int(live_advice.get("gate_n") or 0)
+    effective_sample_n = max(
+        gate_n_val,
+        int(live_advice.get("n_brier") or 0)
+        if int(live_advice.get("n_brier") or 0) >= PROVISIONAL_MIN_RECOMMENDATIONS
+        else 0,
+        int(bt_n) if bt_mae is not None else 0,
+    )
+    qm_provisional = bool(
+        (qm_mae_ct is not None or qm_brier is not None)
+        and effective_sample_n < M7_MIN_RECOMMENDATIONS
+    )
+    quality_metrics["mae_ct"] = qm_mae_ct
+    quality_metrics["brier_score"] = qm_brier
+    quality_metrics["provisional"] = qm_provisional
+
     # Live-Abdeckung (Übergangsregel): aus den publizierten Policies, sonst None.
     # Die GUI darf daraus keinen Kalender-Countdown ableiten, wenn die Engine
     # nichts geliefert hat — fehlende Daten bleiben fehlende Daten.
     live_phase = _live_phase_from_publication(pub)
+
+    estimated_days_remaining = live_advice.get("estimated_days_remaining")
+    raw_gate_ctx = live_advice.get("gate_context")
+    gate_context_out = (
+        {**raw_gate_ctx, "estimated_days_remaining": estimated_days_remaining}
+        if isinstance(raw_gate_ctx, dict)
+        else raw_gate_ctx
+    )
 
     return {
         "generated_at": live_data.clock().isoformat(),
@@ -576,8 +616,9 @@ def evaluate_stats_summary(
         "calibrated": live_advice.get("calibrated", False),
         # A21-B5.1: Gültigkeitsbereich der M7-Kachel — historische Güte,
         # Vertragsfreigabe und Aktionsfreigabe bleiben getrennt benannt.
-        "gate_context": live_advice.get("gate_context"),
+        "gate_context": gate_context_out,
         "gate_context_source": gate_source,
+        "estimated_days_remaining": estimated_days_remaining,
         "decision_ready": False,
         "error_code": None,
     }

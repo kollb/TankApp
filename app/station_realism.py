@@ -128,3 +128,49 @@ def stability_discount_eur(stability: dict[str, Any] | None) -> float:
 def effective_price(price: float, stability: dict[str, Any] | None) -> float:
     """Vergleichspreis = Preis + Risiko-Abschlag (nur für den Vergleich, nie angezeigt als Preis)."""
     return round(float(price) + stability_discount_eur(stability), 4)
+
+
+def closed_night_outlier_mask(
+    points: Sequence[tuple[dt.datetime, float]],
+    *,
+    open_counts_by_slot: Sequence[int] | None = None,
+    min_slot_days: int = 7,
+    fence_eur: float = 0.09,
+) -> list[bool]:
+    """Erkennt atypische Nacht-/Schließzeit-Ausreißer in offenen Preisen.
+
+    Wenn eine Station normalerweise nachts schließt (z. B. ``0 < counts <
+    min_slot_days`` oder seltene Öffnung < 50 % der regulären Tagesabdeckung)
+    und der Preis dort das robuste Tagesniveau um mehr als ``fence_eur``
+    übersteigt, markiert die Maske den Punkt als ``True``. Fehlende oder
+    zu kurze Eingaben bleiben unverändert (alle ``False``).
+    """
+    n = len(points)
+    if n == 0:
+        return []
+    valid_prices = sorted(
+        float(price)
+        for _, price in points
+        if price is not None and math.isfinite(float(price))
+    )
+    if not valid_prices:
+        return [False] * n
+    mid = valid_prices[len(valid_prices) // 2]
+    max_count = max(open_counts_by_slot) if open_counts_by_slot else 0
+    out = [False] * n
+    for idx, (ts, price) in enumerate(points):
+        if ts is None or price is None or not math.isfinite(float(price)):
+            continue
+        p = float(price)
+        if p <= mid + fence_eur:
+            continue
+        if open_counts_by_slot is not None and idx < len(open_counts_by_slot):
+            cnt = int(open_counts_by_slot[idx])
+            if 0 < cnt < min_slot_days or (
+                max_count >= min_slot_days and cnt < 0.5 * max_count
+            ):
+                out[idx] = True
+                continue
+        if ts.hour < 6 or ts.hour >= 22:
+            out[idx] = True
+    return out

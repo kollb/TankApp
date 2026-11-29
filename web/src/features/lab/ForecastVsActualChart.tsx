@@ -1,6 +1,6 @@
 import { useMemo, useState } from "react";
 import type { ApexOptions } from "apexcharts";
-import type { ForecastPoint, ForecastResponse, SeriesResponse } from "../../api/types";
+import type { ForecastPoint, ForecastResponse, SeriesResponse, Station } from "../../api/types";
 import { ApexChart, M3_CHART_COLORS } from "../../components/charts";
 import { M3Card, SegmentedButton } from "../../components/ui/index";
 import { euroPerLiter } from "../../utils/format";
@@ -16,6 +16,9 @@ const HORIZON_OPTIONS: Array<{ value: Horizon; label: string }> = [
 export interface ForecastVsActualChartProps {
   forecast: ForecastResponse | null;
   series?: SeriesResponse | null;
+  stations?: Station[];
+  selectedStationId?: string;
+  onSelectStation?: (stationId: string) => void;
 }
 
 function sliceHorizon(points: ForecastPoint[] | undefined, hours: number): ForecastPoint[] {
@@ -35,7 +38,13 @@ function downsample<T>(items: T[], maxPoints = 96): T[] {
   return items.filter((_, idx) => idx % step === 0 || idx === items.length - 1);
 }
 
-export function ForecastVsActualChart({ forecast, series: observedSeries }: ForecastVsActualChartProps) {
+export function ForecastVsActualChart({
+  forecast,
+  series: observedSeries,
+  stations = [],
+  selectedStationId = "",
+  onSelectStation,
+}: ForecastVsActualChartProps) {
   const [horizon, setHorizon] = useState<Horizon>("24h");
 
   const points = useMemo(() => {
@@ -110,12 +119,34 @@ export function ForecastVsActualChart({ forecast, series: observedSeries }: Fore
     return list;
   }, [points, observedPoints]);
 
+  const yBounds = useMemo(() => {
+    const vals: number[] = [];
+    for (const s of chartSeries) {
+      for (const pt of s.data) {
+        if (Number.isFinite(pt.y)) vals.push(pt.y);
+      }
+    }
+    if (!vals.length) return { min: undefined, max: undefined };
+    const rawMin = Math.min(...vals);
+    const rawMax = Math.max(...vals);
+    const span = Math.max(rawMax - rawMin, 0.02);
+    const pad = Math.max(span * 0.14, 0.01);
+    return {
+      min: Math.floor((rawMin - pad) * 100) / 100,
+      max: Math.ceil((rawMax + pad) * 100) / 100,
+    };
+  }, [chartSeries]);
+
   const options = useMemo<ApexOptions>(
     () => ({
       chart: {
         id: "lab-forecast-vs-actual",
         type: "line",
         toolbar: { show: false },
+        parentHeightOffset: 0,
+      },
+      grid: {
+        padding: { top: 8, right: 10, bottom: 4, left: 6 },
       },
       colors: [M3_CHART_COLORS.wait, M3_CHART_COLORS.neutral, M3_CHART_COLORS.neutral, M3_CHART_COLORS.go],
       stroke: {
@@ -131,6 +162,10 @@ export function ForecastVsActualChart({ forecast, series: observedSeries }: Fore
         },
       },
       yaxis: {
+        min: yBounds.min,
+        max: yBounds.max,
+        tickAmount: 5,
+        forceNiceScale: false,
         labels: {
           formatter: (val: number) => euroPerLiter(val),
         },
@@ -145,7 +180,7 @@ export function ForecastVsActualChart({ forecast, series: observedSeries }: Fore
         horizontalAlign: "right",
       },
     }),
-    [horizon],
+    [horizon, yBounds.min, yBounds.max],
   );
 
   return (
@@ -154,13 +189,29 @@ export function ForecastVsActualChart({ forecast, series: observedSeries }: Fore
       title="Prognose vs. Ist-Preise"
       subtitle={forecast?.station_name || "\u00A0"}
       actions={
-        <SegmentedButton
-          options={HORIZON_OPTIONS}
-          value={horizon}
-          onChange={setHorizon}
-          ariaLabel="Blickweite wählen"
-          size="sm"
-        />
+        <div className="lab-chart-actions">
+          {stations.length > 1 && onSelectStation && (
+            <select
+              aria-label="Station für Prognose wählen"
+              className="lab-station-select"
+              value={selectedStationId}
+              onChange={(e) => onSelectStation(e.target.value)}
+            >
+              {stations.map((s) => (
+                <option key={s.station_id} value={s.station_id}>
+                  {s.name}
+                </option>
+              ))}
+            </select>
+          )}
+          <SegmentedButton
+            options={HORIZON_OPTIONS}
+            value={horizon}
+            onChange={setHorizon}
+            ariaLabel="Blickweite wählen"
+            size="sm"
+          />
+        </div>
       }
     >
       <div className="lab-chart-slot lab-chart-slot-250">

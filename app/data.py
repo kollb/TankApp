@@ -1981,6 +1981,56 @@ class LiveData:
             "error_code": None,
         }
 
+    def jobs_status(self, lines: int = 100):
+        """Vereinheitlichter Job-Status inkl. Fortschritt und Log-Auszug (GET /api/v1/jobs)."""
+        from .worker import INTERVALS
+
+        job_errors = self.job_errors.copy()
+        triggers = self.trigger_info()
+        jobs: dict[str, Any] = {}
+        for name in INTERVALS:
+            base = {
+                **public_job(self.settings, name),
+                **(
+                    {"state": "failed", "error_code": job_errors[name]}
+                    if name in job_errors
+                    else {}
+                ),
+                **triggers.get(name, {}),
+            }
+            state = base.get("state") or "idle"
+            progress = base.get("progress")
+            if isinstance(progress, dict):
+                progress_pct = progress.get("pct")
+                phase_label = progress.get("phase_label") or progress.get("phase") or ""
+                step = progress.get("step") or 0
+                total = progress.get("total") or 0
+                label = progress.get("label") or ""
+                step_text = f"{phase_label} ({step}/{total})" if total else phase_label
+                if label:
+                    step_text = f"{step_text} – {label}" if step_text else label
+                current_step = step_text or None
+            else:
+                progress_pct = 100.0 if state in ("success", "ok") else 0.0
+                current_step = base.get("aborted_phase")
+            log_info = self.job_log(name, lines=lines)
+            jobs[name] = {
+                **base,
+                "state": state,
+                "last_status": state,
+                "last_error": base.get("error_detail") or base.get("error_code"),
+                "progress_pct": progress_pct,
+                "current_step": current_step,
+                "logs": log_info.get("lines", []),
+            }
+        return {
+            "generated_at": dt.datetime.now(UTC).isoformat(),
+            "jobs_enabled": bool(getattr(self, "jobs_enabled", False)),
+            "gui_job_start": bool(getattr(self.settings, "gui_job_start", True)),
+            "jobs": jobs,
+            "error_code": None,
+        }
+
     def trigger_info(self):
         """Issue 50: Webhook-Trigger-Statistik des Schedulers (Prozesslebenszeit).
 

@@ -1590,6 +1590,104 @@ def pava_pool_stats(
     }
 
 
+def _sanitize_residual_blocks(
+    block: np.ndarray,
+    counts: np.ndarray,
+    cfg: Config,
+    *,
+    profile_level: np.ndarray | None = None,
+) -> tuple[np.ndarray, np.ndarray]:
+    """Bereinigt Closed-/Nacht-Ausreißer und extreme Regime-Ausreißer im Bootstrap-Block.
+
+    1. Spärlich besetzte Nacht-/Schließ-Slots (``0 < counts < min_slot_days``)
+       sowie vereinzelte Nacht-/Schließöffnungen (< 50 % der regulären
+       Tagesabdeckung), deren Niveau/Residuum deutlich über dem regulären
+       Tagesniveau liegt, werden als ``NaN``/``rare_outlier`` ausgeblendet,
+       damit sie per 12-Uhr-PAVA nicht den Nachmittag nach oben ziehen.
+    2. Extreme historische Residuen-Tagesblöcke (z. B. nach einem Preissturz
+       oder kurzen Preisschub innerhalb des 42-Tage-Fensters) werden um den
+       exponentiell gewichteten Median auf ``±fence`` (4,5·σ, geklemmt auf
+       [0,09, 0,14] €/L) begrenzt. Saubere Reihen ohne Ausreißer bleiben
+       unberührt (bitgleich zu ``b0_invariance``).
+    """
+    out = np.array(block, dtype=float, copy=True)
+    n_days, n_slots = out.shape
+    rare_outlier = np.zeros(n_slots, dtype=bool)
+    if n_days == 0 or n_slots == 0:
+        return out, rare_outlier
+
+    sparse = (counts > 0) & (counts < cfg.min_slot_days)
+    if sparse.any():
+        out[:, sparse] = np.nan
+
+    with warnings.catch_warnings():
+        warnings.filterwarnings("ignore", category=RuntimeWarning)
+        day_meds = np.nanmedian(out, axis=1)
+    finite_days = np.isfinite(day_meds)
+    if not finite_days.any():
+        return out, rare_outlier
+
+    from .selection import weighted_median
+
+    half_life = getattr(cfg, "bootstrap_ew_half_life_days", None)
+    w = exp_block_weights(n_days, half_life)
+    if w is None:
+        w = np.ones(n_days, dtype=float) / n_days
+
+    center = float(weighted_median(day_meds[finite_days], w[finite_days]))
+    if not np.isfinite(center):
+        return out, rare_outlier
+
+    # Wenn die jüngsten 3 gültigen Tage geschlossen vom EW-Zentrum abweichen
+    # (frischer Preissturz/-sprung), folgt das Zentrum dem aktuellen Niveau,
+    # damit alte Regime-Blöcke begrenzt werden statt der Gegenwart.
+    recent_days = day_meds[finite_days]
+    if len(recent_days) >= 5:
+        last3 = recent_days[-3:]
+        if np.all(last3 - center < -0.05) or np.all(last3 - center > 0.05):
+            center = float(np.median(last3))
+
+    mad_days = float(
+        weighted_median(np.abs(day_meds[finite_days] - center), w[finite_days])
+    )
+    within = out - day_meds[:, None]
+    mad_within = (
+        float(np.nanmedian(np.abs(within))) if np.isfinite(within).any() else 0.0
+    )
+    sigma = 1.4826 * max(
+        mad_days if np.isfinite(mad_days) else 0.0,
+        mad_within if np.isfinite(mad_within) else 0.0,
+    )
+    fence = min(max(4.5 * sigma, 0.09), 0.14)
+
+    max_count = int(counts.max()) if counts.size else 0
+    if max_count >= cfg.min_slot_days:
+        rare = (counts > 0) & (counts < 0.5 * max_count)
+        if rare.any():
+            regular = counts >= 0.5 * max_count
+            if profile_level is not None and regular.any():
+                reg_vals = profile_level[regular]
+                if np.isfinite(reg_vals).any():
+                    ref_level = float(np.nanmedian(reg_vals))
+                    rare_outlier |= (
+                        rare
+                        & np.isfinite(profile_level)
+                        & (profile_level > ref_level + fence)
+                    )
+            with warnings.catch_warnings():
+                warnings.filterwarnings("ignore", category=RuntimeWarning)
+                slot_meds = np.nanmedian(out, axis=0)
+            rare_outlier |= rare & np.isfinite(slot_meds) & (slot_meds > center + fence)
+            if rare_outlier.any():
+                out[:, rare_outlier] = np.nan
+
+    lo, hi = center - fence, center + fence
+    finite_cells = np.isfinite(out)
+    if finite_cells.any():
+        out = np.where(finite_cells, np.clip(out, lo, hi), out)
+    return out, rare_outlier
+
+
 def fill_residual_draws(
     drawn: np.ndarray,
     *,
@@ -1780,6 +1878,25 @@ def predict(
     w_harmonic = float(weights.get("harmonic_ar2", 1.0) or 0.0)
     w_profile = float(weights.get("profile_ar2", 0.0) or 0.0)
     kind = (kind or "harmonic_ar2").strip().lower()
+    raw_block = np.asarray(model["residual_blocks"], dtype=float)
+    if kind == "profile_ar2":
+        raw_blocks = model.get("profile_blocks")
+        profile_block = np.asarray(
+            raw_blocks if raw_blocks is not None else [], dtype=float
+        )
+        if profile_block.shape == raw_block.shape:
+            raw_block = profile_block
+    slot = slots(index, cfg)
+    counts = np.isfinite(raw_block).sum(axis=0)
+    block, rare_outlier = _sanitize_residual_blocks(
+        raw_block,
+        counts,
+        cfg,
+        profile_level=profile_level if profile_level.shape == (288,) else None,
+    )
+    sparse_or_rare_slot = (
+        (counts[slot] > 0) & (counts[slot] < cfg.min_slot_days)
+    ) | rare_outlier[slot]
     point_profile = None
     raw_profile_point = None
     if profile_level.shape == (288,) and np.isfinite(profile_level).any():
@@ -1805,10 +1922,12 @@ def predict(
             profile_correction[i] = following
             profile_state = [following, profile_state[0]]
         raw_profile_point = (
-            profile_level[slots(index, cfg)]
+            profile_level[slot]
             + profile_correction[offsets]
             + float(model["holiday_beta"]) * hol_forecast
         )
+        if sparse_or_rare_slot.any():
+            raw_profile_point = np.where(sparse_or_rare_slot, np.nan, raw_profile_point)
         point_profile = noon_law_projection(
             raw_profile_point, index, cfg, segments=segments
         )
@@ -1834,17 +1953,7 @@ def predict(
     if (drift_rate or gap) and np.isfinite(drift_rate) and np.isfinite(gap):
         steps = drift_steps(index, origin, cfg)
         point = point + drift_rate * steps + gap * (steps > 0)
-    block = np.asarray(model["residual_blocks"], dtype=float)
-    if kind == "profile_ar2":
-        raw_blocks = model.get("profile_blocks")
-        profile_block = np.asarray(
-            raw_blocks if raw_blocks is not None else [], dtype=float
-        )
-        if profile_block.shape == block.shape:
-            block = profile_block
-    slot = slots(index, cfg)
-    counts = np.isfinite(block).sum(axis=0)
-    supported = counts[slot] >= cfg.min_slot_days
+    supported = (counts[slot] >= cfg.min_slot_days) & ~rare_outlier[slot]
     paths = np.full((cfg.bootstrap_samples, len(index)), np.nan)
     # A21-B5.2 (#212): Wirkungsmessung der Residuen-Auffüllung je Zeitpunkt.
     effective_draws = np.full(len(index), int(cfg.bootstrap_samples), dtype=int)
@@ -1893,6 +2002,8 @@ def predict(
         null_fill_share[positions] = miss_info["null_fill_share"]
         release_ok[positions] = miss_info["release_ok"]
         paths[:, positions] = point[positions] + drawn
+    if sparse_or_rare_slot.any():
+        paths[:, sparse_or_rare_slot] = np.nan
     # Die 12-Uhr-Regel gilt für jedes Szenario, nicht nur für den Median.
     # B15: Pfade je Segment deduplizieren statt jeden Vollpfad einzeln zu
     # projizieren — bitgleich, aber deutlich weniger Projektionsarbeit.

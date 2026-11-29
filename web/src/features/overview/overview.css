@@ -52,9 +52,22 @@
 .muted-line { color:var(--text-muted); font-size:11px; }
 
 .status-banner {
-  overflow:hidden; border:1px solid var(--surface-2-border); border-radius:var(--radius-inset);
-  background:var(--accent-neutral-container); color:var(--accent-neutral);
-  padding:10px 14px; font-size:12px; text-overflow:ellipsis; white-space:nowrap;
+  display:flex; align-items:flex-start; gap:8px;
+  border:1px solid var(--surface-2-border); border-radius:var(--radius-inset);
+  background:var(--accent-neutral-container); color:var(--text-secondary);
+  padding:10px 14px; font-size:12px; line-height:1.45; white-space:normal;
+}
+.status-banner-icon { flex-shrink:0; margin-top:2px; }
+.status-banner-info {
+  border-color:rgb(96 165 250 / 28%);
+  background:var(--accent-wait-container);
+  color:var(--text-primary);
+}
+.status-banner-info .status-banner-icon { color:var(--accent-wait); }
+.status-banner-risk {
+  border-color:rgb(248 113 113 / 28%);
+  background:var(--accent-risk-container);
+  color:var(--accent-risk);
 }
 .section-title { align-items:flex-start; margin-bottom:14px; }
 .section-title > svg { color:var(--text-muted); }
@@ -62,9 +75,13 @@
 .price-chart-body { min-height:296px; display:flex; flex-direction:column; justify-content:flex-start; }
 .price-curve { display:block; width:100%; height:260px; min-height:260px; margin:6px 0 4px; overflow:hidden; }
 .price-curve-empty { height:296px; min-height:296px; }
-.chart-legend { justify-content:flex-start; flex-wrap:wrap; gap:4px 10px; margin-top:8px; min-height:18px; line-height:1.4; color:var(--text-secondary); font-size:11px; }
-.chart-legend span { display:flex; gap:5px; }
+.chart-legend { justify-content:flex-start; flex-wrap:wrap; gap:6px 12px; margin-top:8px; min-height:18px; line-height:1.4; color:var(--text-secondary); font-size:11px; }
+.chart-legend span { display:inline-flex; align-items:center; gap:5px; }
 .chart-legend b { color:var(--text-primary); font-weight:600; }
+.legend-swatch { display:inline-block; flex-shrink:0; }
+.legend-swatch-actual { width:12px; height:2px; border-radius:2px; background:var(--accent-wait); }
+.legend-swatch-forecast { width:12px; height:0; border-top:2px dashed var(--accent-go); }
+.legend-swatch-band { width:12px; height:8px; border-radius:3px; background:rgb(74 222 128 / 26%); border:1px solid rgb(74 222 128 / 45%); }
 .curve-times { color:var(--text-muted); font-size:10px; }
 
 .top-stations-body { min-height:310px; display:flex; flex-direction:column; justify-content:flex-start; }

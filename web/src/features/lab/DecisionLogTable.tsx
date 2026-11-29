@@ -1,11 +1,12 @@
 import type { AdviceDiaryResponse } from "../../api/types";
 import { M3Card, M3Chip, SegmentedButton } from "../../components/ui/index";
-import { centsPerLiter, clockLabel, dateLabel, euroPerLiter } from "../../utils/format";
+import { centsPerLiter, clockLabel, countLabel, dateLabel, euroPerLiter } from "../../utils/format";
 
 const FILTER_OPTIONS = [
   { value: "", label: "Alle" },
   { value: "win", label: "Richtig" },
   { value: "loss", label: "Daneben" },
+  { value: "tie", label: "Unentsch." },
   { value: "void", label: "Offen" },
 ];
 
@@ -43,6 +44,7 @@ export function DecisionLogTable({
     <M3Card
       eyebrow="Protokoll"
       title="Prognose-Tagebuch"
+      subtitle={entries.length > 0 ? `${countLabel(entries.length)} Einträge` : "\u00A0"}
       actions={
         <SegmentedButton
           options={FILTER_OPTIONS}

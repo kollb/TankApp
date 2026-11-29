@@ -127,6 +127,7 @@ P_PRIOR_WEIGHT = 10
 # schaltbar sein (§13). Beide Schwellen gehen über ``stats_summary`` an die
 # GUI, damit dort keine zweite Wahrheit entsteht.
 M7_MIN_RECOMMENDATIONS = 100
+PROVISIONAL_MIN_RECOMMENDATIONS = 5
 # A9 (0.31.0): Ab so vielen aktiven Füllungen ist das persönliche
 # Tankzeit-Profil w(h) belastbar (Konzept §5.5 Schicht C) — darunter
 # bleibt der Default die ehrlichere Wahl.
@@ -1429,6 +1430,9 @@ _GATE_VIEW_KEYS = (
     "statistical_verdict",
     "calibrated",
     "gate_status",
+    "brier_score",
+    "provisional",
+    "estimated_days_remaining",
 )
 
 
@@ -2690,15 +2694,52 @@ def _reliability_bins(
     return out
 
 
+def _estimated_days_remaining(
+    rows: list[dict[str, Any]],
+    n_day_blocks: int,
+    *,
+    now: dt.datetime | None = None,
+) -> int | None:
+    """Geschätzte verbleibende Tage bis zum M7-Gate (n = 100) oder None.
+
+    Ohne belastbare Tagesrate (< 2 Empfehlungen, < 2 Tagesblöcke oder
+    Zeitspanne < 1 Tag) bleibt der Wert ``None`` statt zu raten.
+    """
+    gate_n = len(rows)
+    if gate_n >= M7_MIN_RECOMMENDATIONS:
+        return 0
+    if gate_n < 2 or n_day_blocks < 2:
+        return None
+    stamps = [
+        stamp
+        for row in rows
+        for stamp in (_parse_ts(row.get("emitted_at")),)
+        if stamp is not None
+    ]
+    if len(stamps) < 2:
+        return None
+    ref_now = now or max(stamps)
+    span_days = (ref_now - min(stamps)).total_seconds() / 86400.0
+    if span_days < 1.0:
+        return None
+    rate_per_day = gate_n / span_days
+    if not math.isfinite(rate_per_day) or rate_per_day <= 0:
+        return None
+    return int(math.ceil((M7_MIN_RECOMMENDATIONS - gate_n) / rate_per_day))
+
+
 def _empty_gate_block(
     context: dict[str, Any],
     *,
     rows: list[dict[str, Any]] | None = None,
     has_other: bool = False,
     n_all: int = 0,
+    now: dt.datetime | None = None,
 ) -> dict[str, Any]:
     """Leeres Gate-Ergebnis — für Kohorten ohne jede passende Evidenz."""
-    return _gate_stats_for_rows(context, rows or [], has_other=has_other, n_all=n_all)
+    return _gate_stats_for_rows(
+        context, rows or [], has_other=has_other, n_all=n_all, now=now
+    )
 
 
 def _gate_stats_for_rows(
@@ -2707,6 +2748,7 @@ def _gate_stats_for_rows(
     *,
     has_other: bool = False,
     n_all: int = 0,
+    now: dt.datetime | None = None,
 ) -> dict[str, Any]:
     """M7-Gate über **eine** Vertragskohorte (A21-B5.1, Issue 211).
 
@@ -2890,9 +2932,17 @@ def _gate_stats_for_rows(
             "Verteilungs-P)"
         )
     calibrated = statistical_verdict and provenance_complete
+    brier_score = gate_brier if gate_n >= PROVISIONAL_MIN_RECOMMENDATIONS else None
+    provisional = (
+        gate_n >= PROVISIONAL_MIN_RECOMMENDATIONS and gate_n < M7_MIN_RECOMMENDATIONS
+    )
+    estimated_days_remaining = _estimated_days_remaining(rows, n_day_blocks, now=now)
     return {
         "gate_n": gate_n,
         "gate_brier": gate_brier,
+        "brier_score": brier_score,
+        "provisional": provisional,
+        "estimated_days_remaining": estimated_days_remaining,
         "gate_brier_ci": ([gate_ci_lo, gate_ci_hi] if gate_ci_hi is not None else None),
         "gate_ref_base": gate_ref_base,
         "gate_ref_climate": gate_ref_climate,
@@ -3218,6 +3268,22 @@ def compute_advice_stats(
     # über die jüngste Gate-Zeile; Altbestand ohne Herkunft bleibt als
     # ``unknown``-Kohorte sichtbar, öffnet aber keine Vertragsfreigabe.
     n_all = len(settlements_all)
+    mae_errors_ct: list[float] = []
+    for s in settlements_all:
+        snap = snapshots_by_id.get(s.get("snapshot_id"))
+        p_real = _finite_price(s.get("p_realized"))
+        p_exp = _finite_price((snap or {}).get("expected_min_price"))
+        if p_exp is None:
+            p_exp = _finite_price((snap or {}).get("expected_price"))
+        if p_real is not None and p_exp is not None:
+            mae_errors_ct.append(abs(p_real - p_exp) * 100.0)
+    mae_n = len(mae_errors_ct)
+    live_mae_ct = (
+        round(sum(mae_errors_ct) / mae_n, 2)
+        if mae_n >= PROVISIONAL_MIN_RECOMMENDATIONS
+        else None
+    )
+
     rows_by_cohort: dict[str, list[dict[str, Any]]] = {}
     for row in gate_rows:
         rows_by_cohort.setdefault(row["context_key"], []).append(row)
@@ -3231,7 +3297,7 @@ def compute_advice_stats(
                 "context_key": key,
                 "gate_pooling_policy": POOLING_POLICY,
                 **_gate_stats_for_rows(
-                    entry_context, rows, has_other=False, n_all=n_all
+                    entry_context, rows, has_other=False, n_all=n_all, now=now
                 ),
             }
         )
@@ -3259,8 +3325,29 @@ def compute_advice_stats(
                 rows=[],
                 has_other=bool(gate_rows),
                 n_all=n_all,
+                now=now,
             ),
         }
+    fallback_brier = (
+        brier_30d
+        if n_brier >= PROVISIONAL_MIN_RECOMMENDATIONS
+        else (brier_all if n_brier_all >= PROVISIONAL_MIN_RECOMMENDATIONS else None)
+    )
+    fallback_brier_n = (
+        n_brier
+        if n_brier >= PROVISIONAL_MIN_RECOMMENDATIONS
+        else (n_brier_all if n_brier_all >= PROVISIONAL_MIN_RECOMMENDATIONS else 0)
+    )
+    brier_score = (
+        selected["brier_score"]
+        if selected["brier_score"] is not None
+        else fallback_brier
+    )
+    provisional = (
+        selected["provisional"]
+        if selected["brier_score"] is not None
+        else (fallback_brier is not None and fallback_brier_n < M7_MIN_RECOMMENDATIONS)
+    )
     return {
         "n": n,
         "n_void": n_void,
@@ -3269,6 +3356,11 @@ def compute_advice_stats(
         "n_all": n_all,
         "n_brier_all": n_brier_all,
         "brier_all": brier_all,
+        "brier_score": brier_score,
+        "provisional": provisional,
+        "mae_ct": live_mae_ct,
+        "mae_n": mae_n,
+        "estimated_days_remaining": selected["estimated_days_remaining"],
         # O5: Brier je P-Quelle (30-Tage-Fenster und Allzeit) plus
         # Zeilenzähler je Quelle — und die Gate-Grundgesamtheit
         # (Verteilungs-P allein) als eigene Zahlen.
