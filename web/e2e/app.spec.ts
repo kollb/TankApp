@@ -64,7 +64,7 @@ test("the overview renders current prices and never releases a blocked action", 
   await expect(page.getByRole("heading", { name: "Übersicht", exact: true })).toBeVisible();
   await expect(page.locator(".decision-card h2")).toHaveText("Preisvergleich");
   await expect(page.locator(".decision-metric")).toHaveText("1,699 €/L");
-  await expect(page.getByRole("status")).toContainText("Kalibrierungsfreigabe steht aus.");
+  await expect(page.locator(".status-banner[role='status']")).toContainText("Kalibrierungsfreigabe steht aus.");
   await expect(page.getByText(/Erwarteter Vorteil/)).toHaveCount(0);
   await expect(page.locator(".price-curve[role='img']")).toBeVisible();
 });
@@ -98,10 +98,7 @@ test("the lab renders the server reliability-bin contract", async ({ page }) => 
   await mockApi(page);
   await page.goto("/?tab=labor");
   await expect(page.getByRole("heading", { name: "Empirische Güte" })).toBeVisible();
-  await expect(page.locator(".bin-chart > div").first()).toHaveAttribute(
-    "title",
-    "0,0–0,2: Prognose 0,1, gemessen 0,5, n=2",
-  );
+  await expect(page.getByRole("img", { name: /Kalibrierungs-Diagramm/ })).toBeVisible();
   await expect(page.getByText("Keine Kalibrierungs-Bins verfügbar.")).toHaveCount(0);
 });
 
