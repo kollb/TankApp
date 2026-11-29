@@ -73,7 +73,7 @@ export function MarketContextCard({ overview, stations }: MarketContextCardProps
         <span>Benötigte Menge</span>
         <strong className="numeric">{litersLabel(usedLiters)}</strong>
 
-        <span>Marktspanne (Min / Med / Max)</span>
+        <span title="Minimum / Median / Maximum">Marktspanne</span>
         <strong className="numeric">
           {marketSpread.count > 0
             ? `${euroPerLiter(marketSpread.min)} · ${euroPerLiter(marketSpread.median)} · ${euroPerLiter(marketSpread.max)}`

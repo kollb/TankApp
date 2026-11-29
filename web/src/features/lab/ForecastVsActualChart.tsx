@@ -152,7 +152,7 @@ export function ForecastVsActualChart({ forecast, series: observedSeries }: Fore
     <M3Card
       eyebrow="Horizont"
       title="Prognose vs. Ist-Preise"
-      subtitle={forecast?.station_name ? forecast.station_name : undefined}
+      subtitle={forecast?.station_name || "\u00A0"}
       actions={
         <SegmentedButton
           options={HORIZON_OPTIONS}
@@ -163,17 +163,19 @@ export function ForecastVsActualChart({ forecast, series: observedSeries }: Fore
         />
       }
     >
-      {chartSeries.length > 0 ? (
-        <ApexChart
-          type="line"
-          series={chartSeries}
-          options={options}
-          height={250}
-          ariaLabel="Prognose vs. Ist-Preise"
-        />
-      ) : (
-        <p className="muted-line">Für diesen Horizont keine Prognose verfügbar.</p>
-      )}
+      <div className="lab-chart-slot lab-chart-slot-250">
+        {chartSeries.length > 0 ? (
+          <ApexChart
+            type="line"
+            series={chartSeries}
+            options={options}
+            height={250}
+            ariaLabel="Prognose vs. Ist-Preise"
+          />
+        ) : (
+          <p className="muted-line lab-chart-empty">Für diesen Horizont keine Prognose verfügbar.</p>
+        )}
+      </div>
       <p className="muted-line">Ist-Werte werden nur bei vorhandenen Messungen gezeigt.</p>
     </M3Card>
   );

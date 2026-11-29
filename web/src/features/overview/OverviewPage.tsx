@@ -77,7 +77,9 @@ function HeroDecisionCard({
   stationsLoading: boolean;
 }) {
   const [whyOpen, setWhyOpen] = useState(false);
-  const initialLoading = overview.loading && !overview.overview && !offline;
+  const initialLoading =
+    !offline &&
+    ((overview.loading && !overview.overview) || (stationsLoading && stations.length === 0));
   const blocksWait = Boolean(overview.overview?.decide?.tank?.blocks_wait);
   const tone = initialLoading
     ? "neutral"
@@ -88,13 +90,13 @@ function HeroDecisionCard({
         : state.state === "offline"
           ? "risk"
           : "neutral";
-  const expiry = validityLabel(state.validUntil);
+  const expiry = initialLoading ? "—" : validityLabel(state.validUntil);
   const primary = overview.overview?.decide?.primary;
-  const confidence = primary?.confidence_badge ? CONFIDENCE_LABELS[primary.confidence_badge] : null;
+  const confidence = !initialLoading && primary?.confidence_badge ? CONFIDENCE_LABELS[primary.confidence_badge] : null;
   const matchedStation = primary?.station?.id
     ? stations.find((item) => item.station_id === primary.station.id)
     : undefined;
-  const distKm = primary?.station?.dist_km ?? matchedStation?.dist_km;
+  const distKm = !initialLoading ? (primary?.station?.dist_km ?? matchedStation?.dist_km) : undefined;
 
   return (
     <M3Card tone={tone} className="decision-card">
@@ -116,13 +118,15 @@ function HeroDecisionCard({
           </p>
         </div>
         <div className="hero-kpi-block">
-          {state.saving != null && state.saving > 0 ? (
+          {!initialLoading && state.saving != null && state.saving > 0 ? (
             <>
               <span className="hero-kpi-main decision-metric numeric">ca. {euros(state.saving)} sparen</span>
               <span className="hero-kpi-sub numeric">Bestpreis {euroPerLiter(state.price)}</span>
             </>
           ) : (
-            <span className="hero-kpi-main decision-metric numeric">{euroPerLiter(state.price)}</span>
+            <span className="hero-kpi-main decision-metric numeric">
+              {initialLoading ? "—" : euroPerLiter(state.price)}
+            </span>
           )}
         </div>
       </div>
@@ -130,7 +134,7 @@ function HeroDecisionCard({
       <div className="decision-meta">
         <span>
           <MapPin size={14} />
-          {state.stationName ?? "Station —"}
+          {initialLoading ? "Station —" : (state.stationName ?? "Station —")}
           {distKm != null && Number.isFinite(distKm) ? ` · ${kilometers(distKm)}` : ""}
         </span>
         {confidence && (
@@ -142,13 +146,13 @@ function HeroDecisionCard({
       </div>
 
       <div className="decision-actions">
-        {state.mapsUrl && (
+        {!initialLoading && state.mapsUrl && (
           <a className="primary-action" href={state.mapsUrl} target="_blank" rel="noreferrer">
             Route <ArrowUpRight size={15} />
           </a>
         )}
         <button
-          className={state.mapsUrl ? "secondary-action" : "primary-action"}
+          className={!initialLoading && state.mapsUrl ? "secondary-action" : "primary-action"}
           type="button"
           aria-expanded={whyOpen}
           onClick={() => setWhyOpen((open) => !open)}

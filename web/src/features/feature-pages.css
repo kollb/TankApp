@@ -2,6 +2,11 @@
 .feature-stack > *, .feature-grid > *, .lab-kpi-row > *, .stat-row-inline > * { min-width:0; max-width:100%; }
 .feature-grid { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:16px; min-width:0; }
 .lab-kpi-row { display:grid; grid-template-columns:repeat(4,minmax(0,1fr)); gap:12px; min-width:0; }
+.lab-kpi-row .m3-stat-tile { min-height:126px; align-content:start; }
+.lab-chart-slot { display:flex; flex-direction:column; justify-content:center; min-width:0; }
+.lab-chart-slot-250 { height:250px; min-height:250px; }
+.lab-chart-slot-260 { height:260px; min-height:260px; }
+.lab-chart-empty { display:grid; place-items:center; height:100%; width:100%; margin:0; color:var(--text-muted); font-size:12px; text-align:center; }
 .stat-row-inline { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:10px; margin-bottom:14px; }
 .m3-stat-tile, .m3-stat-value { min-width:0; overflow-wrap:anywhere; }
 

@@ -3,10 +3,10 @@ import { api, withQuery } from "../../api/client";
 import type { Station, StationsResponse } from "../../api/types";
 import { useAppContext } from "../../state/AppContext";
 import { OverviewPage } from "../../features/overview/OverviewPage";
+import { LabPage } from "../../features/lab/LabPage";
 import { SettingsPage } from "../../features/settings/SettingsPage";
 import { SystemPage } from "../../features/system/SystemPage";
 
-const LabPage = lazy(() => import("../../features/lab/LabPage").then((m) => ({ default: m.LabPage })));
 const GlossaryPage = lazy(() => import("../../features/glossary/GlossaryPage").then((m) => ({ default: m.GlossaryPage })));
 const StationsPage = lazy(() => import("../../features/stations/StationsPage").then((m) => ({ default: m.StationsPage })));
 import "../../features/overview/overview.css";

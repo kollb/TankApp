@@ -437,7 +437,7 @@ export function PriceHistoryChart({ overview, loading = false }: PriceHistoryCha
             />
             <div className="chart-legend">
               <span>
-                Letzter Messwert <b className="numeric">{euroPerLiter(stats.current)}</b>
+                Aktuell <b className="numeric">{euroPerLiter(stats.current)}</b>
               </span>
               <span>
                 Tief <b className="numeric">{euroPerLiter(stats.min)}</b>

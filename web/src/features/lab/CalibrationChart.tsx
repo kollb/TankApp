@@ -87,17 +87,19 @@ export function CalibrationChart({ bins }: CalibrationChartProps) {
       eyebrow="Zuverlässigkeit"
       title="Kalibrierung (Reliability)"
     >
-      {views.length > 0 ? (
-        <ApexChart
-          type="line"
-          series={series}
-          options={options}
-          height={250}
-          ariaLabel="Kalibrierungs-Diagramm: prognostizierte vs. gemessene Trefferquote"
-        />
-      ) : (
-        <p className="muted-line">Keine Kalibrierungs-Bins verfügbar.</p>
-      )}
+      <div className="lab-chart-slot lab-chart-slot-250">
+        {views.length > 0 ? (
+          <ApexChart
+            type="line"
+            series={series}
+            options={options}
+            height={250}
+            ariaLabel="Kalibrierungs-Diagramm: prognostizierte vs. gemessene Trefferquote"
+          />
+        ) : (
+          <p className="muted-line lab-chart-empty">Keine Kalibrierungs-Bins verfügbar.</p>
+        )}
+      </div>
     </M3Card>
   );
 }

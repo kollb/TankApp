@@ -42,7 +42,7 @@ export function TopStationsCard({
     >
       <div className="top-stations-body">
         {rows.length > 0 ? (
-          <div className="table-scroll">
+          <div className="table-scroll top-stations-table-wrap">
             <table className="compact-table">
               <thead>
                 <tr>
@@ -100,9 +100,9 @@ export function TopStationsCard({
             </table>
           </div>
         ) : loading ? (
-          <div className="empty-state" aria-busy="true">Stationen werden geladen …</div>
+          <div className="empty-state top-stations-empty" aria-busy="true">Stationen werden geladen …</div>
         ) : (
-          <div className="empty-state">Keine frischen Preise verfügbar.</div>
+          <div className="empty-state top-stations-empty">Keine frischen Preise verfügbar.</div>
         )}
         <button
           className="text-action"

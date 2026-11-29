@@ -126,17 +126,19 @@ export function WeeklyHeatmapChart({
         )
       }
     >
-      {series.length > 0 ? (
-        <ApexChart
-          type="heatmap"
-          series={series}
-          options={options}
-          height={260}
-          ariaLabel="Wochen-Heatmap nach Wochentag und Stunde"
-        />
-      ) : (
-        <p className="muted-line">Keine Messwerte verfügbar.</p>
-      )}
+      <div className="lab-chart-slot lab-chart-slot-260">
+        {series.length > 0 ? (
+          <ApexChart
+            type="heatmap"
+            series={series}
+            options={options}
+            height={260}
+            ariaLabel="Wochen-Heatmap nach Wochentag und Stunde"
+          />
+        ) : (
+          <p className="muted-line lab-chart-empty">Keine Messwerte verfügbar.</p>
+        )}
+      </div>
     </M3Card>
   );
 }
