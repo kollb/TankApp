@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { RefreshCw } from "lucide-react";
+import { Loader2, RefreshCw } from "lucide-react";
 import { ageLabel } from "../../utils/format";
 import type { Fuel, HealthResponse, Station } from "../../api/types";
 import { useAppContext } from "../../state/AppContext";
@@ -45,12 +45,14 @@ export function TopBar({
   health,
   stations,
   generatedAt,
+  loading = false,
   offline,
   refresh,
 }: {
   health: HealthResponse | null;
   stations?: Station[];
   generatedAt?: string | null;
+  loading?: boolean;
   offline: boolean;
   refresh: () => void;
 }) {
@@ -112,9 +114,28 @@ export function TopBar({
         <M3Chip
           tone={offline ? "risk" : "neutral"}
           className="age-chip numeric"
-          title={generatedAt ? `Datenstand ${generatedAt}` : "Kein Datenstand"}
+          title={
+            offline
+              ? "Backend offline"
+              : loading && !generatedAt
+                ? "Daten werden geladen"
+                : generatedAt
+                  ? `Datenstand ${generatedAt}`
+                  : "Kein Datenstand"
+          }
         >
-          {offline ? "Offline" : generatedAt ? ageLabel(generatedAt) : "—"}
+          {offline ? (
+            "Offline"
+          ) : loading && !generatedAt ? (
+            <>
+              <Loader2 size={12} className="spin-icon" aria-hidden="true" />
+              <span>Lädt …</span>
+            </>
+          ) : generatedAt ? (
+            ageLabel(generatedAt)
+          ) : (
+            "—"
+          )}
         </M3Chip>
         <button
           className="icon-button"

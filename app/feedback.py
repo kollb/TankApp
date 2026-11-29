@@ -2361,8 +2361,12 @@ def _settle_one_snapshot(
     return settlement
 
 
-def settle_snapshots(settings, live_data=None, clock=None) -> dict[str, Any]:
+def settle_snapshots(
+    settings, live_data=None, clock=None, progress=None
+) -> dict[str, Any]:
     """Settlement-Job (NAS/Worker, §5.4): rechnet Snapshots nach Fensterende ab."""
+    if progress:
+        progress.phase("settle_load", total=1, message="Daten laden")
     with locked_store(settings) as store:
         now_str = _now_iso(clock)
         clock_now = clock() if clock else dt.datetime.now(UTC)
@@ -2371,48 +2375,69 @@ def settle_snapshots(settings, live_data=None, clock=None) -> dict[str, Any]:
         due_count = 0
 
         settled_snap_ids = {s.get("snapshot_id") for s in store.get("settlements", [])}
+        episodes = store.get("episodes", [])
+        if progress:
+            progress.step(1, label=f"{len(episodes)} Episoden geladen")
+            progress.phase(
+                "settle_match",
+                total=max(1, len(episodes)),
+                message="Empfehlungen abgleichen",
+            )
 
-        for ep in store.get("episodes", []):
+        stride = max(1, len(episodes) // 20) if episodes else 1
+        for idx, ep in enumerate(episodes, start=1):
             status = ep.get("status")
             intent = ep.get("intent", "none")
             last_snap = ep.get("last_snapshot")
-            if not last_snap:
-                continue
+            if last_snap:
+                window_end = _parse_ts(last_snap.get("window_end"))
 
-            window_end = _parse_ts(last_snap.get("window_end"))
-
-            # Wenn Intent 'wait' oder 'navigate' gesetzt war und Fenster vorbei
-            # ist -> status wird 'due'. Altdaten ohne ISO-Fenster nutzen die
-            # tagblinde Stundenregel nur noch für den Due-Prompt.
-            window_over = False
-            if window_end is not None:
-                window_over = clock_now >= window_end + dt.timedelta(
-                    minutes=WAIT_SLACK_AFTER_MINUTES
-                )
-            else:
-                window_over = _legacy_window_over(
-                    last_snap.get("window_end_hour", 20.5), clock_now
-                )
-            if intent in ("wait", "navigate") and status in ("open", "waiting"):
-                if window_over:
-                    ep["status"] = "due"
-                    due_count += 1
-
-            # Generelles Snapshot-Settlement für alle abrechenbaren Fenster
-            for snap in ep.get("snapshots", []):
-                if snap["id"] not in settled_snap_ids:
-                    res = _settle_one_snapshot(
-                        store, ep, snap, clock_now, now_str, live_data
+                # Wenn Intent 'wait' oder 'navigate' gesetzt war und Fenster vorbei
+                # ist -> status wird 'due'. Altdaten ohne ISO-Fenster nutzen die
+                # tagblinde Stundenregel nur noch für den Due-Prompt.
+                window_over = False
+                if window_end is not None:
+                    window_over = clock_now >= window_end + dt.timedelta(
+                        minutes=WAIT_SLACK_AFTER_MINUTES
                     )
-                    if res is not None:
-                        settled_snap_ids.add(snap["id"])
-                        settled_count += 1
+                else:
+                    window_over = _legacy_window_over(
+                        last_snap.get("window_end_hour", 20.5), clock_now
+                    )
+                if intent in ("wait", "navigate") and status in ("open", "waiting"):
+                    if window_over:
+                        ep["status"] = "due"
+                        due_count += 1
+
+                # Generelles Snapshot-Settlement für alle abrechenbaren Fenster
+                for snap in ep.get("snapshots", []):
+                    if snap["id"] not in settled_snap_ids:
+                        res = _settle_one_snapshot(
+                            store, ep, snap, clock_now, now_str, live_data
+                        )
+                        if res is not None:
+                            settled_snap_ids.add(snap["id"])
+                            settled_count += 1
+
+            if progress and (idx % stride == 0 or idx == len(episodes)):
+                progress.step(idx, label=f"{settled_count} abgerechnet")
+
+        if progress and not episodes:
+            progress.step(1, label="Keine Episoden offen")
+        total_settlements = len(store.get("settlements", []))
+        if progress:
+            progress.phase(
+                "settle_calibrate",
+                total=1,
+                message="Kalibrierungskurve berechnen",
+            )
+            progress.step(1, label=f"{total_settlements} Settlements ausgewertet")
 
         return {
             "status": "ok",
             "settled_count": settled_count,
             "due_count": due_count,
-            "total_settlements": len(store.get("settlements", [])),
+            "total_settlements": total_settlements,
         }
 
 

@@ -33,6 +33,8 @@ export function reliabilityBinView(bin: Record<string, unknown>, index: number):
     predicted:
       finiteNumber(bin.p) ??
       finiteNumber(bin.mean_p) ??
+      finiteNumber(bin.p_mean) ??
+      finiteNumber(bin.avg_p) ??
       finiteNumber(bin.pred_mean) ??
       finiteNumber(bin.predicted),
     observed:
@@ -93,7 +95,8 @@ function binCenter(bin: Record<string, unknown>, index: number, total: number): 
     const first = Number(numbers[0].replace(",", "."));
     const second = Number(numbers[1].replace(",", "."));
     if (Number.isFinite(first) && Number.isFinite(second) && second >= first) {
-      return (first + second) / 2;
+      const avg = (first + second) / 2;
+      return label.includes("%") || first > 1 || second > 1 ? avg / 100 : avg;
     }
   }
   // Ohne Positionsangabe bleibt nur das Raster: gleichmäßige Verteilung.

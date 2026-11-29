@@ -124,16 +124,43 @@ export function AppShell() {
         </nav>
         <div className="sidebar-status">
           <div className="sidebar-status-row">
-            <span className={`status-dot ${overview.offline ? "offline" : overview.health ? "online" : ""}`} />
-            <span>{overview.offline ? "Backend offline" : overview.health ? "Backend erreichbar" : "Backend wird geprüft"}</span>
+            <span
+              className={`status-dot ${
+                overview.offline
+                  ? "offline"
+                  : overview.health
+                    ? "online"
+                    : overview.loading
+                      ? "loading"
+                      : ""
+              }`}
+            />
+            <span>
+              {overview.offline
+                ? "Backend offline"
+                : overview.health
+                  ? "Backend erreichbar"
+                  : "Daten werden geladen …"}
+            </span>
           </div>
           <span className="sidebar-status-meta numeric">
-            {dataAge ? `${clockLabel(dataAge)} · ${ageLabel(dataAge)}` : "Datenstand —"}
+            {dataAge
+              ? `${clockLabel(dataAge)} · ${ageLabel(dataAge)}`
+              : overview.loading && !overview.offline
+                ? "Erster Abruf läuft …"
+                : "Datenstand —"}
           </span>
         </div>
       </aside>
       <div className="main-column">
-        <TopBar health={overview.health} stations={stations} generatedAt={dataAge} offline={overview.offline} refresh={overview.refresh} />
+        <TopBar
+          health={overview.health}
+          stations={stations}
+          generatedAt={dataAge}
+          loading={overview.loading && !overview.overview}
+          offline={overview.offline}
+          refresh={overview.refresh}
+        />
         <main className="page-content">
           <UpdateBanner />
           <h1 className="page-heading">{selected.label}</h1>

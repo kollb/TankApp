@@ -120,6 +120,19 @@ describe("Labor: adaptive Bin-Breite der Kalibrierung", () => {
     expect(result.views.map((view) => view.count)).toEqual([0, 6, 0, 4]);
   });
 
+  it("normiert Prozent-Bins wie 0–10% und 80–90% in [0, 1] statt alles ins letzte Quartil zu klemmen", () => {
+    const result = calibrationBins([
+      { bin: "0–10%", p_mean: 0.05, win_rate: 0.0, n: 3 },
+      { bin: "30–40%", avg_p: 0.35, win_rate: 0.5, n: 4 },
+      { bin: "80–90%", p: 0.85, rate: 0.75, n: 4 },
+    ]);
+    expect(result.quartile).toBe(true);
+    expect(result.views.map((view) => view.count)).toEqual([3, 4, 0, 4]);
+    expect(result.views[0].predicted).toBeCloseTo(0.05, 5);
+    expect(result.views[1].predicted).toBeCloseTo(0.35, 5);
+    expect(result.views[3].predicted).toBeCloseTo(0.85, 5);
+  });
+
   it("beschriftet jeden Balken mit Wert und Stichprobe", () => {
     expect(calibrationBarLabel({ range: "0–25 %", predicted: 0.2, observed: 0.67, count: 3 })).toBe(
       "67 % (n=3)",

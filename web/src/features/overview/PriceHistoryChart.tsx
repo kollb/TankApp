@@ -1,11 +1,13 @@
 import { useEffect, useMemo, useState } from "react";
 import type { ApexOptions } from "apexcharts";
+import { Loader2 } from "lucide-react";
 import { api, withQuery } from "../../api/client";
 import type {
   DaySeriesResponse,
   ForecastResponse,
   OverviewResponse,
   SeriesResponse,
+  Station,
 } from "../../api/types";
 import {
   ApexChart,
@@ -38,12 +40,13 @@ const HORIZON_OPTIONS: Array<{ value: Horizon; label: string }> = [
 
 export interface PriceHistoryChartProps {
   overview: OverviewResponse | null;
+  stations?: Station[];
   loading?: boolean;
 }
 
 type LoadState = "idle" | "loading" | "ready" | "error";
 
-export function PriceHistoryChart({ overview, loading = false }: PriceHistoryChartProps) {
+export function PriceHistoryChart({ overview, stations = [], loading = false }: PriceHistoryChartProps) {
   const { city, fuel, refreshKey } = useAppContext();
   const [horizon, setHorizon] = useState<Horizon>("today");
   const [todayFull24h, setTodayFull24h] = useState(false);
@@ -91,18 +94,22 @@ export function PriceHistoryChart({ overview, loading = false }: PriceHistoryCha
     }
   }, []);
 
-  const stationId = overview?.decide?.primary?.station?.id;
-  const stationCity = overview?.decide?.primary?.station?.city ?? city;
+  const stationId = overview?.decide?.primary?.station?.id || stations[0]?.station_id;
+  const matchedStationCity = stationId
+    ? stations.find((item) => item.station_id === stationId)?.city
+    : undefined;
+  const stationCity =
+    overview?.decide?.primary?.station?.city || matchedStationCity || city || stations[0]?.city || "";
 
   useEffect(() => {
-    if (!stationId || !stationCity) {
+    if (!stationId && !stationCity && !overview) {
       setForecast(null);
       return;
     }
     const controller = new AbortController();
     api
       .get<ForecastResponse>(
-        withQuery("forecast", { city: stationCity, station_id: stationId, fuel }),
+        withQuery("forecast", { city: stationCity || undefined, station_id: stationId || undefined, fuel }),
         controller.signal,
       )
       .then((res) => {
@@ -114,7 +121,7 @@ export function PriceHistoryChart({ overview, loading = false }: PriceHistoryCha
         if (!controller.signal.aborted) setForecast(null);
       });
     return () => controller.abort();
-  }, [stationId, stationCity, fuel, refreshKey]);
+  }, [stationId, stationCity, fuel, refreshKey, Boolean(overview)]);
 
   useEffect(() => {
     if (horizon === "today") {
@@ -123,7 +130,7 @@ export function PriceHistoryChart({ overview, loading = false }: PriceHistoryCha
       setSeriesError(null);
       return;
     }
-    if (!stationId || !stationCity) {
+    if (!stationId && !stationCity && !overview) {
       setExtendedSeries(null);
       setSeriesState("idle");
       setSeriesError("unknown_station");
@@ -138,7 +145,7 @@ export function PriceHistoryChart({ overview, loading = false }: PriceHistoryCha
     const hours = HISTORY_HORIZON_HOURS[horizon];
     api
       .get<SeriesResponse>(
-        withQuery("series", { city: stationCity, station_id: stationId, fuel, hours }),
+        withQuery("series", { city: stationCity || undefined, station_id: stationId || undefined, fuel, hours }),
         controller.signal,
       )
       .then((res) => {
@@ -176,8 +183,22 @@ export function PriceHistoryChart({ overview, loading = false }: PriceHistoryCha
   const forecastHorizon = FORECAST_HORIZON_HOURS[horizon];
 
   const forecastData = useMemo(() => {
-    const raw = forecast?.points_7d?.length ? forecast.points_7d : forecast?.points;
-    const sliced = sliceForecastPoints(raw, Date.now(), forecastHorizon);
+    const candidates =
+      horizon === "today"
+        ? [forecast?.points, forecast?.points_3d, forecast?.points_7d]
+        : horizon === "3d"
+          ? [forecast?.points_3d, forecast?.points_7d, forecast?.points]
+          : [forecast?.points_7d, forecast?.points_3d, forecast?.points];
+    const nowMs = Date.now();
+    let sliced: NonNullable<ForecastResponse["points"]> = [];
+    for (const raw of candidates) {
+      if (!raw?.length) continue;
+      const next = sliceForecastPoints(raw, nowMs, forecastHorizon);
+      if (next.length > 0) {
+        sliced = next;
+        break;
+      }
+    }
     const fromCurve = forecastSeries(sliced);
     if (fromCurve.median.length > 0) return fromCurve;
     // Ohne Kurve: nur die echten Entscheidungsfenster, nie eine erfundene Linie.
@@ -186,11 +207,12 @@ export function PriceHistoryChart({ overview, loading = false }: PriceHistoryCha
         ? overview?.decide?.windows_today ?? overview?.decide?.windows_week
         : overview?.decide?.windows_week ?? overview?.decide?.windows_today;
     return {
-      median: windowForecast(windows, Date.now(), forecastHorizon),
+      median: windowForecast(windows, nowMs, forecastHorizon),
       band: [] as Array<{ x: number; y: [number, number] }>,
     };
   }, [
     forecast?.points,
+    forecast?.points_3d,
     forecast?.points_7d,
     forecastHorizon,
     horizon,
@@ -445,8 +467,8 @@ export function PriceHistoryChart({ overview, loading = false }: PriceHistoryCha
     const colors = hasBand
       ? [M3_CHART_COLORS.neutral, M3_CHART_COLORS.neutral, M3_CHART_COLORS.wait, M3_CHART_COLORS.go]
       : [M3_CHART_COLORS.wait, M3_CHART_COLORS.go];
-    const strokeWidths = hasBand ? [1, 1, 0, 2.5] : [2.5, 2];
-    const dashArray = hasBand ? [4, 4, 0, 0] : [0, 5];
+    const strokeWidths = hasBand ? [1, 1, 2.5, 2.5] : [2.5, 2.5];
+    const dashArray = hasBand ? [4, 4, 0, 5] : [0, 5];
     const fillOpacity = hasBand ? [0, 0, 0.22, 1] : [0.22, 1];
     const fillTypes = hasBand
       ? (["solid", "solid", "gradient", "solid"] as const)
@@ -460,8 +482,8 @@ export function PriceHistoryChart({ overview, loading = false }: PriceHistoryCha
 
     const canFocusToday = horizon === "today" && currentBerlinHour >= 10;
     const effectiveXMin =
-      canFocusToday && !todayFull24h
-        ? Math.max(berlin6amToday, window?.min ?? berlin6amToday)
+      canFocusToday && !todayFull24h && window && window.max > berlin6amToday
+        ? Math.max(berlin6amToday, window.min)
         : window?.min;
 
     return {
@@ -559,6 +581,15 @@ export function PriceHistoryChart({ overview, loading = false }: PriceHistoryCha
     .filter(Boolean)
     .join(" · ");
 
+  const subtitleNode = historyLoading ? (
+    <span className="price-chart-loading">
+      <Loader2 size={12} className="spin-icon" aria-hidden="true" />
+      <span>{subtitle}</span>
+    </span>
+  ) : (
+    subtitle
+  );
+
   const gapHint =
     gaps.largestGapHours >= 6 && gaps.between
       ? `Bestandslücke im Verlauf: ${Math.round(gaps.largestGapHours)} h ohne Messung${
@@ -570,7 +601,7 @@ export function PriceHistoryChart({ overview, loading = false }: PriceHistoryCha
     <M3Card
       eyebrow="Preisverlauf"
       title="Tages- & Horizontverlauf"
-      subtitle={subtitle}
+      subtitle={subtitleNode}
       actions={
         <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
           {horizon === "today" && currentBerlinHour >= 10 && (
@@ -654,9 +685,14 @@ export function PriceHistoryChart({ overview, loading = false }: PriceHistoryCha
           </>
         ) : historyLoading || (loading && !overview) ? (
           <div className="empty-state price-curve-empty" aria-busy="true">
-            {historyLoading
-              ? `Verlauf der letzten ${Math.round(HISTORY_HORIZON_HOURS[horizon] / 24)} Tage wird geladen …`
-              : "Preisverlauf wird geladen …"}
+            <span className="price-chart-loading">
+              <Loader2 size={16} className="spin-icon" aria-hidden="true" />
+              <span>
+                {historyLoading
+                  ? `Verlauf der letzten ${Math.round(HISTORY_HORIZON_HOURS[horizon] / 24)} Tage wird geladen …`
+                  : "Preisverlauf wird geladen …"}
+              </span>
+            </span>
           </div>
         ) : (
           <div className="empty-state price-curve-empty">{HORIZON_EMPTY_HINT[horizon]}</div>

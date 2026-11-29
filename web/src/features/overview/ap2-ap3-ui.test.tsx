@@ -277,6 +277,82 @@ describe("AP2 — Preisverlauf 3d/7d ohne Mehrtages-Lücke", () => {
       expect(toggle.textContent).toMatch(/Volle 24h|Fokus ab 06:00/);
     }
   });
+  it("behält im 95-%-Band-Modus eine sichtbare Ist-Preis-Linie (strokeWidth > 0) und nutzt im 3d-Modus points_3d", async () => {
+    const requested: string[] = [];
+    vi.spyOn(api, "get").mockImplementation(async <T,>(path: string) => {
+      requested.push(path);
+      if (path.startsWith("series")) return sevenDaySeries() as T;
+      if (path.startsWith("forecast")) {
+        return {
+          model_kind: "ar2_quantile_v2",
+          origin: iso(0),
+          points: [
+            { timestamp: iso(2), q50: 1.71, q025: 1.65, q975: 1.77 },
+            { timestamp: iso(6), q50: 1.69, q025: 1.63, q975: 1.75 },
+          ],
+          points_3d: [
+            { timestamp: iso(3), q50: 1.67, q025: 1.61, q975: 1.73 },
+            { timestamp: iso(48), q50: 1.66, q025: 1.60, q975: 1.72 },
+          ],
+          points_7d: [
+            { timestamp: iso(120), q50: 1.65, q025: 1.59, q975: 1.71 },
+          ],
+        } as T;
+      }
+      return {} as T;
+    });
+
+    const overview = overviewWith({
+      decision_ready: true,
+      primary: {
+        action: "wait",
+        station: { id: "s-1", name: "Demo-Tank Nord", price_now: 1.749 },
+        recommended_window: null,
+        expected_saving_eur: null,
+        p_correct: null,
+        confidence_badge: "low",
+        reason_short: "",
+      },
+      alternatives_nearby: [],
+      valid_until: null,
+    });
+
+    await render(<PriceHistoryChart overview={overview} stations={stations} />);
+    await settle();
+
+    // Ist-Preis darf nicht Breite 0 bekommen, wenn 95-%-Band gerendert wird.
+    const istPath = Array.from(host!.querySelectorAll(".apexcharts-series path")).find(
+      (el) => el.getAttribute("stroke-width") === "2.5",
+    );
+    expect(istPath).toBeTruthy();
+
+    await act(async () =>
+      Array.from(host!.querySelectorAll("button"))
+        .find((button) => button.textContent?.trim() === "3 Tage")
+        ?.click(),
+    );
+    await settle();
+    expect(requested.some((p) => p.includes("series?") && p.includes("city=Demostadt"))).toBe(true);
+    // Prognose-Tief stammt aus points_3d (1,660 €/L), nicht aus points (1,690 €/L).
+    expect(host!.textContent).toContain("1,660 €/L");
+  });
+
+  it("zeigt beim initialen Laden auf der Übersichtsseite klare Ladeindikatoren", async () => {
+    vi.spyOn(api, "get").mockResolvedValue({ profiles: [], active: "" });
+    await render(
+      <OverviewPage
+        data={{ overview: null, health: null, loading: true, offline: false, error: null }}
+        stations={[]}
+        stationsLoading
+        navigate={vi.fn()}
+      />,
+    );
+    await settle();
+    expect(host!.textContent).toContain("Daten werden geladen");
+    expect(host!.textContent).toContain("Empfehlung wird geladen");
+    expect(host!.textContent).toContain("Stationen werden geladen");
+    expect(host!.querySelectorAll(".spin-icon").length).toBeGreaterThanOrEqual(2);
+  });
 });
 
 describe("AP3 — Lernphase statt „kaum einschätzbar“", () => {
@@ -332,13 +408,16 @@ describe("AP3 — Lernphase statt „kaum einschätzbar“", () => {
     await settle();
 
     expect(host!.textContent).not.toContain("kaum einschätzbar");
-    expect(host!.textContent).toContain("Lernphase · Roh-Prognose");
+    expect(host!.textContent).toContain("Basis-Prognose (Lernphase)");
     // 1,749 € → 1,717 € im Fenster sind 3,2 ct/L günstiger.
+    expect(host!.querySelector('[data-testid="decision-bias"]')?.textContent).toContain(
+      "Warten lohnt sich: Im Fenster",
+    );
     expect(host!.querySelector('[data-testid="decision-bias"]')?.textContent).toContain(
       "voraussichtlich ~3,2 ct/L günstiger",
     );
     expect(host!.querySelector('[data-testid="decision-learning"]')?.textContent).toContain(
-      "Kalibrierung sammelt Daten (13 / 100 Tage)",
+      "Vorhersage wird noch anhand echter Tankdaten verfeinert (13 von 100 Tagen gesammelt).",
     );
     expect(host!.textContent).toContain("Details & Modell-Status im Labor");
   });
@@ -368,9 +447,9 @@ describe("AP3 — Lernphase statt „kaum einschätzbar“", () => {
     });
 
     const view = getDecisionView(overview, false, stations);
-    expect(view.confidenceLabel).toBe("Lernphase · Roh-Prognose");
+    expect(view.confidenceLabel).toBe("Basis-Prognose (Lernphase)");
     expect(view.biasLine).toContain("kaum Ersparnis");
-    expect(view.learningLine).toContain("5 / 100");
+    expect(view.learningLine).toContain("5 von 100");
 
     await render(
       <OverviewPage
@@ -426,6 +505,6 @@ describe("AP3 — Lernphase statt „kaum einschätzbar“", () => {
     await act(async () => labButton?.click());
     expect(navigate).toHaveBeenCalledWith("labor", "lab-calibration");
     // Kalibriert: kein Lernphasen-Label mehr.
-    expect(host!.textContent).not.toContain("Lernphase · Roh-Prognose");
+    expect(host!.textContent).not.toContain("Basis-Prognose (Lernphase)");
   });
 });

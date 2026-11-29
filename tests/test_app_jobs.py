@@ -1836,3 +1836,43 @@ def test_unified_jobs_endpoint_and_conflict_on_running(tmp_path):
         server.shutdown()
         server.server_close()
         thread.join(timeout=2)
+
+
+def test_settlement_and_selection_progress_advance_monotonically(model_setup):
+    from app.feedback import settle_snapshots
+    from app.progress import JobProgress
+
+    settle_prog = JobProgress(model_setup, "settlement", verbose=False)
+    pcts = []
+    res = settle_snapshots(model_setup, progress=settle_prog)
+    assert res["status"] == "ok"
+    log_text = (model_setup.runtime / "jobs" / "settlement.log").read_text(
+        encoding="utf-8"
+    )
+    assert "Daten laden" in log_text
+    assert "Empfehlungen abgleichen" in log_text
+    assert "Kalibrierungskurve berechnen" in log_text
+
+    sel_prog = JobProgress(model_setup, "selection", verbose=False)
+    sel_prog.phase("selection", total=2)
+    pcts.append(sel_prog.payload()["pct"])
+    sel_prog.step(1)
+    pcts.append(sel_prog.payload()["pct"])
+    sel_prog.phase("publish", total=1)
+    pcts.append(sel_prog.payload()["pct"])
+    sel_prog.finish("success")
+    pcts.append(sel_prog.payload()["pct"])
+    assert pcts == [10.0, 50.0, 90.0, 100.0]
+
+    # Auch coverage + bootstrap im models-Job schreiben Zwischenschritte
+    models_prog = JobProgress(model_setup, "models", verbose=False)
+    refresh(
+        model_setup,
+        dt.datetime(2026, 8, 6, tzinfo=dt.timezone.utc),
+        progress=models_prog,
+    )
+    models_log = (model_setup.runtime / "jobs" / "models.log").read_text(
+        encoding="utf-8"
+    )
+    assert "Live-Abdeckung prüfen 1/1" in models_log
+    assert "Bootstrap & Trainingsdaten 3/3" in models_log

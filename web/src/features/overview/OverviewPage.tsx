@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { ArrowUpRight, CalendarClock, Clock3, FlaskConical, HelpCircle, Info, MapPin, ShieldCheck, WifiOff } from "lucide-react";
+import { ArrowUpRight, CalendarClock, Clock3, FlaskConical, HelpCircle, Info, Loader2, MapPin, ShieldCheck, WifiOff } from "lucide-react";
 import type { OverviewResponse, Station } from "../../api/types";
 import { clockLabel, countLabel, euroPerLiter, euros, kilometers } from "../../utils/format";
 import { M3Card, M3Chip } from "../../components/ui/index";
@@ -23,8 +23,8 @@ function StatusBanner({
   if (loading && !overview && !offline) {
     return (
       <div className="status-banner" role="status">
-        <Info size={15} className="status-banner-icon" aria-hidden="true" />
-        <span>Status wird geprüft …</span>
+        <Loader2 size={15} className="status-banner-icon spin-icon" aria-hidden="true" />
+        <span>Daten werden geladen …</span>
       </div>
     );
   }
@@ -113,7 +113,14 @@ function HeroDecisionCard({
     <M3Card tone={tone} className="decision-card">
       <div className="card-kicker">
         <M3Chip tone={tone}>
-          {initialLoading ? "Wird geladen" : STATE_CHIP_LABELS[state.state]}
+          {initialLoading ? (
+            <>
+              <Loader2 size={12} className="spin-icon" aria-hidden="true" />
+              <span>Wird geladen</span>
+            </>
+          ) : (
+            STATE_CHIP_LABELS[state.state]
+          )}
         </M3Chip>
         <span className="validity-badge numeric">
           <Clock3 size={13} />
@@ -129,25 +136,31 @@ function HeroDecisionCard({
           </p>
         </div>
         <div className="hero-kpi-block">
-          {!initialLoading && state.saving != null && state.saving > 0 ? (
+          {initialLoading ? (
+            <span className="skeleton-bar skeleton-kpi" aria-hidden="true" />
+          ) : state.saving != null && state.saving > 0 ? (
             <>
               <span className="hero-kpi-main decision-metric numeric">ca. {euros(state.saving)} sparen</span>
               <span className="hero-kpi-sub numeric">Bestpreis {euroPerLiter(state.price)}</span>
             </>
           ) : (
             <span className="hero-kpi-main decision-metric numeric">
-              {initialLoading ? "—" : euroPerLiter(state.price)}
+              {euroPerLiter(state.price)}
             </span>
           )}
         </div>
       </div>
 
       <div className="decision-meta">
-        <span>
-          <MapPin size={14} />
-          {initialLoading ? "Station —" : (state.stationName ?? "Station —")}
-          {distKm != null && Number.isFinite(distKm) ? ` · ${kilometers(distKm)}` : ""}
-        </span>
+        {initialLoading ? (
+          <span className="skeleton-bar skeleton-meta" aria-hidden="true" />
+        ) : (
+          <span>
+            <MapPin size={14} />
+            {state.stationName ?? "Station —"}
+            {distKm != null && Number.isFinite(distKm) ? ` · ${kilometers(distKm)}` : ""}
+          </span>
+        )}
         {!initialLoading &&
           overview.overview?.decide?.decision_ready !== false &&
           primary?.recommended_window?.start &&
@@ -269,7 +282,7 @@ export function OverviewPage({
             stationsLoading={stationsLoading}
             onOpenLab={(anchor) => navigate("labor", anchor)}
           />
-          <PriceHistoryChart overview={data.overview} loading={data.loading} />
+          <PriceHistoryChart overview={data.overview} stations={stations} loading={data.loading} />
         </div>
         <div className="overview-secondary">
           <TopStationsCard

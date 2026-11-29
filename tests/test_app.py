@@ -1595,3 +1595,39 @@ def test_series_day_and_heatmap_preserve_distinct_influx_prices(app_settings):
     # The test clock is two hours later, so these observations are after
     # the noon-law floor and fall in the 13:00 Berlin cell.
     assert heat["matrix"][1][13] == 1.799
+
+
+def test_series_and_forecast_fall_back_to_polling_reference_when_station_or_city_omitted(
+    app_settings,
+):
+    data = LiveData(app_settings, query=lambda *_: [raw()], clock=lambda: NOW)
+    server, thread, base = _start_server(app_settings, data)
+    try:
+        # /api/v1/series und /api/series ohne city / ohne station_id fallen sauber
+        # auf die Referenzstation aus polling.json zurück.
+        for url in (
+            f"{base}/api/v1/series?hours=168&fuel=e10",
+            f"{base}/api/series?hours=72&fuel=e10&station_id={UID}",
+            f"{base}/api/v1/forecast?fuel=e10",
+            f"{base}/api/forecast?fuel=e10&station_id={UID}",
+        ):
+            with urllib.request.urlopen(url) as response:
+                assert response.status == 200
+                payload = json.load(response)
+                assert "points" in payload
+
+        # Explizit unbekannte Station bleibt weiterhin 404 unknown_station.
+        with pytest.raises(urllib.error.HTTPError) as err:
+            urllib.request.urlopen(
+                f"{base}/api/v1/series?station_id=does-not-exist&hours=72"
+            )
+        assert err.value.code == 404
+
+        # /api/v1/decide liefert primary.station.city explizit mit.
+        with urllib.request.urlopen(
+            f"{base}/api/v1/decide?fuel=e10&city=Frankfurt"
+        ) as resp:
+            decide = json.load(resp)
+            assert decide["primary"]["station"]["city"] == "Frankfurt"
+    finally:
+        _stop_server(server, thread)

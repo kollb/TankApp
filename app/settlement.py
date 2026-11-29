@@ -10,14 +10,14 @@ import sys
 from .feedback import settle_snapshots
 
 
-def run_settlement_job(settings) -> dict[str, str | None]:
+def run_settlement_job(settings, progress=None) -> dict[str, str | None]:
     try:
         from .data import LiveData
         from .feedback import ArchiveCorrupted, StoreCorrupted, StoreTooLarge
         from .worker import JobAborted
 
         live = LiveData(settings)
-        result = settle_snapshots(settings, live_data=live)
+        result = settle_snapshots(settings, live_data=live, progress=progress)
         print(
             f"settlement: {result.get('settled_count', 0)} Snapshots abgerechnet, "
             f"{result.get('due_count', 0)} Episoden due gesetzt, "

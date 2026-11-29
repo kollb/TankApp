@@ -42,6 +42,7 @@ export function LabPage() {
   const [selectedStationId, setSelectedStationId] = useState("");
   const [effectiveCity, setEffectiveCity] = useState("");
   const [outcome, setOutcome] = useState("");
+  const [jobRefreshTick, setJobRefreshTick] = useState(0);
   const [error, setError] = useState("");
 
   useEffect(() => {
@@ -61,7 +62,7 @@ export function LabPage() {
     void load<AdviceDiaryResponse>(withQuery("advice/diary", { limit: 50, outcome }), setDiary);
     void load<SelectionResponse>(withQuery("selection", { fuel, city }), setSelection);
     return () => controller.abort();
-  }, [city, fuel, refreshKey, outcome]);
+  }, [city, fuel, refreshKey, outcome, jobRefreshTick]);
 
   useEffect(() => {
     const controller = new AbortController();
@@ -255,28 +256,10 @@ export function LabPage() {
     estimatedDaysRemaining != null && estimatedDaysRemaining > 0
       ? estimatedDaysRemaining
       : Math.max(0, gateTarget - sampleN);
-  const decisionContract =
-    typeof gateContext.decision_contract === "string" && gateContext.decision_contract
-      ? gateContext.decision_contract
-      : null;
   const calibrationMode =
     typeof gateContext.calibration_mode === "string" && gateContext.calibration_mode
       ? gateContext.calibration_mode
       : null;
-  const gateDetailParts: string[] = [];
-  if (totalDays != null && totalDays > 0) {
-    gateDetailParts.push(
-      `Gesamt-Tagebuch: ${countLabel(totalDays)} Tage${wins != null ? ` (${countLabel(wins)} Treffer)` : ""}`,
-    );
-  }
-  if (sampleN >= gateTarget) {
-    gateDetailParts.push("Gate-Mindeststichprobe erreicht");
-  } else {
-    gateDetailParts.push(
-      `ca. 1 Empfehlung/Tag → Freigabe in ~${countLabel(remainingDays)} Tagen`,
-    );
-  }
-  const gateDetail = gateDetailParts.join(" · ");
   const picpDisplay =
     picp95 != null
       ? `${percentLabel(picp95, 1)} (Ziel: ≥ 90 %${
@@ -298,31 +281,57 @@ export function LabPage() {
       <div className="lab-kpi-row">
         <StatTile
           label="Trefferquote"
-          value={`${metric(wins, 0)} / ${metric(totalDays, 0)}`}
+          value={
+            totalDays != null && totalDays > 0
+              ? `${metric(wins, 0)} / ${metric(totalDays, 0)}`
+              : "Noch offen"
+          }
           delta={hitRatePct}
           deltaTone={wins != null && totalDays != null && wins / Math.max(1, totalDays) >= 0.5 ? "go" : "neutral"}
-          detail={`Archiv · alle Verträge, n=${countLabel(totalDays ?? 0)}${sampleN > 0 ? ` · aktive Kohorte: ${metric(cohortWins, 1)} / ${countLabel(sampleN)}${cohortHitRate != null ? ` (${percentLabel(cohortHitRate * 100, 1)})` : ""}` : ""}${live.n_pending != null ? ` · ${countLabel(num(live.n_pending))} offen` : ""}`}
+          detail={
+            totalDays != null && totalDays > 0
+              ? `Gesamt-Tagebuch: ${countLabel(totalDays)} Tage (${countLabel(wins ?? 0)} Treffer)${
+                  num(live.n_pending) != null && (num(live.n_pending) ?? 0) > 0
+                    ? ` · ${countLabel(num(live.n_pending))} noch offen`
+                    : ""
+                }`
+              : "Noch keine abgeschlossenen Empfehlungen"
+          }
         />
         <StatTile
           label="Brier-Score"
           value={metric(brierValue, 3)}
           delta={brierValue != null && isProvisional ? "vorläufig" : undefined}
           deltaTone="neutral"
-          detail={`Archiv · alle Verträge, n=${countLabel(totalDays ?? 0)}${sampleN > 0 && num(live.gate_brier) != null ? ` · aktive Kohorte (n=${countLabel(sampleN)}): ${metric(live.gate_brier, 3)}` : ""}${live.gate_ref_base != null ? ` · Basisreferenz ${metric(live.gate_ref_base, 3)}` : ""}`}
+          detail={
+            sampleN < gateTarget
+              ? "Vorhersage-Genauigkeit wird aufgebaut · kleiner ist besser"
+              : "Genauigkeit der Wahrscheinlichkeiten · kleiner ist besser"
+          }
         />
         <StatTile
           label="Mittlerer Fehler (MAE)"
           value={centsPerLiter(maeCtValue)}
           delta={maeCtValue != null && isProvisional ? "vorläufig" : undefined}
           deltaTone="neutral"
-          detail={`Archiv · alle Verträge, n=${countLabel(totalDays ?? 0)}${sampleN > 0 && cohortMae != null ? ` · aktive Kohorte: ${centsPerLiter(cohortMae)} (n=${countLabel(cohortMaeN)})` : ""}${picp95 != null ? ` · 95-%-Abdeckung ${percentLabel(picp95, 1)}` : ""}`}
+          detail={
+            maeCtValue != null
+              ? sampleN < gateTarget
+                ? "Durchschnittliche Abweichung in Cent · Lernphase"
+                : "Durchschnittliche Abweichung zwischen Prognose und Preis"
+              : "Messung wird aufgebaut"
+          }
         />
         <StatTile
-          label="Stichprobe & Gate"
+          label="Lernfortschritt"
           value={`${countLabel(sampleN)} / ${countLabel(gateTarget)}`}
-          delta={decisionContract ? `Kohorte ${decisionContract}` : undefined}
-          deltaTone="neutral"
-          detail={<>{gateDetail || undefined}<br /><span title="Das Gate startet bei jedem Modell- oder Vertragswechsel kohortenrein neu. Ältere Verträge fließen nicht in die aktive Kalibrierung ein.">ℹ️ Kohortenrein ab Modell-/Vertragswechsel; Archivdaten ausgeschlossen</span></>}
+          delta={sampleN >= gateTarget ? "Bereit" : "Sammelt Daten"}
+          deltaTone={sampleN >= gateTarget ? "go" : "neutral"}
+          detail={
+            sampleN >= gateTarget
+              ? "Mindeststichprobe für verlässliche Empfehlungen erreicht"
+              : `Aktuelle Serie: ${countLabel(sampleN)} von ${countLabel(gateTarget)} Tagen · Freigabe in ~${countLabel(remainingDays)} Tagen`
+          }
           progress={{
             value: sampleN,
             max: gateTarget,
@@ -373,7 +382,10 @@ export function LabPage() {
           asynchron nach; stünde sie oberhalb der Diagramme, würde jede
           nachgeladene Zeile die Charts nach unten schieben (gemessen:
           CLS 0,12–0,17 auf ?tab=labor, Budget 0,1). */}
-      <LabDiagnosis stats={stats} />
+      <LabDiagnosis
+        stats={stats}
+        onJobComplete={() => setJobRefreshTick((tick) => tick + 1)}
+      />
 
       <DecisionLogTable
         diary={diary}
@@ -394,10 +406,15 @@ export function LabPage() {
               Regime: stats?.regime ?? gateContext.regime_ref,
               Kalibrierung: gateStatusSummary,
               Kohorte: cohortSummary,
+              "Aktive Kohorte": sampleN > 0
+                ? `${metric(cohortWins, 0)} / ${countLabel(sampleN)}${cohortHitRate != null ? ` (${percentLabel(cohortHitRate * 100, 1)})` : ""}${num(live.gate_brier) != null ? ` · Brier ${metric(live.gate_brier, 3)}` : ""}${cohortMae != null ? ` · MAE ${centsPerLiter(cohortMae)} (n=${countLabel(cohortMaeN)})` : ""}`
+                : null,
+              "Basisreferenz (Brier)": live.gate_ref_base != null ? metric(live.gate_ref_base, 3) : null,
               "Gate-Status": live.gate_status
                 ? `${String(live.gate_status)} — Zähler startet nach Modell-/Vertragswechsel kohortenrein bei 0`
                 : null,
               Modellvertrag: live.gate_context_key,
+              "Zählerstand-Hinweis": "Startet nach Modell- oder Vertragswechsel neu; ältere Archivdaten bleiben getrennt.",
             }).map(([k, v]) => (
               <div key={k}>
                 <dt>{k}</dt>

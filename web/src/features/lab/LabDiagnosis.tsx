@@ -1,7 +1,7 @@
-import { useEffect, useMemo, useState } from "react";
-import { Activity, Clock3, Gauge, ShieldAlert, Timer } from "lucide-react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { Activity, Clock3, Gauge, Loader2, ShieldAlert, Timer } from "lucide-react";
 import { api } from "../../api/client";
-import type { JobsResponse, StatsSummaryResponse } from "../../api/types";
+import type { JobsResponse, JobStatus, StatsSummaryResponse } from "../../api/types";
 import { M3Card, M3Chip } from "../../components/ui/index";
 import { clockLabel, countLabel, dateLabel, percentLabel } from "../../utils/format";
 import {
@@ -22,6 +22,37 @@ const num = (value: unknown): number | null =>
 const text = (value: unknown): string | null =>
   typeof value === "string" && value.length > 0 ? value : null;
 
+const JOB_DISPLAY_NAMES: Record<string, string> = {
+  models: "Modelle & Prognosen",
+  settlement: "Empfehlungs-Abrechnung",
+  selection: "Stations-Selektion",
+  archive: "Archiv-Abgleich",
+};
+
+function isRunningJob(job: JobStatus | null | undefined): boolean {
+  return ["running", "queued", "pending"].includes(String(job?.state ?? "").toLowerCase());
+}
+
+function rawJobPct(job: JobStatus | null | undefined): number {
+  if (typeof job?.progress_pct === "number" && Number.isFinite(job.progress_pct)) {
+    return Math.min(99, Math.max(0, job.progress_pct));
+  }
+  if (typeof job?.progress?.pct === "number" && Number.isFinite(job.progress.pct)) {
+    return Math.min(99, Math.max(0, job.progress.pct));
+  }
+  return 0;
+}
+
+function activeJobStep(job: JobStatus | null | undefined): string {
+  if (!job) return "";
+  if (job.current_step) return job.current_step;
+  const phase = job.progress?.phase_label ?? job.progress?.phase ?? "";
+  if (!phase) return "Läuft …";
+  return job.progress?.total
+    ? `${phase} (${job.progress.step ?? 0}/${job.progress.total})`
+    : phase;
+}
+
 /**
  * AP4 — „Gate-Status & Pipeline“.
  *
@@ -33,29 +64,97 @@ const text = (value: unknown): string | null =>
  * Dazu die Void-Gründe: Sie erklären, warum n langsamer steigt als „ein Tag,
  * eine Empfehlung“ — ohne sie wirkt der Zähler wie ein verlorener Tag.
  */
-export function LabDiagnosis({ stats }: { stats: StatsSummaryResponse | null }) {
+export function LabDiagnosis({
+  stats,
+  onJobComplete,
+}: {
+  stats: StatsSummaryResponse | null;
+  onJobComplete?: () => void;
+}) {
   const [jobs, setJobs] = useState<JobsResponse | null>(null);
   const [jobsError, setJobsError] = useState<string | null>(null);
   const [jobsLoaded, setJobsLoaded] = useState(false);
+  const [displayPct, setDisplayPct] = useState<number>(0);
+  const wasRunningRef = useRef(false);
+  const activeRunKeyRef = useRef<string | null>(null);
+  const onJobCompleteRef = useRef(onJobComplete);
+  onJobCompleteRef.current = onJobComplete;
+
+  const fetchJobs = useCallback(async (signal?: AbortSignal) => {
+    try {
+      const payload = await api.get<JobsResponse>("jobs?lines=20", signal);
+      if (signal?.aborted) return;
+      setJobs(payload);
+      setJobsError(null);
+      setJobsLoaded(true);
+    } catch (error: unknown) {
+      if (signal?.aborted) return;
+      setJobs(null);
+      setJobsError(error instanceof Error ? error.message : "jobs_unavailable");
+      setJobsLoaded(true);
+    }
+  }, []);
 
   useEffect(() => {
     const controller = new AbortController();
-    api
-      .get<JobsResponse>("jobs?lines=20", controller.signal)
-      .then((payload) => {
-        if (controller.signal.aborted) return;
-        setJobs(payload);
-        setJobsError(null);
-        setJobsLoaded(true);
-      })
-      .catch((error: unknown) => {
-        if (controller.signal.aborted) return;
-        setJobs(null);
-        setJobsError(error instanceof Error ? error.message : "jobs_unavailable");
-        setJobsLoaded(true);
-      });
+    void fetchJobs(controller.signal);
     return () => controller.abort();
-  }, []);
+  }, [fetchJobs]);
+
+  const activeJobEntry = useMemo(() => {
+    const map = jobs?.jobs;
+    if (!map) return null;
+    for (const key of ["models", "settlement", "selection", "archive"]) {
+      const candidate = map[key];
+      if (isRunningJob(candidate)) return { key, job: candidate! };
+    }
+    return null;
+  }, [jobs]);
+
+  const anyRunning = Boolean(activeJobEntry);
+
+  useEffect(() => {
+    if (wasRunningRef.current && !anyRunning) {
+      onJobCompleteRef.current?.();
+    }
+    wasRunningRef.current = anyRunning;
+  }, [anyRunning]);
+
+  useEffect(() => {
+    if (!anyRunning) return;
+    const timer = window.setInterval(() => {
+      void fetchJobs();
+    }, 2500);
+    return () => window.clearInterval(timer);
+  }, [anyRunning, fetchJobs]);
+
+  const activeRealPct = activeJobEntry ? rawJobPct(activeJobEntry.job) : 0;
+  const activeKey = activeJobEntry
+    ? `${activeJobEntry.key}:${activeJobEntry.job.started_at ?? ""}`
+    : null;
+
+  useEffect(() => {
+    if (!activeKey) {
+      activeRunKeyRef.current = null;
+      setDisplayPct(0);
+      return;
+    }
+    if (activeRunKeyRef.current !== activeKey) {
+      activeRunKeyRef.current = activeKey;
+      setDisplayPct(Math.max(2, activeRealPct));
+    } else {
+      setDisplayPct((prev) => Math.max(prev, activeRealPct));
+    }
+  }, [activeKey, activeRealPct]);
+
+  useEffect(() => {
+    if (!activeKey) return;
+    const cap = Math.min(98, Math.max(activeRealPct + 12, 12));
+    const timer = window.setInterval(() => {
+      setDisplayPct((prev) => (prev < cap ? Math.min(cap, prev + 1) : prev));
+    }, 1200);
+    return () => window.clearInterval(timer);
+  }, [activeKey, activeRealPct]);
 
   const live = useMemo(() => {
     const s = stats ?? {};
@@ -114,6 +213,33 @@ export function LabDiagnosis({ stats }: { stats: StatsSummaryResponse | null }) 
       title="Gate-Status & Pipeline"
       subtitle={`Aktive Kohorte: ${cohort} · kohortenrein ab Modell-/Vertragswechsel`}
     >
+      {activeJobEntry && (
+        <div className="lab-job-progress" aria-live="polite">
+          <div className="lab-job-progress-head">
+            <span className="lab-job-progress-title">
+              <Loader2 size={14} className="spin-icon" aria-hidden="true" />
+              <span>
+                {JOB_DISPLAY_NAMES[activeJobEntry.key] ?? activeJobEntry.key}:{" "}
+                {activeJobStep(activeJobEntry.job)}
+              </span>
+            </span>
+            <span className="numeric">{percentLabel(displayPct, 0)}</span>
+          </div>
+          <div
+            className="m3-progress-track"
+            role="progressbar"
+            aria-label={`${JOB_DISPLAY_NAMES[activeJobEntry.key] ?? activeJobEntry.key} Fortschritt`}
+            aria-valuenow={Math.round(displayPct)}
+            aria-valuemin={0}
+            aria-valuemax={100}
+          >
+            <span
+              className="m3-progress-bar m3-progress-wait"
+              style={{ width: `${Math.round(displayPct)}%` }}
+            />
+          </div>
+        </div>
+      )}
       <dl className="kv-list">
         <div>
           <dt title="Job „settlement“ rechnet Empfehlungen des Vortags gegen beobachtete Preise ab.">

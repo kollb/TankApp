@@ -260,7 +260,11 @@ def refresh(settings: Settings, now=None, progress=None):
                 progress.step(label=f"{fuel}: {summary.get('rows', '?')} Zeilen")
             live_paths.append(path)
         if progress:
-            progress.phase("coverage", message="Live-Abdeckung (90-Tage-Regel)")
+            progress.phase(
+                "coverage",
+                total=max(1, len(settings.model_fuels)),
+                message="Live-Abdeckung (90-Tage-Regel)",
+            )
         print("models: prüfe Live-Abdeckung (90-Tage-Regel) ...", flush=True)
         all_live = True
         # Einmal geladen, zweimal genutzt: Die Live-Frames prüfen hier die
@@ -274,6 +278,8 @@ def refresh(settings: Settings, now=None, progress=None):
             all_live &= ids == set(live.station_id) and all(
                 item["mode"] == "live_only" for item in policy["stations"]
             )
+            if progress:
+                progress.step(label=f"Abdeckung {fuel}")
         print(
             f"models: alle Stationen live_only: {'ja' if all_live else 'nein'}",
             flush=True,
@@ -362,7 +368,7 @@ def refresh(settings: Settings, now=None, progress=None):
             print(f"models: {workers} Prozesse für Fit/Prognose/Backtest", flush=True)
         for fuel_index, fuel in enumerate(settings.model_fuels):
             if progress:
-                progress.phase("bootstrap", message=f"Bootstrap {fuel}")
+                progress.phase("bootstrap", total=3, message=f"Bootstrap {fuel}")
             print(
                 f"models: Training {fuel}: Bootstrap + Fit "
                 f"für {len(metas)} Stationen ...",
@@ -371,6 +377,8 @@ def refresh(settings: Settings, now=None, progress=None):
             observations, _ = load_observations(
                 history_paths + gapfill_paths + live_paths, cfg, fuel, ids
             )
+            if progress:
+                progress.step(1, label=f"{fuel}: Beobachtungen geladen")
             # B30: Vor-Gesetz-Anteil dieses Trainingsbestands.
             if not observations.empty:
                 before_law = int((observations["timestamp"] < law_floor_stamp).sum())
@@ -391,6 +399,8 @@ def refresh(settings: Settings, now=None, progress=None):
             data, policy = bootstrap(
                 observations, cfg, origin, expected_poll_minutes=cadence
             )
+            if progress:
+                progress.step(2, label=f"{fuel}: Trainingsdaten erzeugt")
             policies.extend(policy["stations"])
             # Datenstand je Station für die Prognose: aus dem Bootstrap dieses
             # Kraftstoffs (identisches Stationslabel in einem anderen Fuel darf
@@ -408,6 +418,7 @@ def refresh(settings: Settings, now=None, progress=None):
                 for item in prepare_series(normalized, cfg)
             }
             if progress:
+                progress.step(3, label=f"{fuel}: Zeitreihen vorbereitet")
                 # Der Zähler läuft über alle Kraftstoffe hinweg. Beim erneuten
                 # Eintritt übernimmt ``completed`` den erreichten Stand; so
                 # bleibt auch der Prozentwert monoton (B20/6).

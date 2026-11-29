@@ -612,7 +612,9 @@ _METRIC_KNOWN_ROUTES = frozenset(
         "/api/v1/stations",
         "/api/v1/stations/selection",
         "/api/v1/series",
+        "/api/series",
         "/api/v1/forecast",
+        "/api/forecast",
         "/api/v1/last_forecasts",
         "/api/v1/heatmap",
         "/api/v1/selection",
@@ -1046,11 +1048,11 @@ class Handler(SimpleHTTPRequestHandler):
             return self.data.health()
         if norm_path == "/api/v1/stations":
             return self.data.stations(fuel, city)
-        if norm_path == "/api/v1/series":
+        if norm_path in ("/api/v1/series", "/api/series"):
             return self.data.series(
                 value("station_id"), city, fuel, int(value("hours", "24"))
             )
-        if norm_path == "/api/v1/forecast":
+        if norm_path in ("/api/v1/forecast", "/api/forecast"):
             return self.data.forecast(value("station_id"), city, fuel)
         if norm_path == "/api/v1/last_forecasts":
             return self.data.last_forecasts()
