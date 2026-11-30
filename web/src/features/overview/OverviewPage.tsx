@@ -40,7 +40,11 @@ function StatusBanner({
         : !decision?.primary
           ? "Keine Prognose verfügbar."
           : null;
-  if (!text) return null;
+  if (!text) {
+    // Keep the status slot stable after the initial loading banner disappears;
+    // collapsing it shifts the overview grid and contributes to Lighthouse CLS.
+    return <div className="status-banner status-banner-placeholder" aria-hidden="true" />;
+  }
   const bannerClass = offline
     ? "status-banner status-banner-risk"
     : regime || blocked
