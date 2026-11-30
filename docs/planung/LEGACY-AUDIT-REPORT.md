@@ -47,6 +47,29 @@ und Dispatch-Tabellen existieren (app/server.py `DEPRECATED_ROUTES`,
 CLI-Dispatch-Maps (tankapp.py `main`, engine/cli.py `run`) und die Routen-
 Literale (app/server.py, rp2/fallback_gui.py) enthalten kein Klasse-A-Symbol.
 
+**Nachprüfung mit zweiter Methode (30.11.2026, auf Rückfrage):** Jedes
+Klasse-A-Symbol wurde zusätzlich als **Teilstring** (ohne Wortgrenzen, also
+Obermenge) über **alle** Git-Dateien gesucht — inklusive `docs/`, `ops/`,
+`.github/`, `web/public/`, `web/rp2/`, JSON, Shell. Ergebnis: außerhalb der
+Definitions- und Re-Export-Zeilen nur Teilstring-Nachbarn
+(`CONFIRMED_REGIME_STATUSES` ≠ `STATUSES`, `_next_phase_for` ≠ `_next_phase`,
+`_block_keys` in engine/probabilities.py ≠ `block_keys` in
+engine/timeblocks.py, `test_step_poll` ≠ `_step_p`, `window_p_details` ≠
+`window_p`). Aufrufstellen wurden zusätzlich mit exakten Mustern getrennt
+(`\bwindow_p\(` → nur `tests/test_pside.py`; `\brun_tasks\(` → nur die
+Definition; `\.overview_etag\(` → 0 in app/, Server ruft `read_etag`).
+Für den Stabilitäts-Befund wurde die Station-Liste bis zur Quelle verfolgt:
+`decide.py:1752` nimmt sie aus `LiveData.stations()`; ein AST-Scan dieser
+Methode (app/data.py:1730–1815) liefert die gesetzten Dict-Schlüssel —
+`stability` ist nicht dabei, und kein Code in `app/`/`engine/` schreibt ihn
+(einziger Schreiber eines `stability`-Werts: engine/selection.py:1207, ein
+Float auf Artefakt-Ebene, kein Station-Dict). Für den M7-Befund: jeder
+`archive.jsonl`-Zugriff in Produktivcode zielt auf `runtime/feedback/`
+(app/feedback.py, app/data.py:830, ops/nas/verify_restore.py), kein Pfad
+fasst `runtime/m7/`. Alle 40 Symbole halten der Gegenprobe stand; korrigiert
+wurden ausschließlich Zählungen (Zitate 30→26, A-Einträge 36→34/40,
+B-Einträge 16→17, A3-Testzeilen 54→55, fehlende Formatter 6→8).
+
 ## Baseline vor jeder Änderung
 
 | Prüfung | Ergebnis (30.11.2026, Python 3.11.2, Node 22.22.3, 2 Kerne) |
@@ -67,8 +90,8 @@ Damit sind die Baselines zugleich der Vorher-Nachher-Beleg für Phase 2.
 
 | Klasse | Bedeutung | Anzahl Einträge |
 |---|---|---|
-| **A — SICHER LÖSCHBAR (Kandidat)** | 0 Referenzen im aktiven Code, in CI, Compose, Skripten, `rp2/`, aktiven Docs; kein dynamischer Aufruf; keine Laufzeit-Migration | 36 Symbole in 5 Gruppen |
-| **B — KONSOLIDIEREN / ARCHIVIEREN** | aktive Dokumentation, die nicht mehr gilt (tote Pfade, behauptete Tests, behauptete Laufzeitpfade) | 16 Einträge |
+| **A — SICHER LÖSCHBAR (Kandidat)** | 0 Referenzen im aktiven Code, in CI, Compose, Skripten, `rp2/`, aktiven Docs; kein dynamischer Aufruf; keine Laufzeit-Migration | 34 Tabelleneinträge / 40 Symbole in 5 Gruppen |
+| **B — KONSOLIDIEREN / ARCHIVIEREN** | aktive Dokumentation, die nicht mehr gilt (tote Pfade, behauptete Tests, behauptete Laufzeitpfade) | 17 Einträge (15 in Bereich 2, 2 in Bereich 4) |
 | **C — BEHALTEN (Schutzliste)** | sieht alt aus, sichert aber Regression, Store-Kompatibilität oder Betrieb | 20 Einträge (kompakt) |
 
 Zwei Gruppe-A2-Befunde sind **keine reinen Aufräumarbeiten**: Der Code ist
@@ -162,11 +185,11 @@ Link-Test sie nicht).
 | Bereich | Pfad / Symbol | Klasse | Warum Altlast / Status | Harter Nachweis (Grep / Call-Graph / CI / Docs) | Risiko bei Löschung |
 |---|---|---|---|---|---|
 | Doku | `AGENTS.md:70` (`web/src/data.ts` als **verbindlicher** Formatter-Ort) und `:80` (`web/src/components/ui.tsx` als Ort der M3-Regeln) | B | Beide Dateien existieren nicht. Formatter liegen in `web/src/utils/format.ts` (13 Exporte), M3-Primitivkomponenten in `web/src/components/ui/` (7 Dateien). Die Agenten-Regeln verweisen Agenten auf tote Pfade. | `ls web/src/data.ts web/src/components/ui.tsx` → nicht vorhanden; `rg -w 'euroPerLiter\|centsPerLiter' web/src` → nur `utils/format.ts` und Importeure | keins — Textkorrektur |
-| Doku | `docs/produkt/MICROCOPY.md` §1 (Zeile 49 `components/FeedbackBanner.tsx`), §3 (Zeile 63 `web/src/data.ts`; Tabelle nennt `centPerLiter`, `euro`, `kilometersLabel`, `timeSpanLabel`, `euroPerHour`, `hourRangeLabel`), §4e/§6 (`TECH_TEXT_ALLOWED` in `microcopy.test.ts`), §7 (`web/src/microcopy.test.ts`, `web/src/guide.test.ts`) | B | **Verbindliches** Regelwerk verweist auf einen Baustein, sechs Formatter und zwei Ratchet-Tests, die es nicht gibt. Real: `UpdateBanner.tsx`, `centsPerLiter`/`euros`/`kilometers`/`timeLabel`/`dateLabel`/`ageLabel` in `utils/format.ts`, nur `format-convention.test.ts` existiert. Die in §6 aufgezählten „ausgemusterten Wörter“ haben damit **keinen durchsetzenden Test mehr**. | `rg -w 'FeedbackBanner\|centPerLiter\|timeSpanLabel\|hourRangeLabel\|euroPerHour\|TECH_TEXT_ALLOWED' web/` → 0; `ls web/src/microcopy.test.ts web/src/guide.test.ts` → nicht vorhanden; `rg -w 'HeatmapGrid\|dataReachLabel' web/src` → 0 | keins — Textkorrektur; **Entscheidung**: Ratchet-Test wiederherstellen oder §7 streichen |
+| Doku | `docs/produkt/MICROCOPY.md` §1 (Zeile 49 `components/FeedbackBanner.tsx`), §3 (Zeile 63 `web/src/data.ts`; Tabelle/Text nennen **acht** nicht existierende Formatter: `centPerLiter`, `euro`, `kilometersLabel`, `kilometersPerHour`, `timeSpanLabel`, `euroPerHour`, `hourRangeLabel`, `epochLabel`), §4e/§6 (`TECH_TEXT_ALLOWED` in `microcopy.test.ts`), §7 (`web/src/microcopy.test.ts`, `web/src/guide.test.ts`) | B | **Verbindliches** Regelwerk verweist auf einen Baustein, acht Formatter und zwei Ratchet-Tests, die es nicht gibt. Real: `UpdateBanner.tsx`, `centsPerLiter`/`euros`/`kilometers`/`clockLabel`/`timeLabel`/`dateLabel`/`ageLabel` in `utils/format.ts`, nur `format-convention.test.ts` existiert. Die in §6 aufgezählten „ausgemusterten Wörter“ haben damit **keinen durchsetzenden Test mehr**. | `rg -w` je Name über `web/src web/rp2` → 0 Produktivdateien für alle acht Namen und für `FeedbackBanner`/`TECH_TEXT_ALLOWED`; `ls web/src/microcopy.test.ts web/src/guide.test.ts` → nicht vorhanden | keins — Textkorrektur; **Entscheidung**: Ratchet-Test wiederherstellen oder §7 streichen |
 | Doku | `docs/referenz/API.md:173` (`personalizationNote` in `web/src/data.ts`), `:362` (dito), `:655` (`groupDiaryEntries` in `web/src/lab.ts`), `:1230` (`web/src/state/pi-fallback.test.tsx`) | B | Genannte Funktionen/Dateien existieren nicht mehr | `rg -w 'personalizationNote\|groupDiaryEntries' web/` → 0; `ls web/src/lab.ts web/src/state/pi-fallback.test.tsx` → nicht vorhanden | keins |
 | Doku | `docs/referenz/ANALYSE.md:321` (`heatmapDaySummaries`, `heatmapBestDay`, `hourRunsOf` in `web/src/data.ts`), `:324` (`web/src/components/HeatmapGrid.test.tsx`), `:584` (`avg_regret_ct` in `web/src/data.ts`) | B | dito | `rg -w 'heatmapDaySummaries\|heatmapBestDay\|hourRunsOf' web/` → 0; `rg -w HeatmapGrid web/` → 0 | keins |
 | Doku | `docs/entwicklung/QUALITAET.md:48` (`src/data.ts`, `src/views/*`, `src/state/overview.tsx`) | B | Alte GUI-Struktur (vor 0.76/0.78); heute `features/*`, `state/useOverview.ts` | `ls web/src/views web/src/state/overview.tsx` → nicht vorhanden | keins |
-| Doku | 30 Code-/Test-Kommentare und Docstrings zitieren `docs/archiv/BEFUND-12-UHR-REGEL-2026-09-18.md` (12 Stellen: `app/law.py:7`, `app/heatmap.py:28`, `app/gapfill.py:123`, `engine/models.py:898`, `engine/selection.py:89`, `engine/station_comparison.py:17`, `analysis/regime_check.py:39,901`, `analysis/station_selection.py:88`, `tests/test_b30_law_floor.py:3`, `tests/test_o36_config_source.py:238`), `docs/archiv/OPTIMIERUNGS-BEFUND-2026-09-18.md` (13 Stellen: `app/backup.py:9`, `app/data.py:144`, `app/worker.py:128`, `engine/storage.py:11`, 9 Test-Docstrings), `docs/archiv/BEFUND-UX-MATH-2026-09-19.md` (`analysis/regime_check.py:8`) | B | D1 (27.09.2026) hat die Markdown-Dokumente bereinigt ([Archiv](../archiv/README.md) nennt die Berichte als Text, [TODO](TODO.md) „Kein Dokument verweist noch auf eine Datei, die es nicht gibt“) — Code-Kommentare und Test-Docstrings zitieren sie weiterhin als Beleg | `rg -o 'docs/archiv/[A-Za-z0-9_.-]+\.md'` über `*.py` → 7 fehlende Ziele; Prüfung mit `test -e` je Pfad | keins — Belege auf [Archiv](../archiv/README.md) (Herkunftsverweise, Commit `b1e60df`) umhängen |
+| Doku | 26 Code-/Test-Zitate auf nicht existierende Archiv-Berichte: `docs/archiv/BEFUND-12-UHR-REGEL-2026-09-18.md` (11 Stellen: `app/law.py:7`, `app/heatmap.py:28`, `app/gapfill.py:123`, `engine/models.py:898`, `engine/selection.py:89`, `engine/station_comparison.py:17`, `analysis/regime_check.py:39,901`, `analysis/station_selection.py:88`, `tests/test_b30_law_floor.py:3`, `tests/test_o36_config_source.py:238`), `docs/archiv/OPTIMIERUNGS-BEFUND-2026-09-18.md` (13: `app/backup.py:9`, `app/data.py:144`, `app/worker.py:128`, `engine/storage.py:11`, 9 Test-Docstrings), `docs/archiv/BEFUND-UX-MATH-2026-09-19.md` (1: `analysis/regime_check.py:8`), `docs/archiv/STATIONS-UUID-MIGRATION.md` (1: `data-tools/export_influx.py:820`, siehe nächste Zeile) | B | D1 (27.09.2026) hat die Markdown-Dokumente bereinigt ([Archiv](../archiv/README.md) nennt die Berichte als Text, [TODO](TODO.md) „Kein Dokument verweist noch auf eine Datei, die es nicht gibt“) — Code-Kommentare und Test-Docstrings zitieren sie weiterhin als Beleg | `rg -o 'docs/archiv/[A-Za-z0-9_.-]+\.md' --include=*.py` über app/engine/data-tools/analysis/rp2/ops/tests → 26 Zitate auf 4 fehlende Ziele, `test -e` je Pfad; Quellbereiche: tests 11, app 6, analysis 4, engine 4, data-tools 1 | keins — Belege auf [Archiv](../archiv/README.md) (Herkunftsverweise, Commit `b1e60df`) umhängen |
 | Doku | `data-tools/export_influx.py:820` Fehlermeldung „… und mit --uuid-only exportieren (docs/archiv/STATIONS-UUID-MIGRATION.md).“ | B | **Nutzergerichtete** Fehlermeldung zeigt auf eine nicht existierende Anleitung | dito; Nachfolger laut Archiv: [BETRIEB](../betrieb/BETRIEB.md#legacy-punkte-ohne-station_id-namens-zwillinge) | keins — `tests/test_influx_identity.py` prüft nur, dass der Hinweis `--uuid-only` enthält (Zeile 602 ff.) |
 | Doku | `docs/referenz/ENGINE.md:995–1000` (M7-Archiv: „Jeder M7-Gate-Schnitt hängt einen Datensatz an `runtime/m7/archive.jsonl` (`app/m7_release.py)`“, Felder `M7_ARCHIVE_MIN_N`, `ref_model`, `beat_ref_by`, `reliability_gap_5`, `excluded`), `docs/planung/TODO.md:15` („M7-Schnitte landen im Archiv“), `docs/planung/LUECKEN.md:25` | B | Beschreibt einen Schreibpfad, den es zur Laufzeit nicht gibt (A2). Die genannten Feldnamen existieren auch nicht im Modul (dort: `MIN_RECOMMENDATIONS_PER_COHORT`, `references`, `reliability`, `exclusions`). | `rg -w 'M7_ARCHIVE_MIN_N\|beat_ref_by\|reliability_gap_5' app/` → 0; Importeur-Analyse siehe A2 | keins — folgt der A2-Entscheidung |
 | Doku | `docs/releases/CHANGELOG.md` 0.79.0 „Stabilitätsabschlag (höchstens 1 ct/L) … bekommt einen kleinen Abschlag auf den Netto-Preis“ | B | Feature ist in Produktion inert (A2). Changelog ist Historie und wird nicht umgeschrieben; der Eintrag braucht einen **Nachtrag** (0.81.x), nicht eine Löschung. | siehe A2 | keins |
@@ -194,7 +217,7 @@ Code-Sauberkeit, kein toter Test.
 | Tests | `tests/o27_py311_suite.txt` | C | **kein Test-Log**, sondern die Liste der „Pi-Fläche“-Testmodule; `test_o27_build_parity.py::test_py311_teilmenge_deckt_collector_pfade_ab` erzwingt Deckungsgleichheit mit allen Tests mit `engine`-/`data_tools_shim`-/`rp2`-Bezug | `rg -w PY311_SUITE` → tests/test_o27_build_parity.py:28, 184–199 | Ratchet fällt; Prüflücke |
 | Tests | `tests/test_a70_release_blocker.py::test_m7_archive_*`, `::test_m7_release_blocker_*` | folgt A2 | testen ausschließlich das unverdrahtete Modul | siehe A2 | mit A2 entscheiden; die 11 übrigen Tests der Datei bleiben |
 | Tests | `tests/test_station_realism.py` (7 Tests) | folgt A2 | testen die drei inert bleibenden Funktionen | siehe A2 | mit A2 entscheiden |
-| Tests | Test-Docstrings mit Zitaten nicht existierender `docs/archiv/*.md` (23 Stellen in 20 Dateien) | B | Textkorrektur, keine Teständerung | siehe Bereich 2 | keins |
+| Tests | Test-Docstrings mit Zitaten nicht existierender `docs/archiv/*.md` (11 Zitate in 11 Testdateien — Teilmenge von B6) | B | Textkorrektur, keine Teständerung | siehe Bereich 2 | keins |
 
 ## Bereich 4: Betriebs- und CI-Altlasten
 
@@ -245,11 +268,14 @@ seit 0.78.0 weg) — harmlos.
 Keine Altlasten, aber beim Audit aufgefallen (Phase 2 kann sie aufnehmen,
 muss aber nicht):
 
-- Vulture 100 %: ungenutzte lokale Variablen `app/alarms.py:55 station_count`
-  (Parameter), `app/model_jobs.py:837 traceback` (`__exit__`-Parameter),
-  `app/replay.py:711 cfg_`, `analysis/station_selection.py:929 fig_dir`
-  (Parameter), `rp2/fallback_gui.py:523 current_price`, Signal-Handler-
-  Parameter `signum` (app/server.py:1767, app/worker.py:219).
+- Vulture 100 %, Produktivcode (8): ungenutzte lokale Variablen bzw. Parameter
+  `app/alarms.py:55 station_count`, `app/model_jobs.py:837 traceback`
+  (`__exit__`-Parameter), `app/replay.py:711 cfg_`,
+  `analysis/station_selection.py:929 fig_dir`, `rp2/fallback_gui.py:523 current_price`,
+  `data-tools/export_influx.py:215 newurl` (`redirect_request`-Parameter),
+  Signal-Handler-Parameter `signum` (app/server.py:1767, app/worker.py:219).
+  Dazu 11 in `tests/` (nur im isolierten `tests/`-Lauf sichtbar: `want_duration`
+  ×4, `metas_by_city` ×3, `settings_` ×2, `price_now`, `announced`).
 - `web/tsconfig.json` enumeriert Einzeldateien (`src/readToken.ts`,
   `src/state/useOverview.ts`, …) statt `src`; alle Produktivdateien werden
   über Importe typgeprüft, **Testdateien und `e2e/` jedoch nicht** (24 Dateien
@@ -278,7 +304,7 @@ Bereiche bleiben unverändert.
   entfernen und ENGINE/TODO/LUECKEN korrigieren.
 - [ ] **A2-P3** — Stabilitätsabschlag: ☐ `cand["stability"]` im Live-Pfad
   befüllen ☐ drei Funktionen + 7 Tests entfernen, Changelog-Nachtrag.
-- [ ] **A3** — 9 Test-Shims entfernen und 54 Test-Aufrufe umstellen
+- [ ] **A3** — 9 Test-Shims entfernen und 55 Test-Zeilen umstellen
   (`run_tasks` 21, `overview_etag` 12, `window_p` 6, `read_unsynced` 5,
   `spans_break` 3, `law_floor_label` 3, `seasonal_scale` 2, `analysis_dir` 2,
   `cache_info` 1).
