@@ -22,7 +22,8 @@ zusätzlich mit seiner naiven Definition nach — auf dem Datensatz, der
 
 Zwei Modi::
 
-    # CI-Default: deterministischer Ersatzbestand, keine externen Daten
+    # Default ohne externe Daten: deterministischer Ersatzbestand.
+    # (CI-fähig, aber Stand heute in keinem Workflow aufgerufen.)
     OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1 \\
         .venv/bin/python data-tools/benchmark_replay_optimizations.py
 
@@ -70,11 +71,15 @@ from engine.config import Config
 
 MIN_VERIFICATION_DAYS = 7
 MAX_VERIFICATION_DAYS = 14
-# NumPy interpoliert Quantile zweigeteilt (``a + (b-a)*t`` für ``t < 0,5``,
-# ``b - (b-a)*(1-t)`` sonst); der schnelle Pfad rechnet nur die erste Form.
-# Das ergibt höchstens ein letztes Bit — unsichtbar in der auf 0,1 ct/L
-# gerundeten Veröffentlichung. Alles andere muss exakt null sein.
-QUANTILE_REL_TOLERANCE = 4e-15
+# Einzig erlaubte Abweichung: ``_fast_path_quantiles`` interpoliert einseitig
+# (``lo + (hi−lo)·t``), NumPy zweigeteilt (``hi − (hi−lo)·(1−t)`` für t ≥ 0,5) —
+# algebraisch gleich, aber nicht in jedem Fall bitgleich (belegt: t = 0,8 →
+# 1,0264372305534804 vs. …801, ein letztes Bit). Die Schranke ist **absolut**
+# und skaliert mit der Preisskala der Operanden: eine relative Schranke würde
+# bei einem Interpolationsergebnis nahe 0 (Auslöschung) grundlos anschlagen.
+# Alles andere muss exakt null sein; auf 0,1 ct/L gerundet ist auch dieser
+# Unterschied null.
+QUANTILE_ULP_BUDGET = 8
 
 
 # --------------------------------------------------------------------------
@@ -312,17 +317,19 @@ class ParityProbe:
         def quantiles(paths, spec=models.QUANTILES):
             got = original["quantiles"](paths, spec)
             want = reference_quantiles(paths, spec)
-            same = np.array_equal(
+            rounded_equal = np.array_equal(
                 np.round(np.nan_to_num(got), 3), np.round(np.nan_to_num(want), 3)
             ) and np.array_equal(np.isnan(got), np.isnan(want))
             diff = self._max_abs_diff(got, want)
-            scale = float(np.nanmax(np.abs(want))) if want.size else 1.0
-            relative = diff / scale if scale else diff
+            finite = np.isfinite(paths)
+            scale = float(np.abs(paths[finite]).max()) if finite.any() else 1.0
+            budget = QUANTILE_ULP_BUDGET * float(np.finfo(float).eps) * max(1.0, scale)
+            within = diff <= budget
             self._record(
                 "fast_path_quantiles",
-                bool(same and relative <= QUANTILE_REL_TOLERANCE),
+                bool(rounded_equal and within),
                 diff,
-                "" if relative <= QUANTILE_REL_TOLERANCE else "über letztem Bit",
+                "" if within else f"mehr als {QUANTILE_ULP_BUDGET} ulp der Preisskala",
             )
             return got
 
@@ -484,7 +491,7 @@ class ParityProbe:
 
 
 def dataset_fixture():
-    """Deterministischer Vier-Stationen-Ersatzbestand (CI-Default)."""
+    """Deterministischer Vier-Stationen-Ersatzbestand (Default ohne externe Daten)."""
     rng = np.random.default_rng(42)
     index = pd.date_range(
         "2026-07-20", periods=105 * 288, freq="5min", tz="Europe/Berlin"

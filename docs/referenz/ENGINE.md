@@ -1095,8 +1095,12 @@ Weg, den `fit`, `predict`, Backtest und Veröffentlichung nehmen.
   Spalten über `np.nanquantile`. **Grenze:** NumPy interpoliert Quantile
   zweigeteilt (`a + (b−a)·t` für `t < 0,5`, sonst `b − (b−a)·(1−t)`); der
   schnelle Pfad rechnet nur die erste Form und kann deshalb im **letzten Bit**
-  abweichen. In der auf 0,1 ct/L gerundeten Veröffentlichung ist die
-  Differenz null — bitgleich auf Rohwerten ist sie nicht.
+  abweichen. Belegt (`test_fast_path_quantiles_last_bit_is_known_not_hidden`):
+  bei `t = 0,8` und Nachbarn um `1,026437230553480` liefert die einseitige
+  Form `…804`, NumPy `…801` — 2,2e-16. Ob eine Spalte abweicht, hängt von den
+  Daten ab; viele Gitter sind bitgleich. In der auf 0,1 ct/L gerundeten
+  Veröffentlichung ist die Differenz null — bitgleich auf Rohwerten ist sie
+  nicht.
 - **Exakte diskrete Ordnungsstatistik** im Tages-Block-Bootstrap
   (`engine/selection.py::_day_block_bootstrap`): Block-Histogramme statt
   2000× Konkatenieren + Sortieren, bei > 1024 eindeutigen Werten fällt der

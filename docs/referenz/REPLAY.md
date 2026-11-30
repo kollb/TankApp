@@ -222,7 +222,8 @@ Tageskalender, Konkatenieren + Median, isinstance-JSON, Feiertags-Cache
 kalt/warm).
 
 ```bash
-# CI-Default: deterministischer Ersatzbestand, keine externen Daten
+# Default ohne externe Daten: deterministischer Ersatzbestand
+# (CI-fähig; das Skript selbst läuft heute in keinem Workflow.)
 OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1 \
     .venv/bin/python data-tools/benchmark_replay_optimizations.py
 
@@ -241,8 +242,10 @@ Benutzung (Datei fehlt, Fenster außerhalb 7–14 Tage, unlesbares Schema).
 Geprüft werden acht Bausteine; der Bericht nennt je Baustein die Anzahl der
 geprüften Aufrufe und die maximale absolute Abweichung. Alles muss exakt `0.0`
 sein, mit einer benannten Ausnahme: `_fast_path_quantiles` kann im **letzten
-Bit** von `np.nanquantile` abweichen, weil NumPy zweigeteilt interpoliert
-(Toleranz `QUANTILE_REL_TOLERANCE = 4e-15`; auf 0,1 ct/L gerundet ist die
+Bit** von `np.nanquantile` abweichen, weil NumPy zweigeteilt interpoliert und
+der schnelle Pfad einseitig (Budget `QUANTILE_ULP_BUDGET = 8` ulp der
+Preisskala, absolut statt relativ — sonst schlägt es bei einem
+Interpolationsergebnis nahe 0 grundlos an; auf 0,1 ct/L gerundet ist die
 Differenz null).
 
 **Grenzen — ehrlich benannt:**

@@ -140,11 +140,22 @@ def test_isotonic_decreasing_matches_reference(shape):
     )
 
 
-# NumPy interpoliert Quantile zweigeteilt (``a + (b-a)*t`` für ``t < 0,5``,
-# ``b - (b-a)*(1-t)`` sonst); der schnelle Pfad rechnet nur die erste Form.
-# Das ergibt höchstens ein letztes Bit Unterschied — unsichtbar in der auf
-# 0,1 ct/L gerundeten Veröffentlichung, aber nicht bitgleich.
-_QUANTILE_ULP_TOL = 4e-15
+_EPS = np.finfo(float).eps
+
+
+def _quantile_tolerance(paths) -> float:
+    """Absolute Schranke: wenige ulp der **Operanden**-Skala.
+
+    Die einseitige Interpolation des schnellen Pfads (``lo + (hi−lo)·t``) und
+    NumPys zweigeteilte Formel (``hi − (hi−lo)·(1−t)`` für ``t ≥ 0,5``) weichen
+    um höchstens ein letztes Bit der Operanden ab. Eine reine
+    **Relative**toleranz wäre falsch: Bei einem Interpolationsergebnis nahe 0
+    (Auslöschung zwischen ``lo`` und ``hi``) ist der relative Fehler groß,
+    obwohl absolut nur ein ulp der Preisskala daneben liegt.
+    """
+    finite = np.isfinite(paths)
+    scale = float(np.abs(paths[finite]).max()) if finite.any() else 1.0
+    return 8.0 * _EPS * max(1.0, scale)
 
 
 def _nanquantile_reference(paths, quantiles):
@@ -164,8 +175,38 @@ def test_fast_path_quantiles_match_nanquantile():
     # Vollständig fehlende Spalten bleiben ehrlich NaN.
     assert np.all(np.isnan(actual[0]))
     np.testing.assert_allclose(
-        actual, expected, rtol=_QUANTILE_ULP_TOL, atol=0.0, equal_nan=True
+        actual, expected, rtol=0.0, atol=_quantile_tolerance(paths), equal_nan=True
     )
+
+
+def test_fast_path_quantiles_last_bit_is_known_not_hidden():
+    """Der 1-ulp-Fall ist belegt, benannt — und in der Veröffentlichung null.
+
+    Konkrete Zelle (Spalte 11 des ``seed=53``-Arrays, Niveau 0,9):
+    ``t = 0,8`` → einseitig ``1,0264372305534804``, NumPy zweigeteilt
+    ``1,0264372305534801``. Ein Docstring, der hier „exakt“ behauptet, wäre
+    falsch; ein Test, der es verschweigt, auch.
+    """
+    rng = np.random.default_rng(53)
+    paths = rng.normal(size=(103, 12))
+    paths[:, 0] = np.nan
+    paths[3:7, 1] = np.nan
+    actual = models._fast_path_quantiles(paths)
+    expected = _nanquantile_reference(paths, models.QUANTILES)
+
+    # Genau diese Zelle weicht ab — der Fall ist real, nicht hypothetisch.
+    assert actual[11, 3] != expected[11, 3]
+    # Mechanik: einseitig vs. zweigeteilt auf denselben Ordnungsstatistiken.
+    column = np.sort(paths[:, 11])
+    t = 0.9 * (len(column) - 1)
+    lo, hi = int(np.floor(t)), int(np.ceil(t))
+    frac = t - lo
+    a, b = column[lo], column[hi]
+    assert actual[11, 3] == a + (b - a) * frac  # einseitig (schneller Pfad)
+    assert expected[11, 3] == b - (b - a) * (1.0 - frac)  # NumPy, t >= 0,5
+    # Größe: ein letztes Bit, und auf Veröffentlichungs-Präzision null.
+    assert abs(actual[11, 3] - expected[11, 3]) <= 2 * _EPS * abs(b)
+    assert round(float(actual[11, 3]), 3) == round(float(expected[11, 3]), 3)
 
 
 def test_fast_path_quantiles_cover_all_levels():
@@ -173,7 +214,9 @@ def test_fast_path_quantiles_cover_all_levels():
     paths = rng.normal(size=(401, 5))
     expected = _nanquantile_reference(paths, models.QUANTILES)
     actual = models._fast_path_quantiles(paths)
-    np.testing.assert_allclose(actual, expected, rtol=_QUANTILE_ULP_TOL, atol=0.0)
+    np.testing.assert_allclose(
+        actual, expected, rtol=0.0, atol=_quantile_tolerance(paths)
+    )
     # Monotonie über die Niveaus — eine Ordnungsstatistik-Interpolation, die
     # die Niveaureihenfolge verletzt, wäre ein echter Fehler.
     assert np.all(np.diff(actual, axis=1) >= 0)

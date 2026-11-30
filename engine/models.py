@@ -1961,11 +1961,20 @@ def _fast_path_quantiles(
     1D-Python-Schleife von ``np.nanquantile``.
 
     Auf TankApp-Gittern sind Spalten entweder vollständig endlich (offener
-    gestützter Slot) oder vollständig ``NaN`` (Nacht-/Schließzeit). Auf den
-    vollständig endlichen Spalten liefert ``np.sort(..., axis=0)`` mit
-    linearer Ordnungsstatistik-Interpolation exakt (``0.00e+00``) denselben
-    Wert wie ``np.nanquantile`` — rund 4–5× schneller. Gemischte Spalten
-    fallen auf ``np.nanquantile`` zurück.
+    gestützter Slot) oder vollständig ``NaN`` (Nacht-/Schließzeit); gemischte
+    Spalten fallen auf ``np.nanquantile`` zurück.
+
+    **Genauigkeit — nicht bitgleich zu ``np.nanquantile``.** Die
+    Interpolation hier ist einseitig (``lo + (hi − lo)·t``), NumPy rechnet
+    zweigeteilt (für ``t ≥ 0,5``: ``hi − (hi − lo)·(1 − t)``). Beide Formeln
+    sind algebraisch gleich, aber nicht in jedem Fall bitgleich: Für
+    ``t = 0,8`` und Nachbarn um ``1,026437230553480`` liefert die einseitige
+    Form ``…804``, NumPy ``…801`` — ein letztes Bit (2,2e-16). Ob eine
+    konkrete Spalte abweicht, hängt von den Daten ab; viele Gitter sind
+    bitgleich. Maßgeblich ist die Veröffentlichung: Auf 0,1 ct/L gerundet
+    (``QUANTILE_DECIMALS``, O10) ist die Differenz null. Wer Rohwerte
+    vergleicht, braucht eine Toleranz in der Größenordnung weniger ulp der
+    Preisskala — siehe ``data-tools/benchmark_replay_optimizations.py``.
     """
     n_samples, n_steps = paths.shape
     qs = np.asarray(quantiles_spec, dtype=float)
