@@ -85,7 +85,7 @@ nicht allein deshalb identische Duplikate. Ihre Messbelege bleiben erhalten.
 Ein Hashvergleich hat keine bytegleichen Markdown-Duplikate ergeben.
 `sample/good gui` und `sample/good statistic gui` sind mit der
 UI-Konsolidierung (0.78.0) entfernt; die übernommenen Regeln sind in
-`web/src/styles.css` und `web/src/components/ui.tsx` umgesetzt.
+`web/src/styles.css` und den M3-Primitiven unter `web/src/components/ui/` umgesetzt.
 
 **Optionale Löschkandidaten, in dieser Änderung nicht gelöscht:**
 `RP2-ANLEITUNG-ALT.md`, `RP2-README-ALT.md`, `RP2-MOCKUP-VERGLEICH.md` und die

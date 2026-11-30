@@ -74,8 +74,9 @@ Anzeigen ist verboten (`format-convention.test.ts`).
 | Tagesanzahl · Stundenbereich | `countLabel(n)` + `Tage` · `clockLabel(a)`–`clockLabel(b)` + `Uhr` (Template im Panel) | `3 Tage` · `18–20 Uhr` |
 
 Für Tempo (`km/h`) und Zeitwert (`€/h`) gibt es keinen eigenen Formatter:
-Die Einstellseite schreibt die Einheit als Text hinter den Rohwert, eine Zahl
-mit diesen Einheiten wird nirgends berechnet.
+Die Einstellseite zeigt den Rohwert mit der Einheit als Text daneben
+(`… km/h`) bzw. führt die Einheit im Label des Eingabefelds; eine Zahl mit
+diesen Einheiten wird nirgends berechnet.
 
 **Niveau in €/L, Unterschied in ct/L** — gemischt nur, wenn beides sichtbar
 ist, das Niveau zuerst („1,749 €/L · 4,2 ct/L unter Tagesmedian“).

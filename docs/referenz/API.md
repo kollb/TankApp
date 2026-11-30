@@ -1832,7 +1832,8 @@ selbst.
 Zusätzlich zu den bekannten Codes: `invalid_latest_by`, `invalid_mode`,
 `invalid_home` (400, `/api/v1/decide`).
 
-Siehe `web/src/data.ts` messages:
+Die Codes stammen aus `app/data.py` bzw. `app/server.py`; die GUI zeigt sie
+roh (`Code: …`), eine Übersetzungstabelle gibt es nicht mehr:
 
 - polling_missing, polling_invalid
 - influx_not_configured, influx_read_failed

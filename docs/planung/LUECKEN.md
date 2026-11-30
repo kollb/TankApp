@@ -171,7 +171,7 @@ Das schließt weder die Regime-Implementierung noch deren Backtest-Abnahme ab.
 **Eine Oberfläche (0.78.0):** Der M3-Prototyp (`/?konzept=1`,
 `web/src/concept/`, `sample/good gui`) ist mit der UI-Konsolidierung entfernt.
 Die übernommenen Leitplanken sind in `web/src/styles.css` und
-`web/src/components/ui.tsx` umgesetzt, der ausführbare Stand ist die Live-App
+`web/src/components/ui/` umgesetzt, der ausführbare Stand ist die Live-App
 unter `/` mit den Bereichen aus
 [UI](../produkt/UI.md). Eine zweite, parallel gepflegte Konzept-Ansicht kehrt
 nicht zurück.

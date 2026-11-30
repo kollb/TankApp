@@ -52,14 +52,19 @@ Nebenbefunde um; die Schutzliste (C) bleibt unangetastet.
   Ratchet-Tests ehrlich benannt); [API](../referenz/API.md) vier tote
   GUI-Pfade, die fehlende Body-Variante `POST /api/v1/jobs/run` und die
   P3-Felder; [ANALYSE](../referenz/ANALYSE.md) drei, [QUALITAET](../entwicklung/QUALITAET.md)
-  eine Stelle; 26 Code-/Test-Zitate auf vier nicht existierende Archiv-Berichte
+  eine Stelle; 25 Code-/Test-Zitate auf vier nicht existierende Archiv-Berichte
   verweisen jetzt auf das [Archiv-Verzeichnis](../archiv/README.md); die
   nutzergewandte Fehlermeldung in `data-tools/export_influx.py` nennt die
   Anleitung in [BETRIEB](../betrieb/BETRIEB.md#legacy-punkte-ohne-station_id-namens-zwillinge);
   fünf „CI prüft 3.11“-Aussagen korrigiert (Matrix ist 3.12-only); Dockerfile-
   Kommentar zu `tzdata`; [DATENWERKZEUGE](../referenz/DATENWERKZEUGE.md) um
   `run_replay.py`, `ablation_missingness.py`, `ops_acceptance.py` ergänzt;
-  `.dockerignore` ohne das seit 0.78.0 fehlende `sample`.
+  `.dockerignore` ohne das seit 0.78.0 fehlende `sample`. Nachprüfung am
+  selben Tag: vier weitere Nennungen von `web/src/components/ui.tsx`
+  (DOKUMENTATION, KONZEPT, UI, LUECKEN) auf `components/ui/` korrigiert, der
+  Fehlercode-Verweis in API.md löst sich von `web/src/data.ts`, und ANALYSE.md
+  kennzeichnet die Regeln zur „günstigsten Stunde“ (`MIN_HEATMAP_*`) als
+  Historie — sie stehen in keinem Code mehr.
 - **Neue Aufgabe D2:** Die eigene GUI liest Stationsliste und Anker weiter
   über `GET /api/v1/stations`, obwohl die Route als veraltet markiert ist
   (`Sunset` 01.09.2027). Der Sunset bleibt, die Ablösung ist jetzt als

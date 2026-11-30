@@ -123,7 +123,8 @@ ebenso `rp2/fallback_gui.py`. `/decide` liefert kein `StationsResponse`.
   wird oder die Route aus `DEPRECATED_ROUTES` genommen wird. Abnahmekriterium:
   Die Entscheidung steht in [LUECKEN](LUECKEN.md#bewusste-grenzen).
 - [ ] Entscheidung umsetzen: entweder vier GUI-Aufrufe plus Fallback-GUI auf
-  den Nachfolger stellen (E2E `stations.spec.ts` bleibt grün), oder
+  den Nachfolger stellen (Browser-Suite `web/e2e/{app,mobile,demo}.spec.ts`
+  bleibt grün), oder
   `Deprecation`/`Sunset` für `/api/v1/stations` entfernen und
   `tests/test_b5.py` entsprechend anpassen. Abnahmekriterium: Kein Client im
   Repo nutzt eine Route, die der Server selbst für abgekündigt erklärt.

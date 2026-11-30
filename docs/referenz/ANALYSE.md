@@ -317,14 +317,20 @@ Zellwert bleibt stehen — die Heatmap ist eine Analyse-Ansicht, sie versteckt
 nichts, sie empfiehlt nur nichts aus zu wenig Daten. `kind=level` hat keine
 Vergleichs-Basis (`reference_counts: null`) und kann deshalb nie „dünn“ sein.
 
-Die Regel greift serverseitig: `app/heatmap.py::build_heatmap` liefert die
-Kennzahlen je Zelle (`counts`, `reference_counts`, `range_from`/`range_to`)
-und die Texte der „günstigsten Stunde“ in der `/heatmap`-Payload. Die GUI
-rendert sie in `web/src/features/lab/WeeklyHeatmapChart.tsx` (Test:
-`weeklyHeatmapChart.test.tsx`); die Payload-Felder prüft
+**Stand 30.11.2026:** Die oben beschriebene Satzebene („dünn“, „Noch keine
+belastbare ‚günstigste Stunde‘“) und die Schwellen `MIN_HEATMAP_POINTS`,
+`MIN_HEATMAP_CELLS_PER_DAY`, `MIN_HEATMAP_REFERENCE` existieren im aktuellen
+Code **nicht mehr** — weder in `app/heatmap.py` noch in der GUI; der Abschnitt
+beschreibt den Regelwerk-Stand ab 0.14.0 und ist Historie. Was der Server heute
+liefert (`app/heatmap.py::build_heatmap`): die 7×24-`matrix` je `kind`,
+`counts` und `reference_counts` je Zelle, `points`, `basis`,
+`range_from`/`range_to` und `law_floor`. Die GUI rendert die Zellen in
+`web/src/features/lab/WeeklyHeatmapChart.tsx` und zeigt `counts` je Zelle im
+Tooltip; eine „belastbar/nicht belastbar“-Deutung und eine „günstigste Stunde“
+zeigt keine Ansicht mehr. Die Payload-Felder prüft
 `tests/test_b3.py::test_heatmap_reports_reach_and_reference_sample`. Die
 früheren GUI-Helfer (`heatmapDaySummaries`, `hourRunsOf` … in `web/src/data.ts`)
-existieren im aktuellen Quellbaum nicht mehr.
+existieren nicht mehr.
 
 Die frühere Grenze (TODO B12: ohne Station überstrahlt der Tagesgang den
 Wochentag) ist seit 0.11.0 als **Modus** gelöst, nicht als stiller

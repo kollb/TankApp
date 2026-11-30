@@ -94,7 +94,7 @@ Damit sind die Baselines zugleich der Vorher-Nachher-Beleg für Phase 2.
 | Klasse | Bedeutung | Anzahl Einträge |
 |---|---|---|
 | **A — SICHER LÖSCHBAR (Kandidat)** | 0 Referenzen im aktiven Code, in CI, Compose, Skripten, `rp2/`, aktiven Docs; kein dynamischer Aufruf; keine Laufzeit-Migration | 34 Tabelleneinträge / 40 Symbole in 5 Gruppen (Phase 2: 33 / 39 umgesetzt — `cache_info` ist bei der Umsetzung als C eingestuft, siehe Protokoll) |
-| **B — KONSOLIDIEREN / ARCHIVIEREN** | aktive Dokumentation, die nicht mehr gilt (tote Pfade, behauptete Tests, behauptete Laufzeitpfade) | 18 Einträge (15 in Bereich 2, 1 in Bereich 3, 2 in Bereich 4) — die Zählung „17“ der ersten Fassung hatte die Tests-Zeile in Bereich 3 nicht erfasst; korrigiert am 30.11.2026 |
+| **B — KONSOLIDIEREN / ARCHIVIEREN** | aktive Dokumentation, die nicht mehr gilt (tote Pfade, behauptete Tests, behauptete Laufzeitpfade) | 18 Einträge (15 in Bereich 2, 1 in Bereich 3, 2 in Bereich 4) — die Zählung „17“ der ersten Fassung hatte die Tests-Zeile in Bereich 3 nicht erfasst; korrigiert am 30.11.2026. Die zweite Nachprüfung (Phase 2) kam auf 6 weitere Stellen derselben Art (ANALYSE „günstigste Stunde“, 4× `ui.tsx`, API-Fehlercode-Verweis) — im Umsetzungsprotokoll, nicht als eigene Zeilen |
 | **C — BEHALTEN (Schutzliste)** | sieht alt aus, sichert aber Regression, Store-Kompatibilität oder Betrieb | 20 Einträge (kompakt) |
 
 Zwei Gruppe-A2-Befunde sind **keine reinen Aufräumarbeiten**: Der Code ist
@@ -344,7 +344,7 @@ Changelog ausgenommen).
 | A1 (18) | Alle 18 Symbole per AST-genaus removal gelöscht; zwei verwaiste Kommentare (`app/worker.py` B24-Hinweis, `app/replay.py` Margen-Regel) auf die verbleibende Quelle umformuliert; fünf dadurch ungenutzte Importe (`calibration_job.py`, `replay_job.py`) via `ruff --fix` | `app/{calibration_job,data,gate_context,model_contracts,progress,replay,replay_job,route,thresholds,worker}.py`, `data-tools/{collect_prices,discover_stations,ingest_history}.py`, `engine/timeblocks.py` |
 | A2-M7 | `app/m7_release.py` gelöscht; die zwei M7-Tests samt Import und Docstring-Punkt aus `tests/test_a70_release_blocker.py` entfernt (11 Tests bleiben) | ENGINE §„Entscheidungsfreigabe“, TODO (Statusmodell), LUECKEN (Implementierter Stand + neue Zeile „Bewusste Grenzen“), CHANGELOG 0.82.0 |
 | A2-P3 | `price_stability`, `effective_price`, `closed_night_outlier_mask`, interner `price_phases` und die vier nur dort genutzten Konstanten entfernt; Modul besteht aus `closing_buffer_status` + `stability_discount_eur`; `tests/test_station_realism.py` auf den Verbraucher-Vertrag umgestellt (ein neuer Vertragstest statt drei Berechnungs-Tests, 16 Tests grün) | `app/station_realism.py`, `app/decide.py` (Kommentar), `tests/test_station_realism.py`, API.md (P3-Absatz), LUECKEN, CHANGELOG 0.82.0 + Nachtrag bei 0.79.0 |
-| A3 (8) | `run_tasks`, `overview_etag`, `window_p`, `read_unsynced`, `spans_break`, `seasonal_scale`, `analysis_dir`, `law_floor_label` aus dem Produktionscode entfernt; Tests rufen die produktive Funktion (`ModelTaskPool` über den Test-Helfer `tests/model_jobs_shim.py` nach dem Vorbild `data_tools_shim.py`, `read_etag`, `window_p_details`, `scan_unsynced`, `breaks_within`, `seasonal_scale_detail`, `analysis_path`); Docstrings `app/data.py`/`app/law.py` korrigiert. **`cache_info` bleibt als C** | `app/{model_jobs,data,pside,law}.py`, `engine/{models,regimes}.py`, `data-tools/{upload_influx,polling_plan}.py`, 12 Testdateien |
+| A3 (8) | `run_tasks`, `overview_etag`, `window_p`, `read_unsynced`, `spans_break`, `seasonal_scale`, `analysis_dir`, `law_floor_label` aus dem Produktionscode entfernt; Tests rufen die produktive Funktion (`ModelTaskPool` über den Test-Helfer `tests/model_jobs_shim.py` nach dem Vorbild `data_tools_shim.py`, `read_etag`, `window_p_details`, `scan_unsynced`, `breaks_within`, `seasonal_scale_detail`, `analysis_path`); Docstrings `app/data.py`/`app/law.py` korrigiert. **`cache_info` bleibt als C** | `app/{model_jobs,data,pside,law}.py`, `engine/{models,regimes}.py`, `data-tools/{upload_influx,polling_plan}.py`, 13 Testdateien |
 | A4 (4) | `GateStage`, `formatChartEuros/Percent/Time`, ihre Re-Exports und der nur dort genutzte `percentFmt` entfernt; `tsc --noEmit` grün | `web/src/features/lab/logic.ts`, `web/src/components/charts/{apexTheme,index}.ts` |
 | A5 (2) | Env-Zeilen und die sie begründenden Kommentare entfernt | `web/playwright.config.ts`, `web/playwright.demo.config.ts` |
 | B (18) | AGENTS.md: zwei Pfade; MICROCOPY §1 Baustein `UpdateBanner.tsx`, §3 Tabelle mit den realen Formattern (`centsPerLiter`, `euros`, `kilometers`, `countLabel`, `deNumber`, `timeLabel`, `clockLabel`) und dem Hinweis, dass es keine km/h- und €/h-Formatter gibt, §4e/§6 ohne `TECH_TEXT_ALLOWED`, §7 ehrlich (nur `format-convention.test.ts` existiert); API.md vier tote GUI-Pfade, ANALYSE.md drei, QUALITAET.md eine; 25 Code-/Test-Zitate → `docs/archiv/README.md` mit Berichtsname und „nicht im Bestand“; nutzergewandte Fehlermeldung → BETRIEB-Abschnitt; M7-Texte; CHANGELOG-Nachtrag; 3.11-Aussagen ×5; Dockerfile-Kommentar; zwei Docstrings; Playwright-Kommentare; Sunset-Einschränkung in API.md | siehe Zeilen in Bereich 2–4 |
@@ -380,6 +380,59 @@ Changelog ausgenommen).
   LUECKEN festgehalten, kein Code-Eingriff (keine Feature-Verdrahtung).
 - **Vulture-Treffer in Tests** (11) sind Signaturparameter von Stubs, die die
   echte Signatur spiegeln müssen → bewusst nicht umbenannt.
+
+### Zweite Nachprüfung (30.11.2026, auf Rückfrage „bist du dir sicher?“)
+
+Unabhängige Methoden, nicht die Skripte der Umsetzung:
+
+1. **AST-Scan aller 201 getrackten Python-Dateien** nach `Name`-, `Attribute`-,
+   `FunctionDef`-Knoten und String-Literalen für die 36 Python-Symbole →
+   **Produktionscode 0 Treffer**; Rest nur der Test-Helfer `run_tasks` in
+   `tests/model_jobs_shim.py` und Docstring-Nennungen („entfernt“). Die vier
+   TS-Symbole: `rg -w` über `web/src`, `web/rp2`, `web/e2e`, `web/*.ts` → 0.
+2. **Ersatzsemantik gegen die entfernten Wrapper** (aus `59eebec` gelesen):
+   `seasonal_scale` war `seasonal_scale_detail(...)["scale"]` ✓;
+   `spans_break` war `bool(breaks_within(...))` ✓; `window_p_details` hat
+   dieselben Defaults wie `window_p` (`SURROUNDING_HOURS`, `2.0`) ✓;
+   `read_unsynced` war `scan_unsynced(...).rows` ✓. `ModelTaskPool.__init__`
+   (`series_map, cfg, origin, workers, cache_dir, shared_draws, model_kind,
+   day_pair, regime_active`) passt positionsgenau auf den Helfer ✓.
+3. `python -m compileall` über app/engine/data-tools/analysis/rp2/ops/
+   tankapp.py ✓; die geänderten data-tools-Skripte per
+   `spec_from_file_location` importierbar ✓. Ein pauschaler Import aller
+   `ops/`-Skripte ist **kein** geeignetes Prüfmittel (CLI-Module ohne
+   `__main__`-Wache starten Messläufe/Dienste) — abgebrochen, keine
+   Nebenwirkung geblieben (Arbeitsbaum sauber, keine Listener).
+4. **Jede neue Doc-Aussage gegen den Code geprüft:** 160 Backtick-Pfade in
+   den geänderten Docs auf Existenz (Rest = Historie-/„früher“-Nennungen);
+   Formatter-Tabelle, P3-Felder, Env-Tabelle, Payload-Felder je am Code
+   nachgelesen.
+
+**Befunde — alle korrigiert:**
+
+- **Erfundene Referenz:** TODO D2 nannte „E2E `stations.spec.ts`“; die Datei
+  gibt es nicht (Specs: `app`, `demo`, `failover`, `mobile`). → korrigiert.
+- **Eigene Fehlaussage:** ANALYSE.md behauptete nach meinem Edit, die
+  `/heatmap`-Payload enthalte „die Texte der ‚günstigsten Stunde‘“. Falsch —
+  `build_heatmap` liefert `matrix`, `counts`, `reference_counts`, `points`,
+  `basis`, `range_from/to`, `law_floor`; weder `best_hour` noch Texte. Dabei
+  zeigte sich: Der ganze Abschnitt „Günstigste Stunde, Gleichstand und
+  Reichweite“ (`MIN_HEATMAP_POINTS/_CELLS_PER_DAY/_REFERENCE`, „dünn“-
+  Markierung, Satzebene) hat **keinen Code mehr**, weder Server noch GUI —
+  jetzt als Historie gekennzeichnet. **Neuer B-Fund, in Phase 1 nicht erfasst.**
+- **Vier weitere Nennungen von `web/src/components/ui.tsx`**
+  (DOKUMENTATION.md, KONZEPT.md, UI.md, LUECKEN.md) — Phase 1 hatte nur
+  AGENTS.md erfasst → auf `components/ui/` korrigiert. Ebenso API.md
+  „Siehe `web/src/data.ts` messages“ (Fehlercodes): die GUI zeigt Codes roh,
+  es gibt keine Tabelle → korrigiert.
+- **Zählungen:** CHANGELOG „26 Zitate → Archiv-Verzeichnis“ → 25 (+1
+  Fehlermeldung → BETRIEB); A3-Zeile „12 Testdateien“ → 13; MICROCOPY-Satz zu
+  km/h präzisiert (Rohwert + Einheit als Text, Eingabefeld mit Einheit im
+  Label).
+- **Bestätigt ohne Änderung:** alle 40 Symbole ohne Produktionsbezug;
+  Shim-Signaturen; Ledger (Stand-Zeilen ↔ Prüfstandsliste); 0 kaputte Links;
+  Docs-Guards 70 passed; CI-Runs 46412897799 und 46413534780 grün inklusive
+  beider Browser-Suiten.
 
 ### Verifikation nach der Umsetzung
 
