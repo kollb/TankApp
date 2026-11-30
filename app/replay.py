@@ -34,7 +34,7 @@ from __future__ import annotations
 import contextlib
 import json
 import math
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any, Callable, Iterator
 
@@ -667,6 +667,10 @@ def run_fold(
         hist_cols = [c for c in before.columns if c != "status"]
         before[hist_cols].to_csv(history_csv, index=False)
         settings = settings_factory(workdir)
+        # Ein Replay ist pro Kraftstoff isoliert. Die laufende App kann
+        # mehrere Modell-Fuels konfiguriert haben, die Fold-CSV enthält aber
+        # nur den vom Replay exportierten Fuel.
+        settings = replace(settings, model_fuels=(fuel,))
         if legacy_history_rows > 0:
             seed_legacy_history(
                 settings.runtime / "feedback" / "store.json",

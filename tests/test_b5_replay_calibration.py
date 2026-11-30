@@ -893,9 +893,18 @@ def test_fold_evidence_reports_decline_reason(monkeypatch, tmp_path):
     monkeypatch.setattr("export_influx.export_prices", no_influx)
     monkeypatch.setattr("export_influx.wait_until_ready", no_influx)
     monkeypatch.setattr("export_influx.load_config", no_influx)
+    base_factory = _factory(dataset)
+
+    def multi_fuel_factory(workdir):
+        import dataclasses
+
+        return dataclasses.replace(
+            base_factory(workdir), model_fuels=("e10", "e5", "diesel")
+        )
+
     fold = run_fold(
         dataset=dataset,
-        settings_factory=_factory(dataset),
+        settings_factory=multi_fuel_factory,
         origin=origin,
         cfg=cheap,
         workdir=tmp_path / "fold",
