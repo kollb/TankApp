@@ -31,7 +31,7 @@
 .decision-why { border-left:2px solid var(--accent-wait); margin:12px 0 0; padding-left:10px; color:var(--text-secondary); font-size:12px; line-height:1.45; }
 .decision-why p { margin:0 0 6px; }
 .decision-card > .muted-line { margin-top:6px; }
-.decision-learning { display:grid; gap:4px; margin-top:10px; }
+.decision-learning { display:grid; gap:4px; margin-top:10px; min-height:56px; }
 .decision-bias {
   display:flex; align-items:flex-start; gap:6px; margin:0;
   border-radius:var(--radius-inset); border:1px solid var(--surface-2-border);

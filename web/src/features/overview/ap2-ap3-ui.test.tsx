@@ -381,6 +381,8 @@ describe("AP2 — Preisverlauf 3d/7d ohne Mehrtages-Lücke", () => {
     expect(host!.textContent).toContain("Daten werden geladen");
     expect(host!.textContent).toContain("Empfehlung wird geladen");
     expect(host!.textContent).toContain("Stationen werden geladen");
+    expect(host!.querySelector(".decision-learning")).not.toBeNull();
+    expect(host!.querySelector(".decision-learning")?.getAttribute("aria-hidden")).toBe("true");
     expect(host!.querySelectorAll(".spin-icon").length).toBeGreaterThanOrEqual(2);
   });
 });

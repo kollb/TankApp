@@ -182,21 +182,19 @@ function HeroDecisionCard({
         )}
       </div>
 
-      {showLearning && (
-        <div className="decision-learning">
-          {state.biasLine && (
-            <p className="decision-bias" data-testid="decision-bias">
-              <Info size={14} aria-hidden="true" />
-              <span>{state.biasLine}</span>
-            </p>
-          )}
-          {state.learningLine && (
-            <p className="muted-line learning-status" data-testid="decision-learning">
-              {state.learningLine}
-            </p>
-          )}
-        </div>
-      )}
+      <div className="decision-learning" aria-hidden={!showLearning}>
+        {showLearning && state.biasLine && (
+          <p className="decision-bias" data-testid="decision-bias">
+            <Info size={14} aria-hidden="true" />
+            <span>{state.biasLine}</span>
+          </p>
+        )}
+        {showLearning && state.learningLine && (
+          <p className="muted-line learning-status" data-testid="decision-learning">
+            {state.learningLine}
+          </p>
+        )}
+      </div>
 
       <div className="decision-actions">
         {!initialLoading && state.mapsUrl && (
