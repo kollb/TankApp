@@ -46,6 +46,8 @@ import datetime as dt
 import shutil
 import hashlib
 import threading
+import time
+import uuid
 from typing import Any, Callable
 
 import pandas as pd
@@ -186,8 +188,21 @@ def load_dataset(settings, from_date: str, to_date: str, *, fuel: str = "e10"):
         )
         or {}
     )
-    frame = load_holdout(target, fuel=fuel)
-    frame["station_id"] = frame["station_id"].astype(str)
+    try:
+        frame = load_holdout(target, fuel=fuel)
+    except pd.errors.EmptyDataError:
+        frame = pd.DataFrame(
+            columns=["timestamp", "city", "station_id", "station_name", "price", "fuel"]
+        )
+    except ValueError as exc:
+        if "enthält keine Zeilen für" not in str(exc):
+            raise
+        frame = pd.DataFrame(
+            columns=["timestamp", "city", "station_id", "station_name", "price", "fuel"]
+        )
+    summary = dict(summary)
+    summary["checked_station_ids"] = [str(value) for value in lookup]
+    summary["history_file"] = target.name
     return frame, summary
 
 
@@ -361,6 +376,9 @@ def run_replay_job(
             "days": 0,
         }
     total = len(origins)
+    started = dt.datetime.now(UTC)
+    started_clock = time.monotonic()
+    run_id = uuid.uuid4().hex[:12]
     factory = settings_factory or (lambda workdir: _scratch_settings(settings, workdir))
     workdir = settings.runtime / "replay" / "folds"
 
@@ -387,6 +405,59 @@ def run_replay_job(
                 "from_date": from_date,
                 "days": 0,
             }
+
+    def empty_dataset_result() -> dict[str, Any]:
+        checked = export_summary.get("checked_station_ids") or []
+        checked_text = (
+            ", ".join(checked[:20]) if checked else "keine Stations-IDs ermittelt"
+        )
+        period_end = (
+            to_date or origins[-1].tz_convert(cfg.timezone).date().isoformat()
+            if origins
+            else to_date or from_date
+        )
+        detail = (
+            f"Keine gültigen Daten für Kraftstoff {fuel} im Zeitraum "
+            f"{from_date} bis {period_end}; geprüfte Stationen "
+            f"({len(checked)}): {checked_text}. "
+            f"Quelle: runtime/replay/history_{fuel}.csv.gz."
+        )
+        if progress:
+            progress.finish("failed", detail)
+        finished = dt.datetime.now(UTC)
+        return {
+            "status": "failed",
+            "error_code": "replay_dataset_empty",
+            "detail": detail,
+            "run_id": run_id,
+            "started_at": started.isoformat(),
+            "finished_at": finished.isoformat(),
+            "duration_s": round(time.monotonic() - started_clock, 2),
+            "from_date": from_date,
+            "to_date": period_end,
+            "fuel": fuel,
+            "days": total,
+            "days_total": total,
+            "days_ok": 0,
+            "days_error": total,
+            "evidence_written": 0,
+            "evidence_skipped": 0,
+            "skip_reasons": {},
+            "decline_reasons": {},
+            "errors": [{"error": detail}],
+            "export": export_summary,
+        }
+
+    if not isinstance(dataset, pd.DataFrame) or dataset.empty:
+        return empty_dataset_result()
+    dataset = dataset.copy()
+    dataset["timestamp"] = pd.to_datetime(
+        dataset["timestamp"], utc=True, errors="coerce"
+    )
+    dataset["price"] = pd.to_numeric(dataset["price"], errors="coerce")
+    dataset = dataset.dropna(subset=["timestamp", "price", "station_id"])
+    if dataset.empty:
+        return empty_dataset_result()
 
     actions: dict[str, int] = {}
     reasons: dict[str, int] = {}
@@ -453,14 +524,23 @@ def run_replay_job(
         settings,
         entries,
         run={
+            "run_id": run_id,
+            "started_at": started.isoformat(),
+            "finished_at": dt.datetime.now(UTC).isoformat(),
+            "duration_s": round(time.monotonic() - started_clock, 2),
+            "fuel": fuel,
             "from_date": from_date,
             "to_date": origins[-1].date().isoformat() if origins else None,
             "days": total,
+            "days_total": total,
+            "days_ok": len(fold_days),
+            "days_error": len(errors),
             "folds_ok": len(fold_days),
             "folds_failed": len(errors),
             "actions": dict(sorted(actions.items())),
             "skip_reasons": dict(sorted(reasons.items())),
             "decline_reasons": dict(sorted(declines.items())),
+            "errors": errors[-20:],
         },
     )
 
@@ -481,10 +561,18 @@ def run_replay_job(
 
     summary = {
         "status": "ok",
+        "run_id": run_id,
+        "started_at": started.isoformat(),
+        "finished_at": dt.datetime.now(UTC).isoformat(),
+        "duration_s": round(time.monotonic() - started_clock, 2),
+        "fuel": fuel,
         "source": REPLAY_SOURCE,
         "from_date": from_date,
         "to_date": (origins[-1].date().isoformat() if origins else None),
         "days": total,
+        "days_total": total,
+        "days_ok": len(fold_days),
+        "days_error": len(errors),
         "folds_ok": len(fold_days),
         "folds_failed": len(errors),
         "errors": errors[:20],
@@ -494,6 +582,8 @@ def run_replay_job(
             sorted(declines.items(), key=lambda item: (-item[1], item[0]))
         ),
         "evidence": stored,
+        "evidence_written": stored["written"],
+        "evidence_skipped": stored["skipped"],
         "export": export_summary,
         "calibration": calibration,
         "seed": REPLAY_SEED,
@@ -506,15 +596,15 @@ def run_replay_job(
         summary["gate"] = {"error": f"{type(exc).__name__}: {exc}"}
     if progress:
         gate = summary.get("gate") or {}
-        progress.finish(
-            "success",
-            (
-                f"{stored['written']} Replay-Tage geschrieben · "
-                f"n={gate.get('gate_n', 0)} "
-                f"(live {gate.get('gate_n_live', 0)} / replay {gate.get('gate_n_replay', 0)}) · "
-                f"{gate.get('gate_stage_label') or gate.get('gate_stage') or 'Stufe unbekannt'}"
-            ),
+        message = f"{stored['written']} Replay-Tage geschrieben"
+        if errors:
+            message += f" · {len(errors)} Fold-Fehler"
+        message += (
+            f" · n={gate.get('gate_n', 0)} "
+            f"(live {gate.get('gate_n_live', 0)} / replay {gate.get('gate_n_replay', 0)}) · "
+            f"{gate.get('gate_stage_label') or gate.get('gate_stage') or 'Stufe unbekannt'}"
         )
+        progress.finish("partial" if errors else "success", message)
     return summary
 
 
@@ -621,6 +711,7 @@ def _run_replay_thread(settings, from_date: str, to_date: str | None) -> None:
     from .progress import JobProgress
 
     progress = JobProgress(settings, REPLAY_JOB)
+    run_started_stamp = progress.started.isoformat().replace("+00:00", "Z")
     state = "failed"
     try:
         result = run_replay_job(
@@ -629,18 +720,39 @@ def _run_replay_thread(settings, from_date: str, to_date: str | None) -> None:
             to_date=to_date,
             progress=progress,
         )
-        state = "success" if result.get("status") == "ok" else "waiting"
-        write_job_state(
+        state = (
+            "success"
+            if result.get("status") == "ok" and not result.get("folds_failed")
+            else "partial"
+            if result.get("status") == "ok"
+            else "failed"
+            if result.get("status") == "failed"
+            else "waiting"
+        )
+        finished_at = dt.datetime.now(UTC).isoformat()
+        current = write_job_state(
             settings,
             state=state,
-            finished_at=dt.datetime.now(UTC).isoformat(),
+            finished_at=finished_at,
             error_code=result.get("error_code"),
             error_detail=result.get("detail"),
             last_result={
                 key: result.get(key)
                 for key in (
                     "status",
+                    "run_id",
+                    "started_at",
+                    "finished_at",
+                    "duration_s",
+                    "fuel",
+                    "from_date",
+                    "to_date",
                     "days",
+                    "days_total",
+                    "days_ok",
+                    "days_error",
+                    "evidence_written",
+                    "evidence_skipped",
                     "folds_ok",
                     "folds_failed",
                     "actions",
@@ -649,17 +761,90 @@ def _run_replay_thread(settings, from_date: str, to_date: str | None) -> None:
                     "evidence",
                     "calibration",
                     "gate",
+                    "errors",
                 )
             },
         )
+        result_data = current.get("last_result") or {}
+        log_path = settings.runtime / "jobs" / "replay.log"
+        try:
+            run_logs = [
+                line
+                for line in log_path.read_text(
+                    encoding="utf-8", errors="replace"
+                ).splitlines()
+                if line.split(" ", 1)[0] >= run_started_stamp
+            ][-100:]
+        except OSError:
+            run_logs = []
+        run_entry = {
+            **result_data,
+            "run_id": result_data.get("run_id") or uuid.uuid4().hex[:12],
+            "started_at": result_data.get("started_at") or current.get("started_at"),
+            "finished_at": finished_at,
+            "duration_s": result_data.get("duration_s"),
+            "from_date": result_data.get("from_date") or from_date,
+            "to_date": result_data.get("to_date") or to_date,
+            "status": state,
+            "logs": run_logs,
+        }
+        runs = list(current.get("runs") or [])
+        runs.append(run_entry)
+        write_job_state(settings, runs=runs[-20:])
     except Exception as exc:  # ein Lauffehler darf den Job nicht unsichtbar lassen
-        write_job_state(
+        finished_at = dt.datetime.now(UTC).isoformat()
+        current = write_job_state(
             settings,
             state="failed",
-            finished_at=dt.datetime.now(UTC).isoformat(),
+            finished_at=finished_at,
             error_code="replay_failed",
             error_detail=f"{type(exc).__name__}: {exc}"[:400],
         )
+        runs = list(current.get("runs") or [])
+        started_at = current.get("started_at")
+        try:
+            duration_s = max(
+                0.0,
+                (
+                    dt.datetime.fromisoformat(finished_at)
+                    - dt.datetime.fromisoformat(str(started_at))
+                ).total_seconds(),
+            )
+        except (TypeError, ValueError):
+            duration_s = None
+        log_path = settings.runtime / "jobs" / "replay.log"
+        try:
+            run_logs = [
+                line
+                for line in log_path.read_text(
+                    encoding="utf-8", errors="replace"
+                ).splitlines()
+                if line.split(" ", 1)[0] >= run_started_stamp
+            ][-100:]
+        except OSError:
+            run_logs = []
+        runs.append(
+            {
+                "run_id": uuid.uuid4().hex[:12],
+                "status": "failed",
+                "started_at": started_at,
+                "finished_at": finished_at,
+                "duration_s": duration_s,
+                "from_date": from_date,
+                "to_date": to_date,
+                "fuel": "e10",
+                "days_total": 0,
+                "days_ok": 0,
+                "days_error": 0,
+                "evidence_written": 0,
+                "evidence_skipped": 0,
+                "decline_reasons": {},
+                "skip_reasons": {},
+                "errors": [{"error": f"{type(exc).__name__}: {exc}"[:400]}],
+                "logs": run_logs,
+            }
+        )
+        write_job_state(settings, runs=runs[-20:])
         try:
             progress.finish("failed", "replay_failed")
         except Exception:

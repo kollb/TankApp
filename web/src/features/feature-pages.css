@@ -81,6 +81,8 @@
 .job-row-actions { display:flex; align-items:center; flex-wrap:wrap; gap:6px; }
 .job-run-btn, .job-log-btn { min-height:28px; padding:0 10px; font-size:11px; }
 .job-progress-wrap { display:grid; gap:4px; }
+.replay-run-chips { display:flex; flex-wrap:wrap; gap:6px; }
+.replay-run-detail { margin-top:8px; }
 .job-error-line { font-size:11px; }
 .job-log-view {
   max-height:220px; overflow:auto; margin:0; padding:8px 10px;

@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Activity, Clock3, Gauge, Loader2, ShieldAlert, Timer } from "lucide-react";
 import { api } from "../../api/client";
-import type { JobsResponse, JobStatus, StatsSummaryResponse } from "../../api/types";
+import type { JobsResponse, JobStatus, ReplayRunRecord, StatsSummaryResponse } from "../../api/types";
 import { M3Card, M3Chip } from "../../components/ui/index";
 import { clockLabel, countLabel, dateLabel, percentLabel } from "../../utils/format";
 import {
@@ -44,6 +44,34 @@ function rawJobPct(job: JobStatus | null | undefined): number {
     return Math.min(99, Math.max(0, job.progress.pct));
   }
   return 0;
+}
+
+function replayDuration(seconds: unknown): string {
+  const value = num(seconds);
+  if (value == null || value < 0) return "—";
+  const total = Math.floor(value);
+  const minutes = Math.floor(total / 60);
+  const rest = total % 60;
+  return minutes > 0 ? `${minutes} m ${rest} s` : `${rest} s`;
+}
+
+function replayStatus(run: ReplayRunRecord): { label: string; tone: "go" | "wait" | "risk" } {
+  const status = String(run.status ?? "").toLowerCase();
+  const failed = num(run.days_error) ?? num(run.folds_failed) ?? 0;
+  const total = num(run.days_total) ?? num(run.days) ?? 0;
+  if (["failed", "waiting", "aborted"].includes(status)) return { label: "Fehlgeschlagen", tone: "risk" };
+  if (["partial"].includes(status) || failed > 0 || (total > 0 && num(run.days_ok) !== total)) {
+    return { label: "Teilweise / mit Fehlern", tone: "wait" };
+  }
+  return { label: "Erfolgreich", tone: "go" };
+}
+
+function reasonSummary(reasons: unknown): string {
+  const counts = obj(reasons);
+  return Object.entries(counts)
+    .filter((entry): entry is [string, number] => typeof entry[1] === "number")
+    .map(([reason, count]) => `${reason}: ${count}`)
+    .join(" · ");
 }
 
 function activeJobStep(job: JobStatus | null | undefined): string {
@@ -239,8 +267,12 @@ export function LabDiagnosis({
       ? selection
       : models ?? selection;
   const jobsEnabled = jobs?.jobs_enabled;
+  const replayJob = jobs?.jobs?.replay;
+  const replayRuns = [...(replayJob?.runs ?? [])].reverse();
+  const activeReplayLogs = replayJob?.logs ?? [];
 
   return (
+    <>
     <M3Card
       id="lab-status"
       className="lab-anchor"
@@ -419,5 +451,80 @@ export function LabDiagnosis({
         {jobsError && ` Jobs nicht lesbar (${jobsError}).`}
       </p>
     </M3Card>
+
+    <M3Card eyebrow="Laufprotokoll" title="Replay-Protokoll">
+      {activeJobEntry?.key === "replay" && (
+        <div className="job-row" aria-live="polite">
+          <div className="job-row-head">
+            <div>
+              <strong>Replay läuft</strong>
+              <small className="muted-line">
+                {replayJob?.from_date ? `ab ${dateLabel(`${replayJob.from_date}T12:00:00Z`)}` : activeJobStep(replayJob)}
+              </small>
+            </div>
+            <M3Chip tone="wait">Läuft · {percentLabel(activeRealPct, 0)}</M3Chip>
+          </div>
+          <div className="job-progress-wrap">
+            <div className="lab-job-progress-head"><span>{activeJobStep(replayJob)}</span><span className="numeric">{percentLabel(activeRealPct, 0)}</span></div>
+            <div className="m3-progress-track" role="progressbar" aria-label="Replay-Protokoll Fortschritt" aria-valuenow={Math.round(activeRealPct)} aria-valuemin={0} aria-valuemax={100}>
+              <span className="m3-progress-bar m3-progress-wait" style={{ width: `${Math.round(activeRealPct)}%` }} />
+            </div>
+          </div>
+          {activeReplayLogs.length > 0 && <pre className="job-log-view">{activeReplayLogs.slice(-20).join("\\n")}</pre>}
+        </div>
+      )}
+      {replayRuns.length > 0 ? (
+        <div className="job-list">
+          {replayRuns.map((run, index) => {
+            const status = replayStatus(run);
+            const total = num(run.days_total) ?? num(run.days) ?? 0;
+            const ok = num(run.days_ok) ?? num(run.folds_ok) ?? 0;
+            const errors = num(run.days_error) ?? num(run.folds_failed) ?? 0;
+            const written = num(run.evidence_written) ?? num(obj(run.evidence).written) ?? num(run.written) ?? 0;
+            const skipped = num(run.evidence_skipped) ?? num(obj(run.evidence).skipped) ?? num(run.skipped) ?? 0;
+            const logs = Array.isArray(run.logs) ? run.logs : [];
+            const declines = reasonSummary(run.decline_reasons);
+            const skips = reasonSummary(run.skip_reasons);
+            const errorRows = Array.isArray(run.errors) ? run.errors : [];
+            const started = text(run.started_at);
+            const runKey = text(run.run_id) ?? `${started ?? "replay"}-${index}`;
+            return (
+              <article className="job-row" key={runKey}>
+                <div className="job-row-head">
+                  <div>
+                    <strong>{run.from_date ? `ab ${dateLabel(`${run.from_date}T12:00:00Z`)}` : "Replay-Lauf"}{run.to_date ? ` bis ${dateLabel(`${run.to_date}T12:00:00Z`)}` : ""}</strong>
+                    <small className="muted-line">
+                      {started ? `${dateLabel(started)} · ${clockLabel(started)}` : "Zeitpunkt unbekannt"}
+                      {` · ${replayDuration(run.duration_s)}`}
+                      {run.fuel ? ` · ${String(run.fuel).toUpperCase()}` : ""}
+                    </small>
+                  </div>
+                  <M3Chip tone={status.tone}>{status.label}</M3Chip>
+                </div>
+                <div className="replay-run-chips">
+                  <M3Chip>Simuliert: {countLabel(ok)} / {countLabel(total)} Tage</M3Chip>
+                  <M3Chip tone="go">Neue Evidenz: +{countLabel(written)}</M3Chip>
+                  <M3Chip tone="wait">Übersprungen: {countLabel(skipped)}</M3Chip>
+                  <M3Chip tone="wait">Ohne Empfehlung: {countLabel(Object.values(obj(run.decline_reasons)).reduce<number>((sum, value) => sum + (typeof value === "number" ? value : 0), 0))}</M3Chip>
+                  {errors > 0 && <M3Chip tone="risk">Fold-Fehler: {countLabel(errors)}</M3Chip>}
+                </div>
+                <details className="glossary-details">
+                  <summary>Details und Laufmeldungen</summary>
+                  <dl className="kv-list replay-run-detail">
+                    {declines && <div><dt>Ablehnungsgründe</dt><dd><code>{declines}</code></dd></div>}
+                    {skips && <div><dt>Übersprungene Tage</dt><dd><code>{skips}</code></dd></div>}
+                    {errorRows.length > 0 && <div><dt>Fold-Fehler</dt><dd><code>{errorRows.map((error) => `${String(error.day ?? "Tag")}: ${String(error.error ?? "Fehler")}`).join(" · ")}</code></dd></div>}
+                  </dl>
+                  {logs.length > 0 ? <pre className="job-log-view">{logs.join("\\n")}</pre> : <p className="muted-line">Keine zusätzlichen Logzeilen vorhanden.</p>}
+                </details>
+              </article>
+            );
+          })}
+        </div>
+      ) : activeJobEntry?.key !== "replay" ? (
+        <p className="muted-line">Noch keine Replay-Läufe protokolliert.</p>
+      ) : null}
+    </M3Card>
+    </>
   );
 }

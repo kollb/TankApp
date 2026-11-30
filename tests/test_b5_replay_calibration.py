@@ -664,6 +664,13 @@ def test_replay_job_state_is_written_and_unlocks(tmp_path, monkeypatch):
         time.sleep(0.05)
     assert state["state"] == "success"
     assert state["last_result"]["decline_reasons"] == {"quality_gate": 1}
+    assert state["runs"][-1]["from_date"] == "2026-07-01"
+    assert state["runs"][-1]["status"] == "success"
+    from app.data import public_job
+
+    assert public_job(settings, "replay")["runs"][-1]["decline_reasons"] == {
+        "quality_gate": 1
+    }
     assert replay_running(settings) is False
 
 
@@ -834,6 +841,42 @@ def test_replay_job_writes_source_replay_entries(tmp_path, monkeypatch):
     assert not list((settings.runtime / "replay" / "folds").glob("fold-*"))
 
 
+def test_replay_job_stops_immediately_when_export_is_empty(tmp_path, monkeypatch):
+    """Leere Influx-Historie meldet Zeitraum/Kraftstoff/Stationen vor Fold 1."""
+    from engine.config import Config
+
+    settings = _settings(tmp_path)
+    cfg = Config(train_days=35, min_train_days=28, bootstrap_samples=100, seed=9)
+    monkeypatch.setattr(
+        "app.replay_job.load_dataset",
+        lambda *_args, **_kwargs: (
+            pd.DataFrame(columns=["timestamp", "station_id", "price"]),
+            {"checked_station_ids": ["station-a", "station-b"]},
+        ),
+    )
+    monkeypatch.setattr(
+        "app.replay_job.run_fold",
+        lambda **_kwargs: (_ for _ in ()).throw(
+            AssertionError("Fold darf nicht laufen")
+        ),
+    )
+
+    result = run_replay_job(
+        settings,
+        from_date="2026-07-01",
+        to_date="2026-07-03",
+        cfg=cfg,
+        today=dt.date(2026, 11, 29),
+        calibrate=False,
+    )
+
+    assert result["status"] == "failed"
+    assert result["error_code"] == "replay_dataset_empty"
+    assert "e10" in result["detail"]
+    assert "2026-07-01 bis 2026-07-03" in result["detail"]
+    assert "station-a, station-b" in result["detail"]
+
+
 def test_fold_evidence_reports_decline_reason(monkeypatch, tmp_path):
     """``no_advice`` wird mit Grund gezählt, nicht als verlorener Tag."""
     from engine.config import Config
@@ -844,6 +887,12 @@ def test_fold_evidence_reports_decline_reason(monkeypatch, tmp_path):
     dataset["timestamp"] = pd.to_datetime(dataset["timestamp"], utc=True)
     origin = fold_origins("2026-07-06", "2026-07-07", cheap, origin_hours=(12.0,))[0]
 
+    def no_influx(*_args, **_kwargs):
+        raise AssertionError("Ein Replay-Fold darf InfluxDB nicht erneut aufrufen.")
+
+    monkeypatch.setattr("export_influx.export_prices", no_influx)
+    monkeypatch.setattr("export_influx.wait_until_ready", no_influx)
+    monkeypatch.setattr("export_influx.load_config", no_influx)
     fold = run_fold(
         dataset=dataset,
         settings_factory=_factory(dataset),

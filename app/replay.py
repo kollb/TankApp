@@ -341,38 +341,24 @@ def block_bootstrap_ci(
 @contextlib.contextmanager
 def inject_data_sources(
     history_csv: Path,
-    live_csv: Path,
 ) -> Iterator[None]:
     """Dateneingänge der Produktionskette injizieren (nur Quellen, nie Logik).
 
-    ``app.history.prepare_archive`` liefert die Historie-CSV des Folds,
-    ``export_influx.export_prices`` schreibt die LiveData-CSV — beide strikt
-    vor dem Fold-Ursprung vom Harness erzeugt. Alles zwischen diesen Quellen
-    und ``evaluate_decide`` ist die unveränderte Produktionskette.
+    ``app.history.prepare_archive`` liefert die Historie-CSV des Folds.
+    Die Live-/Coverage-CSV wird direkt aus demselben Point-in-Time-Datensatz
+    an ``refresh`` übergeben; es gibt keinen Influx-Export pro Fold.
     """
-    import export_influx
     import app.history as history_mod
 
     def _archive(*_args, **_kwargs):
         return ([history_csv], {"events": 1, "missing_days": 0})
 
-    def _export(cfg, start, stop, lookup, fuel, output, uuid_only):
-        assert uuid_only
-        output.parent.mkdir(parents=True, exist_ok=True)
-        pd.read_csv(live_csv).to_csv(output, index=False)
-
     orig_archive = history_mod.prepare_archive
-    orig_export = export_influx.export_prices
-    orig_wait = export_influx.wait_until_ready
     history_mod.prepare_archive = _archive
-    export_influx.export_prices = _export
-    export_influx.wait_until_ready = lambda *_args, **_kwargs: None
     try:
         yield
     finally:
         history_mod.prepare_archive = orig_archive
-        export_influx.export_prices = orig_export
-        export_influx.wait_until_ready = orig_wait
 
 
 def legacy_mixed_verdict(store: dict[str, Any]) -> dict[str, Any]:
@@ -678,11 +664,8 @@ def run_fold(
     )
     try:
         history_csv = workdir / "history.csv"
-        live_csv = workdir / "live.csv"
         hist_cols = [c for c in before.columns if c != "status"]
         before[hist_cols].to_csv(history_csv, index=False)
-        live_start = origin - pd.Timedelta(hours=24)
-        before.loc[before["timestamp"] >= live_start].to_csv(live_csv, index=False)
         settings = settings_factory(workdir)
         if legacy_history_rows > 0:
             seed_legacy_history(
@@ -691,8 +674,8 @@ def run_fold(
                 rows_per_day=8,
                 now=origin,
             )
-        with inject_data_sources(history_csv, live_csv):
-            refresh(settings, now=origin)
+        with inject_data_sources(history_csv):
+            refresh(settings, now=origin, offline_dataset=before)
         published = publication(settings)
         fold.regime_ref = (published or {}).get("regime_ref")
         # A21-B5.1: Der Fold weist den Vertrag aus, den der Lauf tatsächlich
