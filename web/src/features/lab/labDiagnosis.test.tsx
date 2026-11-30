@@ -251,7 +251,7 @@ describe("A21-B5.4 — Historie nachrechnen im Labor", () => {
     });
     await settle();
 
-    expect(post).toHaveBeenCalledWith("lab/replay", { from_date: "2026-04-01" });
+    expect(post).toHaveBeenCalledWith("lab/replay", { from_date: "2026-04-01" }, expect.any(AbortSignal));
     expect(host.textContent).toContain("Replay seit 2026-04-01 gestartet");
   });
 
@@ -275,7 +275,7 @@ describe("A21-B5.4 — Historie nachrechnen im Labor", () => {
 
   it("erklärt ein bereits laufendes Replay statt einen zweiten Start zu behaupten", async () => {
     vi.spyOn(api, "get").mockResolvedValue({ jobs_enabled: true, jobs: {} });
-    vi.spyOn(api, "post").mockRejectedValue(new Error("job_already_running"));
+    vi.spyOn(api, "post").mockRejectedValue(new ApiError("API-Anfrage fehlgeschlagen (409)", 409, "job_already_running"));
     host = document.createElement("div");
     document.body.append(host);
     root = createRoot(host);
@@ -381,7 +381,7 @@ describe("Stale-While-Revalidate Polling im Labor", () => {
             } as T;
           }
           if (pollCount === 2) {
-            throw new ApiError(503, "Service Unavailable", "backend_busy");
+            throw new ApiError("Service Unavailable", 503, "backend_busy");
           }
           return {
             jobs_enabled: true,
@@ -464,7 +464,7 @@ describe("Stale-While-Revalidate Polling im Labor", () => {
         return { profiles: [], active: "" } as T;
       }
       if (failMode || (failHeat && path.startsWith("heatmap"))) {
-        throw new ApiError(503, "Service Unavailable", "busy");
+        throw new ApiError("Service Unavailable", 503, "busy");
       }
       if (path.startsWith("stats/summary")) {
         return {
@@ -486,7 +486,7 @@ describe("Stale-While-Revalidate Polling im Labor", () => {
         return { entries: [] } as T;
       }
       if (path.startsWith("selection")) {
-        return { station_id: "s-1", fuel: "e10" } as T;
+        return { stations: [] } as T;
       }
       if (path.startsWith("stations")) {
         return {
@@ -510,7 +510,7 @@ describe("Stale-While-Revalidate Polling im Labor", () => {
         return { station_id: "s-1", points: [] } as T;
       }
       if (path.startsWith("heatmap")) {
-        return { city: "Demostadt", fuel: "e10", cells: [] } as T;
+        return { city: "Demostadt", fuel: "e10", matrix: [] } as T;
       }
       if (path.startsWith("jobs")) {
         return { jobs_enabled: true, jobs: {} } as T;

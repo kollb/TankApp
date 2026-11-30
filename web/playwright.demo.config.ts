@@ -20,7 +20,7 @@ export default defineConfig({
   // erwarten deren Server auf 1355. `mobile.spec.ts` misst die Mobil-Zusagen
   // (kein Querlauf, keine überlaufenden Zellen) und braucht dafür echte
   // Server-Antworten; im `desktop`-Projekt überspringt es sich selbst.
-  testMatch: /(demo|mobile|failover)\.spec\.ts/,
+  testMatch: /(demo|mobile|failover)\.spec\.ts|lab-swr\.spec\.ts/,
   reporter: process.env.CI ? "github" : "list",
   // Genau ein Worker: Beide Projekte teilen sich einen Demo-Server mit einer
   // Store-Datei. Parallel laufende Projekte haben sich gegenseitig die O17-
