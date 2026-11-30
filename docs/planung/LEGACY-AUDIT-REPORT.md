@@ -392,8 +392,8 @@ Alle Befehle vom Repository-Root, Python 3.11.2, ruff 0.17.6, Node 22.22.3.
 | `python -m pytest -q -n auto` | **1633 passed**, 0 failed (285 s). Vorher sammelte die Suite 1637 Tests; die Differenz −4 sind genau die entfernten Tests (2× M7-Archiv, netto 2× Stabilitätsberechnung) |
 | `npm --prefix web test` (vitest) | 23 Dateien, **161 Tests passed** (wie Baseline) |
 | `npm --prefix web run build` (tsc + vite + rp2) | tsc ohne Fehler, `vite build` ✓, `build:rp2` ✓ |
-| `npm --prefix web run test:e2e` | **Im Sandkasten nicht ausführbar**: Playwright-Chromium fehlt, der Download vom Playwright-CDN ist in der Sandbox blockiert (nur 22 Launcher-Fehler, kein Test lief). Beide Suiten fährt der CI-Job `quality` nach dem Push — Ergebnis siehe PR |
-| `npm --prefix web run test:e2e:demo` | dito (27 Launcher-Fehler, kein Test lief). Die E2E-Specs importieren keines der entfernten Symbole (`rg` über `web/e2e`: 0) |
+| `npm --prefix web run test:e2e` | **Im Sandkasten nicht ausführbar**: Playwright-Chromium fehlt, der Download vom Playwright-CDN ist in der Sandbox blockiert (nur 22 Launcher-Fehler, kein Test lief). Beide Suiten fährt der CI-Job `web` (`.github/workflows/tests.yml`, installiert Chromium selbst) nach dem Push: **Run 46412897799 → `test:e2e` ✓** (22 Spec-Dateien wie im Baseline-Lauffähig-Bestand), `engine (3.12)` ✓ |
+| `npm --prefix web run test:e2e:demo` | dito (27 Launcher-Fehler, kein Test lief). Die E2E-Specs importieren keines der entfernten Symbole (`rg` über `web/e2e`: 0). **CI-Run 46412897799 → `E2E ohne Mocks gegen den Demo-Stack` ✓**; `quality`-Workflows (Lighthouse, Load) ✓ |
 | Link-/Anker-Prüfung (`/tmp/docaudit.py`, alle getrackten Markdown-Dateien) | 0 kaputte Links/Anker, 0 Verwaiste |
 | Tabellenformat dieses Berichts (6 Spalten, Kopfzeile) | 13 Tabellen, 97 Zeilen, 0 abweichende Spaltenzahlen |
 | Docs-Guards `tests/test_operations.py tests/test_ledger_drift.py tests/test_glossary.py` | 70 passed |
