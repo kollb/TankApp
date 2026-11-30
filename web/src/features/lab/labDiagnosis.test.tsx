@@ -261,11 +261,16 @@ describe("A21-B5.4 — Historie nachrechnen im Labor", () => {
     await act(async () => root?.render(<LabDiagnosis stats={stageStats()} />));
     await settle();
 
+    // Der Knopf bleibt im DOM (kein Layout-Sprung), ist aber nicht bedienbar:
+    // Ein aktiver Knopf, der nur 404 zurückgibt, wäre eine leere Zusage.
     const buttons = Array.from(host.querySelectorAll("button")).filter((node) =>
       (node.textContent ?? "").includes("Historie nachrechnen"),
     );
-    expect(buttons).toHaveLength(0);
-    expect(host.textContent).toContain("Hintergrundjobs sind in diesem Dienst aus");
+    expect(buttons).toHaveLength(1);
+    expect(buttons[0].disabled).toBe(true);
+    expect(host.textContent).toContain(
+      "Hintergrundjobs sind in diesem Dienst aus (--jobs) — kein Replay-Start.",
+    );
   });
 
   it("erklärt ein bereits laufendes Replay statt einen zweiten Start zu behaupten", async () => {

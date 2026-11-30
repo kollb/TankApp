@@ -326,39 +326,40 @@ export function LabDiagnosis({
                 {countdown.explanation}
               </p>
             )}
-            {/* Ohne Job-Betrieb gibt es den Knopf nicht (derselbe Vertrag wie
-                der GUI-Startknopf): Der Replay braucht die Modellkette, nicht
-                nur den Lesepfad. Ein 404-Knopf wäre eine leere Zusage. */}
-            {jobsEnabled === true && (
-              <div
-                className="lab-replay-actions"
-                role="group"
-                aria-label="Historie nachrechnen"
-              >
-                {REPLAY_OPTIONS.map((option) => (
-                  <button
-                    key={option.fromDate}
-                    type="button"
-                    className="secondary-action"
-                    disabled={replayPending !== null || activeJobEntry?.key === "replay"}
-                    onClick={() => void startReplay(option.fromDate)}
-                  >
-                    {replayPending === option.fromDate ? "Startet …" : option.label}
-                  </button>
-                ))}
-              </div>
-            )}
-            {replayNote && (
-              <p className="muted-line" role="status" style={{ marginTop: 4, fontSize: "11px" }}>
-                {replayNote}
-              </p>
-            )}
-            {jobsEnabled === false && (
-              <span className="muted-line"> · Hintergrundjobs sind in diesem Dienst aus (--jobs)</span>
-            )}
-            {jobsLoaded && jobsError !== null && (
-              <span className="muted-line"> · Job-Status nicht verfügbar — kein Replay-Start</span>
-            )}
+            {/* Der Knopf bleibt im DOM, auch wenn er nicht wirken kann: Er
+                erscheint mit der Karte (kein Layout-Sprung nach dem ersten
+                Abruf — CLS-Budget 0,1 auf ?tab=labor) und ist ohne
+                Job-Betrieb deaktiviert. Der Grund steht in der Statuszeile,
+                ein aktiver Knopf, der nur 404 liefert, wäre eine leere
+                Zusage. */}
+            <div
+              className="lab-replay-actions"
+              role="group"
+              aria-label="Historie nachrechnen"
+            >
+              {REPLAY_OPTIONS.map((option) => (
+                <button
+                  key={option.fromDate}
+                  type="button"
+                  className="secondary-action"
+                  disabled={
+                    jobsEnabled !== true ||
+                    replayPending !== null ||
+                    activeJobEntry?.key === "replay"
+                  }
+                  onClick={() => void startReplay(option.fromDate)}
+                >
+                  {replayPending === option.fromDate ? "Startet …" : option.label}
+                </button>
+              ))}
+            </div>
+            <p className="lab-replay-note muted-line" role="status">
+              {jobsEnabled === false
+                ? "Hintergrundjobs sind in diesem Dienst aus (--jobs) — kein Replay-Start."
+                : jobsLoaded && jobsError !== null
+                  ? "Job-Status nicht verfügbar — kein Replay-Start."
+                  : (replayNote ?? "")}
+            </p>
           </dd>
         </div>
         <div>
