@@ -78,22 +78,24 @@ export function forecastSeries(
   points: ForecastPoint[] | undefined | null,
   maxPoints = 120,
 ): HorizonForecast {
-  const source = points ?? [];
+  const source = [...(points ?? [])].sort((a, b) => Date.parse(a.timestamp) - Date.parse(b.timestamp));
   const step = source.length > maxPoints ? Math.ceil(source.length / maxPoints) : 1;
-  const sampled = source.filter(
-    (_, index) => index % step === 0 || index === source.length - 1,
-  );
   const median: Array<{ x: number; y: number }> = [];
   const band: Array<{ x: number; y: [number, number] }> = [];
-  for (const point of sampled) {
+  // Quantile vor dem Downsampling fortschreiben: auch ein nicht ausgewählter
+  // Zwischenpunkt kann den zuletzt bekannten gültigen Wert aktualisieren.
+  let lastBand: [number, number] | null = null;
+  source.forEach((point, index) => {
     const x = Date.parse(point.timestamp);
-    if (!Number.isFinite(x)) continue;
-    const q50 = finite(point.q50);
-    if (q50 != null) median.push({ x, y: q50 });
+    if (!Number.isFinite(x)) return;
     const q025 = finite(point.q025);
     const q975 = finite(point.q975);
-    if (q025 != null && q975 != null) band.push({ x, y: [q025, q975] });
-  }
+    if (q025 != null && q975 != null && q025 <= q975) lastBand = [q025, q975];
+    if (index % step !== 0 && index !== source.length - 1) return;
+    const q50 = finite(point.q50);
+    if (q50 != null) median.push({ x, y: q50 });
+    if (lastBand) band.push({ x, y: lastBand });
+  });
   return { median, band };
 }
 

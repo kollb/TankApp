@@ -45,6 +45,10 @@ import dataclasses
 import datetime as dt
 import shutil
 import hashlib
+import multiprocessing as mp
+import os
+from concurrent.futures import ProcessPoolExecutor, as_completed
+from functools import partial
 import threading
 import time
 import uuid
@@ -118,12 +122,12 @@ def replay_window(
         except ValueError:
             raise ValueError("to_date muss ein ISO-Datum (JJJJ-MM-TT) sein.") from None
     else:
-        stop = today
-    if stop > today:
-        raise ValueError("to_date darf nicht in der Zukunft liegen.")
-    if stop <= start:
-        raise ValueError("to_date muss nach from_date liegen.")
-    if (stop - start).days > MAX_REPLAY_DAYS:
+        stop = today - dt.timedelta(days=1)
+    if stop >= today:
+        raise ValueError("to_date muss vor heute liegen (nur abgerechnete Tage).")
+    if stop < start:
+        raise ValueError("to_date darf nicht vor from_date liegen.")
+    if (stop - start).days + 1 > MAX_REPLAY_DAYS:
         raise ValueError(f"Zeitraum ist länger als {MAX_REPLAY_DAYS} Tage.")
     return start.isoformat(), (stop + dt.timedelta(days=1)).isoformat()
 
@@ -158,6 +162,7 @@ def _scratch_settings(settings, workdir):
         settings,
         data=workdir / "data",
         archive=workdir / "archive",
+        model_workers=1,
     )
 
 
@@ -176,10 +181,15 @@ def load_dataset(settings, from_date: str, to_date: str, *, fuel: str = "e10"):
     lookup = export_influx.station_lookup(settings.polling)
     export_influx.wait_until_ready(env, timeout=30)
     target = settings.runtime / "replay" / f"history_{fuel}.csv.gz"
+    # Auch der erste Fold braucht dieselbe Vorgeschichte wie der Live-Refresh.
+    # Ein zusätzlicher Tag deckt die lokale Kalenderkante (DST) ab.
+    export_start = dt.datetime.fromisoformat(start).replace(tzinfo=UTC) - dt.timedelta(
+        days=max(0, int(settings.model_days)) + 1
+    )
     summary = (
         export_influx.export_prices(
             env,
-            dt.datetime.fromisoformat(start).replace(tzinfo=UTC),
+            export_start,
             dt.datetime.fromisoformat(stop).replace(tzinfo=UTC),
             lookup,
             fuel,
@@ -203,6 +213,7 @@ def load_dataset(settings, from_date: str, to_date: str, *, fuel: str = "e10"):
     summary = dict(summary)
     summary["checked_station_ids"] = [str(value) for value in lookup]
     summary["history_file"] = target.name
+    summary["history_from"] = export_start.isoformat()
     return frame, summary
 
 
@@ -335,6 +346,55 @@ def replay_gate_summary(
     }
 
 
+# Spawn statt Fork aus dem Web-Thread: keine geerbten Locks und kein
+# gleichzeitiges Patchen der globalen Datenquelle in mehreren Threads.
+_REPLAY_WORKER_DATA: dict[str, Any] = {}
+
+
+def _init_replay_worker(dataset, settings, cfg, params, fuel):
+    _REPLAY_WORKER_DATA.update(
+        dataset=dataset, settings=settings, cfg=cfg, params=params, fuel=fuel
+    )
+
+
+def _run_replay_worker(origin, workdir):
+    state = _REPLAY_WORKER_DATA
+    settings = dataclasses.replace(state["settings"], model_workers=1)
+    return run_fold(
+        dataset=state["dataset"],
+        settings_factory=partial(_scratch_settings, settings),
+        origin=origin,
+        cfg=state["cfg"],
+        workdir=workdir,
+        params=state["params"],
+        fuel=state["fuel"],
+    )
+
+
+def replay_workers() -> int:
+    from .model_jobs import available_cpu_count
+
+    try:
+        value = int(os.environ.get("TANKAPP_REPLAY_WORKERS", "0"))
+    except ValueError:
+        value = 0
+    return min(64, value) if value > 0 else min(4, available_cpu_count())
+
+
+def active_regime_start(settings, fuel: str, now: dt.datetime):
+    """Nur bestätigte, bereits wirksame Kanten der aktuellen Kohorte."""
+    from .gate_context import regime_ref_for
+    from zoneinfo import ZoneInfo
+
+    ref, _ = regime_ref_for(fuel, now, getattr(settings, "regimes", ()))
+    if not ref:
+        return None
+    stamp = dt.datetime.fromisoformat(ref)
+    if stamp.tzinfo is None:
+        stamp = stamp.replace(tzinfo=ZoneInfo("Europe/Berlin"))
+    return pd.Timestamp(stamp).tz_convert("UTC")
+
+
 def run_replay_job(
     settings,
     *,
@@ -380,7 +440,7 @@ def run_replay_job(
     started_clock = time.monotonic()
     run_id = uuid.uuid4().hex[:12]
     factory = settings_factory or (lambda workdir: _scratch_settings(settings, workdir))
-    workdir = settings.runtime / "replay" / "folds"
+    workdir = settings.runtime / "replay" / "folds" / run_id
 
     export_summary: dict[str, Any] = {}
     if dataset is None:
@@ -390,7 +450,8 @@ def run_replay_job(
             dataset, export_summary = load_dataset(
                 settings,
                 from_date,
-                to_date or (today or dt.date.today()).isoformat(),
+                to_date
+                or ((today or dt.date.today()) - dt.timedelta(days=1)).isoformat(),
                 fuel=fuel,
             )
         except Exception as exc:
@@ -471,16 +532,29 @@ def run_replay_job(
             total=total,
             message=f"{total} Tage Punkt für Punkt nachrechnen",
         )
+    now = (
+        dt.datetime.combine(today, dt.time.max, tzinfo=UTC)
+        if today
+        else dt.datetime.now(UTC)
+    )
+    regime_start = active_regime_start(settings, fuel, now)
+    pending = []
+    completed = 0
     for index, origin in enumerate(origins, start=1):
-        fold = run_fold(
-            dataset=dataset,
-            settings_factory=factory,
-            origin=origin,
-            cfg=cfg,
-            workdir=workdir / f"fold-{index:04d}",
-            params=params or DECISION_PARAMS,
-            fuel=fuel,
-        )
+        if regime_start is not None and origin < regime_start:
+            reasons["pre_regime"] = reasons.get("pre_regime", 0) + 1
+            completed += 1
+            if progress:
+                progress.step(
+                    completed,
+                    label=f"Tag {completed}/{total} · {origin.tz_convert(cfg.timezone).date()} · übersprungen (pre_regime)",
+                )
+        else:
+            pending.append((index, origin))
+
+    def collect(index, fold):
+        nonlocal completed
+        completed += 1
         evidence = fold.evidence or {}
         fold_dir = workdir / f"fold-{index:04d}"
         if fold.error:
@@ -510,11 +584,67 @@ def run_replay_job(
         if not fold.error:
             shutil.rmtree(fold_dir, ignore_errors=True)
         if progress:
-            label = f"Tag {index}/{total} · {fold.day}"
+            label = f"Tag {completed}/{total} · {fold.day}"
             if fold.error:
                 label += " · Fehler"
                 progress.note(f"{label}: {fold.error[:160]}", sticky=False)
-            progress.step(index, label=label)
+            progress.step(completed, label=label)
+
+    workers = min(replay_workers(), len(pending))
+    # Custom factories are frequently closures supplied by test/CLI callers;
+    # they cannot be pickled and deliberately keep the serial path.
+    if workers <= 1 or settings_factory is not None:
+        for index, origin in pending:
+            fold = run_fold(
+                dataset=dataset,
+                settings_factory=factory,
+                origin=origin,
+                cfg=cfg,
+                workdir=workdir / f"fold-{index:04d}",
+                params=params or DECISION_PARAMS,
+                fuel=fuel,
+            )
+            collect(index, fold)
+    else:
+        pool = ProcessPoolExecutor(
+            max_workers=workers,
+            mp_context=mp.get_context("spawn"),
+            initializer=_init_replay_worker,
+            initargs=(dataset, settings, cfg, params or DECISION_PARAMS, fuel),
+        )
+        try:
+            futures = {
+                pool.submit(
+                    _run_replay_worker, origin, workdir / f"fold-{index:04d}"
+                ): (index, origin)
+                for index, origin in pending
+            }
+            for future in as_completed(futures):
+                index, origin = futures[future]
+                try:
+                    fold = future.result()
+                except Exception as exc:
+                    from .replay import ReplayFold
+
+                    fold = ReplayFold(
+                        origin=origin.isoformat(),
+                        day=origin.tz_convert(cfg.timezone).date().isoformat(),
+                        origin_hour=decision_hour,
+                        fuel=fuel,
+                        pooling="shared",
+                        model_contract="unknown",
+                        horizon_hours=168,
+                        data_quality="unknown",
+                        regime_ref=None,
+                        error=f"{type(exc).__name__}: {exc}",
+                    )
+                collect(index, fold)
+        finally:
+            pool.shutdown(wait=True, cancel_futures=True)
+    entries.sort(
+        key=lambda entry: (entry.get("replay_origin") or "", entry.get("id") or "")
+    )
+    errors.sort(key=lambda error: error.get("day") or "")
 
     if progress:
         progress.phase(

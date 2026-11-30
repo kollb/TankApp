@@ -31,12 +31,11 @@ Aufruf: ``.venv/bin/python data-tools/run_replay.py --help``.
 
 from __future__ import annotations
 
-import contextlib
 import json
 import math
 from dataclasses import dataclass, field, replace
 from pathlib import Path
-from typing import Any, Callable, Iterator
+from typing import Any, Callable
 
 import numpy as np
 import pandas as pd
@@ -338,29 +337,6 @@ def block_bootstrap_ci(
     return round(float(lo), 4), round(float(hi), 4)
 
 
-@contextlib.contextmanager
-def inject_data_sources(
-    history_csv: Path,
-) -> Iterator[None]:
-    """Dateneingänge der Produktionskette injizieren (nur Quellen, nie Logik).
-
-    ``app.history.prepare_archive`` liefert die Historie-CSV des Folds.
-    Die Live-/Coverage-CSV wird direkt aus demselben Point-in-Time-Datensatz
-    an ``refresh`` übergeben; es gibt keinen Influx-Export pro Fold.
-    """
-    import app.history as history_mod
-
-    def _archive(*_args, **_kwargs):
-        return ([history_csv], {"events": 1, "missing_days": 0})
-
-    orig_archive = history_mod.prepare_archive
-    history_mod.prepare_archive = _archive
-    try:
-        yield
-    finally:
-        history_mod.prepare_archive = orig_archive
-
-
 def legacy_mixed_verdict(store: dict[str, Any]) -> dict[str, Any]:
     """Bisheriges gemischtes Gate (vor 0.68.0): **alle** Historie gepoolt.
 
@@ -636,6 +612,7 @@ def run_fold(
     workdir.mkdir(parents=True, exist_ok=True)
     dataset = dataset.copy()
     dataset["timestamp"] = pd.to_datetime(dataset["timestamp"], utc=True)
+    dataset = dataset.sort_values("timestamp", kind="stable")
     before = dataset.loc[dataset["timestamp"] < origin]
     after = dataset.loc[dataset["timestamp"] >= origin]
     stations = sorted(before["station_id"].unique())
@@ -678,8 +655,23 @@ def run_fold(
                 rows_per_day=8,
                 now=origin,
             )
-        with inject_data_sources(history_csv):
-            refresh(settings, now=origin, offline_dataset=before)
+        refresh_result = refresh(
+            settings,
+            now=origin,
+            offline_dataset=before,
+            offline_history_csv=history_csv,
+            offline_config=cfg,
+        )
+        if not isinstance(refresh_result, dict) or refresh_result.get("state") not in (
+            "success",
+            "partial",
+        ):
+            detail = (
+                refresh_result.get("error_code")
+                if isinstance(refresh_result, dict)
+                else "invalid_result"
+            )
+            raise RuntimeError(f"replay_refresh_failed: {detail or 'unknown'}")
         published = publication(settings)
         fold.regime_ref = (published or {}).get("regime_ref")
         # A21-B5.1: Der Fold weist den Vertrag aus, den der Lauf tatsächlich
@@ -687,24 +679,20 @@ def run_fold(
         # Bootstrap-Halbwertszeit auf sieben Tage — dieser Lauf gehört in eine
         # eigene Kohorte, und die Replay-Auswertung darf ihn nicht mit
         # Standardläufen mitteln.
-        published_contexts = {
-            str(row.get("bootstrap_mode") or BOOTSTRAP_MODE_DEFAULT)
+        # Der Bootstrap-Modus kann je Station verschieden sein (lokale
+        # Monitor-Sperre). Er wird erst nach der Stationswahl zugeordnet;
+        # verschiedene Stationsverträge sind kein Fehler des gesamten Folds.
+        forecast_rows = [
+            row
             for row in published.get("forecasts", [])
-        }
-        if len(published_contexts) > 1:
-            fold.error = f"mixed_bootstrap_modes: {sorted(published_contexts)}"
-        mode = (
-            sorted(published_contexts)[0]
-            if published_contexts
-            else (BOOTSTRAP_MODE_DEFAULT)
-        )
-        fold.model_contract = f"profile_ar2+day_pair=1+shared=1+bootstrap={mode}"
+            if str(row.get("fuel") or "").lower() == fuel.lower()
+        ]
 
         truth_by_station: dict[str, pd.Series] = {}
         for station in stations:
             part = after.loc[after["station_id"] == station].set_index("timestamp")
             truth_by_station[station] = part["price"].astype(float)
-        per_station_scores: list[dict[str, Any]] = []
+        per_station_scores: list[tuple[str, dict[str, Any]]] = []
         for row in published.get("forecasts", []):
             if str(row.get("fuel") or "").lower() != fuel:
                 continue
@@ -718,17 +706,7 @@ def run_fold(
             if truth is None:
                 continue
             scores = quantile_scores(frame, truth)
-            per_station_scores.append(scores)
-            fold.pit_values.extend(scores["pit_values"])
-        if per_station_scores:
-            fold.mae_q50_ct = _mean_or_none(
-                [s["mae_q50_ct"] for s in per_station_scores]
-            )
-            fold.picp50 = _mean_or_none([s["picp50"] for s in per_station_scores])
-            fold.picp95 = _mean_or_none([s["picp95"] for s in per_station_scores])
-            fold.sharpness95_ct = _mean_or_none(
-                [s["sharpness95_ct"] for s in per_station_scores]
-            )
+            per_station_scores.append((str(row.get("station_id")), scores))
 
         def _query(cfg_, flux):
             rows_out = []
@@ -778,6 +756,34 @@ def run_fold(
         best_id = (primary.get("station") or {}).get("id") or (
             stations[0] if stations else ""
         )
+        selected_row = next(
+            (
+                row
+                for row in forecast_rows
+                if str(row.get("station_id")) == str(best_id)
+            ),
+            None,
+        )
+        from .gate_context import model_contract_id
+
+        fold.model_contract = model_contract_id(selected_row)
+        # Nur die ausgewählte Station bewerten, niemals unterschiedliche
+        # Bootstrap-Kohorten zu einer einzigen Kennzahl zusammenmitteln.
+        per_station_scores = [
+            scores for station, scores in per_station_scores if station == str(best_id)
+        ]
+        for scores in per_station_scores:
+            fold.pit_values.extend(scores["pit_values"])
+        if per_station_scores:
+            fold.mae_q50_ct = _mean_or_none(
+                [s["mae_q50_ct"] for s in per_station_scores]
+            )
+            fold.picp50 = _mean_or_none([s["picp50"] for s in per_station_scores])
+            fold.picp95 = _mean_or_none([s["picp95"] for s in per_station_scores])
+            fold.sharpness95_ct = _mean_or_none(
+                [s["sharpness95_ct"] for s in per_station_scores]
+            )
+
         truth = truth_by_station.get(best_id)
         anchor_ts = origin
         if truth is not None and anchor is not None:

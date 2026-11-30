@@ -137,3 +137,18 @@ describe("Preisverlauf: Mittagsmarken", () => {
     expect(berlinNoonsBetween(to, from)).toEqual([]);
   });
 });
+
+describe("95-%-Band", () => {
+  it("führt gültige Quantile vor dem Downsampling fort, ohne fehlende Anfangswerte zu erfinden", () => {
+    const points = [
+      { timestamp: iso(0), q50: 1.7, q025: 1.6, q975: 1.8 },
+      { timestamp: iso(1), q50: 1.7, q025: 1.61, q975: 1.79 },
+      { timestamp: iso(2), q50: 1.7, q025: null, q975: null },
+      { timestamp: iso(3), q50: 1.7, q025: null, q975: null },
+    ];
+    const series = forecastSeries(points, 2);
+    expect(series.band.map((p) => p.x)).toEqual(series.median.map((p) => p.x));
+    expect(series.band.map((p) => p.y)).toEqual([[1.6, 1.8], [1.61, 1.79], [1.61, 1.79]]);
+    expect(forecastSeries([{ timestamp: iso(0), q50: 1.7 }]).band).toEqual([]);
+  });
+});

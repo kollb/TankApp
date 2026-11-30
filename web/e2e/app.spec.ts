@@ -236,3 +236,15 @@ test("refresh revalidates the cached overview with its ETag", async ({ page }) =
   await expect.poll(() => responses).toContain(304);
   await expect(page.locator(".decision-card h2")).toHaveText("Jetzt tanken");
 });
+
+test("overview renders the 95 percent forecast band as a filled range", async ({ page }) => {
+  await mockApi(page);
+  await page.goto("/");
+  const chart = page.locator(".price-curve");
+  await expect(chart.getByText("95-%-Band")).toHaveCount(0); // legend sits outside SVG
+  const band = chart.locator(".apexcharts-rangeArea-series path.apexcharts-rangeArea");
+  await expect(band).toHaveCount(1);
+  await expect(band).not.toHaveAttribute("fill", "none");
+  const shape = await band.getAttribute("d");
+  expect(shape?.length).toBeGreaterThan(100);
+});

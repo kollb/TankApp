@@ -151,7 +151,15 @@ def _report_publication_size(
     return text
 
 
-def refresh(settings: Settings, now=None, progress=None, *, offline_dataset=None):
+def refresh(
+    settings: Settings,
+    now=None,
+    progress=None,
+    *,
+    offline_dataset=None,
+    offline_history_csv=None,
+    offline_config=None,
+):
     # Heavy numerical dependencies are confined to this worker, not the live API.
     import pandas as pd
     import export_influx as influx
@@ -193,7 +201,9 @@ def refresh(settings: Settings, now=None, progress=None, *, offline_dataset=None
         return {"state": "waiting", "error_code": error or "influx_not_configured"}
     # O36: eine Quelle — dieselbe Factory nutzt der standalone Selektions-Job
     # (Konzept §3.2 Feiertags-Dummy, §5.5 Schicht-A-Anker aus den Settings).
-    cfg = engine_config(settings)
+    if offline_config is not None and offline_dataset is None:
+        raise ValueError("offline_config benötigt offline_dataset")
+    cfg = offline_config if offline_config is not None else engine_config(settings)
     origin = (
         (pd.Timestamp(now) if now is not None else pd.Timestamp.now(tz="UTC"))
         .tz_convert("UTC")
@@ -316,14 +326,20 @@ def refresh(settings: Settings, now=None, progress=None, *, offline_dataset=None
                 f"models: bereite Archiv {start} bis {local_day} auf ...",
                 flush=True,
             )
-            history_paths, archive_quality = prepare_archive(
-                settings.archive,
-                metas,
-                settings.model_fuels,
-                start,
-                local_day,
-                settings.runtime / "archive-cache",
-            )
+            if offline_history_csv is not None:
+                if offline_dataset is None:
+                    raise ValueError("offline_history_csv benötigt offline_dataset")
+                history_paths = [offline_history_csv]
+                archive_quality = {"events": 1, "missing_days": 0}
+            else:
+                history_paths, archive_quality = prepare_archive(
+                    settings.archive,
+                    metas,
+                    settings.model_fuels,
+                    start,
+                    local_day,
+                    settings.runtime / "archive-cache",
+                )
             print(
                 f"models: Archiv: {archive_quality.get('events', '?')} Ereignisse, "
                 f"{archive_quality.get('missing_days', '?')} fehlende Tage",
