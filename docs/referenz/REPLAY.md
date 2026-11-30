@@ -15,6 +15,7 @@
 - [Aufruf](#aufruf)
 - [Abnahme-Manifest (seit 0.70.0)](#abnahme-manifest-seit-0700)
 - [Grenzen](#grenzen)
+- [Verifikation der numerischen Pfade](#verifikation-der-numerischen-pfade)
 
 ## Zweck
 
@@ -202,3 +203,67 @@ Tag ist zulässig. Es gibt derzeit keinen Replay-Abbruchknopf oder eine
 Abbruch-API. Bei einer Ausnahme werden noch nicht gestartete Pool-Aufgaben
 abgebrochen; bereits laufende Folds werden beim Herunterfahren abgewartet.
 Ein Containerabbruch kann nicht gespeicherte Ergebnisse verlieren.
+
+## Verifikation der numerischen Pfade
+
+Der Replay misst Güte. Ob die **Optimierungen** der Modellkette noch dieselben
+Zahlen rechnen wie ihre Definition, prüft ein eigenes Werkzeug:
+`data-tools/benchmark_replay_optimizations.py`.
+
+Hintergrund: Methode 2 (Block-Tensor, segmentweise PAVA-Deduplizierung &
+Quantile) und Methode 3 (Gitter & Serialisierung) sind der einzige
+Standardpfad, Methode 1 (IRLS-Warm-Start/Cholesky) ist verworfen und ausgebaut
+— Einzelheiten in [ENGINE.md](ENGINE.md#numerische-pfade-produktionsstand-seit-abschluss-teil-b-30112026).
+Weil es im Produktivcode keinen Referenz-Zweig mehr gibt, **liegt die
+Referenzlogik im Skript**: Es fährt die unveränderte Produktionskette und
+rechnet jeden optimierten Baustein zusätzlich mit seiner naiven Definition
+nach (PAVA, `np.nanquantile`, zeilenweise 12-Uhr-Projektung, Slot-Mediane,
+Tageskalender, Konkatenieren + Median, isinstance-JSON, Feiertags-Cache
+kalt/warm).
+
+```bash
+# Default ohne externe Daten: deterministischer Ersatzbestand
+# (CI-fähig; das Skript selbst läuft heute in keinem Workflow.)
+OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1 \
+    .venv/bin/python data-tools/benchmark_replay_optimizations.py
+
+# Reale Daten: CSV-/Parquet-Export über 7–14 Tage
+.venv/bin/python data-tools/benchmark_replay_optimizations.py \
+    --history-csv data/exports/history.csv --days 14
+
+# Reine Laufzeitmessung ohne Referenz-Nachrechnung
+.venv/bin/python data-tools/benchmark_replay_optimizations.py --timing
+```
+
+**Exit-Codes:** `0` = Parität, `1` = Abweichung oder Fold-Fehler, `2` = falsche
+Benutzung (Datei fehlt, Fenster außerhalb 7–14 Tage, unlesbares Schema).
+`--out PFAD` legt den Bericht zusätzlich als JSON ab.
+
+Geprüft werden acht Bausteine; der Bericht nennt je Baustein die Anzahl der
+geprüften Aufrufe und die maximale absolute Abweichung. Alles muss exakt `0.0`
+sein, mit einer benannten Ausnahme: `_fast_path_quantiles` kann im **letzten
+Bit** von `np.nanquantile` abweichen, weil NumPy zweigeteilt interpoliert und
+der schnelle Pfad einseitig (Budget `QUANTILE_ULP_BUDGET = 8` ulp der
+Preisskala, absolut statt relativ — sonst schlägt es bei einem
+Interpolationsergebnis nahe 0 grundlos an; auf 0,1 ct/L gerundet ist die
+Differenz null).
+
+**Grenzen — ehrlich benannt:**
+
+- **Parität ≠ Qualität.** Das Werkzeug beweist, dass die Optimierung dieselbe
+  Zahl rechnet. Es sagt nichts über PICP, Brier oder Regret; dafür ist der
+  Replay oben da.
+- **Nicht erreichte Bausteine sind kein Nachweis.** Der Bericht weist sie als
+  `nicht erreicht` aus. Ein Export mit weniger als vier Stationen erreicht
+  `day_block_bootstrap` nie, weil die Leave-one-out-Basis der Stationsauswahl
+  ≥ 4 Stationen verlangt.
+- **Serielle Ausführung ist Voraussetzung** (`model_workers=1`, vom Skript
+  gesetzt): Die Prüfhüllen leben im Elternprozess und überleben keinen
+  `ProcessPoolExecutor`.
+- **Kein Abnahmebeleg.** Ein Lauf auf dem Ersatzbestand ist Regression; ein
+  Lauf auf einem Export ist Paritätsnachweis auf diesen Daten. Beides ersetzt
+  nicht den `acceptance`-Lauf mit zeitlich unangetastetem Holdout
+  ([LUECKEN](../planung/LUECKEN.md)).
+- Der historische Einzelvergleich (Referenz / Methode 1 / 2 / 3, 1,577× für
+  Methode 2+3 bei 0,0 maximaler Abweichung) ist archiviert und wird nicht neu
+  geschrieben: [REPLAY-OPTIMIERUNG-2026-11-30.md](../archiv/REPLAY-OPTIMIERUNG-2026-11-30.md).

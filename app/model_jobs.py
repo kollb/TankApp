@@ -142,15 +142,12 @@ def _published(value):
     return round(number, PUBLICATION_DECIMALS)
 
 
-def _published_quantile(value):
-    """Forecast bands at 0.1 ct/L precision, as promised by O10."""
-    if value is None:
-        return None
-    number = float(value)
-    if math.isnan(number):
-        return number
-    # 0.001 €/L = 0.1 ct/L. It saves output and avoids faux precision.
-    return round(number, 3)
+# 0.001 €/L = 0.1 ct/L — the O10 publication precision for forecast bands.
+# It saves output and avoids faux precision. ``_records`` applies the rule
+# inline (a publication has tens of thousands of cells and the per-value
+# call overhead showed up in the O22 budget), so this constant is the single
+# definition: keep both in sync.
+QUANTILE_DECIMALS = 3
 
 
 _POOL_FAILURES = (OSError, ImportError, RuntimeError, ValueError)
@@ -491,100 +488,64 @@ def _backtest(
 def _records(frame) -> list[dict[str, Any]]:
     """Serialize public horizon quantiles and support evidence without a frame copy.
 
-    Bands use :func:`_published_quantile` at 0.1 ct/L (O10); draw prices stay
-    separately compact at four decimals for the O22 publication budget.
-    """
-    from engine import models as _models_mod
+    Bands are published at :data:`QUANTILE_DECIMALS` (0.1 ct/L, O10); draw
+    prices stay separately compact at four decimals for the O22 publication
+    budget.
 
+    Spaltenweise ``tolist()`` statt ``itertuples``/``.iloc``: dieselben Werte,
+    aber ohne pandas-Indexierung je Zelle (eine Veröffentlichung hat
+    zehntausende Zeilen × ~10 Spalten).
+    """
     supports = frame.get("support_days")
     supported = frame.get("supported")
     has_prov = supports is not None or supported is not None
-    if _models_mod.METHOD_3_FAST_GRIDS:
-        stamps = [stamp.isoformat() for stamp in frame.index]
-        col_arrays = [
-            frame[col].to_numpy(dtype=float, copy=False).tolist()
-            for col in HORIZON_VALUE_COLUMNS
-        ]
-        sup_days_list = (
-            supports.to_numpy(copy=False).tolist() if supports is not None else None
-        )
-        sup_bool_list = (
-            supported.to_numpy(copy=False).tolist() if supported is not None else None
-        )
-        keys = ("timestamp", *HORIZON_VALUE_COLUMNS)
-        records = []
-        for pos, ts_str in enumerate(stamps):
-            q_vals = []
-            for col_vals in col_arrays:
-                v = col_vals[pos]
-                if v is None:
-                    q_vals.append(None)
-                else:
-                    num = float(v)
-                    q_vals.append(num if math.isnan(num) else round(num, 3))
-            record = dict(zip(keys, (ts_str, *q_vals)))
-            if has_prov:
-                s_days = None
-                if sup_days_list is not None:
-                    try:
-                        parsed = float(sup_days_list[pos])
-                        s_days = (
-                            int(parsed)
-                            if math.isfinite(parsed) and parsed >= 0
-                            else None
-                        )
-                    except (TypeError, ValueError):
-                        pass
-                s_val = None
-                if sup_bool_list is not None:
-                    raw = sup_bool_list[pos]
-                    try:
-                        s_val = (
-                            bool(raw)
-                            if raw is not None
-                            and not (isinstance(raw, float) and math.isnan(raw))
-                            else None
-                        )
-                    except (TypeError, ValueError):
-                        s_val = None
-                record["support_days"] = s_days
-                record["supported"] = s_val
-            records.append(record)
-        return records
-
-    values = frame.loc[:, HORIZON_VALUE_COLUMNS].itertuples(index=False, name=None)
+    stamps = [stamp.isoformat() for stamp in frame.index]
+    col_arrays = [
+        frame[col].to_numpy(dtype=float, copy=False).tolist()
+        for col in HORIZON_VALUE_COLUMNS
+    ]
+    sup_days_list = (
+        supports.to_numpy(copy=False).tolist() if supports is not None else None
+    )
+    sup_bool_list = (
+        supported.to_numpy(copy=False).tolist() if supported is not None else None
+    )
+    keys = ("timestamp", *HORIZON_VALUE_COLUMNS)
     records = []
-    for position, (stamp, row) in enumerate(zip(frame.index, values)):
-        support_days = None
-        if supports is not None:
-            try:
-                parsed = float(supports.iloc[position])
-                support_days = (
-                    int(parsed) if math.isfinite(parsed) and parsed >= 0 else None
-                )
-            except (TypeError, ValueError):
-                pass
-        supported_value = None
-        if supported is not None:
-            raw = supported.iloc[position]
-            try:
-                supported_value = (
-                    bool(raw)
-                    if raw is not None
-                    and not (isinstance(raw, float) and math.isnan(raw))
-                    else None
-                )
-            except (TypeError, ValueError):
-                supported_value = None
-        record = dict(
-            zip(
-                ("timestamp", *HORIZON_VALUE_COLUMNS),
-                (stamp.isoformat(), *(_published_quantile(value) for value in row)),
-            )
-        )
+    for pos, ts_str in enumerate(stamps):
+        q_vals = []
+        for col_vals in col_arrays:
+            v = col_vals[pos]
+            if v is None:
+                q_vals.append(None)
+            else:
+                num = float(v)
+                q_vals.append(num if math.isnan(num) else round(num, QUANTILE_DECIMALS))
+        record = dict(zip(keys, (ts_str, *q_vals)))
         if has_prov:
-            record["support_days"] = support_days
-            record["supported"] = supported_value
+            s_days = None
+            if sup_days_list is not None:
+                try:
+                    parsed = float(sup_days_list[pos])
+                    s_days = (
+                        int(parsed) if math.isfinite(parsed) and parsed >= 0 else None
+                    )
+                except (TypeError, ValueError):
+                    pass
+            s_val = None
+            if sup_bool_list is not None:
+                raw = sup_bool_list[pos]
+                try:
+                    s_val = (
+                        bool(raw)
+                        if raw is not None
+                        and not (isinstance(raw, float) and math.isnan(raw))
+                        else None
+                    )
+                except (TypeError, ValueError):
+                    s_val = None
+            record["support_days"] = s_days
+            record["supported"] = s_val
         records.append(record)
     return records
 

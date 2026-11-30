@@ -224,14 +224,14 @@ def calendar_before(origin: pd.Timestamp, days: int, cfg: Config) -> pd.Timestam
     ).tz_convert("UTC")
 
 
-# Numerische Optimierungs-Schalter (Teil B — Benchmark & Einzel-Ablation,
-# Default True = volle mathematisch äquivalente Beschleunigung aktiv):
-#   METHOD_1_FAST_SOLVERS: Normalgleichungs-Cholesky-IRLS + sortierte Slot-Mediane
-#   METHOD_2_FAST_BOOTSTRAP: 2D-Block-Gather + Integer-Key-Segment-PAVA + schnelle Quantile
-#   METHOD_3_FAST_GRIDS: gecachte Feiertags-/Feature-Gitter + schnelle ISO-Formatierung
-METHOD_1_FAST_SOLVERS: bool = True
-METHOD_2_FAST_BOOTSTRAP: bool = True
-METHOD_3_FAST_GRIDS: bool = True
+# Produktionsstand der numerischen Optimierungen (Teil B, Abschluss 30.11.2026):
+# Die vektorisierten Pfade sind der einzige Standardpfad — es gibt keine
+# experimentellen Schalter mehr. Methode 2 (Block-Tensor, segmentweise
+# PAVA-Deduplizierung & Quantile) und Methode 3 (Gitter & Serialisierung)
+# sind produktiv fest verdrahtet; Methode 1 (IRLS-Warm-Start/Cholesky) wurde
+# verworfen (kein Speedup, unnötige Komplexität) und ist vollständig
+# ausgebaut. Der Huber-IRLS-Solver läuft auf dem Referenzpfad (lstsq).
+# Siehe docs/referenz/ENGINE.md und docs/referenz/REPLAY.md.
 
 _LAW_SINCE_CACHE: dict[tuple[str, str], pd.Timestamp] = {}
 
@@ -330,61 +330,39 @@ def isotonic_decreasing(values: np.ndarray) -> np.ndarray:
     size = values.size
     if size < 2:
         return values.copy()
-    if METHOD_2_FAST_BOOTSTRAP:
-        vals_list = values.tolist()
-        prev = vals_list[0]
-        violated = False
-        for v in vals_list[1:]:
-            if v > prev:
-                violated = True
-                break
-            prev = v
-        if not violated:
-            return values.copy()
-        b_vals: list[float] = []
-        b_cnts: list[int] = []
-        append_v = b_vals.append
-        append_c = b_cnts.append
-        pop_v = b_vals.pop
-        pop_c = b_cnts.pop
-        for v in vals_list:
-            c = 1
-            while b_vals and b_vals[-1] < v:
-                pv = pop_v()
-                pc = pop_c()
-                tot = pc + c
-                v = (pv * pc + v * c) / tot
-                c = tot
-            append_v(v)
-            append_c(c)
-        if len(b_cnts) == size:
-            return np.array(b_vals, dtype=float)
-        return np.repeat(np.array(b_vals, dtype=float), b_cnts)
-    # Klassischer Pfad (Referenz für Einzel-Ablation):
-    if bool(np.all(np.diff(values) <= 0)):
+    # Liste statt NumPy-Iteration: ein bereits monoton fallender Verlauf
+    # (der Regelfall nach der 12-Uhr-Projektion) kostet nur einen
+    # Vorwärtsvergleich, und PAVA selbst läuft auf reinen Python-Floats
+    # (bitgleich zu float64) ohne Elementzugriff pro Schleifendurchlauf.
+    vals_list = values.tolist()
+    prev = vals_list[0]
+    violated = False
+    for v in vals_list[1:]:
+        if v > prev:
+            violated = True
+            break
+        prev = v
+    if not violated:
         return values.copy()
-    block_values = np.empty(size, dtype=float)
-    block_counts = np.empty(size, dtype=np.int64)
-    top = 0
-    for value in values:
-        block_values[top] = float(value)
-        block_counts[top] = 1
-        top += 1
-        while top > 1 and block_values[top - 2] < block_values[top - 1]:
-            count = block_counts[top - 2] + block_counts[top - 1]
-            block_values[top - 2] = (
-                block_values[top - 2] * block_counts[top - 2]
-                + block_values[top - 1] * block_counts[top - 1]
-            ) / count
-            block_counts[top - 2] = count
-            top -= 1
-    out = np.empty(size, dtype=float)
-    start = 0
-    for position in range(top):
-        count = int(block_counts[position])
-        out[start : start + count] = block_values[position]
-        start += count
-    return out
+    b_vals: list[float] = []
+    b_cnts: list[int] = []
+    append_v = b_vals.append
+    append_c = b_cnts.append
+    pop_v = b_vals.pop
+    pop_c = b_cnts.pop
+    for v in vals_list:
+        c = 1
+        while b_vals and b_vals[-1] < v:
+            pv = pop_v()
+            pc = pop_c()
+            tot = pc + c
+            v = (pv * pc + v * c) / tot
+            c = tot
+        append_v(v)
+        append_c(c)
+    if len(b_cnts) == size:
+        return np.array(b_vals, dtype=float)
+    return np.repeat(np.array(b_vals, dtype=float), b_cnts)
 
 
 def wall_clock_hour(times, hour: int = 12, days_back=0):
@@ -526,81 +504,72 @@ def project_paths(
     statt ``bootstrap_samples`` projizierter Vollpfade. Eindeutige Zeilen
     werden einmal projiziert und über ``inverse`` auf alle Pfade zurück-
     geschrieben — bitgleich zur skalaren Projektion jedes einzelnen Pfads.
+
+    Wenn ``day_codes``/``day_draws`` mitgegeben werden (der Bootstrap liefert
+    beides), ersetzt eine Ganzzahl-Schlüssel-Deduplizierung über die gezogenen
+    Tagesblöcke das teure ``np.unique(axis=0)`` über alle Pfade: ein Segment
+    berührt höchstens zwei Kalendertage, also trägt das Paar
+    ``(Draw erster Tag, Draw zweiter Tag)`` bereits die ganze Information der
+    Zeile.
     """
     paths = np.asarray(paths, dtype=float)
     law = law_since_utc(cfg).tz_convert(cfg.timezone)
     if segments is None:
         segments = _segment_bounds(index.tz_convert(cfg.timezone))
-    if METHOD_2_FAST_BOOTSTRAP:
-        n_samples = paths.shape[0]
-        can_key_dedup = (
-            day_codes is not None
-            and day_draws is not None
-            and day_draws.shape[0] == n_samples
-            and len(day_codes) == len(index)
-            and n_samples > 0
-        )
-        max_draw_base = (
-            int(day_draws.max()) + 1 if can_key_dedup and day_draws.size else 1
-        )
-        for start, stop, boundary in segments:
-            if boundary < law or stop - start < 2:
-                continue
-            chunk = paths[:, start:stop]
-            if can_key_dedup:
-                seg_days = day_codes[start:stop]
-                first_d = int(seg_days[0])
-                last_d = int(seg_days[-1])
-                if first_d == last_d:
-                    keys = day_draws[:, first_d]
-                elif last_d == first_d + 1 and bool(
-                    np.all((seg_days == first_d) | (seg_days == last_d))
-                ):
-                    keys = day_draws[:, first_d] * max_draw_base + day_draws[:, last_d]
-                else:
-                    keys = None
-                if keys is not None:
-                    _, first_idx, inverse = np.unique(
-                        keys, return_index=True, return_inverse=True
-                    )
-                    unique_rows = chunk[first_idx].copy()
-                    finite_mask = np.isfinite(unique_rows[0])
-                    if finite_mask.all():
-                        for row in range(len(unique_rows)):
-                            unique_rows[row] = isotonic_decreasing(unique_rows[row])
-                    elif np.array_equal(
-                        np.isfinite(unique_rows),
-                        np.broadcast_to(finite_mask, unique_rows.shape),
-                    ):
-                        if finite_mask.any():
-                            for row in range(len(unique_rows)):
-                                unique_rows[row, finite_mask] = isotonic_decreasing(
-                                    unique_rows[row, finite_mask]
-                                )
-                    else:
-                        for row in range(len(unique_rows)):
-                            fm = np.isfinite(unique_rows[row])
-                            if fm.any():
-                                unique_rows[row, fm] = isotonic_decreasing(
-                                    unique_rows[row, fm]
-                                )
-                    paths[:, start:stop] = unique_rows[inverse]
-                    continue
-            dedup_input = np.where(np.isnan(chunk), np.inf, chunk)
-            unique, inverse = np.unique(dedup_input, axis=0, return_inverse=True)
-            for row in range(len(unique)):
-                row_values = np.where(unique[row] == np.inf, np.nan, unique[row])
-                fm = np.isfinite(row_values)
-                if fm.any():
-                    row_values[fm] = isotonic_decreasing(row_values[fm])
-                unique[row] = row_values
-            paths[:, start:stop] = unique[inverse]
-        return paths
-
+    n_samples = paths.shape[0]
+    can_key_dedup = (
+        day_codes is not None
+        and day_draws is not None
+        and day_draws.shape[0] == n_samples
+        and len(day_codes) == len(index)
+        and n_samples > 0
+    )
+    max_draw_base = int(day_draws.max()) + 1 if can_key_dedup and day_draws.size else 1
     for start, stop, boundary in segments:
-        if boundary < law:
+        # ``stop - start < 2``: über einen einzelnen Punkt ist die Projektion
+        # die Identität (``isotonic_decreasing`` kopiert ab Größe < 2).
+        if boundary < law or stop - start < 2:
             continue
         chunk = paths[:, start:stop]
+        if can_key_dedup:
+            seg_days = day_codes[start:stop]
+            first_d = int(seg_days[0])
+            last_d = int(seg_days[-1])
+            if first_d == last_d:
+                keys = day_draws[:, first_d]
+            elif last_d == first_d + 1 and bool(
+                np.all((seg_days == first_d) | (seg_days == last_d))
+            ):
+                keys = day_draws[:, first_d] * max_draw_base + day_draws[:, last_d]
+            else:
+                keys = None
+            if keys is not None:
+                _, first_idx, inverse = np.unique(
+                    keys, return_index=True, return_inverse=True
+                )
+                unique_rows = chunk[first_idx].copy()
+                finite_mask = np.isfinite(unique_rows[0])
+                if finite_mask.all():
+                    for row in range(len(unique_rows)):
+                        unique_rows[row] = isotonic_decreasing(unique_rows[row])
+                elif np.array_equal(
+                    np.isfinite(unique_rows),
+                    np.broadcast_to(finite_mask, unique_rows.shape),
+                ):
+                    if finite_mask.any():
+                        for row in range(len(unique_rows)):
+                            unique_rows[row, finite_mask] = isotonic_decreasing(
+                                unique_rows[row, finite_mask]
+                            )
+                else:
+                    for row in range(len(unique_rows)):
+                        fm = np.isfinite(unique_rows[row])
+                        if fm.any():
+                            unique_rows[row, fm] = isotonic_decreasing(
+                                unique_rows[row, fm]
+                            )
+                paths[:, start:stop] = unique_rows[inverse]
+                continue
         # NaN als endlichen Stellvertreter kodieren: ``np.unique`` vergleicht
         # NaN != NaN und würde Zeilen mit identischem NaN-Muster (gleiche
         # Ziehung) nie zusammenführen — die Deduplizierung liefe sonst für
@@ -609,85 +578,29 @@ def project_paths(
         # Projektion wieder zu NaN.
         dedup_input = np.where(np.isnan(chunk), np.inf, chunk)
         unique, inverse = np.unique(dedup_input, axis=0, return_inverse=True)
-        sub_index = index[start:stop]
-        sub_segments = [(0, stop - start, boundary)]
         for row in range(len(unique)):
             row_values = np.where(unique[row] == np.inf, np.nan, unique[row])
-            unique[row] = noon_law_projection(
-                row_values, sub_index, cfg, segments=sub_segments
-            )
+            fm = np.isfinite(row_values)
+            if fm.any():
+                row_values[fm] = isotonic_decreasing(row_values[fm])
+            unique[row] = row_values
         paths[:, start:stop] = unique[inverse]
     return paths
 
 
-def _wls_cholesky(
-    x: np.ndarray, y: np.ndarray, weight: np.ndarray | None = None
-) -> np.ndarray:
-    """Gewichtetes kleinstes Quadrat über skalierte Normalgleichungen + Cholesky.
+def huber_fit(x: np.ndarray, y: np.ndarray) -> np.ndarray:
+    """Huber-IRLS über den numerisch stabilen Referenzpfad (``lstsq``).
 
-    Auf gut konditionierten Designmatrizen (Regelfall der 13-Spalten-Struktur)
-    ist ``X^T W X`` (13 × 13) um Faktor ~3,5 schneller als ``np.linalg.lstsq``
-    über die volle ``N × 13``-Matrix. Bei Kollinearität (z. B. konstantes
-    ``jump_age = 168`` ohne beobachteten Sprung) fällt der Löser automatisch
-    auf die SVD-Minimum-Norm-Lösung ``lstsq`` zurück — bitgleich zu B0.
+    Jedes IRLS-Schritt löst das gewichtete Ausgleichsproblem mit
+    ``np.linalg.lstsq`` (SVD) — das ist auch bei nahezu kollinearen
+    Eingaben (z. B. konstantes ``jump_age = 168`` ohne beobachteten Sprung)
+    die Minimum-Norm-Lösung und braucht keinen Sonderpfad. Der früher
+    vorhandene Warm-Start/Cholesky-Zweig (Methode 1) ist ausgebaut: Er
+    brachte im Benchmark keinen Speedup (0,983×) und zusätzliche
+    Komplexität.
     """
-    if weight is None:
-        xw = x
-    else:
-        xw = x * weight[:, None]
-    a = xw.T @ x
-    diag = np.diag(a)
-    if diag.size > 0 and bool(np.all(diag > 1e-14)):
-        inv_sd = 1.0 / np.sqrt(diag)
-        corr = a * (inv_sd[:, None] * inv_sd[None, :])
-        try:
-            l_corr = np.linalg.cholesky(corr)
-            if float(np.min(np.diag(l_corr))) > 1e-5:
-                b = (xw.T @ y) * inv_sd
-                beta = np.linalg.solve(corr, b) * inv_sd
-                if bool(np.all(np.isfinite(beta))):
-                    return beta
-        except np.linalg.LinAlgError:
-            pass
-    root = None if weight is None else np.sqrt(weight)
-    return np.linalg.lstsq(
-        x if root is None else x * root[:, None],
-        y if root is None else y * root,
-        rcond=None,
-    )[0]
-
-
-def huber_fit(
-    x: np.ndarray, y: np.ndarray, *, beta_init: np.ndarray | None = None
-) -> np.ndarray:
-    tol = 1e-10 if beta_init is not None else 1e-8
-    if METHOD_1_FAST_SOLVERS:
-        beta = (
-            np.asarray(beta_init, dtype=float).copy()
-            if beta_init is not None
-            else _wls_cholesky(x, y)
-        )
-        for _ in range(30):
-            residual = y - x @ beta
-            med = float(np.median(residual))
-            scale = max(
-                1.4826 * float(np.median(np.abs(residual - med))),
-                0.0005,
-            )
-            weight = np.minimum(
-                1.0, 1.345 * scale / np.maximum(np.abs(residual), 1e-12)
-            )
-            updated = _wls_cholesky(x, y, weight)
-            if np.max(np.abs(updated - beta)) < tol:
-                return updated
-            beta = updated
-        return beta
-
-    beta = (
-        np.asarray(beta_init, dtype=float).copy()
-        if beta_init is not None
-        else np.linalg.lstsq(x, y, rcond=None)[0]
-    )
+    tol = 1e-8
+    beta = np.linalg.lstsq(x, y, rcond=None)[0]
     for _ in range(30):
         residual = y - x @ beta
         scale = max(
@@ -876,37 +789,33 @@ def _profile_level(values: np.ndarray, slot_index: np.ndarray) -> np.ndarray:
     Nicht-parametrisch: statt einer Sinusform wird der beobachtete
     Tagesverlauf je Slot genommen. Ein Slot ohne Beobachtung bleibt NaN —
     kein Auffüllen aus Nachbarstunden, sonst wäre das „Profil“ erfunden.
+
+    Einmal stabil nach Slot sortiert, dann je Slot mit ``searchsorted`` die
+    Grenzen bestimmen und den exakten Median aus den sortierten Werten
+    nehmen — bitgleich zu ``np.nanmedian`` je Slot-Maske, aber ohne 288
+    Boolean-Masken über das volle Fenster.
     """
     level = np.full(288, np.nan)
-    if METHOD_1_FAST_SOLVERS:
-        present = ~np.isnan(values)
-        if not present.any():
-            return level
-        s = slot_index[present]
-        v = values[present]
-        order = np.argsort(s, kind="stable")
-        s_sorted = s[order]
-        v_sorted = v[order]
-        starts = np.searchsorted(s_sorted, np.arange(288))
-        ends = np.searchsorted(s_sorted, np.arange(288), side="right")
-        for slot in range(288):
-            a = int(starts[slot])
-            b = int(ends[slot])
-            if a < b:
-                chunk = np.sort(v_sorted[a:b])
-                m = b - a
-                half = m >> 1
-                level[slot] = (
-                    chunk[half] if (m & 1) else 0.5 * (chunk[half - 1] + chunk[half])
-                )
+    present = ~np.isnan(values)
+    if not present.any():
         return level
-
+    s = slot_index[present]
+    v = values[present]
+    order = np.argsort(s, kind="stable")
+    s_sorted = s[order]
+    v_sorted = v[order]
+    starts = np.searchsorted(s_sorted, np.arange(288))
+    ends = np.searchsorted(s_sorted, np.arange(288), side="right")
     for slot in range(288):
-        mask = slot_index == slot
-        if mask.any():
-            with warnings.catch_warnings():
-                warnings.simplefilter("ignore", RuntimeWarning)
-                level[slot] = np.nanmedian(values[mask])
+        a = int(starts[slot])
+        b = int(ends[slot])
+        if a < b:
+            chunk = np.sort(v_sorted[a:b])
+            m = b - a
+            half = m >> 1
+            level[slot] = (
+                chunk[half] if (m & 1) else 0.5 * (chunk[half - 1] + chunk[half])
+            )
     return level
 
 
@@ -1110,14 +1019,7 @@ def mask_count(mask: np.ndarray) -> int:
     return int(np.count_nonzero(mask))
 
 
-def fit(
-    series: PriceSeries,
-    origin,
-    cfg: Config,
-    *,
-    beta_init: np.ndarray | None = None,
-    pool_beta_init: np.ndarray | None = None,
-) -> dict:
+def fit(series: PriceSeries, origin, cfg: Config) -> dict:
     origin = utc_time(origin, cfg.timezone)
     if origin != origin.floor(f"{cfg.step_minutes}min"):
         raise ValueError("Fit-Cutoff muss auf dem 5-Minuten-Raster liegen.")
@@ -1146,13 +1048,12 @@ def fit(
     price = frame.price
     valid = price.notna().to_numpy()
     drift = market_drift(price, origin, cfg)
-    local_index = index.tz_convert(cfg.timezone) if METHOD_3_FAST_GRIDS else None
-    local_norm = local_index.normalize() if local_index is not None else None
-    days = (
-        local_norm[valid].nunique()
-        if local_norm is not None
-        else price.index[valid].tz_convert(cfg.timezone).normalize().nunique()
-    )
+    # Lokales Raster einmal bauen und weiterreichen (``features``, ``slots``,
+    # ``level_gap``, ``_day_blocks``): die frühere Variante konvertierte je
+    # Aufruf neu und boxte dabei Millionen von ``pd.Timestamp``-Objekten.
+    local_index = index.tz_convert(cfg.timezone)
+    local_norm = local_index.normalize()
+    days = local_norm[valid].nunique()
     if days < cfg.min_train_days or valid.sum() < cfg.min_train_days * 24:
         raise ValueError(
             f"{series.station_id}: nur {days} nutzbare Tage mit "
@@ -1195,11 +1096,7 @@ def fit(
             hol_pool, _ = holiday_flags(pool_index, subdiv, cfg.timezone)
             if hol_pool.sum() > 0:
                 x_pool = np.column_stack([features(pool_index, cfg), hol_pool])
-                pool_beta = huber_fit(
-                    x_pool[pool_valid],
-                    pool_price[pool_valid],
-                    beta_init=pool_beta_init if METHOD_1_FAST_SOLVERS else None,
-                )
+                pool_beta = huber_fit(x_pool[pool_valid], pool_price[pool_valid])
                 holiday_beta = float(pool_beta[12])
                 holiday_pool_days = (
                     origin.tz_convert(cfg.timezone).normalize()
@@ -1208,11 +1105,7 @@ def fit(
         else:
             holiday_source = "none"
     adjusted = price_values - holiday_beta * hol_train
-    beta = huber_fit(
-        x[valid],
-        adjusted[valid],
-        beta_init=beta_init if METHOD_1_FAST_SOLVERS else None,
-    )
+    beta = huber_fit(x[valid], adjusted[valid])
     residual = adjusted - x @ beta
     phi, ar_detail_h = fit_ar2_detail(residual)
     # [epsilon(t-1), epsilon(t-2)] at the forecast origin. No stale carryover.
@@ -1226,7 +1119,7 @@ def fit(
     # Tagesblock-Bootstrap). Es ist bewusst **nicht** eine zweite Variante
     # derselben Sinusform, sondern ein anderer Modellkern (Konzept §3.2 M3).
     slot_train = slots(index, cfg, local=local_index)
-    day_codes_train = pd.factorize(local_norm)[0] if local_norm is not None else None
+    day_codes_train = pd.factorize(local_norm)[0]
     profile_level = _profile_level(adjusted, slot_train)
     profile_structure = profile_level[slot_train]
     profile_residual = adjusted - profile_structure
@@ -1288,8 +1181,6 @@ def fit(
     diag_price = frame["price_raw"] if "price_raw" in frame.columns else price
     price_values = diag_price.to_numpy()
     finite = np.isfinite(price_values)
-    if local_index is None:
-        local_index = index.tz_convert(cfg.timezone)
     law = law_since_utc(cfg).tz_convert(index.tz)
     # B16(e): Zähler vektorisiert — dieselbe Bedingung wie die frühere
     # Positionsschleife, nur als Masken-Operation (bitgleich).
@@ -1565,26 +1456,22 @@ def _training_block_dates(model: dict, cfg: Config) -> np.ndarray | None:
         origin = utc_time(model["origin"], cfg.timezone)
     except (KeyError, ValueError, TypeError):
         return None
-    if METHOD_3_FAST_GRIDS:
-        local_start = start.tz_convert(cfg.timezone).normalize()
-        last_step = (
-            (origin - pd.Timedelta(minutes=cfg.step_minutes))
-            .tz_convert(cfg.timezone)
-            .normalize()
-        )
-        if last_step < local_start:
-            return None
-        days = pd.date_range(
-            local_start.tz_localize(None), last_step.tz_localize(None), freq="D"
-        )
-        return np.asarray(days.strftime("%Y-%m-%d"))
-    index = pd.date_range(
-        start, origin, freq=f"{cfg.step_minutes}min", inclusive="left"
+    # Direkt über das Tagesraster statt über das 5-Minuten-Raster: dieselbe
+    # chronologische Folge lokaler Kalendertage (``start``/``origin`` liegen
+    # beide auf dem 5-Minuten-Raster, der letzte trainierte Schritt ist
+    # ``origin - step_minutes``), aber ohne ~12.000 Zeilen zu formatieren.
+    local_start = start.tz_convert(cfg.timezone).normalize()
+    last_step = (
+        (origin - pd.Timedelta(minutes=cfg.step_minutes))
+        .tz_convert(cfg.timezone)
+        .normalize()
     )
-    if len(index) == 0:
+    if last_step < local_start:
         return None
-    dates = pd.unique(index.tz_convert(cfg.timezone).strftime("%Y-%m-%d"))
-    return np.asarray(dates)
+    days = pd.date_range(
+        local_start.tz_localize(None), last_step.tz_localize(None), freq="D"
+    )
+    return np.asarray(days.strftime("%Y-%m-%d"))
 
 
 def _day_pair_starts(
@@ -1665,11 +1552,13 @@ def _sample_block_indexes(
         return blocks_from_uniform(uniform, n_choices, weights)
     if weights is None:
         return rng.integers(0, n_choices, size=n_samples)
-    if METHOD_2_FAST_BOOTSTRAP:
-        cumulative = np.cumsum(np.asarray(weights, dtype=float))
-        cumulative /= cumulative[-1]
-        return np.searchsorted(cumulative, rng.random(n_samples), side="right")
-    return rng.choice(n_choices, size=n_samples, p=weights)
+    # Genau der Algorithmus, den ``Generator.choice(…, p=…)`` intern fährt
+    # (kumulierte Gewichte + ``searchsorted`` auf denselben Uniforms) —
+    # bitgleiche Ziehung bei identischem RNG-Verbrauch, nur ohne den
+    # Aufruf- und Prüf-Overhead der allgemeinen API.
+    cumulative = np.cumsum(np.asarray(weights, dtype=float))
+    cumulative /= cumulative[-1]
+    return np.searchsorted(cumulative, rng.random(n_samples), side="right")
 
 
 def draw_day_blocks(
@@ -2072,15 +1961,24 @@ def _fast_path_quantiles(
     1D-Python-Schleife von ``np.nanquantile``.
 
     Auf TankApp-Gittern sind Spalten entweder vollständig endlich (offener
-    gestützter Slot) oder vollständig ``NaN`` (Nacht-/Schließzeit). Auf den
-    vollständig endlichen Spalten liefert ``np.sort(..., axis=0)`` mit
-    linearer Ordnungsstatistik-Interpolation exakt (``0.00e+00``) denselben
-    Wert wie ``np.nanquantile`` — rund 4–5× schneller. Gemischte Spalten
-    fallen auf ``np.nanquantile`` zurück.
+    gestützter Slot) oder vollständig ``NaN`` (Nacht-/Schließzeit); gemischte
+    Spalten fallen auf ``np.nanquantile`` zurück.
+
+    **Genauigkeit — nicht bitgleich zu ``np.nanquantile``.** Die
+    Interpolation hier ist einseitig (``lo + (hi − lo)·t``), NumPy rechnet
+    zweigeteilt (für ``t ≥ 0,5``: ``hi − (hi − lo)·(1 − t)``). Beide Formeln
+    sind algebraisch gleich, aber nicht in jedem Fall bitgleich: Für
+    ``t = 0,8`` und Nachbarn um ``1,026437230553480`` liefert die einseitige
+    Form ``…804``, NumPy ``…801`` — ein letztes Bit (2,2e-16). Ob eine
+    konkrete Spalte abweicht, hängt von den Daten ab; viele Gitter sind
+    bitgleich. Maßgeblich ist die Veröffentlichung: Auf 0,1 ct/L gerundet
+    (``QUANTILE_DECIMALS``, O10) ist die Differenz null. Wer Rohwerte
+    vergleicht, braucht eine Toleranz in der Größenordnung weniger ulp der
+    Preisskala — siehe ``data-tools/benchmark_replay_optimizations.py``.
     """
     n_samples, n_steps = paths.shape
     qs = np.asarray(quantiles_spec, dtype=float)
-    if not METHOD_2_FAST_BOOTSTRAP or n_samples == 0 or n_steps == 0:
+    if n_samples == 0 or n_steps == 0:
         with warnings.catch_warnings():
             warnings.filterwarnings(
                 "ignore", message="All-NaN slice encountered", category=RuntimeWarning
@@ -2209,7 +2107,8 @@ def predict(
     # gepoolter Feiertags-Dummy (γ aus dem Pool-Fenster, hier nur ausgewiesen).
     # Nach dem Cutoff passiert kein neuer beobachteter Sprung mehr, deshalb
     # läuft das Sprung-Alter vom Cutoff-Wert weiter (gedeckelt).
-    local_index = index.tz_convert(cfg.timezone) if METHOD_3_FAST_GRIDS else None
+    # Lokales Raster einmal bauen und an alle Gitter-Bausteine weiterreichen.
+    local_index = index.tz_convert(cfg.timezone)
     base = features(index, cfg, local=local_index)
     jump_forecast = np.minimum(
         float(model["jump_age_hours"]) + (offsets * cfg.step_minutes / 60.0),
@@ -2223,9 +2122,7 @@ def predict(
     )
     # Segmentgrenzen des 12-Uhr-Gesetzes einmal je Raster bestimmen (statt
     # je Bootstrap-Pfade erneut) — das war der zeitaufwendige Teil.
-    segments = _segment_bounds(
-        local_index if local_index is not None else index.tz_convert(cfg.timezone)
-    )
+    segments = _segment_bounds(local_index)
     # 12-Uhr-Regel: Median und Struktur dürfen innerhalb der Segmente
     # [12:00 Uhr, nächste 12:00 Uhr) nicht steigen; der erlaubte Sprung liegt
     # an der Segmentgrenze. Segmente vor dem Gesetzesbeginn bleiben unverändert.
@@ -2324,17 +2221,11 @@ def predict(
     null_fill_share = np.zeros(len(index), dtype=float)
     release_ok = np.ones(len(index), dtype=bool)
     rng = np.random.default_rng(cfg.seed)
-    if METHOD_3_FAST_GRIDS:
-        loc_norm = (
-            local_index if local_index is not None else index.tz_convert(cfg.timezone)
-        ).normalize()
-        day_codes, unique_day_stamps = pd.factorize(loc_norm)
-        n_unique_days = len(unique_day_stamps)
-    else:
-        local_dates = index.tz_convert(cfg.timezone).strftime("%Y-%m-%d")
-        unique_days = np.unique(local_dates)
-        n_unique_days = len(unique_days)
-        day_codes = np.searchsorted(unique_days, local_dates)
+    # Tages-Codes über ``factorize`` auf dem lokalen Raster: dieselbe
+    # chronologische Zuordnung wie ``searchsorted`` über formatierte
+    # Datumsstrings, ohne einen String je Gitterpunkt zu bauen.
+    day_codes, unique_day_stamps = pd.factorize(local_index.normalize())
+    n_unique_days = len(unique_day_stamps)
     # A single draw supplies a whole day's error path, not independent ticks.
     # Issue 46: neuere Tagesblöcke werden exponentiell höher gewichtet
     # (Halbwertszeit aus der Config, Default 14 Tage); None = uniform.
@@ -2360,11 +2251,15 @@ def predict(
         antithetic=antithetic,
     )
     policy_norm = (missingness_policy or MISSINGNESS_POLICY_DEFAULT).strip().lower()
-    if METHOD_2_FAST_BOOTSTRAP and policy_norm in ("zero_fill", "no_release"):
-        if policy_norm not in MISSINGNESS_POLICIES:
-            raise ValueError(
-                f"Unbekannte Missingness-Policy {missingness_policy!r}; erlaubt: {MISSINGNESS_POLICIES}."
-            )
+    if policy_norm not in MISSINGNESS_POLICIES:
+        raise ValueError(
+            f"Unbekannte Missingness-Policy {missingness_policy!r}; erlaubt: {MISSINGNESS_POLICIES}."
+        )
+    if policy_norm != "coherent_block":
+        # ``zero_fill`` und ``no_release`` füllen beide je Zelle mit 0 auf und
+        # unterscheiden sich nur in der Freigabeschwelle — das lässt sich als
+        # ein einziger Fancy-Index über alle Pfade rechnen, statt Tag für Tag
+        # eine Schleife zu fahren.
         drawn_all = block[day_draws[:, day_codes], slot[None, :]]
         missing_all = ~np.isfinite(drawn_all)
         n_samp = int(cfg.bootstrap_samples)
@@ -2381,6 +2276,9 @@ def predict(
         release_ok = effective_draws >= min_eff
         paths = point[None, :] + np.where(missing_all, 0.0, drawn_all)
     else:
+        # ``coherent_block`` verwirft gezogene Tage **zeilenweise** (ein Tag
+        # mit irgendeiner Lücke wird ganz zu Struktur) — das ist keine
+        # Zellen-Operation und bleibt deshalb je Tages-Position.
         for day_position in range(n_unique_days):
             positions = np.flatnonzero(day_codes == day_position)
             draws = day_draws[:, day_position]

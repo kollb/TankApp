@@ -23,32 +23,15 @@ from pathlib import Path
 
 import numpy as np
 
-# Method 3 (Fast Grids): typ-dispatched ``json_safe`` + gepuffertes ``write_json``.
-# Bit-identisch zum isinstance-Pfad, nur schneller — das Flag existiert, damit
-# der Replay-Benchmark Methode 3 isoliert an-/ausschalten kann.
-METHOD_3_FAST_JSON_SAFE: bool = True
-
-
-def _json_safe_classic(value):
-    """Referenz-Pfad (isinstance-Kette) — bitgleich zum schnellen Pfad."""
-    if isinstance(value, np.ndarray):
-        return _json_safe_classic(value.tolist())
-    if isinstance(value, dict):
-        return {key: _json_safe_classic(item) for key, item in value.items()}
-    if isinstance(value, (list, tuple)):
-        return [_json_safe_classic(item) for item in value]
-    if isinstance(value, (np.bool_,)):
-        return bool(value)
-    if isinstance(value, (np.integer,)):
-        return int(value)
-    if isinstance(value, (float, np.floating)):
-        return float(value) if math.isfinite(value) else None
-    return value
-
 
 def json_safe(value):
-    if not METHOD_3_FAST_JSON_SAFE:
-        return _json_safe_classic(value)
+    """JSON-fähige Kopie: NumPy-Skalare/-Arrays → Python, ``nan``/``inf`` → ``None``.
+
+    Der Typ-Dispatch (``type(value) is …``) trifft die reinen Python-Typen vor
+    der ``isinstance``-Kette — eine Veröffentlichung besteht fast nur aus
+    ``float``/``str``/``list``/``dict``, und die Subklass-Prüfungen waren der
+    gemessen teuerste Teil des Schreibens.
+    """
     t = type(value)
     if t is float:
         return value if math.isfinite(value) else None
@@ -90,36 +73,6 @@ def write_json(path: Path, value, *, indent: int | None = 2) -> int:
     Zehntausenden Werten einer Veröffentlichung sind das Megabytes.
     """
     path.parent.mkdir(parents=True, exist_ok=True)
-    if not METHOD_3_FAST_JSON_SAFE:
-        # Klassischer Streaming-Pfad (Referenz) — bytegleich zum gepufferten.
-        name = None
-        try:
-            with tempfile.NamedTemporaryFile(
-                mode="w",
-                encoding="utf-8",
-                dir=path.parent,
-                prefix=f".{path.name}.",
-                suffix=".tmp",
-                delete=False,
-            ) as handle:
-                name = handle.name
-                json.dump(
-                    json_safe(value),
-                    handle,
-                    ensure_ascii=False,
-                    allow_nan=False,
-                    indent=indent,
-                    separators=None if indent else (",", ":"),
-                )
-                handle.write("\n")
-                handle.flush()
-                os.fsync(handle.fileno())
-            os.replace(name, path)
-            name = None
-            return path.stat().st_size
-        finally:
-            if name and os.path.exists(name):
-                os.unlink(name)
     payload = (
         json.dumps(
             json_safe(value),

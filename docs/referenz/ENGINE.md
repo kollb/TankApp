@@ -27,6 +27,7 @@
 - [Häufige Probleme](#6-häufige-probleme-am-windows-pc)
 - [Collector am PC prüfen](#7-optional-collector-am-pc-mit-dataapikeytxt-prüfen)
 - [Noch offen M3](#noch-offen-in-m3)
+- [Numerische Pfade: Produktionsstand](#numerische-pfade-produktionsstand-seit-abschluss-teil-b-30112026)
 
 ---
 
@@ -1069,3 +1070,74 @@ und das Conformal-Quantil sind der **Nachweis** dafür, dass die
 Ereigniswahrscheinlichkeit trägt (PICP ≥ 90 %, kein schlechterer Brier auf der
 Prüfmenge) — sie begründen die vorläufige Stufe, sie verändern die Zahl nicht.
 Grenze: [LUECKEN](../planung/LUECKEN.md).
+
+## Numerische Pfade: Produktionsstand (seit Abschluss Teil B, 30.11.2026)
+
+Die Modellkette rechnet auf **einem** Pfad. Experimentelle Schalter
+(`METHOD_1_*`/`METHOD_2_*`/`METHOD_3_*`) gibt es nicht mehr — weder als
+Modulkonstante noch als Umgebungsvariable. Was hier steht, ist der einzige
+Weg, den `fit`, `predict`, Backtest und Veröffentlichung nehmen.
+
+**Aktiv — Methode 2 (Vektorisierung des Bootstrap).**
+
+- **Block-Tensor:** gezogene Tagesblöcke werden als ein Fancy-Index
+  `block[day_draws[:, day_codes], slot]` über alle Pfade gelesen, statt Tag
+  für Tag in einer Python-Schleife.
+- **Segmentweise PAVA-Deduplizierung** (`models.project_paths`): Innerhalb
+  eines Segments `[12:00 Uhr, nächste 12:00 Uhr)` hängt der projizierte Pfad
+  nur von den gezogenen Tagesblöcken ab. Liegen `day_codes`/`day_draws` vor,
+  dedupliziert ein Ganzzahlschlüssel `(Draw erster Tag, Draw zweiter Tag)`
+  statt `np.unique(axis=0)` über alle Pfade.
+- **PAVA** (`models.isotonic_decreasing`) läuft auf reinen Python-Floats
+  (bitgleich zu float64) mit Kurzschluss für bereits fallende Verläufe.
+- **Schnelle Quantile** (`models._fast_path_quantiles`): vollständig endliche
+  Spalten über `np.sort(axis=0)` + lineare Ordnungsstatistik, gemischte
+  Spalten über `np.nanquantile`. **Grenze:** NumPy interpoliert Quantile
+  zweigeteilt (`a + (b−a)·t` für `t < 0,5`, sonst `b − (b−a)·(1−t)`); der
+  schnelle Pfad rechnet nur die erste Form und kann deshalb im **letzten Bit**
+  abweichen. Belegt (`test_fast_path_quantiles_last_bit_is_known_not_hidden`):
+  bei `t = 0,8` und Nachbarn um `1,026437230553480` liefert die einseitige
+  Form `…804`, NumPy `…801` — 2,2e-16. Ob eine Spalte abweicht, hängt von den
+  Daten ab; viele Gitter sind bitgleich. In der auf 0,1 ct/L gerundeten
+  Veröffentlichung ist die Differenz null — bitgleich auf Rohwerten ist sie
+  nicht.
+- **Exakte diskrete Ordnungsstatistik** im Tages-Block-Bootstrap
+  (`engine/selection.py::_day_block_bootstrap`): Block-Histogramme statt
+  2000× Konkatenieren + Sortieren, bei > 1024 eindeutigen Werten fällt der
+  Lauf auf die direkte Median-Berechnung zurück. Die Ziehfolge ist die von
+  `Generator.choice(…, p=…)` (kumulierte Gewichte + `searchsorted` auf
+  denselben Uniforms), also identischer RNG-Verbrauch.
+
+**Aktiv — Methode 3 (Gitter & Serialisierung).**
+
+- Lokale Raster (`index.tz_convert(cfg.timezone)`, `.normalize()`) werden
+  **einmal** gebaut und an `features`, `slots`, `level_gap` und die
+  Tagesblöcke weitergereicht — die frühere Variante boxte Millionen
+  `pd.Timestamp`-Objekte.
+- `engine/holidays.py` cachet Feiertagsmasken je `(Raster, Bundesland,
+  Zeitzone)`; der Schlüssel trägt nur regelmäßige Raster (`freq` gesetzt),
+  und herausgegeben wird immer eine Kopie.
+- `engine/storage.py::json_safe` dispatcht über `type(value) is …` vor der
+  `isinstance`-Kette; `write_json` puffert den Text und schreibt ihn binär.
+- Die Veröffentlichung serialisiert spaltenweise über `tolist()` statt
+  `itertuples`/`.iloc`; die Rundung auf `QUANTILE_DECIMALS` (0,1 ct/L, O10)
+  ist inline dieselbe Regel.
+
+**Verworfen — Methode 1 (IRLS-Warm-Start / Cholesky).** Vollständig ausgebaut:
+`_wls_cholesky`, `beta_init`/`pool_beta_init`/`prev_beta` und die sortierten
+Slot-Mediane sind entfernt. Der Benchmark maß **0,983×**, also keinen Speedup
+([Archiv](../archiv/REPLAY-OPTIMIERUNG-2026-11-30.md)), dafür einen
+Kollinearitäts-Sonderpfad: `X^T W X` ist bei nahezu kollinearen Eingaben
+(z. B. konstantes `jump_age = 168` ohne beobachteten Sprung) schlecht
+konditioniert und brauchte einen Rückfall auf die SVD.
+
+**`huber_fit` läuft auf dem Referenzpfad.** Jedes IRLS-Schritt löst das
+gewichtete Ausgleichsproblem mit `np.linalg.lstsq` (SVD) — das ist von Anfang
+an die Minimum-Norm-Lösung, braucht keinen Kollinearitäts-Sonderfall und ist
+bitgleich zum Verhalten vor Methode 1. Abbruch bei `max|Δβ| < 1e-8`.
+
+**Nachweis.** `data-tools/benchmark_replay_optimizations.py` fährt die
+unveränderte Produktionskette und rechnet jeden dieser Bausteine mit seiner
+naiven Definition nach (Referenzlogik liegt im Skript, nicht im Produktivcode);
+Exit-Code 0 bei Parität. Aufruf und Grenzen:
+[REPLAY.md](REPLAY.md#verifikation-der-numerischen-pfade).
