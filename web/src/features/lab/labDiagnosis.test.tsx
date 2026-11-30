@@ -291,4 +291,54 @@ describe("A21-B5.4 — Historie nachrechnen im Labor", () => {
 
     expect(host.textContent).toContain("Es läuft bereits ein Replay");
   });
+
+  it("zeigt den strukturierten Replay-Lauf samt Bilanz und Logdetails", async () => {
+    vi.spyOn(api, "get").mockResolvedValue({
+      jobs_enabled: true,
+      jobs: {
+        replay: {
+          state: "partial",
+          runs: [
+            {
+              run_id: "run-123",
+              status: "partial",
+              started_at: "2026-11-29T10:00:00Z",
+              finished_at: "2026-11-29T10:01:42Z",
+              duration_s: 102,
+              from_date: "2026-07-01",
+              to_date: "2026-07-05",
+              fuel: "e10",
+              days_total: 5,
+              days_ok: 4,
+              days_error: 1,
+              evidence_written: 3,
+              evidence_skipped: 1,
+              decline_reasons: { quality_gate: 2 },
+              skip_reasons: { no_advice: 1 },
+              errors: [{ day: "2026-07-04", error: "ValueError: invalid fold" }],
+              logs: ["replay: Tag 4/5 · Fehler"],
+            },
+          ],
+        },
+      },
+    });
+    host = document.createElement("div");
+    document.body.append(host);
+    root = createRoot(host);
+    await act(async () => root?.render(<LabDiagnosis stats={stageStats()} />));
+    await settle();
+
+    const text = host.textContent ?? "";
+    expect(text).toContain("Replay-Protokoll");
+    expect(text).toContain("Teilweise / mit Fehlern");
+    expect(text).toContain("Simuliert: 4 / 5 Tage");
+    expect(text).toContain("Neue Evidenz: +3");
+    expect(text).toContain("Übersprungen: 1");
+    expect(text).toContain("Ohne Empfehlung: 2");
+    expect(text).toContain("Fold-Fehler: 1");
+    expect(text).toContain("quality_gate: 2");
+    expect(text).toContain("no_advice: 1");
+    expect(text).toContain("ValueError: invalid fold");
+    expect(text).toContain("replay: Tag 4/5 · Fehler");
+  });
 });

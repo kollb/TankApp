@@ -1107,8 +1107,29 @@ def public_job(settings, name):
             "error_code",
             # Bereinigte Ursache des letzten Fehlschlags (app/errors.py).
             "error_detail",
+            # Replay-Protokoll: aktuelle Bilanz und letzte 20 historischen Läufe.
+            "last_result",
+            "runs",
+            "run_id",
+            "from_date",
+            "to_date",
         )
     }
+    if name == "replay":
+        from .errors import redact
+
+        def safe_public_value(value):
+            if isinstance(value, str):
+                return redact(value, 400)
+            if isinstance(value, list):
+                return [safe_public_value(item) for item in value]
+            if isinstance(value, dict):
+                return {key: safe_public_value(item) for key, item in value.items()}
+            return value
+
+        for key in ("runs", "last_result"):
+            if key in payload:
+                payload[key] = safe_public_value(payload[key])
     # Fortschritt nur für *laufende* Jobs (app/progress.py): „Läuft …“ ohne
     # „wo?“ ist bei einem 20-Minuten-Modelllauf genau die Lücke, die der
     # System-Status schließen soll.
@@ -1989,7 +2010,7 @@ class LiveData:
         Zeile durch :func:`app.errors.redact` — nie ein beliebiger Pfad.
         """
         from .errors import redact
-        from .worker import INTERVALS
+        from .worker import INTERVALS, ON_DEMAND_JOBS
 
         empty = {
             "job": name,
@@ -2000,7 +2021,7 @@ class LiveData:
             "updated_at": None,
             "error_code": "log_missing",
         }
-        if name not in INTERVALS:
+        if name not in (*INTERVALS, *ON_DEMAND_JOBS):
             return {**empty, "error_code": "unknown_job"}
         path = self.settings.runtime / "jobs" / f"{name}.log"
         try:

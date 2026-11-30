@@ -151,7 +151,7 @@ def _report_publication_size(
     return text
 
 
-def refresh(settings: Settings, now=None, progress=None):
+def refresh(settings: Settings, now=None, progress=None, *, offline_dataset=None):
     # Heavy numerical dependencies are confined to this worker, not the live API.
     import pandas as pd
     import export_influx as influx
@@ -187,7 +187,7 @@ def refresh(settings: Settings, now=None, progress=None):
     }
 
     metas, error = metadata(settings)
-    if error or not settings.influx_env.is_file():
+    if error or (offline_dataset is None and not settings.influx_env.is_file()):
         if progress:
             progress.finish("waiting", error or "influx_not_configured")
         return {"state": "waiting", "error_code": error or "influx_not_configured"}
@@ -200,13 +200,19 @@ def refresh(settings: Settings, now=None, progress=None):
         .floor("5min")
     )
     local_day = origin.tz_convert(cfg.timezone).date()
-    env = influx.load_config(settings.influx_env, timeout=60)
-    env.validate()
-    if progress:
-        progress.note("Warte auf InfluxDB-Bereitschaft (Health ohne Token).")
-    print("models: warte auf InfluxDB /health (bis zu 30 s) ...", flush=True)
-    influx.wait_until_ready(env, timeout=30)
-    lookup = influx.station_lookup(settings.polling)
+    if offline_dataset is None:
+        env = influx.load_config(settings.influx_env, timeout=60)
+        env.validate()
+        if progress:
+            progress.note("Warte auf InfluxDB-Bereitschaft (Health ohne Token).")
+        print("models: warte auf InfluxDB /health (bis zu 30 s) ...", flush=True)
+        influx.wait_until_ready(env, timeout=30)
+        lookup = influx.station_lookup(settings.polling)
+    else:
+        # Replay-Folds sind vollständig Point-in-Time aus der bereits
+        # exportierten Historie gespeist. In diesem Zweig darf weder InfluxDB
+        # noch ein Collector-Abgleich aufgerufen werden.
+        env = lookup = None
     payload = json.loads(settings.polling.read_text(encoding="utf-8-sig"))
     cadence = len(payload["sets"]) * payload.get("request_interval_seconds", 300) / 60
     output = settings.runtime / "engine"
@@ -233,29 +239,46 @@ def refresh(settings: Settings, now=None, progress=None):
         live_paths = []
         for fuel in settings.model_fuels:
             path = settings.runtime / "exports" / f"influx_{fuel}.csv.gz"
-            print(
-                f"models: exportiere InfluxDB {fuel} "
-                f"(letzte {settings.model_days} Tage) ...",
-                flush=True,
-            )
-            # Failure preserves the prior export and must not masquerade as a current update.
-            summary = (
-                influx.export_prices(
-                    env,
-                    origin.to_pydatetime() - dt.timedelta(days=settings.model_days),
-                    origin.to_pydatetime(),
-                    lookup,
-                    fuel,
-                    path,
-                    uuid_only=True,
+            if offline_dataset is not None:
+                path.parent.mkdir(parents=True, exist_ok=True)
+                # Letzte Modellhistorie relativ zu diesem simulierten Ursprung,
+                # nicht relativ zur Systemuhr. Die vollständige, bereits
+                # geschnittene Fold-CSV speist Abdeckung und Modelltraining.
+                offline = offline_dataset.loc[
+                    offline_dataset["timestamp"]
+                    >= origin - pd.Timedelta(days=settings.model_days)
+                ]
+                offline.to_csv(path, index=False)
+                summary = {"rows": len(offline), "open_prices": None}
+                print(
+                    f"models: Offline-CSV {fuel}: {len(offline)} Zeilen "
+                    f"(bis {origin.isoformat()})",
+                    flush=True,
                 )
-                or {}
-            )
-            print(
-                f"models: Export {fuel}: {summary.get('rows', '?')} Zeilen, "
-                f"{summary.get('open_prices', '?')} offene Preise",
-                flush=True,
-            )
+            else:
+                print(
+                    f"models: exportiere InfluxDB {fuel} "
+                    f"(letzte {settings.model_days} Tage) ...",
+                    flush=True,
+                )
+                # Failure preserves the prior export and must not masquerade as a current update.
+                summary = (
+                    influx.export_prices(
+                        env,
+                        origin.to_pydatetime() - dt.timedelta(days=settings.model_days),
+                        origin.to_pydatetime(),
+                        lookup,
+                        fuel,
+                        path,
+                        uuid_only=True,
+                    )
+                    or {}
+                )
+                print(
+                    f"models: Export {fuel}: {summary.get('rows', '?')} Zeilen, "
+                    f"{summary.get('open_prices', '?')} offene Preise",
+                    flush=True,
+                )
             if progress:
                 progress.step(label=f"{fuel}: {summary.get('rows', '?')} Zeilen")
             live_paths.append(path)
@@ -321,16 +344,19 @@ def refresh(settings: Settings, now=None, progress=None):
             progress.phase("gapfill", message="Polling-Lücken aus Archiv schließen")
         print("models: suche Polling-Lücken für Archiv-Füllung ...", flush=True)
         try:
-            gapfill_paths, gapfill_quality = fill_gaps(
-                settings,
-                cfg,
-                metas,
-                list(settings.model_fuels),
-                live_by_fuel,
-                origin,
-                cadence,
-                progress=progress,
-            )
+            if offline_dataset is not None:
+                gapfill_quality = {"skipped": True, "reason": "offline_replay"}
+            else:
+                gapfill_paths, gapfill_quality = fill_gaps(
+                    settings,
+                    cfg,
+                    metas,
+                    list(settings.model_fuels),
+                    live_by_fuel,
+                    origin,
+                    cadence,
+                    progress=progress,
+                )
         except JobAborted:
             # S4: Abbruch läuft durch — kein „Lückenfüllung übersprungen“,
             # das den Lauf nach SIGTERM weiterlaufen lassen würde.

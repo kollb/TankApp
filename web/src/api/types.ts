@@ -619,6 +619,29 @@ export interface CollectorStatus {
   [key: string]: unknown;
 }
 
+export interface ReplayRunRecord {
+  run_id?: string;
+  status?: string;
+  started_at?: string | null;
+  finished_at?: string | null;
+  duration_s?: number | null;
+  from_date?: string | null;
+  to_date?: string | null;
+  fuel?: string;
+  days_total?: number;
+  days_ok?: number;
+  days_error?: number;
+  evidence_written?: number;
+  evidence_skipped?: number;
+  written?: number;
+  skipped?: number;
+  decline_reasons?: Record<string, number>;
+  skip_reasons?: Record<string, number>;
+  errors?: Array<Record<string, unknown>>;
+  logs?: string[];
+  [key: string]: unknown;
+}
+
 export interface JobStatus {
   state?: string;
   last_status?: string;
@@ -632,6 +655,8 @@ export interface JobStatus {
   error_code?: string | null;
   error_detail?: string | null;
   logs?: string[];
+  runs?: ReplayRunRecord[];
+  last_result?: Record<string, unknown> | null;
   progress?: {
     state?: string;
     phase?: string;

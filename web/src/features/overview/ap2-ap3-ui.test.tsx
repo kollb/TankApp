@@ -337,6 +337,36 @@ describe("AP2 — Preisverlauf 3d/7d ohne Mehrtages-Lücke", () => {
     expect(host!.textContent).toContain("1,660 €/L");
   });
 
+  it("behält nach dem Laden einen Statusplatzhalter gegen Layoutverschiebung", async () => {
+    vi.spyOn(api, "get").mockResolvedValue({ profiles: [], active: "" });
+    const node = (loading: boolean) => (
+      <OverviewPage
+        data={{
+          overview: loading
+            ? null
+            : overviewWith({
+                decision_ready: true,
+                primary: { action: "wait", station: { id: "s-1", name: "Nord", price_now: 1.7 } },
+              }),
+          health: null,
+          loading,
+          offline: false,
+          error: null,
+        }}
+        stations={stations}
+        stationsLoading={loading}
+        navigate={vi.fn()}
+      />
+    );
+    await render(node(true));
+    expect(host!.querySelector(".status-banner")).not.toBeNull();
+
+    await act(async () => root?.render(<AppProvider>{node(false)}</AppProvider>));
+    await settle();
+    expect(host!.querySelector(".status-banner-placeholder")).not.toBeNull();
+    expect(host!.querySelector(".status-banner-placeholder")?.getAttribute("aria-hidden")).toBe("true");
+  });
+
   it("zeigt beim initialen Laden auf der Übersichtsseite klare Ladeindikatoren", async () => {
     vi.spyOn(api, "get").mockResolvedValue({ profiles: [], active: "" });
     await render(
@@ -351,6 +381,8 @@ describe("AP2 — Preisverlauf 3d/7d ohne Mehrtages-Lücke", () => {
     expect(host!.textContent).toContain("Daten werden geladen");
     expect(host!.textContent).toContain("Empfehlung wird geladen");
     expect(host!.textContent).toContain("Stationen werden geladen");
+    expect(host!.querySelector(".decision-learning")).not.toBeNull();
+    expect(host!.querySelector(".decision-learning")?.getAttribute("aria-hidden")).toBe("true");
     expect(host!.querySelectorAll(".spin-icon").length).toBeGreaterThanOrEqual(2);
   });
 });
