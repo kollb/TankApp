@@ -931,3 +931,184 @@ def test_advice_gate_rows_merges_both_sources(tmp_path):
     rows = advice_gate_rows(store)
     assert len(rows) == 5
     assert {row["source"] for row in rows} == {"replay"}
+
+
+def test_replay_skips_only_before_confirmed_active_regime(tmp_path, monkeypatch):
+    from dataclasses import replace
+    from app.replay import ReplayFold
+    from engine.config import Config
+
+    settings = replace(
+        _settings(tmp_path),
+        regimes=(
+            {
+                "announced_local": "2026-10-01T13:00",
+                "status": "in_force",
+                "fuel": "e10",
+            },
+            {
+                "announced_local": "2026-11-01T00:00",
+                "status": "announced",
+                "fuel": "e10",
+            },
+            {
+                "announced_local": "2026-11-20T00:00",
+                "status": "in_force",
+                "fuel": "diesel",
+            },
+        ),
+    )
+    calls = []
+
+    def fake_fold(**kwargs):
+        origin = kwargs["origin"]
+        day = origin.tz_convert(BERLIN).date().isoformat()
+        calls.append(day)
+        return ReplayFold(
+            origin.isoformat(),
+            day,
+            12,
+            "e10",
+            "shared",
+            "default",
+            168,
+            "voll",
+            None,
+            evidence={"reason": "no_advice"},
+        )
+
+    monkeypatch.setenv("TANKAPP_REPLAY_WORKERS", "1")
+    monkeypatch.setattr("app.replay_job.run_fold", fake_fold)
+    data = pd.DataFrame(
+        [{"timestamp": "2026-09-30T00:00Z", "station_id": "a", "price": 1.7}]
+    )
+    result = run_replay_job(
+        settings,
+        from_date="2026-09-30",
+        to_date="2026-10-03",
+        dataset=data,
+        cfg=Config(),
+        calibrate=False,
+        today=dt.date(2026, 11, 29),
+    )
+    assert calls == ["2026-10-02", "2026-10-03"]
+    assert result["skip_reasons"] == {"no_advice": 2, "pre_regime": 2}
+    assert result["days_ok"] == 2 and result["days_error"] == 0
+
+
+def test_replay_spawn_pool_runs_folds_and_reports_errors(tmp_path, monkeypatch):
+    from dataclasses import replace
+    from engine.config import Config
+
+    monkeypatch.setenv("TANKAPP_REPLAY_WORKERS", "2")
+    settings = replace(_settings(tmp_path), regimes=())
+    data = pd.DataFrame(
+        [
+            {
+                "timestamp": "2026-07-01T00:00Z",
+                "station_id": "a",
+                "price": 1.7,
+                "fuel": "E10",
+            }
+        ]
+    )
+
+    class Progress:
+        def __init__(self):
+            self.steps = []
+
+        def phase(self, *args, **kwargs):
+            pass
+
+        def step(self, count, **kwargs):
+            self.steps.append(count)
+
+        def note(self, *args, **kwargs):
+            pass
+
+        def finish(self, *args, **kwargs):
+            pass
+
+    progress = Progress()
+    result = run_replay_job(
+        settings,
+        from_date="2026-07-01",
+        to_date="2026-07-02",
+        dataset=data,
+        cfg=Config(),
+        progress=progress,
+        calibrate=False,
+        today=dt.date(2026, 11, 29),
+    )
+    assert result["days_ok"] + result["days_error"] == 2
+    assert progress.steps == [1, 2]
+    assert all(
+        "mixed_bootstrap_modes" not in error["error"] for error in result["errors"]
+    )
+
+
+def test_mixed_station_bootstrap_modes_use_selected_station(tmp_path, monkeypatch):
+    from engine.config import Config
+
+    origin = pd.Timestamp("2026-10-02T10:00:00Z")
+    points = [
+        {
+            "timestamp": origin.isoformat(),
+            "q025": 1.5,
+            "q10": 1.6,
+            "q50": 1.7,
+            "q90": 1.8,
+            "q975": 1.9,
+        }
+    ]
+    rows = [
+        {
+            "station_id": "a",
+            "fuel": "e10",
+            "model_kind": "profile_ar2",
+            "day_pair": True,
+            "draws_24h": {"shared": True},
+            "bootstrap_mode": "default",
+            "points": points,
+        },
+        {
+            "station_id": "b",
+            "fuel": "e10",
+            "model_kind": "profile_ar2",
+            "day_pair": True,
+            "draws_24h": {"shared": True},
+            "bootstrap_mode": "regime_short",
+            "points": points,
+        },
+    ]
+    monkeypatch.setattr("app.refresh.refresh", lambda *args, **kwargs: None)
+    monkeypatch.setattr("app.data.publication", lambda settings: {"forecasts": rows})
+    monkeypatch.setattr(
+        "app.decide.evaluate_decide",
+        lambda *args, **kwargs: {"primary": {"station": {"id": "b", "price_now": 1.7}}},
+    )
+    monkeypatch.setattr("app.feedback.load_store", lambda settings: {})
+    data = pd.DataFrame(
+        [
+            {
+                "timestamp": origin - pd.Timedelta(hours=1),
+                "station_id": station,
+                "price": 1.7,
+            }
+            for station in ("a", "b")
+        ]
+        + [
+            {"timestamp": origin, "station_id": station, "price": price}
+            for station, price in (("a", 2.1), ("b", 1.7))
+        ]
+    )
+    fold = run_fold(
+        dataset=data,
+        settings_factory=lambda path: _settings(path),
+        origin=origin,
+        cfg=Config(),
+        workdir=tmp_path / "fold",
+    )
+    assert fold.error is None
+    assert fold.model_contract.endswith("bootstrap=regime_short")
+    assert fold.picp95 == 1.0

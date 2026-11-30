@@ -17,7 +17,7 @@ import {
 } from "../../components/charts";
 import { M3Card, SegmentedButton } from "../../components/ui/index";
 import { useAppContext } from "../../state/AppContext";
-import { clockLabel, euroPerLiter, percentLabel } from "../../utils/format";
+import { centsPerLiter, clockLabel, euroPerLiter, percentLabel } from "../../utils/format";
 import {
   actualPointsFor,
   berlinNoonsBetween,
@@ -53,6 +53,11 @@ export function PriceHistoryChart({ overview, stations = [], loading = false }: 
   const [extendedSeries, setExtendedSeries] = useState<SeriesResponse | null>(null);
   const [seriesState, setSeriesState] = useState<LoadState>("idle");
   const [seriesError, setSeriesError] = useState<string | null>(null);
+  const [nowMs, setNowMs] = useState(() => Date.now());
+  useEffect(() => {
+    const timer = globalThis.setInterval(() => setNowMs(Date.now()), 60_000);
+    return () => globalThis.clearInterval(timer);
+  }, []);
   const [forecast, setForecast] = useState<ForecastResponse | null>(null);
 
   const currentBerlinHour = useMemo(() => {
@@ -189,11 +194,12 @@ export function PriceHistoryChart({ overview, stations = [], loading = false }: 
         : horizon === "3d"
           ? [forecast?.points_3d, forecast?.points_7d, forecast?.points]
           : [forecast?.points_7d, forecast?.points_3d, forecast?.points];
-    const nowMs = Date.now();
+    const modelMs = Date.parse(forecast?.origin || forecast?.generated_at || "");
+    const startMs = Number.isFinite(modelMs) && modelMs <= nowMs ? modelMs : nowMs;
     let sliced: NonNullable<ForecastResponse["points"]> = [];
     for (const raw of candidates) {
       if (!raw?.length) continue;
-      const next = sliceForecastPoints(raw, nowMs, forecastHorizon);
+      const next = sliceForecastPoints(raw, startMs, forecastHorizon + (nowMs - startMs) / 3600_000);
       if (next.length > 0) {
         sliced = next;
         break;
@@ -211,6 +217,9 @@ export function PriceHistoryChart({ overview, stations = [], loading = false }: 
       band: [] as Array<{ x: number; y: [number, number] }>,
     };
   }, [
+    forecast?.origin,
+    forecast?.generated_at,
+    nowMs,
     forecast?.points,
     forecast?.points_3d,
     forecast?.points_7d,
@@ -246,18 +255,7 @@ export function PriceHistoryChart({ overview, stations = [], loading = false }: 
       data: Array<{ x: number; y: number | null | [number, number] }>;
     }> = [];
     if (forecastData.band.length > 0) {
-      list.push(
-        {
-          name: "Q97,5 (95-%-Band)",
-          type: "line",
-          data: forecastData.band.map((point) => ({ x: point.x, y: point.y[1] })),
-        },
-        {
-          name: "Q2,5 (95-%-Band)",
-          type: "line",
-          data: forecastData.band.map((point) => ({ x: point.x, y: point.y[0] })),
-        },
-      );
+      list.push({ name: "95-%-Band", type: "rangeArea", data: forecastData.band });
     }
     list.push({
       name: "Ist-Preis",
@@ -332,7 +330,14 @@ export function PriceHistoryChart({ overview, stations = [], loading = false }: 
         opacity: 0.14,
         borderColor: M3_CHART_COLORS.go,
         label: {
-          text: "Empf. Fenster",
+          text: (() => {
+            const price = recWindow?.expected_price;
+            const anchor = overview?.decide?.primary?.station?.price_now;
+            const delta = typeof price === "number" && Number.isFinite(price) && typeof anchor === "number" && Number.isFinite(anchor)
+              ? (price - anchor) * 100 : null;
+            const diff = delta == null ? "" : ` · ${delta < 0 ? "−" : delta > 0 ? "+" : ""}${centsPerLiter(Math.abs(delta))}`;
+            return `Empf. ${clockLabel(recWindow?.start)}–${clockLabel(recWindow?.end)}${diff}`;
+          })(),
           orientation: "horizontal",
           position: "top",
           offsetY: 4,
@@ -346,14 +351,21 @@ export function PriceHistoryChart({ overview, stations = [], loading = false }: 
       });
     }
 
-    const origin = forecast?.origin ? Date.parse(forecast.origin) : NaN;
-    if (Number.isFinite(origin) && (!window || (origin >= window.min && origin <= window.max))) {
+    const origin = Date.parse(forecast?.origin || forecast?.generated_at || "");
+    const visible = (x: number) => Number.isFinite(x) && (!window || (x >= window.min && x <= window.max));
+    const near = Number.isFinite(origin) && Math.abs(nowMs - origin) < 10 * 60_000;
+    const addClockLine = (x: number, text: string, color: string) => {
+      if (!visible(x)) return;
       xaxisAnnotations.push({
-        x: origin,
-        borderColor: M3_CHART_COLORS.wait,
-        strokeDashArray: 4,
-        label: { text: "Jetzt / Modellstart", style: { color: M3_CHART_COLORS.wait, background: M3_CHART_COLORS.surfaceHigh, fontSize: "10px" } },
+        x, borderColor: color, strokeDashArray: 4,
+        label: { text, style: { color, background: M3_CHART_COLORS.surfaceHigh, fontSize: "10px" } },
       });
+    };
+    if (near) {
+      addClockLine(nowMs, `Jetzt & Modell · ${clockLabel(new Date(nowMs).toISOString())}`, M3_CHART_COLORS.wait);
+    } else {
+      addClockLine(origin, `Modellstand · ${clockLabel(forecast?.origin || forecast?.generated_at)}`, M3_CHART_COLORS.wait);
+      addClockLine(nowMs, `Jetzt · ${clockLabel(new Date(nowMs).toISOString())}`, M3_CHART_COLORS.neutral);
     }
 
     const yaxisAnnotations: NonNullable<ApexOptions["annotations"]>["yaxis"] = [];
@@ -465,19 +477,19 @@ export function PriceHistoryChart({ overview, stations = [], loading = false }: 
 
     const hasBand = forecastData.band.length > 0;
     const colors = hasBand
-      ? [M3_CHART_COLORS.neutral, M3_CHART_COLORS.neutral, M3_CHART_COLORS.wait, M3_CHART_COLORS.go]
+      ? [M3_CHART_COLORS.neutral, M3_CHART_COLORS.wait, M3_CHART_COLORS.go]
       : [M3_CHART_COLORS.wait, M3_CHART_COLORS.go];
-    const strokeWidths = hasBand ? [1, 1, 2.5, 2.5] : [2.5, 2.5];
-    const dashArray = hasBand ? [4, 4, 0, 5] : [0, 5];
-    const fillOpacity = hasBand ? [0, 0, 0.22, 1] : [0.22, 1];
+    const strokeWidths = hasBand ? [0, 2.5, 2.5] : [2.5, 2.5];
+    const dashArray = hasBand ? [0, 0, 5] : [0, 5];
+    const fillOpacity = hasBand ? [0.18, 0.22, 1] : [0.22, 1];
     const fillTypes = hasBand
-      ? (["solid", "solid", "gradient", "solid"] as const)
+      ? (["solid", "gradient", "solid"] as const)
       : (["gradient", "solid"] as const);
 
     // 3d/7d nutzt für Tankstellenpreise eine saubere Step-Line statt smooth Kurven
     const istCurve = horizon === "today" ? "smooth" : "stepline";
     const strokeCurves = hasBand
-      ? (["smooth", "smooth", istCurve, "smooth"] as const)
+      ? (["straight", istCurve, "smooth"] as const)
       : ([istCurve, "smooth"] as const);
 
     const canFocusToday = horizon === "today" && currentBerlinHour >= 10;
@@ -555,6 +567,9 @@ export function PriceHistoryChart({ overview, stations = [], loading = false }: 
   }, [
     overview?.decide?.primary?.recommended_window,
     forecast?.origin,
+    forecast?.generated_at,
+    nowMs,
+    overview?.decide?.primary?.station?.price_now,
     activeActualPoints,
     forecastData,
     window,

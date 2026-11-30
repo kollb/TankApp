@@ -176,3 +176,21 @@ Tage schreibt nichts doppelt (`ids` aus Emit-Zeitpunkt, Station und Kraftstoff).
 Zugang endet als `waiting` mit `influx_unavailable`; ein Lauf gegen den
 Ersatzbestand ist Regression, kein Betriebsnachweis
 ([LUECKEN](../planung/LUECKEN.md)).
+
+### Labor-Replay: Kohorte und Prozessbudget
+
+Der Labor-Job überspringt Ursprünge vor der letzten für den Kraftstoff
+bestätigten und bereits wirksamen Regime-Kante als `pre_regime`; angekündigte
+Szenarien verschieben diese Grenze nicht. Die exportierte Historie bleibt für
+Point-in-Time-Training verfügbar. Unterschiedliche Bootstrap-Modi einzelner
+Stationen sind zulässig: Der Vertrag und die Quantilgüte des Folds beziehen
+sich auf die gewählte Station, nicht auf einen Mischwert aller Stationen.
+
+Die Tages-Folds laufen in isolierten Prozessen und Scratch-Verzeichnissen;
+Fortschritt und Ledger-Ablage erfolgen im Hauptprozess. Standardmäßig werden
+höchstens vier und nicht mehr als die verfügbaren CPUs genutzt.
+`TANKAPP_REPLAY_WORKERS` überschreibt diese Zahl (1 = seriell, Maximum 64).
+Bei parallelem Replay rechnet jeder Fold seine internen Modellaufgaben seriell,
+um verschachtelte Worker-Pools zu vermeiden. Die tatsächliche Beschleunigung
+hängt von CPU-Quote, Speicher und Datenträger ab. Eigene Settings-Factories
+laufen aus Kompatibilitätsgründen seriell.
