@@ -10,9 +10,14 @@ from app.pside import (
     expected_window_min_price,
     p_better,
     p_lohnt,
-    window_p,
     window_p_details,
 )
+
+
+def _raw(minima, block_idx):
+    """Rohwert der Fenster-P — bis 0.82.0 hieß dieser Wrapper ``window_p``."""
+    details = window_p_details(minima, block_idx)
+    return None if details is None else details["raw"]
 
 
 def test_p_better_threshold_and_none_cases():
@@ -42,17 +47,17 @@ def test_window_p_surrounding_half_window():
         [1.50, 1.58, 1.56],  # Draw 1: Block 1 (1.58) schlägt weder 1.50 noch … → loss
     ]
     # half_hours=6 → ±3 Blöcke; hier nur 3 Blöcke, Umfeld = {0, 2}.
-    assert window_p(minima, 1) == 0.5
+    assert _raw(minima, 1) == 0.5
     # Ohne Nachbarn (nur ein Block) oder ohne Draws: keine Aussage.
-    assert window_p([[1.0]], 0) is None
-    assert window_p(None, 0) is None
-    assert window_p(minima, None) is None
+    assert _raw([[1.0]], 0) is None
+    assert _raw(None, 0) is None
+    assert _raw(minima, None) is None
 
 
 def test_window_p_nan_draw_is_skipped():
     minima = [[float("nan"), float("nan"), 1.0], [1.0, 0.9, 1.1]]
     # Draw 0 übersprungen (Fenster NaN); Draw 1: 0.9 ≤ min(1.0, 1.1) → win.
-    assert window_p(minima, 1) == 1.0
+    assert _raw(minima, 1) == 1.0
 
 
 def test_p_lohnt_basic_netto_share():

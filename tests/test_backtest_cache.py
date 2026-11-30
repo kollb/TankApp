@@ -17,7 +17,7 @@ import numpy as np
 import pandas as pd
 
 from app import backtest_cache
-from app.model_jobs import run_tasks
+from model_jobs_shim import run_tasks
 from engine.backtest import last_complete_day, run_backtest, truncate_series
 from engine.data import normalize_observations, prepare_series
 from engine.storage import json_safe

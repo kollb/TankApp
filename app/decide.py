@@ -1268,6 +1268,9 @@ def _alternatives(
         travel_min = (total_km / max(1.0, speed)) * 60.0
         closing = closing_buffer_status(_closes_at(cand), clock, travel_min)
         closing_soon = closing["status"] == "closing_soon"
+        # P3: ``stability`` wird im Live-Pfad derzeit von niemandem befüllt
+        # (Legacy-Audit 0.82.0: die Kennzahl-Berechnung war nie verdrahtet) —
+        # der Abschlag bleibt damit 0, die Felder stehen weiter im Vertrag.
         discount = stability_discount_eur(cand.get("stability"))
         effective_net = round(net_eur - discount, 2)
 

@@ -10,7 +10,9 @@
 
 ## Umgebung
 
-Die CI prüft Python 3.11 und 3.12; das NAS-Bild verwendet Python 3.12.
+Die CI prüft Python 3.12 (eine Matrix-Stufe); das NAS-Bild verwendet ebenfalls
+3.12. Der Pi-Collector läuft mit 3.11 — seine Test-Teilmenge steht in
+`tests/o27_py311_suite.txt` und wird lokal mit 3.11 gefahren, nicht in der CI.
 Für das Frontend gilt Node 22. Vom Repository-Root aus:
 
 ```bash

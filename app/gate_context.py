@@ -110,7 +110,6 @@ GATE_FULL_MIN_N = 100
 GATE_STAGE_RAW = "raw"
 GATE_STAGE_EARLY = "calibrated_early"
 GATE_STAGE_FULL = "calibrated"
-GATE_STAGES = (GATE_STAGE_RAW, GATE_STAGE_EARLY, GATE_STAGE_FULL)
 
 
 def gate_stage(
@@ -165,22 +164,6 @@ def gate_stage_label(
         # (n=36/30)“ wäre falsch: Gesammelt ist genug, entschieden nicht.
         return f"Kalibrierung ausstehend (n={n})"
     return f"Sammeln läuft (n={n}/{early_min})"
-
-
-def gate_stage_note(stage: str) -> str:
-    """Kurze Erklärung, was die Stufe technisch bedeutet (API/Feld ``note``)."""
-    if stage == GATE_STAGE_FULL:
-        return "Voll kalibriert: Isotonic-Kurve, Conformal-Weitung und M7-Skill-Nachweis tragen."
-    if stage == GATE_STAGE_EARLY:
-        return (
-            "Vorläufig kalibriert: Isotonic-Kurve und Conformal-Weitung "
-            "(Ziel-PICP ≥ 90 %) sind aktiv; die Freigabe endet mit dem "
-            "nächsten Modellwechsel und wird ab n = 100 voll."
-        )
-    return (
-        "Unkalibriert: Es wird gesammelt; die Preise sind unverfälscht, "
-        "aber eine Empfehlung braucht die Kalibrierungsstufe."
-    )
 
 
 _BERLIN = ZoneInfo("Europe/Berlin")
@@ -447,11 +430,6 @@ def statistical_gate_context(
     )
     context["_scenario_pending"] = bool(scenario_pending)
     return context
-
-
-def public_context(context: Any) -> dict[str, Any]:
-    """Kontext ohne interne Zusatzfelder (für API, Ledger und Aggregat)."""
-    return normalize_gate_context(context)
 
 
 def describe_gate_context(context: Any) -> str:

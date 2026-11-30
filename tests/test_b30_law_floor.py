@@ -1,6 +1,6 @@
 """B30 — Bodenkante der 12-Uhr-Regel (Beobachtung, Selektion, Kalibrierung).
 
-Der Befund [docs/archiv/BEFUND-12-UHR-REGEL-2026-09-18.md] belegt den Regimewechsel zum
+Der Befund docs/archiv/README.md (12-Uhr-Regel-Befund 18.09.2026, nicht im Bestand) belegt den Regimewechsel zum
 01.04.2026: Vor dem Gesetz liegt das Tagestief am Abend, danach im Vormittag
 (alle 169 Anstiege am Mittagspunkt). Beobachtungs-Kennzahlen, die beide
 Rechtslagen mischen, beschreiben deshalb die alte Welt.
@@ -25,7 +25,6 @@ from app.law import (
     DEFAULT_PRICE_LAW_LOCAL,
     law_floor_enabled,
     law_floor_iso,
-    law_floor_label,
     law_floor_utc,
     parse_price_law,
     price_law_local,
@@ -79,7 +78,6 @@ def test_disabled_floor_means_no_floor():
     assert law_floor_enabled(settings) is False
     assert law_floor_utc(settings) is None
     assert law_floor_iso(settings) is None
-    assert law_floor_label(settings) is None
     # Die Engine behält ihren Wert — abgeschaltet ist nur die Kante der
     # Beobachtung, nicht das Gesetz selbst.
     assert engine_config(settings).price_law_local == DEFAULT_PRICE_LAW_LOCAL
@@ -108,8 +106,7 @@ def test_offset_aware_value_is_taken_as_is():
     assert parsed == dt.datetime(2026, 4, 1, 10, 0, tzinfo=UTC)
 
 
-def test_label_is_the_berlin_calendar_day():
-    assert law_floor_label(Settings()) == "01.04.2026"
+def test_iso_is_the_utc_instant_of_the_berlin_noon_edge():
     assert law_floor_iso(Settings()) == "2026-04-01T10:00:00+00:00"
 
 

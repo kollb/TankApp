@@ -176,7 +176,6 @@ def test_payload_from_real_alarms_leaks_no_prices_or_stations(tmp_path):
         jobs={"models": {"state": "failed"}},
         job_errors={"models": "influx_read_failed"},
         polling_error=None,
-        station_count=18,
     )
     codes = error_codes(alarms)
     text = json.dumps(

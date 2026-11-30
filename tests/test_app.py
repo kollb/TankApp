@@ -1238,7 +1238,7 @@ def test_overview_cache_avoids_second_computation(app_settings):
         return original_decide(p, read=read)
 
     data.decide = counting_decide
-    etag = data.overview_etag(params)
+    etag = data.read_etag("/api/v1/overview", params)
     assert etag
     first = data.overview(params, etag)
     second = data.overview(params, etag)
@@ -1256,10 +1256,13 @@ def test_overview_cache_avoids_second_computation(app_settings):
 def test_overview_etag_depends_on_params(app_settings):
     data = LiveData(app_settings, query=lambda *_: [raw()], clock=lambda: NOW)
     base_params = {"fuel": "e10", "city": "Frankfurt", "station_id": UID}
-    etag = data.overview_etag(base_params)
+    etag = data.read_etag("/api/v1/overview", base_params)
     assert etag
-    assert data.overview_etag({**base_params, "liters": "55"}) != etag
-    assert data.overview_etag({"fuel": "diesel", "city": "Frankfurt"}) != etag
+    assert data.read_etag("/api/v1/overview", {**base_params, "liters": "55"}) != etag
+    assert (
+        data.read_etag("/api/v1/overview", {"fuel": "diesel", "city": "Frankfurt"})
+        != etag
+    )
     # If-None-Match-Parser: mehrere Tokens, Anführungszeichen und W- werden
     # verstanden — alles außer dem echten ETag verfehlt.
     assert _etag_matches(etag, etag)

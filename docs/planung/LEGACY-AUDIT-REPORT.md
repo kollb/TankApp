@@ -1,9 +1,11 @@
 # Legacy-Audit — Altlasten, Altdokumentationen, Altcode und Alttests
 
-> Stand: 30.11.2026 · App-Version 0.81.0 · **Phase 1 (nur Analyse, 0 Löschungen)**
-> gegen Commit `f806524`. Freigabe für Phase 2 steht aus; dieser Bericht ist
-> die Entscheidungsgrundlage. Nach abgeschlossener Phase 2 gehört er mit
-> Nachfolger-Banner nach [Archiv](../archiv/README.md) (Regel in
+> Stand: 30.11.2026 · App-Version 0.82.0 · **Phase 1 (Analyse gegen `f806524`)
+> und Phase 2 (freigegebene Entfernungen umgesetzt, Release 0.82.0)** —
+> Umfang, Entscheidungen und Ergebnisse der Umsetzung stehen im
+> [Umsetzungsprotokoll](#phase-2--umsetzungsprotokoll-30112026). Nach dem Merge
+> gehört dieser Bericht mit Nachfolger-Banner nach
+> [Archiv](../archiv/README.md) (Regel in
 > [Dokumentationspflege](../entwicklung/DOKUMENTATION.md)).
 
 ## Inhaltsverzeichnis
@@ -18,6 +20,7 @@
 - [Schutzliste Klasse C](#schutzliste-klasse-c)
 - [Nebenbefunde außerhalb des Löschauftrags](#nebenbefunde-außerhalb-des-löschauftrags)
 - [Freigabe-Vorlage für Phase 2](#freigabe-vorlage-für-phase-2)
+- [Phase 2 — Umsetzungsprotokoll (30.11.2026)](#phase-2--umsetzungsprotokoll-30112026)
 - [Nachweisprotokoll](#nachweisprotokoll)
 
 ## Auftrag und Methode
@@ -90,8 +93,8 @@ Damit sind die Baselines zugleich der Vorher-Nachher-Beleg für Phase 2.
 
 | Klasse | Bedeutung | Anzahl Einträge |
 |---|---|---|
-| **A — SICHER LÖSCHBAR (Kandidat)** | 0 Referenzen im aktiven Code, in CI, Compose, Skripten, `rp2/`, aktiven Docs; kein dynamischer Aufruf; keine Laufzeit-Migration | 34 Tabelleneinträge / 40 Symbole in 5 Gruppen |
-| **B — KONSOLIDIEREN / ARCHIVIEREN** | aktive Dokumentation, die nicht mehr gilt (tote Pfade, behauptete Tests, behauptete Laufzeitpfade) | 17 Einträge (15 in Bereich 2, 2 in Bereich 4) |
+| **A — SICHER LÖSCHBAR (Kandidat)** | 0 Referenzen im aktiven Code, in CI, Compose, Skripten, `rp2/`, aktiven Docs; kein dynamischer Aufruf; keine Laufzeit-Migration | 34 Tabelleneinträge / 40 Symbole in 5 Gruppen (Phase 2: 33 / 39 umgesetzt — `cache_info` ist bei der Umsetzung als C eingestuft, siehe Protokoll) |
+| **B — KONSOLIDIEREN / ARCHIVIEREN** | aktive Dokumentation, die nicht mehr gilt (tote Pfade, behauptete Tests, behauptete Laufzeitpfade) | 18 Einträge (15 in Bereich 2, 1 in Bereich 3, 2 in Bereich 4) — die Zählung „17“ der ersten Fassung hatte die Tests-Zeile in Bereich 3 nicht erfasst; korrigiert am 30.11.2026 |
 | **C — BEHALTEN (Schutzliste)** | sieht alt aus, sichert aber Regression, Store-Kompatibilität oder Betrieb | 20 Einträge (kompakt) |
 
 Zwei Gruppe-A2-Befunde sind **keine reinen Aufräumarbeiten**: Der Code ist
@@ -143,7 +146,7 @@ Entscheidung nötig — verdrahten oder entfernen —, nicht bloß ein Löschen.
 | Altcode | `data-tools/upload_influx.py:472` `read_unsynced()` | A | Sicht `rows` auf `scan_unsynced()` (produktiv, Zeile 357) | `rg -w read_unsynced` → data-tools: 1 (Definition), tests: 5 | 5 Test-Zeilen in `test_a21_sync_ack.py`, `test_influx_identity.py` |
 | Altcode | `data-tools/polling_plan.py:181` `analysis_dir()` | A | Nur `tests/test_analysis_path.py` ruft sie; `analysis_path()` (Zeile 192) dupliziert die Logik statt sie aufzurufen | `rg -w analysis_dir` → data-tools: 1 (Definition), tests: 2, docs: 1 (Changelog) | 2 Test-Zeilen; B14-Legacy-Hinweis-Pfad bleibt über `analysis_path` getestet |
 | Altcode | `app/law.py:108` `law_floor_label()` | A | Nur `tests/test_b30_law_floor.py` und die Modul-Docstring (Zeile 13 „für Logs und Berichte“) nennen sie; kein Log, kein Bericht nutzt sie | `rg -w law_floor_label` → app: 2 (Definition + Docstring), tests: 3 | 3 Test-Zeilen; Docstring-Aufzählung in `app/law.py:13` entfernen |
-| Altcode | `app/read_state.py:217` `cache_info()` | A (schwach) | Diagnose-Zugriff auf den Lese-Cache; nur `tests/test_a21_b2_readstate.py:365` | `rg -w cache_info` → app: 1 (Definition), tests: 1 | 1 Test-Zeile. Als Diagnose-Schnitt vertretbar → kann auch Klasse C sein. |
+| Altcode | `app/read_state.py:217` `cache_info()` | **C (seit Phase 2)** | Diagnose-Zugriff auf den Lese-Cache; nur `tests/test_a21_b2_readstate.py:365`. Bei der Umsetzung als C eingestuft: Die Funktion ist die einzige lock-sichere Sicht auf `_MEMO`/`_INFLIGHT`, und der Test prüft eine Produktionsinvariante (begrenzte Verdrängung statt Komplett-Leerung); die Alternative — `_MEMO` aus dem Test heraus lesen — wäre die schlechtere Kapselung | `rg -w cache_info` → app: 1 (Definition), tests: 1 | — (bleibt) |
 
 ### A4 — Frontend: exportierte Symbole ohne jeden Import (auch nicht in Tests, `web/rp2`, `web/e2e`)
 
@@ -293,30 +296,108 @@ muss aber nicht):
   [Prüfstände](../entwicklung/PRUEFSTAENDE.md) korrekt als „nicht gegen
   0.81.0 geprüft“ geführt; die 3.11-Aussage (B) ist der konkrete Fehler.
 
+**Umsetzung (Phase 2):** siehe [Umsetzungsprotokoll](#phase-2--umsetzungsprotokoll-30112026) — einschließlich der Korrektur, dass die Env-Aussage zu `TANKAPP_STATIC_DIR` unvollständig war.
+
 ## Freigabe-Vorlage für Phase 2
 
-Bitte die freigegebenen Kategorien ankreuzen (`kollb`). Nicht angekreuzte
-Bereiche bleiben unverändert.
+Am 30.11.2026 hat der Maintainer (**kollb**) **alle** Kategorien freigegeben
+(„Phase 1 und 2 komplett umsetzen“) und die zwei offenen A2-Fragen entschieden
+(M7 → entfernen, P3 → entfernen). Abhaken = umgesetzt im Release 0.82.0; Details
+im [Umsetzungsprotokoll](#phase-2--umsetzungsprotokoll-30112026).
 
-- [ ] **A1** — 18 Python-Symbole ohne jede Referenz entfernen (inkl. Kommentar
+- [x] **A1** — 18 Python-Symbole ohne jede Referenz entfernt (inkl. Kommentar
   `app/replay.py:60`).
-- [ ] **A2-M7** — M7-Archiv: ☐ Schreibpfad verdrahten ☐ Modul + 2 Tests
-  entfernen und ENGINE/TODO/LUECKEN korrigieren.
-- [ ] **A2-P3** — Stabilitätsabschlag: ☐ `cand["stability"]` im Live-Pfad
-  befüllen ☐ drei Funktionen + 7 Tests entfernen, Changelog-Nachtrag.
-- [ ] **A3** — 9 Test-Shims entfernen und 55 Test-Zeilen umstellen
-  (`run_tasks` 21, `overview_etag` 12, `window_p` 6, `read_unsynced` 5,
-  `spans_break` 3, `law_floor_label` 3, `seasonal_scale` 2, `analysis_dir` 2,
-  `cache_info` 1).
-- [ ] **A4** — 4 Frontend-Exporte entfernen (`GateStage`, 3× `formatChart*`).
-- [ ] **A5** — `TANKAPP_RATE_ANON_*` aus beiden Playwright-Konfigurationen
-  entfernen.
-- [ ] **B** — Dokumentation korrigieren (AGENTS.md 2 Stellen, MICROCOPY §1/§3/
-  §4e/§6/§7, API 4, ANALYSE 3, QUALITAET 1, 30 Code-/Test-Zitate, 1
-  Fehlermeldung, ENGINE/TODO/LUECKEN M7, 5× 3.11-Aussage, Dockerfile tzdata,
-  2 Docstrings, DATENWERKZEUGE-Index). Entscheidungen: MICROCOPY-Ratchet
-  wiederherstellen? Sunset `/api/v1/stations` zurücknehmen?
-- [ ] **Nebenbefunde** — optional.
+- [x] **A2-M7** — M7-Archiv: ☑ Modul + 2 Tests entfernt, ENGINE/TODO/LUECKEN
+  korrigiert. ☐ Schreibpfad verdrahten — **nicht gewählt**.
+- [x] **A2-P3** — Stabilitätsabschlag: ☑ drei Funktionen + Tests entfernt,
+  Changelog-Nachtrag; ☐ `cand["stability"]` im Live-Pfad befüllen — **nicht
+  gewählt** (Vertrag `stability`/`risk_discount_eur`/`effective_net_eur` bleibt).
+- [x] **A3** — 8 Test-Shims entfernt, Test-Zeilen umgestellt; `cache_info` bei
+  der Umsetzung als C eingestuft (9. Shim bleibt).
+- [x] **A4** — 4 Frontend-Exporte entfernt.
+- [x] **A5** — `TANKAPP_RATE_ANON_*` aus beiden Playwright-Konfigurationen
+  entfernt.
+- [x] **B** — Dokumentation korrigiert (AGENTS.md 2, MICROCOPY §1/§3/§4e/§6/§7,
+  API 4 + 2 Nebenbefunde, ANALYSE 3, QUALITAET 1, 26 Code-/Test-Zitate,
+  1 Fehlermeldung, ENGINE/TODO/LUECKEN M7, 5× 3.11-Aussage, Dockerfile tzdata,
+  2 Docstrings, DATENWERKZEUGE-Index, `.dockerignore`). Entscheidungen:
+  MICROCOPY-Ratchet **nicht** wiederhergestellt (ehrlich dokumentiert);
+  Sunset `/api/v1/stations` **nicht** zurückgenommen, Ablösung als TODO D2.
+- [x] **Nebenbefunde** — `jobs/run` und `TANKAPP_*`-Pfade dokumentiert,
+  zwei tote Parameter entfernt; `tsconfig`/`decision.ts` nur notiert.
+
+## Phase 2 — Umsetzungsprotokoll (30.11.2026)
+
+**Freigabe:** „Phase 1 und 2 komplett umsetzen“ (kollb, 30.11.2026). Die zwei
+fachlich offenen A2-Punkte wurden vorab entschieden: **M7-Archiv → entfernen**,
+**Stabilitätsabschlag → Berechnung entfernen, Vertrag behalten**. Umsetzung
+als Release 0.82.0 auf `arena/f0b18644-tankapp` (PR #290). Jede Entfernung
+war vorher mit dem Repo-weiten `rg` aus dem Nachweisprotokoll geprüft; nach
+der Umsetzung lief derselbe `rg` für alle 40 Symbole → 0 Treffer in
+Produktion, Tests, Doku, Ops, CI und `rp2/` (historische Erwähnungen im
+Changelog ausgenommen).
+
+### Umgesetzt nach Klasse
+
+| Klasse | Umsetzung | Dateien |
+|---|---|---|
+| A1 (18) | Alle 18 Symbole per AST-genaus removal gelöscht; zwei verwaiste Kommentare (`app/worker.py` B24-Hinweis, `app/replay.py` Margen-Regel) auf die verbleibende Quelle umformuliert; fünf dadurch ungenutzte Importe (`calibration_job.py`, `replay_job.py`) via `ruff --fix` | `app/{calibration_job,data,gate_context,model_contracts,progress,replay,replay_job,route,thresholds,worker}.py`, `data-tools/{collect_prices,discover_stations,ingest_history}.py`, `engine/timeblocks.py` |
+| A2-M7 | `app/m7_release.py` gelöscht; die zwei M7-Tests samt Import und Docstring-Punkt aus `tests/test_a70_release_blocker.py` entfernt (11 Tests bleiben) | ENGINE §„Entscheidungsfreigabe“, TODO (Statusmodell), LUECKEN (Implementierter Stand + neue Zeile „Bewusste Grenzen“), CHANGELOG 0.82.0 |
+| A2-P3 | `price_stability`, `effective_price`, `closed_night_outlier_mask`, interner `price_phases` und die vier nur dort genutzten Konstanten entfernt; Modul besteht aus `closing_buffer_status` + `stability_discount_eur`; `tests/test_station_realism.py` auf den Verbraucher-Vertrag umgestellt (ein neuer Vertragstest statt drei Berechnungs-Tests, 16 Tests grün) | `app/station_realism.py`, `app/decide.py` (Kommentar), `tests/test_station_realism.py`, API.md (P3-Absatz), LUECKEN, CHANGELOG 0.82.0 + Nachtrag bei 0.79.0 |
+| A3 (8) | `run_tasks`, `overview_etag`, `window_p`, `read_unsynced`, `spans_break`, `seasonal_scale`, `analysis_dir`, `law_floor_label` aus dem Produktionscode entfernt; Tests rufen die produktive Funktion (`ModelTaskPool` über den Test-Helfer `tests/model_jobs_shim.py` nach dem Vorbild `data_tools_shim.py`, `read_etag`, `window_p_details`, `scan_unsynced`, `breaks_within`, `seasonal_scale_detail`, `analysis_path`); Docstrings `app/data.py`/`app/law.py` korrigiert. **`cache_info` bleibt als C** | `app/{model_jobs,data,pside,law}.py`, `engine/{models,regimes}.py`, `data-tools/{upload_influx,polling_plan}.py`, 12 Testdateien |
+| A4 (4) | `GateStage`, `formatChartEuros/Percent/Time`, ihre Re-Exports und der nur dort genutzte `percentFmt` entfernt; `tsc --noEmit` grün | `web/src/features/lab/logic.ts`, `web/src/components/charts/{apexTheme,index}.ts` |
+| A5 (2) | Env-Zeilen und die sie begründenden Kommentare entfernt | `web/playwright.config.ts`, `web/playwright.demo.config.ts` |
+| B (18) | AGENTS.md: zwei Pfade; MICROCOPY §1 Baustein `UpdateBanner.tsx`, §3 Tabelle mit den realen Formattern (`centsPerLiter`, `euros`, `kilometers`, `countLabel`, `deNumber`, `timeLabel`, `clockLabel`) und dem Hinweis, dass es keine km/h- und €/h-Formatter gibt, §4e/§6 ohne `TECH_TEXT_ALLOWED`, §7 ehrlich (nur `format-convention.test.ts` existiert); API.md vier tote GUI-Pfade, ANALYSE.md drei, QUALITAET.md eine; 25 Code-/Test-Zitate → `docs/archiv/README.md` mit Berichtsname und „nicht im Bestand“; nutzergewandte Fehlermeldung → BETRIEB-Abschnitt; M7-Texte; CHANGELOG-Nachtrag; 3.11-Aussagen ×5; Dockerfile-Kommentar; zwei Docstrings; Playwright-Kommentare; Sunset-Einschränkung in API.md | siehe Zeilen in Bereich 2–4 |
+| Nebenbefunde | `POST /api/v1/jobs/run` in Endpunkttabelle und Detailabschnitt; Pfade-/Env-Variablen der App als Tabelle in BETRIEB (neuer Unterabschnitt, TOC-Eintrag); Vulture: `build_alarms(station_count)` und `build_report(fig_dir)` als tote Parameter entfernt (fünf Aufrufer), vier Protokollparameter nur umbenannt; `tsconfig`/`decision.ts` nur notiert | `docs/referenz/API.md`, `docs/betrieb/BETRIEB.md`, `app/alarms.py`, `app/data.py`, `analysis/station_selection.py`, 5 Testdateien |
+
+### Entscheidungen bei offenen Alternativen
+
+- **MICROCOPY-Ratchet nicht wiederhergestellt.** Ein neuer `microcopy.test.ts`
+  mit Streichliste wäre ein eigener Auftrag (und würde die heutigen Anzeigen
+  auf die ausgemusterten Wörter prüfen — ein Copy-Audit, keine Bereinigung).
+  §6 und §7 sagen jetzt, dass die Regel nur bei Review greift.
+- **Sunset `GET /api/v1/stations` nicht zurückgenommen.** Die Route bleibt
+  in Funktion und markiert; API.md nennt die Einschränkung, und die Ablösung
+  ist als Aufgabe **D2** in TODO eingestellt (vor 01.09.2027).
+- **`cache_info` → C** (Begründung in der A3-Zeile).
+
+### Korrekturen an Phase-1-Feststellungen
+
+- **B zählt 18, nicht 17** — die Tests-Zeile in Bereich 3 war in der Legende
+  nicht mitgezählt.
+- **„Kein Env-Flag mit Leser ohne Doku außer `TANKAPP_STATIC_DIR`“ war falsch.**
+  Beim Einlösen des Nebenbefunds zeigte sich, dass die gesamten Pfad-Overrides
+  aus `app/config.py` (`TANKAPP_DATA_DIR`, `TANKAPP_ARCHIVE_DIR`,
+  `TANKAPP_POLLING_FILE`, `TANKAPP_INFLUX_ENV`, `TANKAPP_NETRC`) und
+  `TANKAPP_HISTORY_DAYS`, `TANKAPP_MODEL_FUELS`, `TANKAPP_DAYPAIR` in keinem
+  Dokument stehen; ebenso die nur von `nas-up`/Compose gesetzten
+  `TANKAPP_WEB_PORT`, `TANKAPP_UID`, `TANKAPP_GID`,
+  `TANKAPP_CONTAINER_BACKUP_DIR`. Alle stehen jetzt in BETRIEB.
+- **`current_price` in `rp2/fallback_gui.py`** ist ein dokumentierter
+  Kompatibilitätsparameter („never a decision input“) → nicht angefasst.
+- **`effective_net_eur`** zieht den €/L-Abschlag direkt vom €-Nettobetrag ab,
+  nicht mal Liter — wirkungslos, solange der Abschlag 0 ist; als Hinweis in
+  LUECKEN festgehalten, kein Code-Eingriff (keine Feature-Verdrahtung).
+- **Vulture-Treffer in Tests** (11) sind Signaturparameter von Stubs, die die
+  echte Signatur spiegeln müssen → bewusst nicht umbenannt.
+
+### Verifikation nach der Umsetzung
+
+Alle Befehle vom Repository-Root, Python 3.11.2, ruff 0.17.6, Node 22.22.3.
+
+| Prüfung | Ergebnis |
+|---|---|
+| `python -m ruff check .` | All checks passed |
+| `python -m ruff format --check .` | 237 Dateien formatiert (vorher: 10 Dateien außerhalb des CI-Pfads driftig — reine Formatierung, AST-gleich geprüft) |
+| `python -m pytest -q -n auto` | **1633 passed**, 0 failed (285 s). Vorher sammelte die Suite 1637 Tests; die Differenz −4 sind genau die entfernten Tests (2× M7-Archiv, netto 2× Stabilitätsberechnung) |
+| `npm --prefix web test` (vitest) | 23 Dateien, **161 Tests passed** (wie Baseline) |
+| `npm --prefix web run build` (tsc + vite + rp2) | tsc ohne Fehler, `vite build` ✓, `build:rp2` ✓ |
+| `npm --prefix web run test:e2e` | **Im Sandkasten nicht ausführbar**: Playwright-Chromium fehlt, der Download vom Playwright-CDN ist in der Sandbox blockiert (nur 22 Launcher-Fehler, kein Test lief). Beide Suiten fährt der CI-Job `quality` nach dem Push — Ergebnis siehe PR |
+| `npm --prefix web run test:e2e:demo` | dito (27 Launcher-Fehler, kein Test lief). Die E2E-Specs importieren keines der entfernten Symbole (`rg` über `web/e2e`: 0) |
+| Link-/Anker-Prüfung (`/tmp/docaudit.py`, alle getrackten Markdown-Dateien) | 0 kaputte Links/Anker, 0 Verwaiste |
+| Tabellenformat dieses Berichts (6 Spalten, Kopfzeile) | 13 Tabellen, 97 Zeilen, 0 abweichende Spaltenzahlen |
+| Docs-Guards `tests/test_operations.py tests/test_ledger_drift.py tests/test_glossary.py` | 70 passed |
+| `rg -w` über alle 40 A-Symbole (ohne Changelog, ohne dieser Bericht) | 0 Treffer in Code/Tests/Doku; `run_tasks` nur noch als Test-Helfer in `tests/model_jobs_shim.py` |
 
 ## Nachweisprotokoll
 
@@ -363,4 +444,6 @@ in `app/server.py` stehen 30 in [API](../referenz/API.md) oder werden vom Client
 genutzt (einzige Lücke: `POST /api/v1/jobs/run`, Nebenbefund); die 9 RP2-Routen
 inklusive `nas-check`/`forecasts` sind in [RP2](../betrieb/RP2.md) beschrieben;
 keine doppelte CSS-Datei; kein totes npm-Paket; kein Env-Flag mit Leser ohne
-Doku außer `TANKAPP_STATIC_DIR`.
+Doku außer `TANKAPP_STATIC_DIR` **(Phase-2-Korrektur: diese Aussage war
+unvollständig — 13 weitere Variablen ohne Doku, siehe
+Umsetzungsprotokoll → „Korrektur an Phase-1-Feststellungen“)**.

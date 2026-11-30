@@ -5,7 +5,7 @@ Steuer-/Preisregime-Änderung durch?
 
 Anlass ist die Einigung auf einen Tankrabatt (−17 ct/L ab 01.10.2026, befristet
 bis 31.12.2026) und einen Spritpreisdeckel (spätestens 01.01.2027). Der Befund
-[docs/archiv/BEFUND-UX-MATH-2026-09-19.md] **Teil 5** misst die Folgen für die
+docs/archiv/README.md (UX-/Mathe-Befund 19.09.2026, nicht im Bestand) **Teil 5** misst die Folgen für die
 Prognose-Kette; dieses Werkzeug liefert die **Echtzahlen**, die dort fehlen:
 Es läuft auf dem eigenen Archivbestand, der mit dem Mai-Juni-Tankrabatt 2026
 bereits zwei Kanten enthält (Start 01.05. Senkung, Ende 01.07. Erhöhung). Das
@@ -36,7 +36,7 @@ Zwei Betriebsarten:
      hartkodierten Daten-Abzug, Schritt-Dummy und geschätzte Kante, plus die
      Projektions-Lemmata (12-Uhr-PAVA gegen Regime-Sprung, Deckel-Clip vor/nach
      der Projektion). **Synthetische Reihen**, auf die Live-Messwerte aus
-     docs/archiv/BEFUND-12-UHR-REGEL-2026-09-18.md §2.1 kalibriert: Sie
+     docs/archiv/README.md — 12-Uhr-Regel-Befund 18.09.2026 §2.1, nicht im Bestand kalibriert: Sie
      belegen Mechanismen und Vorzeichen, keine Beträge für den Echtbestand.
 
 Aufruf (auf dem Daten-Host, Influx-Lesezugang aus ``data/influx.env``)::
@@ -898,7 +898,9 @@ def simulate(scenarios: tuple[str, ...] = ("A", "B", "C")) -> None:
     }
     print("=" * 78)
     print("Simulation — synthetische Reihen, kalibriert auf die Live-Messwerte aus")
-    print("docs/archiv/BEFUND-12-UHR-REGEL-2026-09-18.md §2.1. Belegt Mechanismen")
+    print(
+        "docs/archiv/README.md — 12-Uhr-Regel-Befund 18.09.2026 §2.1., nicht im Bestand Belegt Mechanismen"
+    )
     print("und Vorzeichen, keine Betraege fuer den Echtbestand.")
     print("=" * 78)
     pd.set_option("display.width", 200)

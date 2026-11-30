@@ -17,7 +17,7 @@ def _reset_hint():
 def test_default_is_data_analysis(tmp_path):
     """Ohne Altbestand zeigt alles auf data/analysis/."""
     _reset_hint()
-    assert polling_plan.analysis_dir(tmp_path) == tmp_path / "data" / "analysis"
+    assert polling_plan.analysis_path(tmp_path) == tmp_path / "data" / "analysis"
     assert (
         polling_plan.active_polling(tmp_path)
         == tmp_path / "data" / "analysis" / "stations" / "polling.json"
@@ -60,4 +60,4 @@ def test_legacy_directory_without_file(tmp_path):
     """Auch das Verzeichnis selbst folgt der Übergangsregel."""
     _reset_hint()
     (tmp_path / "docs/analysis/figures").mkdir(parents=True)
-    assert polling_plan.analysis_dir(tmp_path) == tmp_path / "docs" / "analysis"
+    assert polling_plan.analysis_path(tmp_path) == tmp_path / "docs" / "analysis"

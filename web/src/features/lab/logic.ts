@@ -318,9 +318,6 @@ export function jobRunLine(job: { last_success_at?: string | null; finished_at?:
   return `Letzter erfolgreicher Lauf: vor ${age}${error}`;
 }
 
-/** A21-B5.4: Stufen des M7-Gates — dieselben Grenzen wie `app/gate_context.py`. */
-export type GateStage = "raw" | "calibrated_early" | "calibrated";
-
 /**
  * Stufenbezeichnung im Klartext. Die vorläufige Stufe nennt ihren Nenner und
  * ihre Vorläufigkeit im selben Satz — „Aktiv“ allein wäre eine Vollfreigabe.

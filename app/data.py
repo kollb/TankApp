@@ -141,7 +141,7 @@ META_TTL_S = 30.0  # Backstop für das Metadata-Memo (grobes mtime, z. B. NAS)
 #
 # Das Budget liegt bewusst unter der Hälfte des Leselimits: Eine weitere
 # Station im Polling-Set oder ein zusätzlicher Kraftstoff soll angekündigt
-# sein, bevor die Klippe erreicht ist (docs/archiv/OPTIMIERUNGS-BEFUND-2026-09-18.md O22).
+# sein, bevor die Klippe erreicht ist (docs/archiv/README.md — Optimierungs-Befund 18.09.2026 O22, nicht im Bestand).
 READ_JSON_MAX_BYTES = 10_000_000
 PUBLICATION_BUDGET_BYTES = 6_000_000
 
@@ -162,11 +162,6 @@ PUBLICATION_FORECASTS_DIRNAME = "forecasts"
 # zeigt. Der alte flache Layout (Dateien mit stabilem Namen direkt unter
 # ``forecasts/``) bleibt lesbar; neu geschrieben wird nur generationiert.
 PUBLICATION_GENERATIONS_DIRNAME = "generations"
-
-
-def publication_forecasts_dir(settings):
-    """Verzeichnis der Stations-Dateien der aufgeteilten Veröffentlichung."""
-    return publication_path(settings).parent / PUBLICATION_FORECASTS_DIRNAME
 
 
 def forecast_file_name(row) -> str:
@@ -2198,7 +2193,6 @@ class LiveData:
                 jobs=jobs,
                 job_errors=job_errors,
                 polling_error=problem,
-                station_count=len(metas),
                 clock=self.clock,
                 backup=backup,
             )
@@ -3316,10 +3310,6 @@ class LiveData:
         raw = f"{version}|{route}|{canonical}"
         return hashlib.sha1(raw.encode("utf-8")).hexdigest()
 
-    def overview_etag(self, params: dict) -> str | None:
-        """ETag für /overview — dieselbe Regel wie :meth:`read_etag` (B7)."""
-        return self.read_etag("/api/v1/overview", params)
-
     def overview(self, params: dict, etag: str | None = None) -> dict:
         """B7: Der Alltag in einer Anfrage — statt sechs parallelen GUI-Polls.
 
@@ -3331,7 +3321,8 @@ class LiveData:
         Quelle, dieselben Antworten wie die Einzelpfade (keine neue
         Semantik, nur gebündelt).
 
-        Mit ``etag`` (vom Server-Handler via ``overview_etag``) wird das
+        Mit ``etag`` (vom Server-Handler via :meth:`read_etag` für die Route
+        ``/api/v1/overview`` berechnet) wird das
         Ergebnis je Datenstand + Parameter gecacht: Die eine teure
         Berechnung pro Datenstand dient danach aus dem Speicher — auch
         für Geräte/Anfragen ohne If-None-Match.

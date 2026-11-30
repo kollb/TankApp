@@ -34,12 +34,6 @@ STATUS_EXPERIMENTAL = "experimentell"
 STATUS_DISABLED = "deaktiviert"
 STATUS_KNOWN_OPEN = "bekannt_offen"
 
-STATUSES = (
-    STATUS_PRODUCTIVE,
-    STATUS_EXPERIMENTAL,
-    STATUS_DISABLED,
-    STATUS_KNOWN_OPEN,
-)
 
 # Der einzige produktive Vertrag (ADR 0003, A10/B3): profile_ar2 mit
 # gemeinsamer Ziehung und Day-Pair. Backtest (``engine/backtest.py``),

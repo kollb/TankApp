@@ -96,7 +96,6 @@ def _alarms(settings, backup=None) -> list[dict]:
         jobs={},
         job_errors={},
         polling_error=None,
-        station_count=1,
         clock=lambda: NOW,
         backup=backup,
     )

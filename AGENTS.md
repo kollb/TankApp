@@ -67,15 +67,15 @@ vorbehalten, der Server-Teil liegt als `tests/test_e2e_demo.py` bei.
 Jede Zeile, die ein Nutzer sieht (GUI, Fallback-GUI, Fehlertexte), folgt
 [docs/produkt/MICROCOPY.md](docs/produkt/MICROCOPY.md): Tonfall „ehrlich, knapp,
 handlungsleitend“, `„…“` als Anführungszeichen, Zahlen und Einheiten
-ausschließlich über die Formatter in `web/src/data.ts` (€/L für Niveaus,
-ct/L für Differenzen, Uhrzeiten Europe/Berlin). Neue Muster gehören in das
-Regelwerk, nicht nur in das Panel.
+ausschließlich über die Formatter in `web/src/utils/format.ts` (€/L für
+Niveaus, ct/L für Differenzen, Uhrzeiten Europe/Berlin). Neue Muster gehören
+in das Regelwerk, nicht nur in das Panel.
 
 ## GUI-Basis: eine Oberfläche
 
 `sample/good gui` und `sample/good statistic gui` sind entfernt: Der
 M3-Prototyp (`sample/`, `web/src/concept/`, `/?konzept=1`) war ein paralleles
 Design-Lab und ist mit der UI-Konsolidierung (0.78.0) gelöscht. Die
-übernommenen gestalterischen Regeln sind in `web/src/styles.css` und
-`web/src/components/ui.tsx` umgesetzt, der ausführbare Stand ist die Live-App
+übernommenen gestalterischen Regeln sind in `web/src/styles.css` und den
+M3-Primitiven unter `web/src/components/ui/` umgesetzt, der ausführbare Stand ist die Live-App
 in `web/src/`. Eine zweite Konzept-Ansicht kehrt nicht zurück.

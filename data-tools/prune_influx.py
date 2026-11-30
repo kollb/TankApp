@@ -47,22 +47,57 @@ def parse_args():
     ap.add_argument("--org", default=os.environ.get("TANKAPP_INFLUX_ORG", ""))
     ap.add_argument("--bucket", default=os.environ.get("TANKAPP_INFLUX_BUCKET", ""))
     ap.add_argument("--token", default=os.environ.get("TANKAPP_INFLUX_TOKEN", ""))
-    ap.add_argument("--env-file", type=Path, default=DEFAULT_ENV, help="influx.env mit URL/ORG/BUCKET/TOKEN")
-    ap.add_argument("--older-than-days", type=int, default=365, help="Lösche Daten älter als N Tage (Default 365)")
-    ap.add_argument("--dry-run", action="store_true", help="Nur zeigen, was gelöscht würde")
+    ap.add_argument(
+        "--env-file",
+        type=Path,
+        default=DEFAULT_ENV,
+        help="influx.env mit URL/ORG/BUCKET/TOKEN",
+    )
+    ap.add_argument(
+        "--older-than-days",
+        type=int,
+        default=365,
+        help="Lösche Daten älter als N Tage (Default 365)",
+    )
+    ap.add_argument(
+        "--dry-run", action="store_true", help="Nur zeigen, was gelöscht würde"
+    )
     return ap.parse_args()
 
 
 def main() -> int:
     args = parse_args()
     env_file = load_env(args.env_file) if args.env_file else {}
-    url = args.url or env_file.get("TANKAPP_INFLUX_URL") or env_file.get("INFLUX_URL") or ""
-    org = args.org or env_file.get("TANKAPP_INFLUX_ORG") or env_file.get("INFLUX_ORG") or ""
-    bucket = args.bucket or env_file.get("TANKAPP_INFLUX_BUCKET") or env_file.get("INFLUX_BUCKET") or ""
-    token = args.token or env_file.get("TANKAPP_INFLUX_TOKEN") or env_file.get("INFLUX_TOKEN") or ""
+    url = (
+        args.url
+        or env_file.get("TANKAPP_INFLUX_URL")
+        or env_file.get("INFLUX_URL")
+        or ""
+    )
+    org = (
+        args.org
+        or env_file.get("TANKAPP_INFLUX_ORG")
+        or env_file.get("INFLUX_ORG")
+        or ""
+    )
+    bucket = (
+        args.bucket
+        or env_file.get("TANKAPP_INFLUX_BUCKET")
+        or env_file.get("INFLUX_BUCKET")
+        or ""
+    )
+    token = (
+        args.token
+        or env_file.get("TANKAPP_INFLUX_TOKEN")
+        or env_file.get("INFLUX_TOKEN")
+        or ""
+    )
 
     if not (url and org and bucket and token):
-        print("Fehlende Influx-Konfiguration: URL/ORG/BUCKET/TOKEN (env oder --env-file)", file=sys.stderr)
+        print(
+            "Fehlende Influx-Konfiguration: URL/ORG/BUCKET/TOKEN (env oder --env-file)",
+            file=sys.stderr,
+        )
         return 1
 
     cutoff = dt.datetime.now(dt.timezone.utc) - dt.timedelta(days=args.older_than_days)
@@ -73,10 +108,14 @@ def main() -> int:
         "stop": cutoff.isoformat(),
         "predicate": "",  # alles
     }
-    print(f"Prune: lösche {bucket} älter als {args.older_than_days} Tage (bis {cutoff.isoformat()})")
+    print(
+        f"Prune: lösche {bucket} älter als {args.older_than_days} Tage (bis {cutoff.isoformat()})"
+    )
     print(f"  URL={url} org={org} bucket={bucket}")
     if args.dry_run:
-        print("[dry-run] nichts gelöscht. Ohne --dry-run würde per POST /api/v2/delete gelöscht.")
+        print(
+            "[dry-run] nichts gelöscht. Ohne --dry-run würde per POST /api/v2/delete gelöscht."
+        )
         print(f"  Body: {json.dumps(body)}")
         return 0
 
@@ -93,7 +132,9 @@ def main() -> int:
     )
     try:
         with urllib.request.urlopen(req, timeout=30) as r:
-            print(f"Delete OK (HTTP {r.status}) — alte Punkte entfernt, SSD wird kleiner.")
+            print(
+                f"Delete OK (HTTP {r.status}) — alte Punkte entfernt, SSD wird kleiner."
+            )
             return 0
     except Exception as e:
         print(f"Delete fehlgeschlagen: {e}", file=sys.stderr)

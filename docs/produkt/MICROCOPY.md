@@ -46,7 +46,7 @@ Fragen stehen nur, wo die App auf ein Ereignis antwortet („Gerade getankt?“
 im Fällig-Prompt); Imperative werden Aussagen über die Sache.
 **Fehler sind keine Erfolge:** `ok` (grün, Häkchen, `role="status"`), `warn`
 (amber, „lokal vorgemerkt“), `error` (rose, Warnzeichen, `role="alert"`);
-Einschübe mit `—`; Baustein `components/FeedbackBanner.tsx`.
+Einschübe mit `—`; Baustein `components/UpdateBanner.tsx` (`role="status"`).
 
 ## 2. Anführungszeichen und Sonderzeichen
 
@@ -60,25 +60,30 @@ UTF-8 im Quelltext, nie als HTML-Entity.
 
 ## 3. Zahlen, Einheiten, Zeiten
 
-Formatiert wird **ausschließlich** über `web/src/data.ts`; `toFixed` in
+Formatiert wird **ausschließlich** über `web/src/utils/format.ts`; `toFixed` in
 Anzeigen ist verboten (`format-convention.test.ts`).
 
 | Größe | Funktion | Darstellung |
 |---|---|---|
 | Preis je Liter (Niveau) | `euroPerLiter` | `1,749 €/L` |
-| Preisunterschied | `centPerLiter` | `4,2 ct/L` |
-| Geldbetrag · Prozent | `euro` · `percentLabel` | `62,45 €` · `93 %` |
-| Strecke · Tempo | `kilometersLabel` · `kilometersPerHour` | `2,4 km` · `50 km/h` |
-| Rückblick · Blick voraus | `timeSpanLabel` · `+N Tage` | `3 Tage` · `+7 Tage` |
-| Zeitwert · Maßzahl · Stückzahl | `euroPerHour` · `deNumber` · `countLabel` | `16 €/h` · `0,80` · `12.345` |
-| Zeitpunkt · Stundenbereich | `timeLabel` · `hourRangeLabel` | `12.09., 08:00` · `18–20 Uhr` |
+| Preisunterschied | `centsPerLiter` | `4,2 ct/L` |
+| Geldbetrag · Prozent | `euros` · `percentLabel` | `62,45 €` · `93 %` |
+| Strecke · Stückzahl | `kilometers` · `countLabel` | `2,4 km` · `12.345` |
+| Maßzahl | `deNumber` | `0,80` |
+| Zeitpunkt · Uhrzeit | `timeLabel` · `clockLabel` | `12.09., 08:00` · `08:15 Uhr` |
+| Tagesanzahl · Stundenbereich | `countLabel(n)` + `Tage` · `clockLabel(a)`–`clockLabel(b)` + `Uhr` (Template im Panel) | `3 Tage` · `18–20 Uhr` |
+
+Für Tempo (`km/h`) und Zeitwert (`€/h`) gibt es keinen eigenen Formatter:
+Die Einstellseite schreibt die Einheit als Text hinter den Rohwert, eine Zahl
+mit diesen Einheiten wird nirgends berechnet.
 
 **Niveau in €/L, Unterschied in ct/L** — gemischt nur, wenn beides sichtbar
 ist, das Niveau zuerst („1,749 €/L · 4,2 ct/L unter Tagesmedian“).
 **Zwei Spannen:** *Tankmenge* 10–100 L (Profil/Übersicht), *getankte Liter*
 5–100 L im Beleg, Schritt 0,5 — beide mit `L`, nie „Liter“ neben einer Zahl.
 Dezimaltrennzeichen Komma, Tausenderpunkt; Eingabefelder akzeptieren beides,
-zeigen Komma. Alle Zeiten sind Europe/Berlin über `timeLabel`/`epochLabel`;
+zeigen Komma. Alle Zeiten sind Europe/Berlin über `timeLabel`/`clockLabel`
+(der Rohwert bleibt ein Zeitstempel, formatiert wird erst zur Anzeige);
 eine erfundene 12-Uhr-Projektion eines Belegs ohne Zeitstempel wird benannt:
 `1 Beleg ohne Zeitstempel zählt als 12 Uhr.`
 
@@ -119,7 +124,7 @@ Oben stehen Wochen-Heatmap, Trefferquote und Kalibrierung sowie Stations-Pool. F
 
 ### 4e. Bereich „System“: feste Muster
 
-Hier dürfen Datei- und Endpunktnamen stehen (`TECH_TEXT_ALLOWED` in `microcopy.test.ts`): Herkunft `Quelle: /api/v1/…`, Winter-Hinweis zur 12-Uhr-Regel, `Alles ok` · `Hinweise` · `Störungen` im Kopf. Rohdaten- und CSV-Blöcke nennen **was** exportiert wird und **woher** es kommt, nie nur „Export“.
+Hier dürfen Datei- und Endpunktnamen stehen (Regel dieses Abschnitts; ein automatischer Test dazu existiert nicht): Herkunft `Quelle: /api/v1/…`, Winter-Hinweis zur 12-Uhr-Regel, `Alles ok` · `Hinweise` · `Störungen` im Kopf. Rohdaten- und CSV-Blöcke nennen **was** exportiert wird und **woher** es kommt, nie nur „Export“.
 
 ### 4f. Kopfzeile: feste Muster
 
@@ -142,11 +147,11 @@ und andere Meldungen stehen weiter im Seitenfluss, nicht versteckt im Blatt.
 
 ## 6. Was nie im Text steht
 
-Ausgemusterte Wörter (Ratchet `microcopy.test.ts`): Draw-Potenzial, Medianbetrag, Fensterminima, Anker, `blocking_reasons`, `decision_ready`, M7-Gate, Brier, PICP, MASE, CUSUM, PIT, „brutto/netto“ in Alltagskarten, „Szenarioprognose“, „Episode“, „Snapshot“, „Settlement“, „Ledger“, „Orakel“ außer als „Perfektes Timing (Orakel)“. Keine internen Pfade außer in „System“, keine Abkürzung ohne Erklärung, kein Englisch als Label.
+Ausgemusterte Wörter (Prüfregel bei Review — der frühere Ratchet-Test dazu existiert nicht mehr, siehe §7): Draw-Potenzial, Medianbetrag, Fensterminima, Anker, `blocking_reasons`, `decision_ready`, M7-Gate, Brier, PICP, MASE, CUSUM, PIT, „brutto/netto“ in Alltagskarten, „Szenarioprognose“, „Episode“, „Snapshot“, „Settlement“, „Ledger“, „Orakel“ außer als „Perfektes Timing (Orakel)“. Keine internen Pfade außer in „System“, keine Abkürzung ohne Erklärung, kein Englisch als Label.
 
 ## 7. Prüfung
 
-`web/src/microcopy.test.ts` prüft paarige `„…“`, verbotene Entities, ausgemusterte Wörter, Tagebuch-Ergebnisworte (nie „Treffer“/„Fehler“), fehlende Ausrufezeichen und die Zeitwert-Automatik; `web/src/format-convention.test.ts` prüft die Zahlenformatter; `web/src/guide.test.ts` prüft die Übersetzungstabelle Technik → Alltag in den Guide-Quellen. Wer eine Formulierung braucht, findet sie hier — oder ergänzt sie hier zuerst.
+Automatisch geprüft ist nur die Zahlenkonvention: `web/src/format-convention.test.ts` prüft die Formatter aus `web/src/utils/format.ts` (de-DE, Einheit, ehrliche Leerwerte) und dass die aktiven Anzeigen kein `toFixed` verwenden. Die früheren Ratchets `web/src/microcopy.test.ts` (paarige `„…“`, Entities, ausgemusterte Wörter, Tagebuch-Ergebnisworte, Zeitwert-Automatik) und `web/src/guide.test.ts` (Technik → Alltag) existieren im aktuellen Quellbaum **nicht mehr** (zuletzt im Changelog 0.73.0 genannt; Feststellung im Legacy-Audit vom 30.11.2026, [Bericht](../planung/LEGACY-AUDIT-REPORT.md)). Die Regeln in §2, §4 und §6 gelten weiter, werden aber nur bei Review durchgesetzt; wer einen Ratchet wiederhaben will, führt ihn als eigenen Auftrag (mit Streichliste der heutigen Anzeigen) wieder ein. Wer eine Formulierung braucht, findet sie hier — oder ergänzt sie hier zuerst.
 
 ## 8. Kalibrierungsstufen und Historie nachrechnen (seit 0.81.0)
 

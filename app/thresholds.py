@@ -130,11 +130,6 @@ def _deadband(name: str, current: float, suggested: float) -> float:
     return current if abs(float(suggested) - float(current)) < floor else suggested
 
 
-def _step_p(gap: float) -> float:
-    """Prozent-Schritt aus der Ziellücke (pp), begrenzt."""
-    return round(min(MAX_P_STEP, max(0.0, gap)), 4)
-
-
 def _step_eur(gap: float) -> float:
     """€-Schritt aus der Ziellücke, begrenzt."""
     return round(min(MAX_EUR_STEP, max(0.0, gap) * 10.0), 4)

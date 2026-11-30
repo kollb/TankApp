@@ -178,17 +178,6 @@ def _hint_legacy(old: Path, new: Path) -> None:
     )
 
 
-def analysis_dir(root: Path) -> Path:
-    """Ausgabeverzeichnis der Selektion: neu ``data/analysis``, alt geduldet."""
-    root = Path(root)
-    new = root / ANALYSIS_RELATIVE
-    old = root / LEGACY_ANALYSIS_RELATIVE
-    if not new.exists() and old.exists():
-        _hint_legacy(old, new)
-        return old
-    return new
-
-
 def analysis_path(root: Path, *parts: str) -> Path:
     """Datei/Unterordner unterhalb des Selektions-Datenverzeichnisses.
 

@@ -352,11 +352,6 @@ def _next_phase_for(phase: str, order: list[str]) -> str:
     return order[index + 1] if index + 1 < len(order) else "done"
 
 
-def _next_phase(phase: str) -> str:
-    _, order = _job_schedule("models")
-    return _next_phase_for(phase, order)
-
-
 def read_progress(settings, job: str) -> dict[str, Any] | None:
     """Fortschritt eines **laufenden** Jobs, sonst ``None``.
 

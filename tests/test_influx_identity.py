@@ -599,7 +599,7 @@ def test_v1_ack_is_not_a_skip_predicate(uploader, saved_buffer):
     assert ack["v"] == 1
     assert ack["cursors"] == {}
     assert ack["fetched_at_max"] == TIME
-    rows = uploader.read_unsynced(cfg.poll_dir, ack)
+    rows = uploader.scan_unsynced(cfg.poll_dir, ack).rows
     assert rows and rows[0].ts.isoformat() == TIME
 
 

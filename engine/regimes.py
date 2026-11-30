@@ -44,13 +44,6 @@ def breaks_within(
     return [item for item in breaks if start <= item["at"] < end_exclusive]
 
 
-def spans_break(
-    breaks: list[dict], start: pd.Timestamp, end_exclusive: pd.Timestamp
-) -> bool:
-    """Liegt mindestens eine Kante in [start, end_exclusive)?"""
-    return bool(breaks_within(breaks, start, end_exclusive))
-
-
 def break_summary(item: dict) -> dict:
     """Kalenderfelder ohne den Zeitstempel, JSON-fertig (für Berichte)."""
     return {

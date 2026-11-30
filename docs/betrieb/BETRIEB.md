@@ -66,6 +66,7 @@
   - [Start](#start)
   - [Unraid Ablauf](#unraid-ablauf)
   - [Portwechsel](#portwechsel)
+  - [Pfade und Umgebungsvariablen der App](#pfade-und-umgebungsvariablen-der-app)
   - [Was automatisch läuft](#was-automatisch-läuft)
   - [GUI-Responsivität: Straßen-Distanzen ohne Netz-Blockade (seit 0.24.0)](#gui-responsivität-straßen-distanzen-ohne-netz-blockade-seit-0240)
   - [Modell-Lauf beobachten](#modell-lauf-beobachten)
@@ -361,6 +362,30 @@ Nur `--archive-dir`, kein `--runtime-dir`: Runtime bleibt auf SSD, HDD nur Rohar
 ### Portwechsel
 
 `nas-up` merkt sich Port in `data/nas-settings.json`. Wer alten Port 8080 hatte: `python3 tankapp.py nas-up --port 1355`
+
+### Pfade und Umgebungsvariablen der App
+
+`app/config.py` liest Pfade und zwei Zahlen aus der Umgebung; `nas-up` setzt
+die Pfade im Container auf die Mounts (`/data`, `/archive`, `/config`).
+Alle anderen `TANKAPP_*` Schalter stehen bei ihrem Thema (Webhook, Lese-Token,
+ntfy, Jobs, Regime, 12-Uhr-Regel).
+
+| Variable | Default | Bedeutung |
+|---|---|---|
+| `TANKAPP_DATA_DIR` | `data/` | Laufzeitdaten: Veröffentlichung, Stores, Jobs, Backups |
+| `TANKAPP_ARCHIVE_DIR` | `data/raw` | Archiv-Download der Tankerkönig-Historie |
+| `TANKAPP_POLLING_FILE` | `data/analysis/stations/polling.json` (solange vorhanden auch `docs/analysis/…`, mit Hinweis auf stderr) | aktives Polling-Set |
+| `TANKAPP_INFLUX_ENV` | `data/influx.env` | Zugangsdatei InfluxDB (`TANKAPP_INFLUX_URL`, `_TOKEN`, `_ORG`, `_BUCKET`) |
+| `TANKAPP_NETRC` | `data/_netrc` | netrc mit dem Tankerkönig-API-Key |
+| `TANKAPP_STATIC_DIR` | `web/dist` | gebaute GUI, die `serve` ausliefert; fehlt `index.html`, startet der Dienst nicht („GUI-Build fehlt“) |
+| `TANKAPP_HISTORY_DAYS` | `365` | Tagesumfang des Historien-Syncs |
+| `TANKAPP_MODEL_FUELS` | `e10` | Kraftstoffe des Modelllaufs, Komma-Liste |
+| `TANKAPP_DAYPAIR` | `1` | `0` = Day-Pair aus (unabhängige Ziehungen, Stand vor 0.58.0) |
+| `TANKAPP_WEB_PORT`, `TANKAPP_UID`, `TANKAPP_GID` | `1355`, `1000`, `1000` | nur `nas-up`/Compose: LAN-Port und Dateieigentümer |
+| `TANKAPP_CONTAINER_BACKUP_DIR` | `/backup` | nur Compose-Variable für den Backup-Pfad im Container (`compose.backup.yml`) |
+
+`TANKAPP_TRIGGER_WATERMARK` und die von `serve` an Job-Prozesse weitergereichten
+Pfade sind interne Variablen, keine Einstellungen.
 
 ### Was automatisch läuft
 

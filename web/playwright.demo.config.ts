@@ -40,12 +40,6 @@ export default defineConfig({
     // Bereitschaft wird am echten Health-Endpunkt geprüft, nicht an einer
     // Wartezeit (dieselbe Regel wie im Qualitäts-Workflow).
     url: "http://127.0.0.1:1357/api/v1/health",
-    env: {
-      // Die Suite lädt mehrere Panels parallel; die Produktionsquote ist hier
-      // nicht der Prüfgegenstand (Rate-Limit hat eigene Python-Tests).
-      TANKAPP_RATE_ANON_PER_MIN: "100000",
-      TANKAPP_RATE_ANON_PER_DAY: "10000000",
-    },
     reuseExistingServer: !process.env.CI,
     timeout: 300_000,
   },

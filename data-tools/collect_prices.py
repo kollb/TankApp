@@ -151,29 +151,6 @@ def find_api_key(explicit: str | None) -> str | None:
     return None
 
 
-def load_poll_set(path: Path, city: str | None) -> dict:
-    if not path.exists():
-        raise SystemExit(
-            f"polling.json fehlt: {path} — erst data-tools/run_pipeline.py "
-            "laufen lassen (baut das Polling-Set)."
-        )
-    payload = json.loads(path.read_text(encoding="utf-8"))
-    sets = payload.get("sets") or {}
-    if not sets:
-        raise SystemExit(f"{path}: keine 'sets' (leer?).")
-    if city:
-        if city not in sets:
-            raise SystemExit(
-                f"Stadt '{city}' nicht in {path} (vorhanden: {', '.join(sets)})"
-            )
-        return sets[city]
-    if len(sets) == 1:
-        return next(iter(sets.values()))
-    raise SystemExit(
-        f"Mehrere Städte in {path} ({', '.join(sets)}) — --poll-city wählen."
-    )
-
-
 # ----------------------------------------------------------------- Poll-API
 
 

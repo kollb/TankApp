@@ -4,13 +4,13 @@ Seit dem in ``engine/config.py: price_law_local`` stehenden Zeitpunkt darf der
 Preis nur noch einmal täglich (12:00 Uhr) erhöht werden. Beobachtungen **vor**
 diesem Zeitpunkt beschreiben eine andere Rechtslage: Ihr Tagesmuster (Tief am
 Abend, Hoch am Morgen) ist das Gegenteil dessen, was die Nach-Gesetz-Daten
-zeigen — belegt in [docs/archiv/BEFUND-12-UHR-REGEL-2026-09-18.md].
+zeigen — belegt in docs/archiv/README.md (12-Uhr-Regel-Befund 18.09.2026, nicht im Bestand).
 
 Dieses Modul liefert die gemeinsame Kante als **eine** UTC-Instanz:
 
 - ``law_floor_utc(settings)``  — wirksame Kante (``None`` = keine Kante),
 - ``price_law_local(settings)``— der konfigurierte lokale Zeitpunkt,
-- ``law_floor_label(settings)``— Klartextdatum für Logs und Berichte.
+- ``law_floor_iso(settings)``   — dieselbe Kante als ISO-String (für JSON).
 
 Bewusst nur Standardbibliothek: ``app/heatmap.py`` und der Live-API-Pfad dürfen
 kein pandas importieren (siehe ``app/config.py::engine_config``). Die Umrechnung
@@ -103,12 +103,3 @@ def law_floor_iso(settings) -> str | None:
     """Kante als ISO-8601-String (UTC) für Payloads; ``None`` ohne Kante."""
     floor = law_floor_utc(settings)
     return floor.isoformat() if floor is not None else None
-
-
-def law_floor_label(settings) -> str | None:
-    """Klartextdatum der Kante („01.04.2026") für Logs und Berichte."""
-    floor = law_floor_utc(settings)
-    if floor is None:
-        return None
-    local = floor.astimezone(_zone(TIMEZONE))
-    return f"{local.day:02d}.{local.month:02d}.{local.year}"

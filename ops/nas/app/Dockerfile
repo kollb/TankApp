@@ -7,12 +7,12 @@
 # „ausgeliefert“ waren zwei verschiedene Interpreter.
 #
 # Warum das Bild zurück und nicht die Pipeline hoch: 3.12 und Node 22 sind die
-# Linien, gegen die die Suite läuft (Python 3.11 bleibt in der Matrix, weil der
-# Pi-Collector darauf steht). Ein Bild auf einer ungetesteten Linie ist der
+# Linien, gegen die die Suite läuft (der Pi-Collector steht auf 3.11, sein
+# Test-Teilsatz läuft lokal, nicht in der CI-Matrix). Ein Bild auf einer ungetesteten Linie ist der
 # Befund — ein Bild auf der getesteten Linie ist die Behebung.
 #
 # `zoneinfo`/Europa-Berlin: Der tzdata-Datenstand kommt über
-# `app/requirements.txt` (`tzdata>=2026.3`) in **beide** Umgebungen, Bild wie
+# `app/requirements.txt` (`tzdata>=2026.5`) in **beide** Umgebungen, Bild wie
 # Pipeline — nicht über das Debian-Paket, das in -slim-Images fehlt.
 #
 # Beide ARGs stehen **vor dem ersten FROM** — nur dort sind sie global und in

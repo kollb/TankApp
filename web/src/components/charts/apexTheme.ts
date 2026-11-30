@@ -1,5 +1,5 @@
 import type { ApexOptions } from "apexcharts";
-import { centsPerLiter, clockLabel, euroPerLiter, euros } from "../../utils/format";
+import { centsPerLiter, euroPerLiter } from "../../utils/format";
 
 export const M3_CHART_COLORS = {
   bg: "#0D1014",
@@ -31,11 +31,6 @@ export const M3_SERIES_PALETTE = [
   M3_CHART_COLORS.neutral,
 ] as const;
 
-const percentFmt = new Intl.NumberFormat("de-DE", {
-  minimumFractionDigits: 1,
-  maximumFractionDigits: 1,
-});
-
 const dateTimeFmt = new Intl.DateTimeFormat("de-DE", {
   timeZone: "Europe/Berlin",
   day: "2-digit",
@@ -52,20 +47,6 @@ export function formatChartDeltaCt(value: number | null | undefined): string {
   if (value == null || !Number.isFinite(value)) return "—";
   const prefix = value > 0 ? "+" : "";
   return `${prefix}${centsPerLiter(value, 1)}`;
-}
-
-export function formatChartEuros(value: number | null | undefined): string {
-  return euros(value, 2);
-}
-
-export function formatChartPercent(value: number | null | undefined): string {
-  return value == null || !Number.isFinite(value) ? "—" : `${percentFmt.format(value)} %`;
-}
-
-export function formatChartTime(value: string | number | Date | null | undefined): string {
-  if (value == null) return "—";
-  const iso = value instanceof Date ? value.toISOString() : typeof value === "number" ? new Date(value).toISOString() : value;
-  return clockLabel(iso);
 }
 
 export function formatChartDateTime(value: string | number | Date | null | undefined): string {

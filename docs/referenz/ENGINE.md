@@ -992,12 +992,16 @@ ein, nicht als Technik-Detail: Solange die Freigabe fehlt, trägt der
 Preisvergleich die Ansicht „Jetzt“ (UI.md/MICROCOPY.md §4b) und keine
 Fenster-Prognose. Die Technik dazu:
 
-- **M7-Archiv (A5):** Jeder M7-Gate-Schnitt hängt einen Datensatz an
-  `runtime/m7/archive.jsonl` (`app/m7_release.py`): Woche, Kohorte
-  (`gate_n`), Brier, Trefferquote, Referenzen (`ref_model`,
-  `beat_ref_by`), Verlässlichkeit (`reliability_gap_5`) und Ausschlüsse
-  (`excluded`). Mindestgröße 100 (`M7_ARCHIVE_MIN_N`), sonst
-  `release_blocked_reason`. Das Archiv ist der Abnahme-Beleg, kein Log.
+- **M7-Archiv (A5) — nie umgesetzt:** Der Prüfbericht (§6.2) verlangte einen
+  Datensatz je Gate-Schnitt in `runtime/m7/archive.jsonl`. Einen Schreibpfad
+  gab es nicht: `app/m7_release.py` (0.70.0) konnte Einträge bauen, anhängen
+  und lesen, hatte aber keinen Produktions-Aufrufer — nur zwei Tests. Mit
+  0.82.0 (Legacy-Audit, Phase 2) sind Modul und Tests entfernt. Die Sperre
+  selbst ist davon unberührt: Unter n < 100 abgerechneten Empfehlungen je
+  Kohorte (`M7_MIN_RECOMMENDATIONS` = `GATE_FULL_MIN_N`, `app/feedback.py`)
+  bleibt `decision_ready=false` mit der Begründung „Keine klare Empfehlung —
+  …“ (`app/decide.py`). Beleg der Gate-Schnitte ist der Advice-Ledger unter
+  `runtime/feedback/`, kein separates Archiv.
 - **Verfügbarkeit messen (M5):** `app/decision_metrics.py` zählt über ein
   rollierendes Fenster (500 Antworten) den Ready-Anteil, die
   Sperrhäufigkeiten und die Trennung M7-Sperre vs. technische Sperre.

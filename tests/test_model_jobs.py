@@ -19,8 +19,8 @@ from app.model_jobs import (
     ModelTaskPool,
     available_cpu_count,
     resolve_workers,
-    run_tasks,
 )
+from model_jobs_shim import run_tasks
 from engine.config import Config
 from engine.data import normalize_observations, prepare_series
 

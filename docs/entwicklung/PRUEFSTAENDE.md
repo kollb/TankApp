@@ -1,6 +1,6 @@
 # Prüfstände der technischen Referenzen
 
-> Stand: 29.11.2026 · App-Version 0.81.0
+> Stand: 30.11.2026 · App-Version 0.82.0
 
 ## Inhaltsverzeichnis
 
@@ -11,7 +11,10 @@
 
 Diese Dokumente behalten ihre ursprüngliche fachliche Stand-Zeile. Umzug,
 Linkreparatur oder redaktionelle Neuordnung sind keine Vollabnahme gegen
-0.81.0. Einzelne neuere Abschnitte können zusätzlich gekennzeichnet sein.
+0.82.0. Einzelne neuere Abschnitte können zusätzlich gekennzeichnet sein
+(so die Legacy-Audit-Korrekturen vom 30.11.2026 in API, ANALYSE, MICROCOPY,
+ENGINE, QUALITAET, BETRIEB und DATENWERKZEUGE: punktuelle Fehler korrigiert,
+keine Vollabnahme).
 
 | Dokument | Letzter angegebener Prüfstand |
 |---|---|
@@ -27,12 +30,14 @@ Linkreparatur oder redaktionelle Neuordnung sind keine Vollabnahme gegen
 | [INSTALL.md](../betrieb/INSTALL.md) | 0.78.0 |
 | [KONZEPT.md](../produkt/KONZEPT.md) | 0.68.0 |
 | [MICROCOPY.md](../produkt/MICROCOPY.md) | 0.78.0 |
+| [QS-PRUEFUNG-A21-B5-4.md](QS-PRUEFUNG-A21-B5-4.md) | 0.81.0 |
 | [QUALITAET.md](QUALITAET.md) | 0.80.0 |
 | [README.md](../adr/README.md) | 0.75.0 |
 | [REGIME.md](../planung/REGIME.md) | 0.59.1 |
 | [RP2.md](../betrieb/RP2.md) | 0.61.0 |
 | [SPEICHER.md](../betrieb/SPEICHER.md) | 0.66.0 |
 | [STATIONEN-TAUSCH.md](../betrieb/STATIONEN-TAUSCH.md) | 0.38.0 |
+| [UI.md](../produkt/UI.md) | 0.81.0 |
 
 ## Pflege
 

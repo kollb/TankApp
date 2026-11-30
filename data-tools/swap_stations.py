@@ -136,8 +136,11 @@ def eligible(row: dict, min_days: int, fuel: str) -> bool:
         return False
     if days < min_days:
         return False
-    fuels = {part.strip().lower()
-             for part in (row.get("hist_fuels") or "").split("/") if part.strip()}
+    fuels = {
+        part.strip().lower()
+        for part in (row.get("hist_fuels") or "").split("/")
+        if part.strip()
+    }
     if fuel == "all":
         return set(FUELS) <= fuels
     return fuel == "any" or fuel in fuels

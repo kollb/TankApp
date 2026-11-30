@@ -4,6 +4,78 @@ Alle nennenswerten Änderungen ab jetzt. Format lose an
 [Keep a Changelog](https://keepachangelog.com/de/1.1.0/) angelehnt;
 Version folgt [Semantic Versioning](https://semver.org/lang/de/).
 
+## [0.82.0] – 2026-11-30
+
+**Legacy-Audit Phase 2: Altlasten entfernt, Altdokumentation begradigt**
+
+Inventur mit Belegen in [LEGACY-AUDIT-REPORT](../planung/LEGACY-AUDIT-REPORT.md)
+(Phase 1, Nachprüfung mit zweiter Methode), Freigabe durch den Maintainer
+am 30.11.2026. Phase 2 setzt die freigegebenen Klassen A1–A5, B und die
+Nebenbefunde um; die Schutzliste (C) bleibt unangetastet.
+
+- **A1 — 18 Python-Symbole ohne jede Referenz entfernt:**
+  `CALIBRATION_SOURCES`, `calibration_context_key`, `publication_forecasts_dir`,
+  `GATE_STAGES`, `gate_stage_note`, `public_context`, `STATUSES`,
+  `_next_phase`, `MIN_FOLDS_PER_SLICE`, `gate_targets`, `stage_for_n`,
+  `_active_elsewhere_net_eur`, `_step_p`, `ABORT_STALE_SECONDS`,
+  `load_poll_set`, `CHEAP_BRANDS`, `STATIONS_KEEP`, `block_keys`.
+- **A2 — M7-Archiv entfernt, weil nie verdrahtet.** `app/m7_release.py`
+  (0.70.0) konnte Einträge bauen, anhängen und lesen, hatte aber keinen
+  Produktions-Aufrufer — nur zwei Tests. Modul und Tests sind weg;
+  [Engine](../referenz/ENGINE.md#entscheidungsfreigabe-als-produkt-blocker-a5m7-seit-0700),
+  [TODO](../planung/TODO.md) und
+  [LUECKEN](../planung/LUECKEN.md#bewusste-grenzen) sagen jetzt offen, dass es
+  den Schreibpfad `runtime/m7/archive.jsonl` nie gab. Die Sperre selbst
+  (`decision_ready=false` unter n < 100 je Kohorte) ist unberührt.
+- **A2 — Stabilitätsabschlag: Berechnung entfernt, Vertrag bleibt.**
+  `price_stability`, `effective_price`, `closed_night_outlier_mask` (und der
+  interne `price_phases`) waren nur von Tests gerufen; `LiveData.stations()`
+  liefert kein `stability`, der Abschlag war in Produktion stets 0. Entfernt.
+  `closing_buffer_status` und `stability_discount_eur` bleiben, ebenso die
+  API-Felder `stability` (derzeit `null`), `risk_discount_eur` (0,0) und
+  `effective_net_eur` (= `net_eur`) — jetzt in
+  [API](../referenz/API.md#decide-b4-primär) dokumentiert. Nachtrag bei 0.79.0.
+- **A3 — acht Test-Shims aus dem Produktionscode entfernt:**
+  `run_tasks`, `overview_etag`, `window_p`, `read_unsynced`, `spans_break`,
+  `seasonal_scale`, `analysis_dir`, `law_floor_label`. Die Tests rufen die
+  produktive Funktion (`ModelTaskPool` über `tests/model_jobs_shim.py`,
+  `read_etag`, `window_p_details`, `scan_unsynced`, `breaks_within`,
+  `seasonal_scale_detail`, `analysis_path`). `cache_info()` bleibt als
+  lock-sichere Diagnose (Schutzliste).
+- **A4/A5 — Frontend und Config:** `GateStage` und
+  `formatChartEuros`/`Percent`/`Time` (kein Import) entfernt;
+  `TANKAPP_RATE_ANON_PER_MIN/DAY` aus beiden Playwright-Konfigurationen
+  (Rate-Limit seit 0.12.0 ersatzlos entfernt).
+- **B — Dokumentation:** [AGENTS](../../AGENTS.md) nennt die realen
+  Formatter- und UI-Pfade; [MICROCOPY](../produkt/MICROCOPY.md) §1/§3/§4e/§6/§7
+  (acht nicht existierende Formatter ersetzt, die verloren gegangenen
+  Ratchet-Tests ehrlich benannt); [API](../referenz/API.md) vier tote
+  GUI-Pfade, die fehlende Body-Variante `POST /api/v1/jobs/run` und die
+  P3-Felder; [ANALYSE](../referenz/ANALYSE.md) drei, [QUALITAET](../entwicklung/QUALITAET.md)
+  eine Stelle; 26 Code-/Test-Zitate auf vier nicht existierende Archiv-Berichte
+  verweisen jetzt auf das [Archiv-Verzeichnis](../archiv/README.md); die
+  nutzergewandte Fehlermeldung in `data-tools/export_influx.py` nennt die
+  Anleitung in [BETRIEB](../betrieb/BETRIEB.md#legacy-punkte-ohne-station_id-namens-zwillinge);
+  fünf „CI prüft 3.11“-Aussagen korrigiert (Matrix ist 3.12-only); Dockerfile-
+  Kommentar zu `tzdata`; [DATENWERKZEUGE](../referenz/DATENWERKZEUGE.md) um
+  `run_replay.py`, `ablation_missingness.py`, `ops_acceptance.py` ergänzt;
+  `.dockerignore` ohne das seit 0.78.0 fehlende `sample`.
+- **Neue Aufgabe D2:** Die eigene GUI liest Stationsliste und Anker weiter
+  über `GET /api/v1/stations`, obwohl die Route als veraltet markiert ist
+  (`Sunset` 01.09.2027). Der Sunset bleibt, die Ablösung ist jetzt als
+  [Aufgabe](../planung/TODO.md#d2-gui-von-der-als-veraltet-markierten-stationsroute-trennen)
+  eingestellt; [API](../referenz/API.md#deprecation-alter-alltags-routen-b5-konzept-113)
+  nennt die Einschränkung.
+- **Nebenbefunde (Vulture):** `TANKAPP_STATIC_DIR` in
+  [BETRIEB](../betrieb/BETRIEB.md) dokumentiert; die zwei toten Parameter
+  `build_alarms(station_count=…)` und `build_report(fig_dir=…)` entfernt,
+  vier Protokollparameter nur umbenannt (`_traceback`, `_cfg`, `_signum` ×2,
+  `_newurl`). `current_price` in `rp2/fallback_gui.py` bleibt als
+  dokumentierter Kompatibilitätsparameter; die elf Treffer in Tests sind
+  Signaturparameter von Stubs und bleiben bewusst.
+- **Formatierung:** `ruff format` über den vollen Baum — zehn Dateien
+  außerhalb des CI-Pfads waren driftig; reine Formatierung, AST-gleich.
+
 ## [0.81.0] – 2026-11-29
 
 **Kalibrierung per historischem Replay — vorläufige Stufe ab n = 30**
@@ -128,6 +200,11 @@ Version folgt [Semantic Versioning](https://semver.org/lang/de/).
   „no_advice“ zählt nicht als Haltezustand.
 - **Reserve-Regel.** Ist der Tank knapp, greift die Reserve-Physik auch bei
   „wait“ und „refuel_now“.
+- **Nachtrag 0.82.0 zum Stabilitätsabschlag:** Die Kennzahl hinter dem
+  Abschlag wurde nie in den Live-Pfad verdrahtet — `stability` war in
+  Produktion stets `null`, der Abschlag stets 0. Die Berechnungsfunktionen
+  sind mit 0.82.0 entfernt; `closing_buffer_status`,
+  `stability_discount_eur` und die API-Felder bleiben (siehe 0.82.0).
 - **Feiertags- und Brückentagshinweise.** `calendar_hints` nutzt das Bundesland
   der Stadt (Standard HE) und weist auf Brückentage in den nächsten 7 Tagen hin.
 

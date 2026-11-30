@@ -629,11 +629,6 @@ def seasonal_scale_detail(price: pd.Series, cfg: Config) -> dict:
     }
 
 
-def seasonal_scale(price: pd.Series, cfg: Config) -> float | None:
-    """Standard seasonal MASE denominator, estimated on training data only."""
-    return seasonal_scale_detail(price, cfg)["scale"]
-
-
 def _residual_blocks(
     index: pd.DatetimeIndex, residual: np.ndarray, cfg: Config
 ) -> np.ndarray:
@@ -895,7 +890,7 @@ def fit(series: PriceSeries, origin, cfg: Config) -> dict:
     # B30: Bodenkante der 12-Uhr-Regel. Intraday-Struktur (Harmonische,
     # Mittags-Schritt, Slot-Profil) lernt nur aus Beobachtungen **ab**
     # ``price_law_local``: Vor dem Gesetz lag das Tagestief am Abend, danach
-    # im Vormittag (docs/archiv/BEFUND-12-UHR-REGEL-2026-09-18.md §2) — ein Fenster über beide
+    # im Vormittag (docs/archiv/README.md — 12-Uhr-Regel-Befund 18.09.2026 §2, nicht im Bestand) — ein Fenster über beide
     # Rechtslagen mittet zwei Tagesrhythmen zu einem, den es nie gab.
     # Reicht der Nach-Gesetz-Bestand nicht für ``min_train_days``, scheitert
     # der Fit mit Grund, statt still den alten Rhythmus mitzulernen.

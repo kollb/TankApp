@@ -834,7 +834,7 @@ class ModelTaskPool:
                 self.pool = None
         return self
 
-    def __exit__(self, exc_type, exc, traceback) -> None:
+    def __exit__(self, exc_type, exc, _traceback) -> None:
         self.close()
 
     def close(self) -> None:
@@ -928,38 +928,3 @@ class ModelTaskPool:
             self.day_pair,
             self.regime_active,
         )
-
-
-def run_tasks(
-    tasks: list[tuple],
-    series_map: dict,
-    cfg,
-    origin,
-    workers: int = 1,
-    on_done: Callable[[dict[str, Any]], None] | None = None,
-    cache_dir=None,
-    shared_draws: bool = True,
-    model_kind: str = "profile_ar2",
-    day_pair: bool = True,
-) -> list[dict[str, Any]]:
-    """Kompatibler Ein-Wellen-Aufruf; Refresh nutzt einen Pool für zwei Wellen.
-
-    Rückgabe in der Reihenfolge von ``tasks``. ``cache_dir`` aktiviert den
-    Tages-Cache des Backtests (B17); None = immer rechnen.
-    """
-    if not tasks:
-        return []
-    # Der Kompatibilitätsaufruf kennt nur diese eine Welle und kann enger
-    # deckeln; Refresh hält dagegen Kapazität für die größere Folgewelle frei.
-    effective_workers = min(max(1, int(workers)), len(tasks))
-    with ModelTaskPool(
-        series_map,
-        cfg,
-        origin,
-        effective_workers,
-        cache_dir,
-        shared_draws,
-        model_kind,
-        day_pair,
-    ) as pool:
-        return pool.run(tasks, on_done=on_done)
