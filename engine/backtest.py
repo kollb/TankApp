@@ -575,7 +575,6 @@ def run_backtest(
     for item in series:
         # B0: Kanten dieser Sorte (oder aller Sorten) — Marker je Fold/Zeile.
         station_breaks = regime_breaks_utc(cfg, item.fuel)
-        prev_beta: np.ndarray | None = None
         for local_origin in origins:
             origin = local_origin.tz_convert("UTC")
             stop = (local_origin + pd.DateOffset(days=1)).tz_convert("UTC")
@@ -604,15 +603,7 @@ def run_backtest(
                 else None,
             }
             try:
-                from . import models as _models_mod
-
-                model = fit(
-                    item,
-                    origin,
-                    cfg,
-                    beta_init=prev_beta if _models_mod.METHOD_1_FAST_SOLVERS else None,
-                )
-                prev_beta = np.asarray(model["beta"], dtype=float)
+                model = fit(item, origin, cfg)
                 # B0: Pfade mitnehmen — die Quantile sind mit und ohne
                 # ``return_paths`` dieselben; aus den Pfaden kommt der PIT.
                 forecast, paths = predict(
@@ -624,7 +615,6 @@ def run_backtest(
                     return_paths=True,
                 )
             except ValueError as exc:
-                prev_beta = None
                 folds.append(
                     {
                         **fold,

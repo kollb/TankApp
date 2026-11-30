@@ -2,6 +2,15 @@
 
 > **Archiviert — Messstand 30.11.2026.** Aktuelle Modell- und Replay-Regeln:
 > [Engine](../referenz/ENGINE.md) und [Replay](../referenz/REPLAY.md).
+>
+> **Folgeentscheidung (gleichentags):** Methode 2 + 3 sind der einzige
+> Standardpfad, Methode 1 ist ausgebaut. Die hier beschriebenen
+> Ablations-Schalter (`METHOD_1_*`/`METHOD_2_*`/`METHOD_3_*`) existieren nicht
+> mehr — dieser Lauf ist damit **nicht mehr wiederholbar**. Das Skript
+> `data-tools/benchmark_replay_optimizations.py` ist heute ein
+> Paritäts-Werkzeug (Produktionspfad gegen Referenzlogik), kein
+> Variantenvergleich:
+> [REPLAY.md](../referenz/REPLAY.md#verifikation-der-numerischen-pfade).
 
 ## Inhaltsverzeichnis
 

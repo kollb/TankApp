@@ -680,31 +680,6 @@ def _day_block_bootstrap(
     Mit ``half_life_days`` (Issue 46) werden neuere Tagesblöcke
     exponentiell höher gewichtet gezogen; ``None`` = uniform.
     """
-    from . import models as _models_mod
-
-    if not _models_mod.METHOD_2_FAST_BOOTSTRAP:
-        uniq = np.unique(days[~np.isnan(days)])
-        blocks = []
-        for day in uniq:
-            values = delta[days == day]
-            values = values[np.isfinite(values)]
-            if len(values):
-                blocks.append(values)
-        boots = np.empty(n_boot)
-        boots[:] = np.nan
-        day_med = np.array([np.median(block) for block in blocks])
-        if not blocks:
-            return boots, day_med
-        weights = exp_weights(len(blocks), half_life_days)
-        for b in range(n_boot):
-            if weights is None:
-                take = rng.integers(0, len(blocks), size=len(blocks))
-            else:
-                take = rng.choice(len(blocks), size=len(blocks), p=weights)
-            pooled = np.concatenate([blocks[i] for i in take])
-            boots[b] = np.median(pooled)
-        return boots, day_med
-
     valid_mask = ~np.isnan(days) & np.isfinite(delta)
     if not valid_mask.any():
         return np.full(n_boot, np.nan, dtype=float), np.array([], dtype=float)

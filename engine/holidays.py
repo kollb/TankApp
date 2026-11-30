@@ -59,8 +59,11 @@ def _holiday_flags_cache_key(
     )
 
 
+# Feiertagsmasken sind je (Raster, Bundesland, Zeitzone) identisch und werden
+# in einem Fit/Backtest mehrfach angefragt (Trainingsfenster, Holiday-Pool,
+# Prognose). Der Cache trägt nur regelmäßige Raster (``freq`` gesetzt) — nur
+# dann beschreibt der Schlüssel das Raster vollständig.
 _FLAGS_CACHE: dict[tuple, np.ndarray] = {}
-METHOD_3_FAST_HOLIDAY_CACHE = True
 
 
 def holiday_flags(
@@ -87,7 +90,7 @@ def holiday_flags(
         return zeros, "none"
     cache_key = (
         _holiday_flags_cache_key(index, subdiv, timezone)
-        if METHOD_3_FAST_HOLIDAY_CACHE and getattr(index, "freq", None) is not None
+        if getattr(index, "freq", None) is not None
         else None
     )
     if cache_key is not None and cache_key in _FLAGS_CACHE:
