@@ -52,6 +52,7 @@
 | [Qualität](entwicklung/QUALITAET.md) | Demo-Stack, Browser-Prüfungen und Messbudgets |
 | [Prüfstände](entwicklung/PRUEFSTAENDE.md) | Nicht gegen die aktuelle App-Version geprüfte Referenzen |
 | [Dokumentationspflege](entwicklung/DOKUMENTATION.md) | Ordnerstruktur, Aufräumprotokoll und Pflegekonventionen |
+| [QS-Prüfprotokoll A21-B5.4](entwicklung/QS-PRUEFUNG-A21-B5-4.md) | Übergabe an die unabhängige Prüfung: Umsetzung, Abweichungen, Prüfwege, offene Grenzen |
 | [Projektstand](planung/LUECKEN.md) | Implementiert, unbewiesen oder bewusst begrenzt |
 | [TODO](planung/TODO.md) | Offene Aufgaben mit Abhängigkeiten und Abnahmekriterien |
 | [Regime-Plan](planung/REGIME.md) | Geplante Regime-Behandlung, Messstand und offene Rechtsfragen |
