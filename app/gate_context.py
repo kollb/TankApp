@@ -123,7 +123,7 @@ def gate_stage(
 
     Die Stufe folgt der **Fallzahl**, die Freigabe dem Urteil: Ein n ≥ 30
     ohne vollständigen Vertragskontext bleibt ``raw`` (die GUI zeigt dann
-    weiter „Sammeln läuft“ statt einer Freigabe, die es nicht gibt).
+    „Kalibrierung ausstehend“ statt einer Freigabe, die es nicht gibt).
     """
     try:
         n = int(gate_n or 0)
@@ -159,6 +159,11 @@ def gate_stage_label(
         return "Aktiv (voll kalibriert)"
     if stage == GATE_STAGE_EARLY:
         return f"Aktiv (vorläufig kalibriert · n={n}/{full_min})"
+    if n >= early_min:
+        # Zähler reicht, aber das Urteil fehlt (Kontext unvollständig,
+        # Früh-Kalibrierung abgelehnt oder noch nicht gebaut). „Sammeln läuft
+        # (n=36/30)“ wäre falsch: Gesammelt ist genug, entschieden nicht.
+        return f"Kalibrierung ausstehend (n={n})"
     return f"Sammeln läuft (n={n}/{early_min})"
 
 

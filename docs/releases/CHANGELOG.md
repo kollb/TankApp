@@ -22,8 +22,10 @@ Version folgt [Semantic Versioning](https://semver.org/lang/de/).
 - **Zwei-Stufen-Gate.** `app/gate_context.py` definiert die Grenzen einmal
   (`GATE_EARLY_MIN_N = 30`, `GATE_FULL_MIN_N = 100`); `M7_MIN_RECOMMENDATIONS`
   leitet sich daraus ab. Stufe 1 `< 30` = `raw` (sammeln), Stufe 2
-  `30–99` = `calibrated_early` (Isotonic + Conformal aktiv, Freigabe
-  ausdrücklich vorläufig), Stufe 3 `≥ 100` = `calibrated`. Die vorläufige
+  `30–99` = `calibrated_early` (Isotonic + Conformal zeitgetrennt
+  abgenommen, Freigabe ausdrücklich vorläufig), Stufe 3 `≥ 100` =
+  `calibrated`. Ausgespielt wird weiter die Verteilungs-P — die Kurve ändert
+  das **Urteil**, nicht die Zahl. Die vorläufige
   Stufe öffnet nur mit vollständigem Vertragskontext, vorhandenem
   Kalibrierungsartefakt und Punkt-Brier unter der besseren naiven Referenz
   bei |Bias| ≤ 10 pp.
@@ -42,6 +44,19 @@ Version folgt [Semantic Versioning](https://semver.org/lang/de/).
   „Gate-Status & Pipeline“ zeigt neben „Tage bis n = 100“ die Stufe
   („Aktiv (vorläufig kalibriert · n=42/100)“), die Replay-Herkunft und zwei
   Startknöpfe; nach dem Lauf lädt die Seite die Kennzahlen neu.
+- **Kleine Ehrlichkeiten nach der Nachprüfung.** `n ≥ 30` ohne Urteil heißt
+  „Kalibrierung ausstehend (n=36)“ statt „Sammeln läuft (n=36/30)“. Die
+  Allzeitbilanz (`n_all`, `brier_all`, `brier_all_by_source`) zählt Live und
+  Replay gemeinsam; der A/B-Block der PIT-Kurve bleibt Live (sonst überdeckt
+  ein historischer Block die rohe Seite), der Replay-Beitrag steht getrennt
+  als `replay_brier`. „Tage bis n = 100“ schätzt aus der **Live**-Rate — ein
+  Replay-Block ist Evidenz, keine Tagesrate. Erfolgreiche Folds räumen ihr
+  Arbeitsverzeichnis (~8 MB je Tag) auf, gescheiterte bleiben zum Nachsehen.
+  Der Abrechnungslauf prüft die Früh-Kalibrierung einmal je lokalem Tag neu,
+  damit die vorläufige Stufe auch **ohne** Replay erreichbar ist. Jeder Lauf
+  trägt seinen Bericht in `store["replay"]["runs"]`; Replay-Settlements und
+  Läufe sind auf 500/50 gedeckelt, damit sie die 10-MB-Grenze des Stores
+  nicht verschieben.
 - **e10 `raw` bleibt ehrlich.** Der Replay erfindet keine Empfehlung: Tage
   ohne Tabellenaktion erscheinen in `skip_reasons` **und** mit ihrem
   `decline_reason` in `decline_reasons` — der Laufbericht trennt „Modellgüte

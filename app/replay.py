@@ -777,8 +777,8 @@ def run_fold(
             # Der Snapshot selbst wird festgehalten, nicht der Store: Die
             # Retention archiviert alte Episoden beim Speichern aus dem
             # Store-Dict — der Snapshot-Knoten bleibt dabei erhalten.
-            on_snapshot=lambda _store, ep: captured.setdefault(
-                "snapshot", (ep or {}).get("last_snapshot")
+            on_snapshot=lambda _store, ep: captured.update(
+                snapshot=(ep or {}).get("last_snapshot") or captured.get("snapshot")
             ),
         )
         primary = decision.get("primary") or {}

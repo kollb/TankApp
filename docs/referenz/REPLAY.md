@@ -146,6 +146,11 @@ kann derselbe Lauf zusätzlich **Evidenz** liefern:
 - **Ablage:** `store["replay"]["settlements"]`, jede Zeile mit
   `source="replay"`. Schlüssel ist Emit-Zeitpunkt + Station + Kraftstoff →
   ein zweiter Lauf über dieselben Tage fügt nichts doppelt hinzu.
+  `store["replay"]["runs"]` führt je Lauf einen knappen Bericht (Zeitraum,
+  Tage, geschrieben/übersprungen, Aktionen, `skip_reasons`,
+  `decline_reasons`). Beide Bereiche sind gedeckelt (500 Zeilen, 50 Läufe):
+  Der Store hat eine harte 10-MB-Grenze, und ein Replay darf den Live-Ledger
+  nicht dorthin treiben.
 - **Wirkung:** `compute_advice_stats` zählt Live- und Replay-Zeilen über
   dieselbe Messdefinition (`gate_row_from`) **gemeinsam** ins Gate und weist
   die Aufteilung als `gate_n_live`/`gate_n_replay` aus. Tagebuch, Wallet und
@@ -157,6 +162,15 @@ kann derselbe Lauf zusätzlich **Evidenz** liefern:
 Start aus der App: `POST /api/lab/replay` (Labor-Knopf „Historie
 nachrechnen“), Fortschritt unter `GET /api/v1/jobs`
 (`jobs.replay.progress`, „Tag 45/150 · …“).
+
+**Laufzeit und Platz.** Ein Fold fährt die volle Modellkette (Fit, Bootstrap,
+Backtest, Veröffentlichung); gemessen mit dem Ersatzbestand (2 Stationen)
+≈ 20 s je Tag — 150 Tage sind also gut eine Stunde, mit mehr Stationen länger.
+Deshalb läuft der Job im Hintergrund und der Knopf ist währenddessen gesperrt.
+Jeder Fold braucht ~8 MB Arbeitsverzeichnis; **erfolgreiche** Folds räumen
+ihr Verzeichnis nach dem Schreiben der Evidenz auf, gescheiterte bleiben unter
+`runtime/replay/folds/fold-XXXX/` zum Nachsehen. Ein zweiter Lauf über dieselben
+Tage schreibt nichts doppelt (`ids` aus Emit-Zeitpunkt, Station und Kraftstoff).
 
 **Grenze:** Der Evidenz-Lauf braucht echte InfluxDB-Historie. Ein Lauf ohne
 Zugang endet als `waiting` mit `influx_unavailable`; ein Lauf gegen den

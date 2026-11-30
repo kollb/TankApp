@@ -326,19 +326,28 @@ export function LabDiagnosis({
                 {countdown.explanation}
               </p>
             )}
-            <div className="lab-replay-actions" role="group" aria-label="Historie nachrechnen">
-              {REPLAY_OPTIONS.map((option) => (
-                <button
-                  key={option.fromDate}
-                  type="button"
-                  className="secondary-action"
-                  disabled={replayPending !== null || activeJobEntry?.key === "replay"}
-                  onClick={() => void startReplay(option.fromDate)}
-                >
-                  {replayPending === option.fromDate ? "Startet …" : option.label}
-                </button>
-              ))}
-            </div>
+            {/* Ohne Job-Betrieb gibt es den Knopf nicht (derselbe Vertrag wie
+                der GUI-Startknopf): Der Replay braucht die Modellkette, nicht
+                nur den Lesepfad. Ein 404-Knopf wäre eine leere Zusage. */}
+            {jobsEnabled === true && (
+              <div
+                className="lab-replay-actions"
+                role="group"
+                aria-label="Historie nachrechnen"
+              >
+                {REPLAY_OPTIONS.map((option) => (
+                  <button
+                    key={option.fromDate}
+                    type="button"
+                    className="secondary-action"
+                    disabled={replayPending !== null || activeJobEntry?.key === "replay"}
+                    onClick={() => void startReplay(option.fromDate)}
+                  >
+                    {replayPending === option.fromDate ? "Startet …" : option.label}
+                  </button>
+                ))}
+              </div>
+            )}
             {replayNote && (
               <p className="muted-line" role="status" style={{ marginTop: 4, fontSize: "11px" }}>
                 {replayNote}
@@ -346,6 +355,9 @@ export function LabDiagnosis({
             )}
             {jobsEnabled === false && (
               <span className="muted-line"> · Hintergrundjobs sind in diesem Dienst aus (--jobs)</span>
+            )}
+            {jobsLoaded && jobsError !== null && (
+              <span className="muted-line"> · Job-Status nicht verfügbar — kein Replay-Start</span>
             )}
           </dd>
         </div>

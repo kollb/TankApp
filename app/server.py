@@ -632,6 +632,7 @@ _METRIC_KNOWN_ROUTES = frozenset(
         "/api/v1/day",
         "/api/v1/jobs",
         "/api/lab/replay",
+        "/api/v1/lab/replay",
         "/api/v1/jobs/run",
     )
 )

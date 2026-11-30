@@ -43,6 +43,7 @@ from __future__ import annotations
 
 import dataclasses
 import datetime as dt
+import shutil
 import hashlib
 import threading
 from typing import Any, Callable
@@ -219,14 +220,32 @@ def evidence_entry(fold, *, fuel: str = "e10") -> dict[str, Any] | None:
     }
 
 
+# Der Store hat eine harte Obergrenze (``FEEDBACK_MAX_BYTES`` = 10 MB) und
+# wird bei Überschreitung fail-closed unlesbar. Ein Replay-Eintrag wiegt
+# ~2 KB; 500 Zeilen (~1 MB) decken zwei volle Fenster (01.04.–gestern ≈ 240
+# Tage) und lassen Luft für eine zweite Kohorte. Mehr wäre kein Nachweis,
+# sondern ein Risiko für den Live-Ledger.
+REPLAY_MAX_SETTLEMENTS = 500
+REPLAY_MAX_RUNS = 50
+
+
 def record_evidence(
-    settings, entries: list[dict[str, Any]], *, now: dt.datetime | None = None
+    settings,
+    entries: list[dict[str, Any]],
+    *,
+    now: dt.datetime | None = None,
+    run: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Replay-Evidenz idempotent in ``store["replay"]`` schreiben.
 
     Schlüssel ist ``id`` (Emit-Zeitpunkt + Station + Kraftstoff): Ein zweiter
     Lauf über dieselben Tage fügt nichts doppelt hinzu und überschreibt keine
     bestehende Zeile — Wiederholbarkeit ist Teil des Nachweises.
+
+    ``run`` schreibt einen knappen Laufbericht nach ``replay["runs"]``
+    (Zeitraum, Tage, geschriebene/übersprungene Zeilen). Beide Bereiche sind
+    gedeckelt: Ein Replay darf den Live-Ledger nicht in die 10-MB-Grenze
+    treiben.
     """
     from .feedback import locked_store
 
@@ -252,6 +271,24 @@ def record_evidence(
             replay["settlements"].append(entry)
             known.add(entry["id"])
             written += 1
+        if run is not None:
+            runs = list(replay.get("runs") or [])
+            runs.append(
+                {
+                    **run,
+                    "written": written,
+                    "skipped": skipped,
+                    "recorded_at": now.isoformat(),
+                }
+            )
+            replay["runs"] = runs[-REPLAY_MAX_RUNS:]
+        settlements = list(replay.get("settlements") or [])
+        if len(settlements) > REPLAY_MAX_SETTLEMENTS:
+            # Älteste zuerst — die jüngste Historie ist die nächste an der
+            # aktuellen Regime-Kante.
+            settlements.sort(key=lambda item: str(item.get("replay_day") or ""))
+            replay["settlements"] = settlements[-REPLAY_MAX_SETTLEMENTS:]
+            replay["truncated"] = True
         replay["updated_at"] = now.isoformat()
         replay["source"] = REPLAY_SOURCE
         store["replay"] = replay
@@ -374,6 +411,7 @@ def run_replay_job(
             fuel=fuel,
         )
         evidence = fold.evidence or {}
+        fold_dir = workdir / f"fold-{index:04d}"
         if fold.error:
             errors.append({"day": fold.day, "error": fold.error})
             reasons["fold_error"] = reasons.get("fold_error", 0) + 1
@@ -394,6 +432,12 @@ def run_replay_job(
                 decline = evidence.get("decline_reason")
                 if decline:
                     declines[str(decline)] = declines.get(str(decline), 0) + 1
+        # Ein Fold hinterlässt ~8 MB (Archiv-Kopie, veröffentlichte Prognosen,
+        # Backtest-Cache). 150–240 Tage wären sonst bis zu 2 GB toter Bestand
+        # im Laufzeitordner. Aufgeräumt wird **nach** dem Lesen der Evidenz und
+        # nur nach Erfolg — ein fehlgeschlagener Fold bleibt zum Nachsehen.
+        if not fold.error:
+            shutil.rmtree(fold_dir, ignore_errors=True)
         if progress:
             label = f"Tag {index}/{total} · {fold.day}"
             if fold.error:
@@ -405,7 +449,20 @@ def run_replay_job(
         progress.phase(
             "replay_store", total=1, message="Evidenz in den Ledger schreiben"
         )
-    stored = record_evidence(settings, entries)
+    stored = record_evidence(
+        settings,
+        entries,
+        run={
+            "from_date": from_date,
+            "to_date": origins[-1].date().isoformat() if origins else None,
+            "days": total,
+            "folds_ok": len(fold_days),
+            "folds_failed": len(errors),
+            "actions": dict(sorted(actions.items())),
+            "skip_reasons": dict(sorted(reasons.items())),
+            "decline_reasons": dict(sorted(declines.items())),
+        },
+    )
 
     calibration: dict[str, Any] | None = None
     if calibrate:
@@ -564,6 +621,7 @@ def _run_replay_thread(settings, from_date: str, to_date: str | None) -> None:
     from .progress import JobProgress
 
     progress = JobProgress(settings, REPLAY_JOB)
+    state = "failed"
     try:
         result = run_replay_job(
             settings,
@@ -587,6 +645,7 @@ def _run_replay_thread(settings, from_date: str, to_date: str | None) -> None:
                     "folds_failed",
                     "actions",
                     "skip_reasons",
+                    "decline_reasons",
                     "evidence",
                     "calibration",
                     "gate",
@@ -606,4 +665,12 @@ def _run_replay_thread(settings, from_date: str, to_date: str | None) -> None:
         except Exception:
             pass
     finally:
+        # Ein früher Ausstieg (kein Tag im Fenster, Abbruch) darf keinen
+        # „Läuft …“-Geist hinterlassen: Sonst beantwortet der Knopf jede
+        # Anfrage mit 409, bis der Fortschritt veraltet ist.
+        if not progress.done:
+            try:
+                progress.finish(state, "beendet")
+            except Exception:
+                pass
         _REPLAY_ACTIVE.clear()

@@ -255,6 +255,418 @@ def test_full_stage_still_requires_hundred(tmp_path):
     assert stats["gate_stage"] == GATE_STAGE_RAW
 
 
+def _mixed_store(
+    tmp_path: Path,
+    *,
+    replay_n: int = 30,
+    live_days: tuple[str, ...] = (),
+    replay_start: str = "2026-07-01",
+) -> Settings:
+    """Store mit Replay-Evidenz **und** optionalem Live-Ledger.
+
+    Die Live-Zeilen liegen als echte Episoden/Settlements im Store (so wie im
+    Betrieb), die Replay-Zeilen im eigenen Bereich. Beide tragen denselben
+    Vertragskontext — sonst wären es zwei Kohorten.
+    """
+    settings = _settings(tmp_path)
+    store = {
+        "schema_version": 5,
+        "episodes": [],
+        "fills": [],
+        "settlements": [],
+        "audit": [],
+        "replay": {"schema_version": 1, "settlements": [], "runs": []},
+    }
+    start = dt.date.fromisoformat(replay_start)
+    for index in range(replay_n):
+        day = (start + dt.timedelta(days=index)).isoformat()
+        p_value = 0.85 if index % 2 == 0 else 0.15
+        store["replay"]["settlements"].append(
+            _replay_entry(day, p_value, "win" if p_value > 0.5 else "loss")
+        )
+    for offset, day in enumerate(live_days):
+        entry = _replay_entry(day, 0.8, "win", source="live", station="live-a")
+        snapshot = {**entry["snapshot"], "source": "live"}
+        snapshot.pop("source")  # Altbestand/Live trägt keinen source-Marker
+        store["episodes"].append(
+            {
+                "id": f"ep-{day}",
+                "snapshots": [snapshot],
+                "settlements": [],
+            }
+        )
+        store["settlements"].append(
+            {
+                "id": f"live-{day}",
+                "snapshot_id": snapshot["id"],
+                "outcome": "win",
+                "settled_at": snapshot["emitted_at"],
+            }
+        )
+        del offset
+    path = settings.runtime / "feedback" / "store.json"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(store, ensure_ascii=False), encoding="utf-8")
+    return settings
+
+
+def test_settlement_rebuilds_early_calibration_once_a_day(tmp_path, monkeypatch):
+    """Auch ohne Replay öffnet die Früh-Kalibrierung — höchstens täglich.
+
+    Ohne diesen Haken bliebe eine Kohorte mit 30 Live-Empfehlungen für immer
+    ``raw``, weil nur der Replay-Job kalibriert.
+    """
+    import dataclasses
+
+    import app.calibration_job as calibration_job
+    from app.settlement import _calibrate_once_a_day
+
+    calls: list[int] = []
+    monkeypatch.setattr(
+        calibration_job,
+        "run_calibration",
+        lambda settings, **_: (
+            calls.append(1) or {"status": "accepted_early", "gate_n": 40}
+        ),
+    )
+    settings = dataclasses.replace(_settings(tmp_path), gui_job_start=True)
+    settings.runtime.mkdir(parents=True, exist_ok=True)
+
+    # 1) Kein Artefakt → bauen.
+    monkeypatch.setattr(calibration_job, "calibrated_early", lambda settings, key: None)
+    assert _calibrate_once_a_day(settings) == {
+        "status": "accepted_early",
+        "gate_n": 40,
+    }
+    assert len(calls) == 1
+
+    # 2) Artefakt von heute → nichts tun.
+    today = dt.datetime.now(dt.timezone.utc).isoformat()
+    monkeypatch.setattr(
+        calibration_job,
+        "calibrated_early",
+        lambda settings, key: {"status": "accepted_early", "built_at": today},
+    )
+    assert _calibrate_once_a_day(settings) is None
+    assert len(calls) == 1
+
+    # 3) Artefakt von gestern → neu prüfen (Daten wachsen weiter).
+    yesterday = (dt.datetime.now(dt.timezone.utc) - dt.timedelta(days=3)).isoformat()
+    monkeypatch.setattr(
+        calibration_job,
+        "calibrated_early",
+        lambda settings, key: {"status": "accepted_early", "built_at": yesterday},
+    )
+    assert _calibrate_once_a_day(settings) is not None
+    assert len(calls) == 2
+
+
+def test_settlement_job_runs_the_calibration_hook(tmp_path, monkeypatch):
+    """Der Abrechnungslauf ruft den Haken und bleibt bei Fehlern erfolgreich."""
+    import app.settlement as settlement
+
+    seen: list[int] = []
+
+    class _Live:
+        def __init__(self, settings):
+            self.settings = settings
+
+    monkeypatch.setattr("app.data.LiveData", _Live)
+    monkeypatch.setattr(
+        settlement,
+        "settle_snapshots",
+        lambda settings, live_data=None, progress=None: {
+            "settled_count": 2,
+            "due_count": 0,
+            "total_settlements": 9,
+        },
+    )
+    monkeypatch.setattr(
+        settlement,
+        "_calibrate_once_a_day",
+        lambda settings: seen.append(1) or {"status": "insufficient_evidence"},
+    )
+    assert settlement.run_settlement_job(_settings(tmp_path)) == {
+        "state": "success",
+        "error_code": None,
+    }
+    assert seen == [1]
+
+    # Ein Kalibrierungsfehler ist kein Abrechnungsfehler.
+    def boom(settings):
+        raise RuntimeError("kaputt")
+
+    monkeypatch.setattr(settlement, "_calibrate_once_a_day", boom)
+    assert settlement.run_settlement_job(_settings(tmp_path)) == {
+        "state": "success",
+        "error_code": None,
+    }
+
+
+def test_replay_entry_reaches_the_gate_row(tmp_path):
+    """Fold-Ausgabe → ``evidence_entry`` → Store → Gate-Zeile.
+
+    Die Folds selbst enden im Ersatzbestand regelmäßig mit ``no_advice``
+    (Güte-Gate) — der Pfad „eine echte Aktion wird Evidenz“ braucht deshalb
+    einen eigenen Beleg: dieselbe Zeile, die ``fold_evidence`` liefert, muss
+    über ``record_evidence`` als Gate-Zeile mit ``source="replay"`` ankommen.
+    """
+    from types import SimpleNamespace
+
+    from app.replay_job import evidence_entry, record_evidence
+
+    snapshot = _replay_entry("2026-07-05", 0.8, "win")["snapshot"]
+    snapshot["action"] = "wait"
+    fold = SimpleNamespace(
+        day="2026-07-05",
+        origin="2026-07-05T10:00:00+00:00",
+        data_quality={"tier": "synthetic"},
+        model_contract=CTX["model_contract"],
+        evidence={
+            "snapshot": snapshot,
+            "action": "wait",
+            "p_emit": 1.8,
+            "p_realized": 1.78,
+            "saving_ct": 2.0,
+            "outcome": "win",
+        },
+    )
+    entry = evidence_entry(fold)
+    assert entry and entry["source"] == "replay"
+    settings = _settings(tmp_path)
+    stored = record_evidence(settings, [entry], run={"days": 1})
+    assert stored["written"] == 1
+
+    stats = compute_advice_stats(load_store(settings))
+    assert stats["gate_n"] == 1
+    assert stats["gate_n_replay"] == 1
+    assert stats["replay_n"] == 1
+    assert stats["replay_brier_n"] == 1
+    assert stats["brier_all"] is not None
+    assert stats["gate_stage"] == GATE_STAGE_RAW
+    # Zweiter Lauf derselben Zeile: keine Doppelzählung.
+    again = record_evidence(settings, [entry])
+    assert again == {"written": 0, "skipped": 1, "total": 1}
+    assert compute_advice_stats(load_store(settings))["gate_n"] == 1
+
+
+def test_label_names_missing_calibration_instead_of_endless_collecting():
+    """n ≥ 30 ohne Urteil heißt „ausstehend“, nicht „Sammeln (36/30)“."""
+    assert gate_stage_label(GATE_STAGE_RAW, 12) == "Sammeln läuft (n=12/30)"
+    assert gate_stage_label(GATE_STAGE_RAW, 36) == "Kalibrierung ausstehend (n=36)"
+    assert gate_stage_label(GATE_STAGE_RAW, 0) == "Sammeln läuft (n=0/30)"
+
+
+def test_all_time_brier_includes_replay_and_ab_block_stays_live(tmp_path):
+    """Allzeitbilanz und Gate messen dieselbe Grundgesamtheit.
+
+    Der A/B-Block der PIT-Kurve bleibt bewusst Live: Ein historischer
+    Replay-Block würde die rohe Seite der Messung überdecken. Der Beitrag
+    steht getrennt in ``replay_brier``.
+    """
+    live_days = ("2026-11-10", "2026-11-11", "2026-11-12", "2026-11-13")
+    settings = _mixed_store(tmp_path, replay_n=30, live_days=live_days)
+    stats = compute_advice_stats(store=load_store(settings))
+
+    assert stats["gate_n"] == 34
+    assert stats["gate_n_replay"] == 30
+    assert stats["gate_n_live"] == 4
+    # Allzeit-n und Allzeit-Brier zählen dieselben Zeilen.
+    assert stats["n_all"] == 34
+    assert stats["n_brier_all"] == 34
+    assert stats["brier_all_by_source"]["verteilung"]["n"] == 34
+    assert stats["replay_brier_n"] == 30
+    assert stats["replay_brier"] is not None
+    # A/B der PIT-Kurve: Live bleibt Live (4 Tage = 4 Zeilen).
+    assert stats["brier_all_by_calibration"]["raw"]["n"] == 4
+    # Der 30-Tage-Block bleibt Live-only.
+    assert stats["n"] == 4
+
+
+def test_days_until_full_gate_use_the_live_rate(tmp_path):
+    """Ein Replay-Block ist keine Tagesrate — die Schätzung bleibt Live.
+
+    4 Live-Zeilen über 4 Tage bis zum Stichtag = 1 Zeile/Tag; bei n=34 fehlen
+    66 → 66 Tage. Mit den 30 historischen Replay-Zeilen im Nenner stünde dort
+    ein Vielfaches, obwohl kein Tag mehr Live-Evidenz bringt.
+    """
+    from app.feedback import _estimated_days_remaining
+
+    now = dt.datetime(2026, 11, 14, 12, 0, tzinfo=dt.timezone.utc)
+    settings = _mixed_store(
+        tmp_path,
+        replay_n=30,
+        live_days=("2026-11-10", "2026-11-11", "2026-11-12", "2026-11-13"),
+    )
+    store = load_store(settings)
+    stats = compute_advice_stats(store=store, now=now)
+    assert stats["gate_n"] == 34
+
+    rows = advice_gate_rows(store)
+    live_rows = [row for row in rows if row.get("source") != "replay"]
+    expected = _estimated_days_remaining(
+        live_rows, len({row["day"] for row in live_rows}), now=now
+    )
+    mixed = _estimated_days_remaining(rows, len({row["day"] for row in rows}), now=now)
+    assert stats["estimated_days_remaining"] == expected
+    # Gegenprobe: Mit den 150 historischen Tagen im Nenner stünde ein
+    # Vielfaches — genau diese Verzerrung ist ausgeschlossen.
+    assert mixed is not None and expected is not None and mixed > expected
+
+
+def _http_settings(tmp_path: Path) -> Settings:
+    """Settings mit vorhandener Static-Datei — der Server braucht sie zum Start."""
+    polling = tmp_path / "polling.json"
+    polling.write_text(json.dumps({"sets": {}}), encoding="utf-8")
+    static = tmp_path / "web"
+    static.mkdir()
+    (static / "index.html").write_text("<html>t</html>", encoding="utf-8")
+    return Settings(
+        data=tmp_path / "data",
+        archive=tmp_path / "archive",
+        polling=polling,
+        influx_env=tmp_path / "influx.env",
+        netrc=tmp_path / "netrc",
+        static=static,
+        model_fuels=("e10",),
+    )
+
+
+def test_replay_endpoint_contract(tmp_path, monkeypatch):
+    """``POST /api/lab/replay``: 404, 400, 202, 409 — und kein zweiter Start.
+
+    Der Endpunkt ist der einzige Weg, den ein Nutzer für die historische
+    Evidenz hat; ein falscher Statuscode wäre hier kein Schönheitsfehler.
+    """
+    import dataclasses
+    import threading
+    import urllib.error
+    import urllib.request
+
+    from app.data import LiveData
+    from app.server import Scheduler, make_server
+
+    calls: list[dict] = []
+
+    def fake_start(settings, *, from_date=None, to_date=None):
+        calls.append({"from_date": from_date, "to_date": to_date})
+        return {"status": "started", "job": "replay", "from_date": from_date}
+
+    monkeypatch.setattr("app.replay_job.start_replay", fake_start)
+
+    settings = _http_settings(tmp_path)
+    data = LiveData(
+        settings,
+        query=lambda *_: [],
+        clock=lambda: dt.datetime(2026, 11, 29, 10, 0, tzinfo=dt.timezone.utc),
+    )
+    data.jobs_enabled = True
+    data.scheduler = Scheduler(settings)
+    server = make_server(settings, "127.0.0.1", 0, data)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    base = f"http://127.0.0.1:{server.server_port}"
+
+    def post(path, body=None):
+        request = urllib.request.Request(
+            base + path,
+            data=json.dumps(body or {}).encode("utf-8"),
+            headers={"Content-Type": "application/json"},
+            method="POST",
+        )
+        try:
+            with urllib.request.urlopen(request, timeout=5) as response:
+                return json.load(response), response.status
+        except urllib.error.HTTPError as error:
+            return json.load(error), error.code
+
+    try:
+        payload, status = post("/api/lab/replay", {"from_date": "2026-07-01"})
+        assert status == 202
+        assert payload["status"] == "started"
+        assert calls[-1]["from_date"] == "2026-07-01"
+        # Dieselbe Route unter /api/v1 (der GUI-Client präfixt so).
+        payload, status = post("/api/v1/lab/replay", {"from_date": "2026-04-01"})
+        assert status == 202 and calls[-1]["from_date"] == "2026-04-01"
+
+        # Vor der Bodenkante der 12-Uhr-Regel gibt es kein Replay.
+        payload, status = post("/api/lab/replay", {"from_date": "2026-01-05"})
+        assert status == 400 and payload["error_code"] == "invalid_from_date"
+        assert len(calls) == 2
+
+        # Ein laufender Lauf ist ein Zustand (409), kein zweiter Start.
+        monkeypatch.setattr(
+            "app.replay_job.start_replay",
+            lambda settings, *, from_date=None, to_date=None: {
+                "status": "running",
+                "job": "replay",
+                "from_date": from_date,
+                "progress": {"pct": 40.0, "label": "Tag 45/150 · 2026-08-14"},
+            },
+        )
+        payload, status = post("/api/lab/replay", {"from_date": "2026-07-01"})
+        assert status == 409 and payload["error_code"] == "job_already_running"
+
+        # Ohne Job-Betrieb existiert der Knopf nicht.
+        data.jobs_enabled = False
+        payload, status = post("/api/lab/replay", {"from_date": "2026-07-01"})
+        assert status == 404 and payload["error_code"] == "not_found"
+        data.jobs_enabled = True
+
+        # Abschaltbarer GUI-Start gilt auch hier.
+        data.settings = dataclasses.replace(settings, gui_job_start=False)
+        payload, status = post("/api/lab/replay", {"from_date": "2026-07-01"})
+        assert status == 404 and payload["error_code"] == "not_found"
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join(timeout=2)
+
+
+def test_replay_job_state_is_written_and_unlocks(tmp_path, monkeypatch):
+    """Der Hintergrund-Lauf schreibt Zustand + Ergebnis und gibt die Sperre frei."""
+    import dataclasses
+    import threading
+    import time
+
+    from app.replay_job import replay_running, start_replay
+
+    settings = dataclasses.replace(_settings(tmp_path), gui_job_start=True)
+    settings.runtime.mkdir(parents=True, exist_ok=True)
+    done = threading.Event()
+
+    def fake_job(settings, *, from_date=None, to_date=None, progress=None, **_):
+        if progress:
+            progress.phase("replay_simulate", total=1, message="1 Tag")
+            progress.step(1, label="Tag 1/1 · 2026-07-01")
+        done.set()
+        return {
+            "status": "ok",
+            "days": 1,
+            "folds_ok": 1,
+            "folds_failed": 0,
+            "actions": {"no_advice": 1},
+            "skip_reasons": {"no_advice": 1},
+            "decline_reasons": {"quality_gate": 1},
+            "evidence": {"written": 0, "skipped": 0, "total": 0},
+            "calibration": {"status": "not_applicable", "gate_n": 0},
+        }
+
+    monkeypatch.setattr("app.replay_job.run_replay_job", fake_job)
+
+    first = start_replay(settings, from_date="2026-07-01")
+    assert first["status"] == "started"
+    assert done.wait(timeout=20)
+    for _ in range(100):
+        state = json.loads((settings.runtime / "jobs" / "replay.json").read_text())
+        if state.get("state") != "running":
+            break
+        time.sleep(0.05)
+    assert state["state"] == "success"
+    assert state["last_result"]["decline_reasons"] == {"quality_gate": 1}
+    assert replay_running(settings) is False
+
+
 def test_validate_from_date_bounds():
     """Startdatum: Bodenkante 01.04.2026, nicht heute, kein Unsinn."""
     assert validate_from_date("2026-07-01", today=dt.date(2026, 11, 29)) == "2026-07-01"
@@ -406,6 +818,20 @@ def test_replay_job_writes_source_replay_entries(tmp_path, monkeypatch):
     )
     assert again["evidence"]["written"] == 0
     assert again["evidence"]["skipped"] == result["evidence"]["written"]
+
+    # Laufbericht: Der Store trägt beide Läufe (erster schreibt, zweiter
+    # überspringt) — auditierbar, ohne den Live-Ledger zu berühren.
+    store = load_store(settings)
+    runs = (store.get("replay") or {}).get("runs") or []
+    assert [entry["written"] for entry in runs] == [result["evidence"]["written"], 0]
+    assert runs[-1]["days"] == 3
+    assert "decline_reasons" in runs[-1]
+
+    # Aufräumen: Ein Fold hinterlässt ~8 MB (Archiv, veröffentlichte
+    # Prognosen, Backtest-Cache). 150–240 Tage wären sonst bis zu 2 GB toter
+    # Bestand im Laufzeitordner. Erfolgreiche Folds werden entfernt;
+    # gescheiterte bleiben zum Nachsehen (hier gibt es keine).
+    assert not list((settings.runtime / "replay" / "folds").glob("fold-*"))
 
 
 def test_fold_evidence_reports_decline_reason(monkeypatch, tmp_path):

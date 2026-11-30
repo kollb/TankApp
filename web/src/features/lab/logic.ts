@@ -335,6 +335,8 @@ export function gateStageLabel(
   if (stage === "calibrated_early") {
     return `Aktiv (vorläufig kalibriert · n=${count}/${target})`;
   }
+  // Zähler reicht, Urteil fehlt: „Sammeln läuft (n=36/30)“ wäre falsch.
+  if (count >= GATE_EARLY_N) return `Kalibrierung ausstehend (n=${count})`;
   return `Sammeln läuft (n=${count}/${GATE_EARLY_N})`;
 }
 

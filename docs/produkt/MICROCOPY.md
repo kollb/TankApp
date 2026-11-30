@@ -156,6 +156,7 @@ Zähler, damit „Aktiv“ nicht wie eine Vollfreigabe aussieht.
 | Situation | Text |
 |---|---|
 | Stufe 1 (`n < 30`) | `Sammeln läuft (n=12/30)` |
+| Zähler reicht, Urteil fehlt | `Kalibrierung ausstehend (n=36)` |
 | Stufe 2 (`30 ≤ n < 100`) | `Aktiv (vorläufig kalibriert · n=42/100)` |
 | Stufe 3 (`n ≥ 100`) | `Aktiv (voll kalibriert)` |
 | Herkunft der Zählung | `davon 30 aus dem Replay, 12 live — gezählt wird gemeinsam, getrennt ausgewiesen.` |
@@ -165,6 +166,10 @@ Zähler, damit „Aktiv“ nicht wie eine Vollfreigabe aussieht.
 | Schon aktiv | `Es läuft bereits ein Replay — Fortschritt oben.` |
 | Fehlschlag | `Replay nicht gestartet (<Code>).` |
 | Laufender Job | `Historie nachrechnen: Tag 45/150 · 2026-08-14` |
+
+Ohne Job-Betrieb (`--jobs` fehlt oder `TANKAPP_GUI_JOB_START=0`) gibt es die
+Knöpfe nicht — stattdessen steht der Grund („Hintergrundjobs sind in diesem
+Dienst aus“). Ein Knopf, der nur 404 zurückgibt, wäre eine leere Zusage.
 
 „Replay“ bleibt hier Fachwort der Laborfläche (wie „Kalibrierung“); in
 Alltagstexten steht „Historie nachrechnen“. Kein Ausrufezeichen, keine

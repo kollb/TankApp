@@ -253,6 +253,21 @@ describe("A21-B5.4 — Historie nachrechnen im Labor", () => {
     expect(host.textContent).toContain("Replay seit 2026-04-01 gestartet");
   });
 
+  it("zeigt ohne Job-Betrieb keinen Startknopf, sondern den Grund", async () => {
+    vi.spyOn(api, "get").mockResolvedValue({ jobs_enabled: false, jobs: {} });
+    host = document.createElement("div");
+    document.body.append(host);
+    root = createRoot(host);
+    await act(async () => root?.render(<LabDiagnosis stats={stageStats()} />));
+    await settle();
+
+    const buttons = Array.from(host.querySelectorAll("button")).filter((node) =>
+      (node.textContent ?? "").includes("Historie nachrechnen"),
+    );
+    expect(buttons).toHaveLength(0);
+    expect(host.textContent).toContain("Hintergrundjobs sind in diesem Dienst aus");
+  });
+
   it("erklärt ein bereits laufendes Replay statt einen zweiten Start zu behaupten", async () => {
     vi.spyOn(api, "get").mockResolvedValue({ jobs_enabled: true, jobs: {} });
     vi.spyOn(api, "post").mockRejectedValue(new Error("job_already_running"));

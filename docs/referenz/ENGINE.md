@@ -1053,6 +1053,15 @@ nicht weicheres Verfahren (`engine/conformal.py`, `app/calibration_job.py`):
 - **Ablage:** `store["calibration"][<context_key>]` mit Status, Kurve,
   Quantil, PICP, Brier vor/nach und Herkunft (`source: replay|live`).
 
-Die Kurve kalibriert die **Ereigniswahrscheinlichkeit** der Entscheidung,
+Die Abnahme betrifft die **Ereigniswahrscheinlichkeit** der Entscheidung,
 nicht die Quantilsverteilung der Pfade; ab `n ≥ 100` gilt weiter die volle
-PIT-Stufe. Grenze: [LUECKEN](../planung/LUECKEN.md).
+PIT-Stufe.
+
+**Was die Kurve nicht tut:** Sie wird nicht auf die ausgespielte `p_correct`
+angewendet. Das Gate misst die Verteilungs-P; würde man sie vorher durch die
+Isotonic-Kurve schicken, prüfte das Gate seine eigene Ausgabe (zirkulär) und
+die Abrechnung wäre nicht mehr dieselbe Größe wie im Live-Ledger. Die Kurve
+und das Conformal-Quantil sind der **Nachweis** dafür, dass die
+Ereigniswahrscheinlichkeit trägt (PICP ≥ 90 %, kein schlechterer Brier auf der
+Prüfmenge) — sie begründen die vorläufige Stufe, sie verändern die Zahl nicht.
+Grenze: [LUECKEN](../planung/LUECKEN.md).

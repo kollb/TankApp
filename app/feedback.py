@@ -3089,14 +3089,28 @@ def _gate_stats_for_rows(
             f"n={gate_n} (voll ab {M7_MIN_RECOMMENDATIONS}), "
             f"Brier {_de(gate_brier)} < Basis {_de(gate_ref_base)} "
             f"/ Klima {_de(gate_ref_climate)}, Bias {_de(gate_bias)}; "
-            "Isotonic-Kurve und Conformal-Weitung sind aktiv, das Urteil "
-            "gilt bis zur vollen Stufe."
+            "Isotonic-Kurve und Conformal-Quantil sind zeitgetrennt "
+            "abgenommen (PICP ≥ 90 %). Ausgespielt wird weiter die "
+            "Verteilungs-P — die Kurve ändert das Urteil, nicht die Zahl. "
+            "Das gilt bis zur vollen Stufe."
         )
     brier_score = gate_brier if gate_n >= PROVISIONAL_MIN_RECOMMENDATIONS else None
     provisional = (
         gate_n >= PROVISIONAL_MIN_RECOMMENDATIONS and gate_n < M7_MIN_RECOMMENDATIONS
     )
-    estimated_days_remaining = _estimated_days_remaining(rows, n_day_blocks, now=now)
+    # A21-B5.4: Die Tagesrate ist eine **Live**-Größe. Ein Replay-Block liefert
+    # an einem Tag Evidenz für 150 Tage; würde er mitgezählt, schätzte die
+    # Karte nach einem Lauf „noch 267 Tage“ statt der echten Live-Rate.
+    live_rows = [row for row in rows if row.get("source") != "replay"]
+    live_day_blocks = len(
+        {
+            (row["day"] if row["day"] is not None else f"unknown-{pos}")
+            for pos, row in enumerate(live_rows)
+        }
+    )
+    estimated_days_remaining = _estimated_days_remaining(
+        live_rows, live_day_blocks, now=now
+    )
     return {
         "gate_n": gate_n,
         "gate_wins": gate_wins,
@@ -3544,6 +3558,17 @@ def compute_advice_stats(
         {row["day"] for row in replay_gate_rows if row.get("day") is not None}
     )
     replay_wins = sum(1 for row in replay_gate_rows if float(row["outcome"]) >= 1.0)
+    # A21-B5.4: Die Allzeitbilanz misst dieselbe Grundgesamtheit wie das
+    # Zähl-Gate — sonst stünde ``n_all`` mit Replay-Zeilen da, der Allzeit-Brier
+    # aber ohne sie. Die P-Quelle der Replay-Zeile ist ``verteilung``; in die
+    # A/B-Auswertung der PIT-Kurve (``*_by_calibration``) gehen sie **nicht**
+    # ein: Dort wird der Live-Pfad vor/nach der Kurve verglichen, und ein
+    # historischer Block würde die rohe Seite überdecken. Der Beitrag steht
+    # getrennt als ``replay_brier``.
+    replay_sq = [row["sq"] for row in replay_gate_rows]
+    if replay_sq:
+        brier_all_sq.extend(replay_sq)
+        brier_all_by_source["verteilung"].extend(replay_sq)
     n_brier_all = len(brier_all_sq)
     brier_all = round(sum(brier_all_sq) / n_brier_all, 4) if n_brier_all > 0 else None
 
@@ -3669,6 +3694,10 @@ def compute_advice_stats(
         "replay_days": replay_days,
         "replay_wins": replay_wins,
         "replay_settlements": len(replay_entries),
+        "replay_brier": (
+            round(sum(replay_sq) / len(replay_sq), 4) if replay_sq else None
+        ),
+        "replay_brier_n": len(replay_sq),
         "n_brier_all": n_brier_all,
         "brier_all": brier_all,
         "brier_score": brier_score,
@@ -3691,8 +3720,10 @@ def compute_advice_stats(
         # Vertragskohorte** (``gate_context``/``gate_context_source``) —
         # nicht mehr still den gemischten Lebenszeit-Ledger. Fremde
         # Kohorten stehen getrennt in ``gate_cohorts``; die Allzeitbilanz
-        # (``n_all``, ``brier_all_by_source``, …) bleibt unabhängig davon
-        # vollständig.
+        # (``n_all``, ``brier_all``, ``brier_all_by_source``, …) bleibt
+        # unabhängig davon vollständig und zählt seit A21-B5.4 Live- und
+        # Replay-Zeilen gemeinsam. Ausnahme mit Grund:
+        # ``brier_all_by_calibration`` bleibt Live (A/B der PIT-Kurve).
         "gate_n": selected["gate_n"],
         "gate_wins": selected["gate_wins"],
         "gate_hit_rate": selected["gate_hit_rate"],

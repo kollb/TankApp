@@ -213,6 +213,8 @@ describe("A21-B5.4 — Stufen des Gates", () => {
     expect(gateStageLabel("raw", 12)).toBe("Sammeln läuft (n=12/30)");
     // Unbekannte Stufe fällt nie auf „Aktiv“ zurück — Sammeln ist die ehrliche Seite.
     expect(gateStageLabel(undefined, null)).toBe("Sammeln läuft (n=0/30)");
+    // Zähler reicht, Urteil fehlt: kein „Sammeln (36/30)“.
+    expect(gateStageLabel("raw", 36)).toBe("Kalibrierung ausstehend (n=36)");
   });
 
   it("bietet die beiden Replay-Startpunkte als benannte Optionen", () => {
