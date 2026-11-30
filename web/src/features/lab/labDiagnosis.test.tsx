@@ -268,9 +268,7 @@ describe("A21-B5.4 — Historie nachrechnen im Labor", () => {
     );
     expect(buttons).toHaveLength(1);
     expect(buttons[0].disabled).toBe(true);
-    expect(host.textContent).toContain(
-      "Hintergrundjobs sind in diesem Dienst aus (--jobs) — kein Replay-Start.",
-    );
+    expect(host.textContent).toContain("Hintergrundjobs sind in diesem Dienst aus");
   });
 
   it("erklärt ein bereits laufendes Replay statt einen zweiten Start zu behaupten", async () => {

@@ -353,13 +353,17 @@ export function LabDiagnosis({
                 </button>
               ))}
             </div>
-            <p className="lab-replay-note muted-line" role="status">
-              {jobsEnabled === false
-                ? "Hintergrundjobs sind in diesem Dienst aus (--jobs) — kein Replay-Start."
-                : jobsLoaded && jobsError !== null
-                  ? "Job-Status nicht verfügbar — kein Replay-Start."
-                  : (replayNote ?? "")}
-            </p>
+            {replayNote && (
+              <p className="muted-line" role="status" style={{ marginTop: 4, fontSize: "11px" }}>
+                {replayNote}
+              </p>
+            )}
+            {jobsEnabled === false && (
+              <span className="muted-line"> · Hintergrundjobs sind in diesem Dienst aus (--jobs)</span>
+            )}
+            {jobsLoaded && jobsError !== null && (
+              <span className="muted-line"> · Job-Status nicht verfügbar — kein Replay-Start</span>
+            )}
           </dd>
         </div>
         <div>

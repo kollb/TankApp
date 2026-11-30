@@ -149,15 +149,6 @@
 .lab-replay-actions button:hover:not(:disabled) { background: var(--surface-3); }
 .lab-replay-actions button:disabled { opacity: 0.55; cursor: not-allowed; }
 
-/* Die Statuszeile steht immer im DOM (auch leer) und reserviert eine Zeile:
-   Sonst springt die Karte, sobald der Job-Status eintrifft — CLS-Budget
-   0,1 auf ?tab=labor. */
-.lab-replay-note {
-  margin-top: 4px;
-  min-height: 14px;
-  font-size: 11px;
-}
-
 .lab-job-progress {
   display: grid;
   gap: 6px;
