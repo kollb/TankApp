@@ -56,10 +56,61 @@ export function stampServiceWorker(version: string): Plugin {
   };
 }
 
+/**
+ * Die Inter-/JetBrains-Dateien kommen aus `@fontsource` und stehen mit
+ * `font-display: swap` in der CSS-Ausgabe: Bis sie ankommen, malt der Browser
+ * die Ersatzschrift, danach wird der Text neu gesetzt — ein Layout-Sprung
+ * genau im Messfenster von Lighthouse (Budget: CLS ≤ 0,1 auf der Übersicht).
+ * Ein `preload` der drei meistgenutzten Schnitte startet den Abruf mit dem
+ * CSS statt nach ihm; die Schrift ist dann beim ersten Malen da, das
+ * Nachsetzen entfällt. Kein `FOIT`, keine andere Schrift — es wird nur
+ * früher geladen.
+ */
+export function preloadFonts(): Plugin {
+  // Alle vier importierten Inter-Schnitte (Fließtext, Betonung, Überschrift,
+  // stark) und die Mono-Grundschrift; Mono 500/700 sind selten und laden mit
+  // der CSS-Ausgabe nach.
+  const wanted = [
+    "inter-latin-400-normal",
+    "inter-latin-500-normal",
+    "inter-latin-600-normal",
+    "inter-latin-700-normal",
+    "jetbrains-mono-latin-400-normal",
+  ];
+  return {
+    name: "tankapp-font-preload",
+    apply: "build",
+    enforce: "post",
+    transformIndexHtml: {
+      order: "post",
+      handler(html, ctx) {
+        const bundle = ctx.bundle ?? {};
+        const tags = Object.keys(bundle)
+          .filter(
+            (file) =>
+              file.endsWith(".woff2") && wanted.some((name) => file.includes(name)),
+          )
+          .map((file) => ({
+            tag: "link",
+            attrs: {
+              rel: "preload",
+              as: "font",
+              type: "font/woff2",
+              href: `/${file}`,
+              crossorigin: "",
+            },
+            injectTo: "head" as const,
+          }));
+        return { html, tags };
+      },
+    },
+  };
+}
+
 const version = appVersion();
 
 export default defineConfig({
-  plugins: [tailwindcss(), stampServiceWorker(version)],
+  plugins: [tailwindcss(), preloadFonts(), stampServiceWorker(version)],
   // B10: Die laufende Ansicht kennt ihre eigene Version (`src/version.ts`).
   define: { __APP_VERSION__: JSON.stringify(version) },
   server: {

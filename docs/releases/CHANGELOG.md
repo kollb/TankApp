@@ -44,6 +44,12 @@ Version folgt [Semantic Versioning](https://semver.org/lang/de/).
   „Gate-Status & Pipeline“ zeigt neben „Tage bis n = 100“ die Stufe
   („Aktiv (vorläufig kalibriert · n=42/100)“), die Replay-Herkunft und zwei
   Startknöpfe; nach dem Lauf lädt die Seite die Kennzahlen neu.
+- **CLS auf der Übersicht.** Der GUI-Build setzt `preload`-Verweise für die
+  Inter-Schnitte und die Mono-Grundschrift (`web/vite.config.ts`,
+  `preloadFonts`): Die Schriften kamen bisher erst nach der CSS-Ausgabe und
+  setzten den Text nach dem ersten Malen neu — genau im Messfenster des
+  Lighthouse-Budgets (CLS ≤ 0,1). Geladen wird dieselbe Schrift, nur früher;
+  `font-display: swap` bleibt, ein unsichtbarer Text entsteht nicht.
 - **Kleine Ehrlichkeiten nach der Nachprüfung.** `n ≥ 30` ohne Urteil heißt
   „Kalibrierung ausstehend (n=36)“ statt „Sammeln läuft (n=36/30)“. Die
   Allzeitbilanz (`n_all`, `brier_all`, `brier_all_by_source`) zählt Live und
