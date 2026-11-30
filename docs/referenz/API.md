@@ -170,7 +170,7 @@ frei (GUI-Polling).
   semi-statischen Antworten `heatmap`/`last_forecasts`
   (`public, max-age=900` — sie ändern sich nur mit dem Modelllauf, B7).
   `no-store` bleibt bewusst stehen, auch wo ein ETag fährt: Die Revalidierung
-  macht die GUI selbst (`web/src/data.ts`), persönliche Zahlen gehören nicht in
+  macht die GUI selbst (`web/src/api/client.ts`), persönliche Zahlen gehören nicht in
   einen Festplatten-Cache.
 - **Revalidierung (B7, ausgeweitet mit O25/0.52.0):** `200`-Antworten auf
   `/api/v1/overview`, `/decide`, `/stations`, `/heatmap`, `/stats/summary`,
@@ -270,6 +270,7 @@ frei (GUI-Polling).
 | `POST /api/v1/jobs/trigger` | **Issue 50** | Uploader-Webhook: Inferenz-Job nach sicherem InfluxDB-Write (Debounce + Idempotenz) |
 | `GET /api/v1/jobs/{job}/log?lines=200` | **B6** | Letzte Zeilen von `runtime/jobs/{job}.log` — dieselbe Datei wie `tail -f` auf dem NAS |
 | `POST /api/v1/jobs/{job}/run` | **B6** | Startknopf des GUI: Job jetzt ausführen (ohne Passwort; nur bei laufendem Job-Betrieb, abschaltbar per `TANKAPP_GUI_JOB_START=0`) |
+| `POST /api/v1/jobs/run` | **B6** | Dieselbe Aktion mit Job im Body: `{"job": "models"}` (ohne `job`: `models`); unbekannter Name → `400 invalid_query`, läuft bereits → `409 job_already_running`. Das ist die Form, die der System-Tab tatsächlich aufruft (`SystemPage.tsx`) |
 | `POST /api/lab/replay` | **A21-B5.4** | Historie nachrechnen: `{"from_date": "2026-07-01"` \| `"2026-04-01"}` startet den Replay-Job (202 = gestartet, 409 = läuft bereits, 400 = `invalid_from_date`); Fortschritt über `GET /api/v1/jobs` |
 | `GET /api/v1/route/evaluate?...` | **B3.12** | Umweg-Ökonomie serverseitig |
 
@@ -303,6 +304,19 @@ als Live-Meldung missverstanden werden. Ein Client, der Netto-€ an einer
 separaten Stationsliste darstellt, muss die ID mit der eigenen Referenz
 abgleichen und bei fehlender oder nicht frischer Referenz auf den reinen
 Preisvergleich zurückfallen.
+
+**Schließzeit-Puffer und Risiko-Abschlag (P3, seit 0.79.0):** Jede Alternative
+trägt `closing` (`status` `ok` / `closing_soon` / `unknown`, `remaining_min`,
+`required_min`) und `closing_soon`; eine Station, die vor Ankunft schließt,
+wird herabgestuft und nie beste Alternative. Dazu stehen `risk_discount_eur`
+(€/L, höchstens 0,01), `effective_net_eur` (Netto abzüglich des Abschlags)
+und `stability` je Alternative. **`stability` ist derzeit immer `null`** — die
+Stabilitätskennzahl wird im Live-Pfad nicht berechnet (die Berechnung war nie
+verdrahtet, die Funktionen sind mit 0.82.0 entfernt,
+[LUECKEN](../planung/LUECKEN.md#bewusste-grenzen)). Damit gilt aktuell
+`risk_discount_eur = 0,0` und `effective_net_eur = net_eur`; die Felder bleiben
+im Vertrag, damit Clients nichts neu lernen müssen, sobald eine Kennzahl
+existiert.
 
 **Mengenvertrag (A21-B4.3):** `context.liters_requested` ist die angefragte Menge,
 `context.liters` und `quantity.used_liters` die tatsächlich für Rechnung,
@@ -358,8 +372,9 @@ dem ersten vorsichtig über `(n · empirisch + 8 · Standard) / (n + 8)`; ohne
 Belege bleibt die reine Preisreihenfolge. Dieselbe Profilquelle gewichtet auch
 die Top-3-Verfügbarkeit der Stationsselektion. `measured_fills` umfasst
 Beleg-, Server- und rekonstruierte Zeitstempel; `default_fills` bleibt nur für
-nicht rekonstruierbare Altzeilen mit markierter 12-Uhr-Projektion. Die GUI hängt
-den Satz an die Fensterliste (`personalizationNote` in `web/src/data.ts`).
+nicht rekonstruierbare Altzeilen mit markierter 12-Uhr-Projektion. Die React-GUI
+wertet den Baustein derzeit nicht aus (kein Leser in `web/src`, Legacy-Audit
+30.11.2026); er bleibt für Drittleser im Payload.
 
 `quality` weist die Engine-Qualität der ausgewählten Station aus
 (Konzept §3.3.3): `rolling_picp_7d_pct` (Mittel der Tagesquoten über die
@@ -651,10 +666,11 @@ Fehler:
 Frontend: Tab „Labor“ → Abschnitt 4, Filter „Alle/Warten/Jetzt tanken/
 Woanders tanken“ (Filter läuft client-seitig über `action`, der Serverfilter
 `outcome` bleibt für gezielte Auswertungen). Gleiche, direkt
-aufeinanderfolgende Ablehnungen fasst die GUI zu **einer** Zeile zusammen
-(`groupDiaryEntries` in `web/src/lab.ts`, Anzahl „3×“ bzw. „mehrfach“ bei
-gekürzter Liste); die Zeitspanne nennt die erste Bestätigung (`emitted_at`
-der ältesten Zeile) und die Abrechnung (`diaryStamp` = `settled_at`).
+aufeinanderfolgende Ablehnungen waren in der früheren GUI zu **einer** Zeile
+zusammengefasst (Anzahl „3×“ bzw. „mehrfach“); die aktuelle Labor-Tabelle
+(`web/src/features/lab/DecisionLogTable.tsx`) zeigt die Einträge einzeln.
+Die Zeitspanne einer Zeile nennt die erste Bestätigung (`emitted_at`) und die
+Abrechnung (`settled_at`).
 
 ## Fills (B4 Belege)
 
@@ -1224,13 +1240,12 @@ antwortet auf dem Pi auch der RP2-Fallback (`<RP2-IP>:8000`,
 [rp2/fallback_gui.py](../../rp2/fallback_gui.py)) — aus seinem Live-Puffer, mit
 `cities` (deduplizierte Ortslabel seiner Zeilen), je Zeile `observed_at` als
 Alias auf `fetched_at` und ausdrücklich `calibrated`/`decision_ready: false`
-(Quantile statt M7-Posterior). Die App liest `cities` für die Ortswahl und gilt
-eine Antwort ohne `cities` **oder** `stations` als „kein Payload“ statt als
-leere Liste (`web/src/data.ts::usableStations`, Regression
-`web/src/state/pi-fallback.test.tsx`); bei `nas_status: "offline"` sagt sie
-„Antwort kommt vom Pi-Fallback“. Der Fallback beantwortet nur seine sieben
-Pfade — alles andere ist `404` und im Fallback-Modus (gebaute GUI per
-`TEMPLATE_DIR`) in der Browser-Konsole zu sehen:
+(Quantile statt M7-Posterior). Die React-App liest `cities` für die Ortswahl
+(`SystemPage.tsx`, `LabPage.tsx`); die frühere Erkennung „Antwort kommt vom
+Pi-Fallback“ (`usableStations`, `nas_status`) hat keinen Leser mehr in
+`web/src`. Der Fallback beantwortet nur seine sieben Pfade — alles
+andere ist `404`; im Fallback-Modus (gebaute GUI per `TEMPLATE_DIR`) steht das
+in der Browser-Konsole:
 [RP2.md](../betrieb/RP2.md#fallback-api-und-umschaltzeiten), [BETRIEB.md](../betrieb/BETRIEB.md).
 
 **Plausibilität (O35, seit 0.46.0):** Ein gemeldeter Wert außerhalb
@@ -1676,6 +1691,10 @@ curl -s -X POST http://nas:1355/api/v1/jobs/models/run -H 'Content-Type: applica
 
 - `{job}`: `archive`, `models`, `selection`, `settlement`; anderes → `404 not_found`
 - Der Body wird ignoriert — der Ablauf entscheidet, nicht der Aufrufer
+- **Body-Variante** `POST /api/v1/jobs/run` mit `{"job": "models"}`: gleiche
+  Wirkung und gleiche Antworten, der Job steht im JSON-Body (ohne `job`:
+  `models`); ein unbekannter Name antwortet `400 invalid_query` statt `404`.
+  Der System-Tab nutzt diese Form.
 - Antworten (immer `200`, solange der Endpunkt existiert):
   - `{"status": "queued", "job": "models"}` — vorgemerkt, der Lauf startet sofort
   - `{"status": "running", "job": "models"}` — läuft bereits; kein zweiter Start
@@ -1791,7 +1810,7 @@ alten Alltags-Routen mit RFC-8594-Headern:
 
 | Route | Header | Nachfolger |
 |---|---|---|
-| `GET /api/v1/stations` | `Deprecation: true`, `Sunset`, `Link` | `/api/v1/decide` |
+| `GET /api/v1/stations` | `Deprecation: true`, `Sunset`, `Link` | `/api/v1/decide` (für die Alltagsfrage; **nicht** als Stationslisten-Ersatz) |
 | `GET /api/v1/day` | dto. | `/api/v1/decide` (Fenster „Heute später“) |
 | `GET /api/v1/route/evaluate` | dto. | `/api/v1/decide` (`alternatives_nearby`) |
 
@@ -1799,12 +1818,22 @@ Analyse-Routen (`series`, `forecast`, `heatmap`, `selection`,
 `collector/status`, `health`) bleiben bewusst unmarkiert — sie sind Analyse,
 nicht Alltag.
 
+**Einschränkung (Legacy-Audit 30.11.2026):** `/decide` liefert kein
+`StationsResponse`. Die eigene GUI liest die Stationsliste und den Anker weiter
+primär über `GET /api/v1/stations` (`AppShell.tsx`, `StationsPage.tsx`,
+`SettingsPage.tsx`, `SystemPage.tsx`), ebenso `rp2/fallback_gui.py`. Der
+`Sunset`-Termin (01.09.2027) ist damit an die GUI-Migration gebunden
+([TODO](../planung/TODO.md)); solange sie offen ist, bleibt die Route in
+Funktion — veraltet ist ihr Gebrauch für die Alltagsfrage, nicht die Route
+selbst.
+
 ## Fehlercodes
 
 Zusätzlich zu den bekannten Codes: `invalid_latest_by`, `invalid_mode`,
 `invalid_home` (400, `/api/v1/decide`).
 
-Siehe `web/src/data.ts` messages:
+Die Codes stammen aus `app/data.py` bzw. `app/server.py`; die GUI zeigt sie
+roh (`Code: …`), eine Übersetzungstabelle gibt es nicht mehr:
 
 - polling_missing, polling_invalid
 - influx_not_configured, influx_read_failed

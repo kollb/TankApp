@@ -96,7 +96,7 @@ def _count_read_state(monkeypatch, counter: dict[str, int]) -> None:
 
 def _warm(live_data: LiveData, params: dict) -> dict:
     """Ein Aufwärm-Aufruf: der erste Snapshot schreibt den Store (neue Revision)."""
-    return live_data.overview(params, live_data.overview_etag(params))
+    return live_data.overview(params, live_data.read_etag("/api/v1/overview", params))
 
 
 # ---------------------------------------------------------------------------
@@ -114,7 +114,7 @@ def test_liter_tank_und_zeitwert_kosten_keine_historie(settings, clock, monkeypa
 
     base = dict(PARAMS)
     _warm(live_data, base)
-    first = live_data.overview(base, live_data.overview_etag(base))
+    first = live_data.overview(base, live_data.read_etag("/api/v1/overview", base))
     query.calls = 0
     computed.clear()
 
@@ -125,7 +125,9 @@ def test_liter_tank_und_zeitwert_kosten_keine_historie(settings, clock, monkeypa
         "tank_capacity_l": "60",
         "value_of_time": "12",
     }
-    second = live_data.overview(changed, live_data.overview_etag(changed))
+    second = live_data.overview(
+        changed, live_data.read_etag("/api/v1/overview", changed)
+    )
 
     assert query.calls == 0, "Parameterwechsel hat eine neue History-Query ausgelöst"
     assert computed.get("compute", 0) == 0, "Parameterwechsel hat neu gerechnet"
@@ -367,7 +369,7 @@ def test_ablagen_bleiben_begrenzt_und_verdraengen_gezielt(settings, clock, monke
     etags = []
     for index in range(4):
         params = {**PARAMS, "liters": str(40 + index)}
-        etag = live_data.overview_etag(params)
+        etag = live_data.read_etag("/api/v1/overview", params)
         etags.append(etag)
         live_data.overview(params, etag)
     assert len(live_data.overview_cache) == 2, "Ablage wuchs über die Grenze"

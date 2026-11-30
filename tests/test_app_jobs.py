@@ -1444,7 +1444,6 @@ def test_partial_job_raises_warn_alarm(tmp_path):
         jobs={"models": {"state": "partial", "error_code": "some_models_unavailable"}},
         job_errors={},
         polling_error=None,
-        station_count=20,
     )
     partial = [a for a in alarms if a["code"] == "job_partial"]
     assert partial, alarms
@@ -1462,7 +1461,6 @@ def test_aborted_job_raises_warn_alarm(tmp_path):
         jobs={"models": {"state": "aborted", "error_code": "aborted"}},
         job_errors={},
         polling_error=None,
-        station_count=20,
     )
     aborted = [a for a in alarms if a["code"] == "job_aborted"]
     assert aborted, alarms

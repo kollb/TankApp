@@ -54,7 +54,9 @@ import urllib.parse
 import urllib.request
 
 UA = "tankapp-history/1.0 (persoenliches Projekt)"
-DEFAULT_BASE = "https://data.tankerkoenig.de/tankerkoenig-organization/tankerkoenig-data"
+DEFAULT_BASE = (
+    "https://data.tankerkoenig.de/tankerkoenig-organization/tankerkoenig-data"
+)
 DEFAULT_BRANCH = "master"
 DAY = dt.timedelta(days=1)
 
@@ -95,7 +97,9 @@ def credentials(args: argparse.Namespace) -> str | None:
 def make_headers(userinfo: str | None) -> dict:
     headers = {"User-Agent": UA, "Accept-Encoding": "identity"}
     if userinfo:
-        headers["Authorization"] = "Basic " + base64.b64encode(userinfo.encode()).decode()
+        headers["Authorization"] = (
+            "Basic " + base64.b64encode(userinfo.encode()).decode()
+        )
     return headers
 
 
@@ -108,8 +112,13 @@ class HttpError(Exception):
         self.code, self.retry_after = code, retry_after
 
 
-def fetch(url: str, headers: dict, method: str = "GET", timeout: int = 120,
-          extra: dict | None = None) -> tuple[bytes, dict]:
+def fetch(
+    url: str,
+    headers: dict,
+    method: str = "GET",
+    timeout: int = 120,
+    extra: dict | None = None,
+) -> tuple[bytes, dict]:
     h = dict(headers)
     if extra:
         h.update(extra)
@@ -149,7 +158,8 @@ def content_length(url: str, headers: dict, timeout: int = 60) -> int | None:
 
 def raw_url(base: str, branch: str, path: str) -> str:
     return f"{base.rstrip('/')}/raw/branch/{branch}/" + "/".join(
-        urllib.parse.quote(p) for p in path.split("/"))
+        urllib.parse.quote(p) for p in path.split("/")
+    )
 
 
 def repo_path(kind: str, date: dt.date) -> str:
@@ -181,14 +191,18 @@ def parse_date(s: str, today: dt.date) -> dt.date:
             return dt.date(int(s[:4]), int(s[5:]), 1)
         return dt.date.fromisoformat(s)
     except ValueError:
-        raise SystemExit(f"Datum nicht verstanden: {s!r} (erwartet YYYY-MM-DD, YYYY-MM, YYYY, "
-                         "'yesterday' oder 'today')")
+        raise SystemExit(
+            f"Datum nicht verstanden: {s!r} (erwartet YYYY-MM-DD, YYYY-MM, YYYY, "
+            "'yesterday' oder 'today')"
+        )
 
 
 # --------------------------------------------------------------------- Kern
 
 
-def download(url: str, dest: str, headers: dict, args: argparse.Namespace) -> tuple[str, int]:
+def download(
+    url: str, dest: str, headers: dict, args: argparse.Namespace
+) -> tuple[str, int]:
     """Eine Datei laden. -> Status, übertragene Bytes."""
     if os.path.exists(dest) and os.path.getsize(dest) > 0 and not args.force:
         return "skip", 0
@@ -205,16 +219,22 @@ def download(url: str, dest: str, headers: dict, args: argparse.Namespace) -> tu
             if e.code in (404, 451):
                 return "missing", 0
             if e.code in (401, 403):
-                print(f"    ! Zugriff verweigert ({e.code}) — Login/API-Key prüfen, "
-                      f"URL: {url}", file=sys.stderr)
+                print(
+                    f"    ! Zugriff verweigert ({e.code}) — Login/API-Key prüfen, "
+                    f"URL: {url}",
+                    file=sys.stderr,
+                )
                 return "auth", 0
             if attempt == args.retries:
                 print(f"    ! {e}", file=sys.stderr)
                 return "error", 0
             wait = e.retry_after or min(args.backoff * 2 ** (attempt - 1), 120)
             if not args.quiet:
-                print(f"    … {e.code or 'Netzwerk'}, Versuch {attempt}/{args.retries}, "
-                      f"warte {wait:.0f}s", file=sys.stderr)
+                print(
+                    f"    … {e.code or 'Netzwerk'}, Versuch {attempt}/{args.retries}, "
+                    f"warte {wait:.0f}s",
+                    file=sys.stderr,
+                )
             time.sleep(wait)
     if body is None:
         return "error", 0
@@ -238,11 +258,15 @@ def plan(args: argparse.Namespace, since: dt.date, until: dt.date):
     kinds = ["prices", "stations"] if args.kind == "both" else [args.kind]
     days = list(daterange(since, until))
     if args.only:
-        days = days[-args.only:]
+        days = days[-args.only :]
     for kind in kinds:
         for d in days:
-            yield kind, d, local_path(args.outdir, kind, d, not args.raw_no_gzip), \
-                raw_url(args.base, args.branch, repo_path(kind, d))
+            yield (
+                kind,
+                d,
+                local_path(args.outdir, kind, d, not args.raw_no_gzip),
+                raw_url(args.base, args.branch, repo_path(kind, d)),
+            )
 
 
 def run(args: argparse.Namespace) -> int:
@@ -254,15 +278,21 @@ def run(args: argparse.Namespace) -> int:
     headers = make_headers(userinfo)
     if not args.quiet:
         host = urllib.parse.urlparse(args.base).netloc
-        print(f"# {host}  {'auth als ' + userinfo.split(':', 1)[0] if userinfo else 'ohne Auth'}")
+        print(
+            f"# {host}  {'auth als ' + userinfo.split(':', 1)[0] if userinfo else 'ohne Auth'}"
+        )
     todo = list(plan(args, since, until))
 
     if args.dry_run:
-        need = [t for t in todo if not (os.path.exists(t[2]) and os.path.getsize(t[2]) > 0)]
-        print(f"# {len(todo)} Dateien im Bereich {since}..{until}, davon {len(need)} zu laden")
+        need = [
+            t for t in todo if not (os.path.exists(t[2]) and os.path.getsize(t[2]) > 0)
+        ]
+        print(
+            f"# {len(todo)} Dateien im Bereich {since}..{until}, davon {len(need)} zu laden"
+        )
         sizes = []
         errors = 0
-        for kind, d, _, url in need[:args.probe]:
+        for kind, d, _, url in need[: args.probe]:
             try:
                 n = content_length(url, headers)
             except HttpError as e:
@@ -271,18 +301,26 @@ def run(args: argparse.Namespace) -> int:
                 continue
             if n:
                 sizes.append(n)
-                print(f"  {kind:8} {d}  {n/1e6:7.2f} MB")
+                print(f"  {kind:8} {d}  {n / 1e6:7.2f} MB")
             else:
                 print(f"  {kind:8} {d}  Größe unbekannt")
         if sizes:
             avg = sum(sizes) / len(sizes)
-            print(f"# Ø {avg/1e6:.1f} MB/Datei → Hochrechnung: {len(need)*avg/1e9:.1f} GB Download, "
-                  f"≈ {len(need)*avg/1e9*args.gz_factor:.1f} GB auf der Platte (gz)")
-            print(f"#   bei {args.speed_mbs:.1f} MB/s ≈ {len(need)*avg/1e6/args.speed_mbs/3600:.1f} h "
-                  f"(inkl. {args.delay}s Pause/Datei: "
-                  f"+{len(need)*args.delay/3600:.1f} h)")
+            print(
+                f"# Ø {avg / 1e6:.1f} MB/Datei → Hochrechnung: {len(need) * avg / 1e9:.1f} GB Download, "
+                f"≈ {len(need) * avg / 1e9 * args.gz_factor:.1f} GB auf der Platte (gz)"
+            )
+            print(
+                f"#   bei {args.speed_mbs:.1f} MB/s ≈ {len(need) * avg / 1e6 / args.speed_mbs / 3600:.1f} h "
+                f"(inkl. {args.delay}s Pause/Datei: "
+                f"+{len(need) * args.delay / 3600:.1f} h)"
+            )
         else:
-            hint = "kein Netz/Server nicht erreichbar" if errors else "ggf. Auth fehlt oder HEAD blockiert"
+            hint = (
+                "kein Netz/Server nicht erreichbar"
+                if errors
+                else "ggf. Auth fehlt oder HEAD blockiert"
+            )
             print(f"# Keine Größe ermittelbar — {hint}.")
         print("# (--dry-run: nichts geladen)")
         return 0
@@ -296,21 +334,29 @@ def run(args: argparse.Namespace) -> int:
         net_bytes += nbytes
         if not args.quiet and (status == "ok" or status in ("auth",)):
             secs = max(time.time() - t0, 1e-6)
-            print(f"[{i}/{len(todo)}] {kind} {d} ok {nbytes/1e6:.1f} MB | "
-                  f"{net_bytes/1e6:.0f} MB, {net_bytes/1e6/secs:.1f} MB/s")
+            print(
+                f"[{i}/{len(todo)}] {kind} {d} ok {nbytes / 1e6:.1f} MB | "
+                f"{net_bytes / 1e6:.0f} MB, {net_bytes / 1e6 / secs:.1f} MB/s"
+            )
         if status == "auth":
             break
         if status == "ok" and args.delay:
             time.sleep(args.delay)
     mins = (time.time() - t0) / 60
-    print(f"# geladen {counts.get('ok',0)} | übersprungen {counts.get('skip',0)} | "
-          f"nicht gefunden {counts.get('missing',0)} | Fehler {counts.get('error',0)} | "
-          f"Auth {counts.get('auth',0)}")
-    print(f"# {net_bytes/1e9:.2f} GB in {mins:.1f} min ({net_bytes/1e6/max(mins*60,1e-6):.1f} MB/s)"
-          f" → {args.outdir}/")
+    print(
+        f"# geladen {counts.get('ok', 0)} | übersprungen {counts.get('skip', 0)} | "
+        f"nicht gefunden {counts.get('missing', 0)} | Fehler {counts.get('error', 0)} | "
+        f"Auth {counts.get('auth', 0)}"
+    )
+    print(
+        f"# {net_bytes / 1e9:.2f} GB in {mins:.1f} min ({net_bytes / 1e6 / max(mins * 60, 1e-6):.1f} MB/s)"
+        f" → {args.outdir}/"
+    )
     if counts.get("error"):
-        print("# Fehler meist Rate-Limit/Netzwerk: Skript erneut starten, es setzt fort.",
-              file=sys.stderr)
+        print(
+            "# Fehler meist Rate-Limit/Netzwerk: Skript erneut starten, es setzt fort.",
+            file=sys.stderr,
+        )
     return 1 if (counts.get("error") or counts.get("auth")) else 0
 
 
@@ -327,15 +373,18 @@ def stations_latest(args: argparse.Namespace) -> int:
             if e.code in (404, 451):
                 continue
             if e.code in (401, 403):
-                print(f"# Zugriff verweigert ({e.code}) — Zugangsdaten prüfen.", file=sys.stderr)
+                print(
+                    f"# Zugriff verweigert ({e.code}) — Zugangsdaten prüfen.",
+                    file=sys.stderr,
+                )
                 return 1
             continue
         if not n:
             continue
         dest = local_path(args.outdir, "stations", d, gz=not args.raw_no_gzip)
-        print(f"# neueste Stations-Liste {d} ({n/1e6:.1f} MB) → {dest}")
+        print(f"# neueste Stations-Liste {d} ({n / 1e6:.1f} MB) → {dest}")
         status, nbytes = download(url, dest, headers, args)
-        print(f"# {status}, {nbytes/1e6:.1f} MB")
+        print(f"# {status}, {nbytes / 1e6:.1f} MB")
         return 0 if status in ("ok", "skip") else 1
     print("# keine Tags-Liste gefunden (Zugriff/Zugangsdaten prüfen)", file=sys.stderr)
     return 1
@@ -344,38 +393,77 @@ def stations_latest(args: argparse.Namespace) -> int:
 def main() -> int:
     ap = argparse.ArgumentParser(
         description="Historische Tankerkönig-Tagesdateien per HTTP holen (statt git clone).",
-        formatter_class=argparse.ArgumentDefaultsHelpFormatter)
-    ap.add_argument("--base", default=os.environ.get("TK_BASE", DEFAULT_BASE),
-                    help="Basis-URL des Daten-Repos")
+        formatter_class=argparse.ArgumentDefaultsHelpFormatter,
+    )
+    ap.add_argument(
+        "--base",
+        default=os.environ.get("TK_BASE", DEFAULT_BASE),
+        help="Basis-URL des Daten-Repos",
+    )
     ap.add_argument("--branch", default=os.environ.get("TK_BRANCH", DEFAULT_BRANCH))
     ap.add_argument("--kind", choices=["prices", "stations", "both"], default="prices")
-    ap.add_argument("--since", default="2025-01-01", help="erster Tag (YYYY-MM-DD/-MM/YYYY, gestern)")
+    ap.add_argument(
+        "--since",
+        default="2025-01-01",
+        help="erster Tag (YYYY-MM-DD/-MM/YYYY, gestern)",
+    )
     ap.add_argument("--until", default="today", help="letzter Tag")
-    ap.add_argument("--outdir", default="data/raw", help="Zielverzeichnis (auf NAS mounten!)")
-    ap.add_argument("--stations-latest", action="store_true",
-                    help="nur die neueste Tankstellenliste holen")
-    ap.add_argument("--only", type=int, default=0, help="nur die N letzten Tage des Bereichs (Test)")
-    ap.add_argument("--dry-run", action="store_true", help="nichts laden, nur Größen zeigen")
-    ap.add_argument("--probe", type=int, default=3, help="so viele Dateien für --dry-run messen")
-    ap.add_argument("--speed-mbs", type=float, default=15.0,
-                    help="angenommene Download-Rate für die Zeit-Abschätzung in --dry-run")
-    ap.add_argument("--gz-factor", type=float, default=0.12,
-                    help="Plattenfaktor gz/roh für die Abschätzung")
-    ap.add_argument("--delay", type=float, default=0.4, help="Pause pro Datei (Fairness)")
+    ap.add_argument(
+        "--outdir", default="data/raw", help="Zielverzeichnis (auf NAS mounten!)"
+    )
+    ap.add_argument(
+        "--stations-latest",
+        action="store_true",
+        help="nur die neueste Tankstellenliste holen",
+    )
+    ap.add_argument(
+        "--only", type=int, default=0, help="nur die N letzten Tage des Bereichs (Test)"
+    )
+    ap.add_argument(
+        "--dry-run", action="store_true", help="nichts laden, nur Größen zeigen"
+    )
+    ap.add_argument(
+        "--probe", type=int, default=3, help="so viele Dateien für --dry-run messen"
+    )
+    ap.add_argument(
+        "--speed-mbs",
+        type=float,
+        default=15.0,
+        help="angenommene Download-Rate für die Zeit-Abschätzung in --dry-run",
+    )
+    ap.add_argument(
+        "--gz-factor",
+        type=float,
+        default=0.12,
+        help="Plattenfaktor gz/roh für die Abschätzung",
+    )
+    ap.add_argument(
+        "--delay", type=float, default=0.4, help="Pause pro Datei (Fairness)"
+    )
     ap.add_argument("--retries", type=int, default=4)
     ap.add_argument("--backoff", type=float, default=5.0)
     ap.add_argument("--timeout", type=int, default=120)
     ap.add_argument("--compresslevel", type=int, default=6)
-    ap.add_argument("--raw-no-gzip", action="store_true",
-                    help="ungepackt ablegen (spart CPU auf dem Pi, kostet ~8× Platz)")
-    ap.add_argument("--login", default=None, help="Basic-User (sonst TK_LOGIN/~/.netrc)")
+    ap.add_argument(
+        "--raw-no-gzip",
+        action="store_true",
+        help="ungepackt ablegen (spart CPU auf dem Pi, kostet ~8× Platz)",
+    )
+    ap.add_argument(
+        "--login", default=None, help="Basic-User (sonst TK_LOGIN/~/.netrc)"
+    )
     ap.add_argument("--token", default=None, help="API-Key (sonst TK_TOKEN/~/.netrc)")
     ap.add_argument("--netrc", default=None, help="zusätzliche netrc-Datei")
     ap.add_argument("--no-netrc", action="store_true")
-    ap.add_argument("--no-prompt", action="store_true", help="nie interaktiv nach dem Key fragen")
+    ap.add_argument(
+        "--no-prompt", action="store_true", help="nie interaktiv nach dem Key fragen"
+    )
     ap.add_argument("--force", action="store_true", help="vorhandene Dateien neu laden")
-    ap.add_argument("--reuse-existing-format", action="store_true",
-                    help="Auch vorhandene CSV/gzip-Gegenstücke als erledigt zählen (NAS-Sync)")
+    ap.add_argument(
+        "--reuse-existing-format",
+        action="store_true",
+        help="Auch vorhandene CSV/gzip-Gegenstücke als erledigt zählen (NAS-Sync)",
+    )
     ap.add_argument("--quiet", action="store_true")
     args = ap.parse_args()
     if args.stations_latest:

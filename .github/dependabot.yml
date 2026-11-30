@@ -24,7 +24,8 @@ updates:
           - "patch"
     ignore:
       # numpy 2.5+ verlangt Python >= 3.12, der Pi hat 3.11 — eine gehobene
-      # Untergrenze ließe die Engine-Jobs der CI auf 3.11 scheitern (PR #75).
+      # Untergrenze ließe den Pi-Collector (3.11, lokaler Test-Teilsatz) und
+      # frühere 3.11-CI-Jobs scheitern (PR #75).
       # Die Untergrenze steht deshalb mit Interpreter-Marker in
       # engine/requirements.txt und wird von Hand gepflegt; Patch-Updates
       # (2.4.x) kommen weiter automatisch.

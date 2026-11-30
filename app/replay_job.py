@@ -56,12 +56,6 @@ from typing import Any, Callable
 
 import pandas as pd
 
-from .gate_context import (
-    GATE_EARLY_MIN_N,
-    GATE_FULL_MIN_N,
-    gate_stage,
-    gate_stage_label,
-)
 from .replay import DECISION_PARAMS, REPLAY_SEED, fold_origins, load_holdout, run_fold
 
 UTC = dt.timezone.utc
@@ -736,19 +730,6 @@ def run_replay_job(
         )
         progress.finish("partial" if errors else "success", message)
     return summary
-
-
-def gate_targets() -> dict[str, int]:
-    """Stufengrenzen für API/UI (eine Quelle: ``app/gate_context.py``)."""
-    return {"early": GATE_EARLY_MIN_N, "full": GATE_FULL_MIN_N}
-
-
-def stage_for_n(
-    gate_n: int, *, calibrated: bool = False, calibrated_early: bool = False
-):
-    """Kleine Hülle für Aufrufer, die nur die Stufe brauchen."""
-    stage = gate_stage(gate_n, calibrated=calibrated, calibrated_early=calibrated_early)
-    return {"stage": stage, "label": gate_stage_label(stage, gate_n)}
 
 
 # --- Job-Betrieb (Labor-Knopf) -------------------------------------------

@@ -169,7 +169,7 @@ def test_overview_rechnet_die_statistik_einmal(settings, live, clock, monkeypatc
     _count_calls(monkeypatch, "compute_wallet_stats", counter)
     _count_calls(monkeypatch, "compute_advice_stats", counter)
 
-    result = live.overview(PARAMS, live.overview_etag(PARAMS))
+    result = live.overview(PARAMS, live.read_etag("/api/v1/overview", PARAMS))
 
     assert counter["compute_advice_stats"] == 1, "Advice-Statistik mehrfach gerechnet"
     assert counter["compute_wallet_stats"] == 1, "Wallet-Statistik mehrfach gerechnet"
@@ -381,7 +381,7 @@ def test_antwort_nennt_revision_und_teilfehler(settings, live, clock):
     """
     (settings.influx_env).write_text("TANKAPP_INFLUX_URL=http://nas:8086\n")
     before = data_version(settings, clock)
-    result = live.overview(PARAMS, live.overview_etag(PARAMS))
+    result = live.overview(PARAMS, live.read_etag("/api/v1/overview", PARAMS))
 
     assert result["error_code"] is None
     assert result["partial_errors"] == [
@@ -397,7 +397,7 @@ def test_antwort_nennt_revision_und_teilfehler(settings, live, clock):
 
 def test_ohne_teilfehler_ist_die_liste_leer(settings, live, clock):
     """Vollständige Antwort: ``partial_errors`` ist explizit leer."""
-    result = live.overview(PARAMS, live.overview_etag(PARAMS))
+    result = live.overview(PARAMS, live.read_etag("/api/v1/overview", PARAMS))
     assert result["partial_errors"] == []
     assert result["day"] is not None
 
@@ -414,7 +414,7 @@ def test_teilfehler_deckt_auch_fills_und_episoden_ab(settings, live, clock):
         "fills": [],
         "count": 0,
     }
-    result = live.overview(PARAMS, live.overview_etag(PARAMS))
+    result = live.overview(PARAMS, live.read_etag("/api/v1/overview", PARAMS))
     assert result["error_code"] is None
     assert {"component": "fills", "error_code": "fills_read_failed"} in result[
         "partial_errors"

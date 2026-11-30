@@ -33,19 +33,23 @@ import pandas as pd
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from station_selection import (  # noqa: E402
-    PLT_DARK, harmonic_fit, load_prices, loo_baseline, to_matrix,
+    PLT_DARK,
+    harmonic_fit,
+    load_prices,
+    loo_baseline,
+    to_matrix,
 )
 
 
-def halfhour_profile(d: np.ndarray, hours: np.ndarray,
-                     keep: np.ndarray | None = None):
+def halfhour_profile(d: np.ndarray, hours: np.ndarray, keep: np.ndarray | None = None):
     """Halbstunden-Medianprofil von d (mit optionalem Stunden-Maske-Filter)."""
     mask = np.isfinite(d) if keep is None else (np.isfinite(d) & keep)
     half = np.floor(hours[mask] * 2) / 2
     vals = d[mask]
     bins = np.arange(0, 24, 0.5)
-    med = np.array([np.nanmedian(vals[half == b]) if np.any(half == b) else np.nan
-                    for b in bins])
+    med = np.array(
+        [np.nanmedian(vals[half == b]) if np.any(half == b) else np.nan for b in bins]
+    )
     cnt = np.array([np.sum(half == b) for b in bins])
     return bins, med, cnt
 
@@ -93,25 +97,39 @@ def analyse_city(df: pd.DataFrame, city: str, fuel_min_coverage: float):
             sel = np.asarray(days == day)
             hh = np.floor(hours[sel]).astype(int)
             pv = p[sel]
-            if np.sum(np.isfinite(pv)) < 24:    # zu lückenhafter Tag
+            if np.sum(np.isfinite(pv)) < 24:  # zu lückenhafter Tag
                 continue
-            prof = np.array([np.nanmedian(pv[hh == h])
-                             if np.isfinite(pv[hh == h]).any() else np.nan
-                             for h in range(24)])
+            prof = np.array(
+                [
+                    np.nanmedian(pv[hh == h])
+                    if np.isfinite(pv[hh == h]).any()
+                    else np.nan
+                    for h in range(24)
+                ]
+            )
             if np.sum(np.isfinite(prof)) < 20:
                 continue
             mh = float(np.nanargmin(prof))
             min_hour_records.append((day, mh))
 
-        rows.append(dict(
-            city=city, station_id=sid,
-            delta_full=delta_full,
-            bias08=delta_08 - delta_full, bias06=delta_06 - delta_full,
-            best_full=best_full, best_08=best_08, best_06=best_06,
-            err08=circ_dist(best_08, best_full),
-            err06=circ_dist(best_06, best_full),
-            r2_full=r2_f, r2_08=r2_8, r2_06=r2_6, amp=amp_f,
-        ))
+        rows.append(
+            dict(
+                city=city,
+                station_id=sid,
+                delta_full=delta_full,
+                bias08=delta_08 - delta_full,
+                bias06=delta_06 - delta_full,
+                best_full=best_full,
+                best_08=best_08,
+                best_06=best_06,
+                err08=circ_dist(best_08, best_full),
+                err06=circ_dist(best_06, best_full),
+                r2_full=r2_f,
+                r2_08=r2_8,
+                r2_06=r2_6,
+                amp=amp_f,
+            )
+        )
 
     tab = pd.DataFrame(rows)
     mh = pd.DataFrame(min_hour_records, columns=["day", "min_hour"])
@@ -122,14 +140,33 @@ def figure_window(all_mh: pd.DataFrame, out: Path) -> None:
     plt.rcParams.update(PLT_DARK)
     fig, ax = plt.subplots(figsize=(10, 4.8), dpi=130)
     bins = np.arange(0, 25) - 0.5
-    ax.hist(all_mh.min_hour, bins=bins, color="#58a6ff", alpha=0.85,
-            label="Verteilung der Tages-Minima (alle Stationen/Tage)")
-    ax.axvspan(-0.5, 8.0, color="#f85149", alpha=0.18, label="Fenster 00–08 (entfällt bei Poll 08–24)")
-    ax.axvspan(-0.5, 6.0, color="#f0883e", alpha=0.15, label="zusätzlich 06–08 (gesichert bei Poll ab 06)")
+    ax.hist(
+        all_mh.min_hour,
+        bins=bins,
+        color="#58a6ff",
+        alpha=0.85,
+        label="Verteilung der Tages-Minima (alle Stationen/Tage)",
+    )
+    ax.axvspan(
+        -0.5,
+        8.0,
+        color="#f85149",
+        alpha=0.18,
+        label="Fenster 00–08 (entfällt bei Poll 08–24)",
+    )
+    ax.axvspan(
+        -0.5,
+        6.0,
+        color="#f0883e",
+        alpha=0.15,
+        label="zusätzlich 06–08 (gesichert bei Poll ab 06)",
+    )
     p08 = 100 * np.mean(all_mh.min_hour >= 8)
     p06 = 100 * np.mean(all_mh.min_hour >= 6)
-    ax.set_title(f"Tägliches Preis-Minimum nach Uhrzeit — Anteil im Fenster: "
-                 f"08–24 → {p08:.1f} % | 06–24 → {p06:.1f} %")
+    ax.set_title(
+        f"Tägliches Preis-Minimum nach Uhrzeit — Anteil im Fenster: "
+        f"08–24 → {p08:.1f} % | 06–24 → {p06:.1f} %"
+    )
     ax.set_xlabel("Uhrzeit des Tagesminimums [h]")
     ax.set_ylabel("Anzahl Tage × Stationen")
     ax.set_xlim(-0.5, 23.5)
@@ -151,39 +188,61 @@ def build_report(res: pd.DataFrame, all_mh: pd.DataFrame, path: Path) -> None:
     lines = []
     A = lines.append
     A("# Fenster-Analyse: Reicht Polling/Analyse von 08:00–24:00 Uhr?\n")
-    A("Empirische Auswertung auf den historischen Daten "
-      "(Skript: `analysis/window_analysis.py`). Verglichen werden Volltag "
-      "(00–24), Fenster 08–24 und Fenster 06–24.\n")
+    A(
+        "Empirische Auswertung auf den historischen Daten "
+        "(Skript: `analysis/window_analysis.py`). Verglichen werden Volltag "
+        "(00–24), Fenster 08–24 und Fenster 06–24.\n"
+    )
     A("![Verteilung Tagesminima](figures/window_minhours.png)\n")
     A("## Ergebnisse im Überblick\n")
     A("| Kennzahl | 08–24 Uhr | 06–24 Uhr |")
     A("|---|---:|---:|")
     A(f"| Anteil Tage, deren Minimum im Fenster liegt | {p08:.1%} | {p06:.1%} |")
     A(f"| Anteil Tagesminima 17–23 Uhr (Haupt-Tankfenster abends) | {p18_22:.1%} | – |")
-    A(f"| Median \\|δ̂-Bias\\| (Niveau-Schätzung) [ct/L] | {q(res.bias08.abs(), 50):.3f} | {q(res.bias06.abs(), 50):.3f} |")
-    A(f"| 95 %-Quantil \\|δ̂-Bias\\| [ct/L] | {q(res.bias08.abs(), 95):.3f} | {q(res.bias06.abs(), 95):.3f} |")
-    A(f"| Median Best-Hour-Fehler [h] | {q(res.err08, 50):.1f} | {q(res.err06, 50):.1f} |")
-    A(f"| 95 %-Quantil Best-Hour-Fehler [h] | {q(res.err08, 95):.1f} | {q(res.err06, 95):.1f} |")
-    A(f"| Median R² harmonischer Fit (Volltag: {q(res.r2_full, 50):.2f}) | {q(res.r2_08, 50):.2f} | {q(res.r2_06, 50):.2f} |")
+    A(
+        f"| Median \\|δ̂-Bias\\| (Niveau-Schätzung) [ct/L] | {q(res.bias08.abs(), 50):.3f} | {q(res.bias06.abs(), 50):.3f} |"
+    )
+    A(
+        f"| 95 %-Quantil \\|δ̂-Bias\\| [ct/L] | {q(res.bias08.abs(), 95):.3f} | {q(res.bias06.abs(), 95):.3f} |"
+    )
+    A(
+        f"| Median Best-Hour-Fehler [h] | {q(res.err08, 50):.1f} | {q(res.err06, 50):.1f} |"
+    )
+    A(
+        f"| 95 %-Quantil Best-Hour-Fehler [h] | {q(res.err08, 95):.1f} | {q(res.err06, 95):.1f} |"
+    )
+    A(
+        f"| Median R² harmonischer Fit (Volltag: {q(res.r2_full, 50):.2f}) | {q(res.r2_08, 50):.2f} | {q(res.r2_06, 50):.2f} |"
+    )
     A("\n## Bewertung\n")
-    A("- **Niveau (δ̂):** Der Bias durch Fensterung ist winzig (s. Median-Werte) — "
-      "für die *Tankstellen-Auswahl* reichen 08–24 Uhr völlig.")
-    A("- **Billigste Stunde:** Der harmonische Fit bleibt auch aus 16 h Daten gut "
-      "identifiziert (2 Harmonische ≪ 32 Halbstunden-Bins); der Fehler wächst nur "
-      "für Stationen, deren Extremum ins unbeobachtete Fenster fällt.")
-    A(f"- **Tagesminima:** {p08:.1%} liegen bei 08–24 im Fenster; die Cluster-Bildung "
-      "am Abend (17–23 Uhr) deckt sich mit der Literatur zum deutschen Markt.")
-    A("- **Was 00–08 wirklich enthält:** Preisbewegung v. a. 05:30–07:30 "
-      "(Morgensprung). Wer dieses Fenster nie sieht, kann die *Phase* des Sprungs "
-      "nur aus der Abendflanke zurückschätzen — mit den oben quantifizierten "
-      "Fehlern.")
+    A(
+        "- **Niveau (δ̂):** Der Bias durch Fensterung ist winzig (s. Median-Werte) — "
+        "für die *Tankstellen-Auswahl* reichen 08–24 Uhr völlig."
+    )
+    A(
+        "- **Billigste Stunde:** Der harmonische Fit bleibt auch aus 16 h Daten gut "
+        "identifiziert (2 Harmonische ≪ 32 Halbstunden-Bins); der Fehler wächst nur "
+        "für Stationen, deren Extremum ins unbeobachtete Fenster fällt."
+    )
+    A(
+        f"- **Tagesminima:** {p08:.1%} liegen bei 08–24 im Fenster; die Cluster-Bildung "
+        "am Abend (17–23 Uhr) deckt sich mit der Literatur zum deutschen Markt."
+    )
+    A(
+        "- **Was 00–08 wirklich enthält:** Preisbewegung v. a. 05:30–07:30 "
+        "(Morgensprung). Wer dieses Fenster nie sieht, kann die *Phase* des Sprungs "
+        "nur aus der Abendflanke zurückschätzen — mit den oben quantifizierten "
+        "Fehlern."
+    )
     A("\n## Empfehlung\n")
-    A("**Pollen 06:00–24:00 Uhr** (18 h/Tag, 216 Requests — unverändert unter dem "
-      "Tankerkönig-Limit von 1 R/5 min): sichert den kompletten Morgensprung ab, "
-      "deckt praktisch alle Tagesminima ab, und die Stunden 00–06 liefern bei "
-      "geschlossenen Stationen ohnehin nur eingefrorene Preise (`status: closed`). "
-      "Wer ausschließlich abends tankt und nur die Niveau-Auswahl braucht, kommt "
-      "auch mit 08–24 aus — die Zahlen oben geben den Preis dafür an.")
+    A(
+        "**Pollen 06:00–24:00 Uhr** (18 h/Tag, 216 Requests — unverändert unter dem "
+        "Tankerkönig-Limit von 1 R/5 min): sichert den kompletten Morgensprung ab, "
+        "deckt praktisch alle Tagesminima ab, und die Stunden 00–06 liefern bei "
+        "geschlossenen Stationen ohnehin nur eingefrorene Preise (`status: closed`). "
+        "Wer ausschließlich abends tankt und nur die Niveau-Auswahl braucht, kommt "
+        "auch mit 08–24 aus — die Zahlen oben geben den Preis dafür an."
+    )
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text("\n".join(lines), encoding="utf-8")
 
@@ -193,7 +252,9 @@ def main() -> None:
     ap.add_argument("--data", nargs="+", type=Path, required=True)
     ap.add_argument("--fuel", default="E10")
     ap.add_argument("--min-coverage", type=float, default=0.85)
-    ap.add_argument("--report", type=Path, default=Path("data/analysis/report_window.md"))
+    ap.add_argument(
+        "--report", type=Path, default=Path("data/analysis/report_window.md")
+    )
     ap.add_argument("--figdir", type=Path, default=Path("data/analysis/figures"))
     args = ap.parse_args()
 
@@ -217,14 +278,18 @@ def main() -> None:
     p08 = np.mean(all_mh.min_hour >= 8)
     p06 = np.mean(all_mh.min_hour >= 6)
     print(f"Minimum im Fenster: 08–24 → {p08:.1%} | 06–24 → {p06:.1%}")
-    print(f"|δ̂-Bias| Median/95%: 08–24 → {np.nanpercentile(res.bias08.abs(), 50):.3f}/"
-          f"{np.nanpercentile(res.bias08.abs(), 95):.3f} ct | "
-          f"06–24 → {np.nanpercentile(res.bias06.abs(), 50):.3f}/"
-          f"{np.nanpercentile(res.bias06.abs(), 95):.3f} ct")
-    print(f"Best-Hour-Fehler Median/95%: 08–24 → {np.nanpercentile(res.err08, 50):.1f}/"
-          f"{np.nanpercentile(res.err08, 95):.1f} h | "
-          f"06–24 → {np.nanpercentile(res.err06, 50):.1f}/"
-          f"{np.nanpercentile(res.err06, 95):.1f} h")
+    print(
+        f"|δ̂-Bias| Median/95%: 08–24 → {np.nanpercentile(res.bias08.abs(), 50):.3f}/"
+        f"{np.nanpercentile(res.bias08.abs(), 95):.3f} ct | "
+        f"06–24 → {np.nanpercentile(res.bias06.abs(), 50):.3f}/"
+        f"{np.nanpercentile(res.bias06.abs(), 95):.3f} ct"
+    )
+    print(
+        f"Best-Hour-Fehler Median/95%: 08–24 → {np.nanpercentile(res.err08, 50):.1f}/"
+        f"{np.nanpercentile(res.err08, 95):.1f} h | "
+        f"06–24 → {np.nanpercentile(res.err06, 50):.1f}/"
+        f"{np.nanpercentile(res.err06, 95):.1f} h"
+    )
 
 
 if __name__ == "__main__":

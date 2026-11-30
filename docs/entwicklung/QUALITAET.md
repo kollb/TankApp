@@ -45,7 +45,8 @@ ist schnell (Sekunden) — beides vermischt man nicht.
 `npm --prefix web run test` läuft ohne Backend und ohne Browser. Beim Audit am
 28.11.2026 wurden die Specs mit dem Importgraph der aktuellen Shell und den
 Feature-Modulen abgeglichen. **38 verwaiste Specs** importierten entfernte
-Module (`src/data.ts`, `src/views/*`, `src/state/overview.tsx`) oder
+Module der Vorgängerstruktur (`src/data.ts`, `src/views/*`,
+`src/state/overview.tsx`; heute `features/*`, `state/useOverview.ts`) oder
 UI-Komponenten, die nicht mehr erreichbar sind. Sie wurden nicht durch
 Kompatibilitätsdateien reaktiviert. Noch lebende Zusagen sind in aktuelle Tests
 überführt: ETag-/Token-Cache (`api/client.test.ts`), Routing samt Browser-

@@ -1,19 +1,22 @@
 # Notwendige nächste Schritte
 
-> Stand: 29.11.2026 · App-Version 0.81.0
+> Stand: 30.11.2026 · App-Version 0.82.0
 
 ## Inhaltsverzeichnis
 
 - [A14: Rechts- und Terminbasis klären](#a14-rechts--und-terminbasis-klären)
 - [N1: NAS/Pi-Integrationsfehler beheben](#n1-naspi-integrationsfehler-beheben)
 - [B54: Replay-Evidenz im Betrieb erzeugen](#b54-replay-evidenz-im-betrieb-erzeugen)
+- [D2: GUI von der als veraltet markierten Stationsroute trennen](#d2-gui-von-der-als-veraltet-markierten-stationsroute-trennen)
 
 **Statusmodell:** Drei Zustände, keine vierte Liste. **Offen** sind A14 und
 NP2 unten — die einzigen P0-Aufträge dieser Datei. **Zustandsgesperrt** ist
 `decision_ready=false`, seit 0.70.0 dokumentierter Produkt-Blocker, kein
 TODO-Punkt: Der Preisvergleich trägt „Jetzt“, die Sperrung ist in
-`/v1/health` → `decision_availability` messbar, M7-Schnitte landen im Archiv
-`runtime/m7/archive.jsonl`. **Abgeschlossen** sind die Audit-Arbeit A70 aus
+`/v1/health` → `decision_availability` messbar. Ein M7-Archiv je Schnitt
+wurde nie umgesetzt — das Modul dafür ist mit 0.82.0 entfernt
+([Engine](../referenz/ENGINE.md#entscheidungsfreigabe-als-produkt-blocker-a5m7-seit-0700)).
+**Abgeschlossen** sind die Audit-Arbeit A70 aus
 dem Prüfbericht — Vertragsmatrix, Abnahme-Manifest, Lücken-Ablation,
 Verfügbarkeitsmessung — mit
 [Release 0.70.0](../releases/CHANGELOG.md#0700--2026-09-24) sowie **D1**
@@ -23,7 +26,9 @@ Titel als Text, die Prüfregel in `tests/test_ledger_drift.py` scannt das
 Archiv-Verzeichnis statt eine Namensliste zu führen, und die
 Herkunftshinweise in `tests/test_b0_invariance.py` sowie
 `tests/test_regime_check.py` nennen die Invariante ohne Datumsbeleg. Kein
-Dokument verweist noch auf eine Datei, die es nicht gibt.
+Dokument verweist noch auf eine Datei, die es nicht gibt — seit 0.82.0 auch
+kein Code-Kommentar und keine Fehlermeldung mehr (26 Zitate, siehe
+[Legacy-Audit](LEGACY-AUDIT-REPORT.md)).
 Betriebsnachweise, die nur Zeit oder Feldmessung brauchen, stehen in
 [LUECKEN.md](LUECKEN.md#ausstehender-betriebsnachweis), nicht hier.
 
@@ -104,3 +109,26 @@ gate_n_replay > 0`, für jeden übersprungenen Tag ein `skip_reason`-Eintrag, un
 `gate_stage` entweder `calibrated_early` mit `early_calibration.status =
 accepted_early` und `picp ≥ 0.90` oder `raw` mit dokumentiertem
 Ablehnungsgrund.
+
+### D2: GUI von der als veraltet markierten Stationsroute trennen
+
+**P2 · vor dem Sunset-Termin 01.09.2027.** Der Server markiert
+`GET /api/v1/stations` mit `Deprecation: true` und `Sunset`
+([API](../referenz/API.md#deprecation-alter-alltags-routen-b5-konzept-113)),
+die eigene GUI liest Stationsliste und Anker aber weiter primär über diese
+Route (`AppShell.tsx`, `StationsPage.tsx`, `SettingsPage.tsx`, `SystemPage.tsx`),
+ebenso `rp2/fallback_gui.py`. `/decide` liefert kein `StationsResponse`.
+
+- [ ] Decide, ob die GUI auf `/decide` (`alternatives_nearby`) umgestellt
+  wird oder die Route aus `DEPRECATED_ROUTES` genommen wird. Abnahmekriterium:
+  Die Entscheidung steht in [LUECKEN](LUECKEN.md#bewusste-grenzen).
+- [ ] Entscheidung umsetzen: entweder vier GUI-Aufrufe plus Fallback-GUI auf
+  den Nachfolger stellen (Browser-Suite `web/e2e/{app,mobile,demo}.spec.ts`
+  bleibt grün), oder
+  `Deprecation`/`Sunset` für `/api/v1/stations` entfernen und
+  `tests/test_b5.py` entsprechend anpassen. Abnahmekriterium: Kein Client im
+  Repo nutzt eine Route, die der Server selbst für abgekündigt erklärt.
+
+**Abnahme:** `tests/test_b5.py` und die Browser-Suite sind grün, und die
+API-Dokumentation beschreibt nur noch eine Route, die weder von der GUI noch
+vom Fallback als abgekündigt verwendet wird.

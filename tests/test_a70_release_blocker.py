@@ -7,8 +7,6 @@ Abnahme der Audit-Punkte 6.2 (A5), 6.3 (M1), 6.4 (M2), 6.5 (M3),
   deaktiviert, nur profile_ar2+shared+day_pair produktiv.
 * Freigabekette sperrt nicht-produktive Verträge (model_not_released)
   und gehäufte 12-Uhr-Verletzungen (regime_check_pending).
-* M7-Archiv: Ergebnisse mit Kohorte, Referenzen, Reliability und
-  Ausschlussgründen, anhangbar und lesbar.
 * Verfügbarkeit: ready-Anteil, Sperrgründe, M7- vs. Technik-Trennung.
 * Datenqualität: M3-Exposition (lückig/dünn-Anteil).
 * Forecast-Versionierung: Fingerprints je Zeile, reproduzierbar.
@@ -25,12 +23,6 @@ from app import data_quality, decision_metrics, regime_monitor
 from app.config import Settings
 from app.data import LiveData
 from app.decide import ACTION_BLOCKING_REASONS, evaluate_decide
-from app.m7_release import (
-    append_entry,
-    build_entry,
-    read_entries,
-    release_blocked_reason,
-)
 from app.model_contracts import (
     STATUS_DISABLED,
     STATUS_EXPERIMENTAL,
@@ -237,45 +229,6 @@ def test_decide_keeps_productive_contract_unblocked_by_new_reasons(settings):
     assert "regime_check_pending" not in body["blocking_reasons"]
     # Ohne M7-Evidenz bleibt m7_pending die einzige Sperre (A5).
     assert body["blocking_reasons"] == ["m7_pending"]
-
-
-# --- M7-Archiv (A5) ----------------------------------------------------------
-
-
-def test_m7_archive_appends_and_reads_with_cohort_and_exclusions(settings):
-    context = {
-        "fuel": "e10",
-        "model_contract": "profile_ar2+day_pair=1+shared=1+bootstrap=default",
-        "calibration_mode": "raw",
-        "decision_contract": "decision-v1",
-        "regime_ref": "2026-07-01T00:00",
-    }
-    entry = build_entry(
-        gate_context=context,
-        verdict="blocked_n_too_small",
-        gate_n=34,
-        references={"loo_a_brier": 0.21, "loo_b_brier": 0.22, "model_brier": 0.20},
-        reliability={"slope": 0.9, "slope_ci": [0.5, 1.3]},
-        bootstrap={"method": "block", "kish_ess": 42.5},
-        exclusions=["12 Snapshots ohne Verteilungs-P (p_source != verteilung)"],
-    )
-    path = append_entry(settings, entry)
-    assert path.name == "archive.jsonl"
-    back = read_entries(settings)
-    assert len(back) == 1
-    assert back[0]["gate_context"]["fuel"] == "e10"
-    assert back[0]["gate_n"] == 34
-    assert back[0]["references"]["model_brier"] == 0.20
-    assert back[0]["exclusions"][0].startswith("12 Snapshots")
-
-
-def test_m7_release_blocker_names_learning_platform_not_decision_system():
-    blocked = release_blocked_reason(calibrated=False, gate_n=34)
-    assert blocked is not None
-    assert "Keine klare Empfehlung" in blocked
-    assert "34 von 100" in blocked
-    assert "Preise sind gemessen" in blocked
-    assert release_blocked_reason(calibrated=True, gate_n=120) is None
 
 
 # --- Verfügbarkeit (M5) ------------------------------------------------------

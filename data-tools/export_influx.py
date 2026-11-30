@@ -212,7 +212,7 @@ def load_config(
 
 
 class NoRedirect(urllib.request.HTTPRedirectHandler):
-    def redirect_request(self, req, fp, code, msg, headers, newurl):
+    def redirect_request(self, req, fp, code, msg, headers, _newurl):
         # Never forward the Authorization header to an unexpected host.
         return None
 
@@ -817,7 +817,8 @@ def normalized_row(row: dict, lookup: dict, fuel: str) -> dict:
                 f"Influx-Station {city!r}/{tag!r}: {reason}. "
                 "Legacy-Punkt ohne station_id; UUIDs werden nicht geraten. "
                 "Uploader auf UUID-Tags aktualisieren, Original-JSONL bei Bedarf nachliefern "
-                "und mit --uuid-only exportieren (docs/archiv/STATIONS-UUID-MIGRATION.md). "
+                "und mit --uuid-only exportieren (Anleitung: docs/betrieb/BETRIEB.md, "
+                "Abschnitt „Legacy-Punkte ohne station_id“). "
                 "Nicht einen Namenszwilling aus polling.json entfernen, um alte Punkte umzudeuten."
             )
         uid, meta = next(iter(matches.items()))

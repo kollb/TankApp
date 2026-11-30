@@ -25,6 +25,9 @@ from .worker import INTERVALS, is_transient_error
 # /api/v1/decide alle Alltags-Fälle abdeckt (Ampel + Alternativen + Fenster).
 # Werkstatt-Routen (series, forecast, heatmap, selection, collector/status,
 # health) bleiben bewusst unmarkiert — sie sind Analyse, nicht Alltag.
+# Einschränkung: Die eigene GUI liest die Stationsliste weiter über
+# /api/v1/stations (kein StationsResponse-Nachfolger in /decide); der Sunset
+# ist damit an die GUI-Migration gebunden (TODO D2, API.md §Deprecation).
 DEPRECATED_ROUTES = {
     "/api/v1/stations": "/api/v1/decide",
     "/api/v1/day": "/api/v1/decide",
@@ -1764,7 +1767,7 @@ def serve(settings, host="0.0.0.0", port=1355, jobs=False):
             flush=True,
         )
 
-        def stop(signum, frame):
+        def stop(_signum, frame):
             threading.Thread(target=server.shutdown, daemon=True).start()
 
         if threading.current_thread() is threading.main_thread():

@@ -469,17 +469,6 @@ def scan_unsynced(poll_dir: Path, ack: dict | None) -> BufferScan:
     return BufferScan(tiles, rows, damaged, tail_files)
 
 
-def read_unsynced(poll_dir: Path, ack: dict | None) -> "list[SyncTile]":
-    """Unbestätigte Meldungen — Sicht ``kind == \"row\"`` auf :func:`scan_unsynced`.
-
-    Eine beschädigte Zeile beendet den Lauf nicht mehr (A21-B1.2): sie fehlt
-    hier, wird aber in :func:`scan_unsynced` sichtbar und von
-    :func:`run_upload` mit Datei-/Offsetbezug isoliert, bevor der ACK an ihr
-    vorbeigeht. Der Dateischwanz ohne Zeilenumbruch bleibt unbestätigt.
-    """
-    return scan_unsynced(poll_dir, ack).rows
-
-
 def quarantine_tile(meta_dir: Path, tile: SyncTile) -> Path:
     """A21-B1.2: Isoliert eine beschädigte Pufferzeile nachvollziehbar.
 

@@ -82,7 +82,8 @@ with tempfile.TemporaryDirectory(prefix="tankapp-perf-") as tmp:
     )
     for n_days in (0, 20, 100, 200):
         feedback.save_store(
-            settings, {**feedback._empty_feedback_store(), **_store(_skill_rows(n_days))}
+            settings,
+            {**feedback._empty_feedback_store(), **_store(_skill_rows(n_days))},
         )
         live = LiveData(settings, query=influx, clock=lambda: NOW)
         live.stations()

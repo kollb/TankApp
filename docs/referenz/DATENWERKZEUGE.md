@@ -28,6 +28,9 @@
 | `road_route.py` | Routing für die vertiefte Umweg-/Kostenbewertung. |
 | `swap_stations.py` | Tote oder ungeeignete Stationen 1:1 tauschen: liest die Modell-Fehler, sucht Ersatz aus der Kandidaten-CSV, validiert das ganze Set und schreibt **nur** den Vorschlag — Ablauf in [STATIONEN-TAUSCH.md](../betrieb/STATIONEN-TAUSCH.md). |
 | `prune_influx.py` | InfluxDB verkleinern (Delete API per Zeitfenster oder Retention kürzen), damit die SSD nicht mit der 5-Jahre-Retention wächst — Hintergrund in [SPEICHER.md](../betrieb/SPEICHER.md). |
+| `run_replay.py` | Walk-forward-/Operational-Replay über mehrere Ursprünge (A21-B5.3); `--record` schreibt Replay-Tage als Kohorten-Evidenz in den Store — Hintergrund in [REPLAY.md](REPLAY.md). |
+| `ablation_missingness.py` | Reproduzierbare Missingness-Ablation der Engine (A21-B5.2, nur Engine-Imports) — [MISSINGNESS.md](MISSINGNESS.md). |
+| `ops_acceptance.py` | NAS/Pi-Betriebsabnahme: Messrezept und maschinenlesbares Protokoll (A21-B5.4) — [BETRIEBSABNAHME.md](../betrieb/BETRIEBSABNAHME.md). |
 
 Archiv und Polling kommen beide von Tankerkönig. Ein Modell kann die jüngsten
 Polling-Daten allein verwenden, während das NAS trotzdem ein langes Archiv für

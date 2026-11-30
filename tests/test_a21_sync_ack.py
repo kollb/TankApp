@@ -3,7 +3,7 @@
 Gegenproben des A21-Audits 21.09.2026 (Issue #198/#199), dauerhaft als
 Regressionstests:
 
-- #198: ``read_unsynced`` sortierte nach Ereigniszeit, ``advance_ack``
+- #198: die Unbestätigt-Sicht sortierte nach Ereigniszeit, ``advance_ack``
   bestätigte den größten Dateioffset des Batches — ein Uhr-Rücksprung konnte
   noch ungeschriebene Zeilen überspringen. Invariante jetzt: nur
   zusammenhängend bestätigte Dateibereiche, in Datei-/Offsetordnung.
@@ -128,10 +128,10 @@ def test_clock_rollback_batch_failure_loses_nothing_and_retry_adds_no_points(
     monkeypatch.setattr(uploader, "influx_write", writer)
     monkeypatch.setattr(uploader, "UPLOAD_BATCH_POINTS", 1000)
     assert uploader.run_upload(cfg, uploader.State()) == 1
-    pending = uploader.read_unsynced(poll, uploader.read_ack(cfg.meta_dir))
+    pending = uploader.scan_unsynced(poll, uploader.read_ack(cfg.meta_dir)).rows
     assert len(pending) == 1, "fehlgeschlagener Batch darf nichts überspringen"
     assert uploader.run_upload(cfg, uploader.State()) == 0
-    assert uploader.read_unsynced(poll, uploader.read_ack(cfg.meta_dir)) == []
+    assert uploader.scan_unsynced(poll, uploader.read_ack(cfg.meta_dir)).rows == []
     assert len(accepted) == 1001, "alle fachlichen Meldungen, ohne Duplikate"
 
 
@@ -159,7 +159,7 @@ def test_failure_at_every_batch_boundary_still_delivers_all_events(
     # Erster Versuch scheitert an der gewählten Grenze, alle Folgenden laufen.
     assert uploader.run_upload(cfg, uploader.State()) == 1
     assert uploader.run_upload(cfg, uploader.State()) == 0
-    assert uploader.read_unsynced(poll, uploader.read_ack(cfg.meta_dir)) == []
+    assert uploader.scan_unsynced(poll, uploader.read_ack(cfg.meta_dir)).rows == []
     assert len(accepted) == 1001
 
 

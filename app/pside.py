@@ -165,22 +165,6 @@ def window_p_details(
     }
 
 
-def window_p(
-    minima,
-    block_idx: int,
-    half_hours: float = SURROUNDING_HOURS,
-    block_hours: float = 2.0,
-):
-    """F3-Rohwert: ``P(Fenster ≤ Minimum im ±half_hours-Umfeld)`` (§4.3).
-
-    Für Darstellungen mit vergleichbaren Sternen verwende
-    :func:`window_p_details` und deren ``normalized``-Wert. Der Wrapper bleibt
-    für bestehende technische Leser erhalten.
-    """
-    details = window_p_details(minima, block_idx, half_hours, block_hours)
-    return details["raw"] if details is not None else None
-
-
 def p_lohnt(
     ref_nowcast,
     alt_nowcast,

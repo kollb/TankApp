@@ -26,7 +26,6 @@ from engine.conformal import CONFORMAL_TARGET_COVERAGE, assess_early
 
 from .feedback import (
     advice_gate_rows,
-    gate_context_key,
     locked_store,
     store_early_calibration,
 )
@@ -38,10 +37,6 @@ from .gate_context import (
 )
 
 UTC = dt.timezone.utc
-
-# Der Job schreibt nur Artefakte für Kohorten, die die vorläufige Stufe
-# überhaupt erreichen können; darunter bleibt der Store unverändert.
-CALIBRATION_SOURCES = ("replay", "live")
 
 
 def _active_cohort_key(rows: list[dict[str, Any]]) -> str | None:
@@ -165,8 +160,3 @@ def calibrated_early(settings, context_key: str | None) -> dict[str, Any] | None
     except Exception:
         return None
     return store_early_calibration(store, context_key)
-
-
-def calibration_context_key(context: Any) -> str:
-    """Kohortenschlüssel eines Vertragskontexts (kleine Hülle für Aufrufer)."""
-    return gate_context_key(context)

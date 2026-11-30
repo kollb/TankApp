@@ -52,8 +52,3 @@ def block_key_utc(stamp: datetime, timezone_name: str, minutes: int = 120) -> da
     choices = valid or mappings
     eligible = [candidate for candidate in choices if candidate <= instant]
     return max(eligible) if eligible else min(choices)
-
-
-def block_keys(stamps: list[datetime], timezone_name: str, minutes: int = 120):
-    """Return block keys in input order; kept tiny for worker/API reuse."""
-    return [block_key_utc(stamp, timezone_name, minutes) for stamp in stamps]

@@ -57,7 +57,7 @@ DECISION_PARAMS: dict[str, Any] = {
 
 # A21-B5.3: Akzeptanzmargen — **vor** jedem Lauf festgelegt (Engineering-
 # Defaults, keine nachträglich gesetzten Tore). ``band`` = Zielwert ± Toleranz;
-# ``max`` = Obergrenze. Gültig je Slice mit n_folds >= MIN_FOLDS_PER_SLICE;
+# ``max`` = Obergrenze. Gültig je Slice ab mindestens drei Folds;
 # das Gesamturteil ist die Konjunktion aller getroffenen Margen.
 REPLAY_ACCEPTANCE: dict[str, dict[str, float]] = {
     "picp50": {"target": 0.50, "tolerance": 0.15},
@@ -67,7 +67,6 @@ REPLAY_ACCEPTANCE: dict[str, dict[str, float]] = {
     "ece_max": {"max": 0.15},
     "regret_median_ct_max": {"max": 8.0},
 }
-MIN_FOLDS_PER_SLICE = 3
 BLOCK_BOOTSTRAP_SAMPLES = 1000
 RELIABILITY_BINS = (0.0, 0.4, 0.6, 0.8, 1.0001)
 
@@ -708,7 +707,7 @@ def run_fold(
             scores = quantile_scores(frame, truth)
             per_station_scores.append((str(row.get("station_id")), scores))
 
-        def _query(cfg_, flux):
+        def _query(_cfg, flux):
             rows_out = []
             for station in stations:
                 part = before.loc[before["station_id"] == station]

@@ -9,7 +9,6 @@
 data
 results
 docs
-sample
 tests
 .github
 **/.env

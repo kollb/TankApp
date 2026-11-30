@@ -70,9 +70,8 @@ class JobAborted(Exception):
 # Schneller Wiederholungsversuch nach flüchtigen Fehlern (wie bisher).
 TRANSIENT_RETRY_SECONDS = 3600
 
-# B24: Ein liegengebliebener `running`-Zustand gilt nach dieser Zeit als
-# Abbruch — derselbe Wert wie die Staleness-Grenze in app/progress.py.
-ABORT_STALE_SECONDS = 6 * 3600
+# B24: Ein liegengebliebener `running`-Zustand gilt nach der
+# Staleness-Grenze in app/progress.py (STALE_SECONDS, 6 h) als Abbruch.
 
 _ABORTED_DETAIL = (
     "Lauf hart beendet (z. B. Container-Neustart oder SIGTERM) — "
@@ -125,7 +124,7 @@ def execute(name, settings, progress=None):
             # O36: Die Selektion bekommt die Engine-Konfiguration, keine Zahl.
             # Hier stand B = 2000 als Literal im Job-Dispatcher — eine Änderung
             # von ``bootstrap_samples`` wirkte damit nur in den Modellen, nicht
-            # in der Selektion (docs/archiv/OPTIMIERUNGS-BEFUND-2026-09-18.md O36).
+            # in der Selektion (docs/archiv/README.md — Optimierungs-Befund 18.09.2026 O36, nicht im Bestand).
             result = build_selection(
                 settings,
                 fuels=list(settings.model_fuels),
@@ -216,7 +215,7 @@ def run(name, settings):
     abort = {"flag": False}
     if os.name == "posix":
 
-        def _mark_aborted(signum, frame):
+        def _mark_aborted(_signum, frame):
             if progress.done:
                 return  # beendet — das Ergebnis steht, kein Abbruch mehr
             if abort["flag"]:

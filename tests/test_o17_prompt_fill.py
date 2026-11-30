@@ -3,7 +3,7 @@
 Vor 0.45.0 trug „Ja, wie empfohlen“ den **erwarteten** Preis (Median der
 Prognose) als ``price_paid`` ein — Wallet-Bilanz und Güte-Kennzahlen
 rechneten mit einem Preis, den niemand gezahlt hat
-(docs/archiv/OPTIMIERUNGS-BEFUND-2026-09-18.md O17).
+(docs/archiv/README.md — Optimierungs-Befund 18.09.2026 O17, nicht im Bestand).
 
 Geprüft wird hier der Server-Anteil des DoD:
   * der Client deklariert die Preis-Herkunft (``live``|``manuell``),

@@ -358,7 +358,6 @@ def test_alarms_warn_about_dead_closed_and_twins(tmp_path):
         jobs={},
         job_errors={},
         polling_error=None,
-        station_count=8,
     )
     by_code = {a["code"]: a for a in alarms}
     assert by_code["stations_dead"]["severity"] == "warn"
@@ -387,7 +386,6 @@ def test_alarms_stay_quiet_without_findings(tmp_path):
         jobs={},
         job_errors={},
         polling_error=None,
-        station_count=5,
     )
     codes = {a["code"] for a in alarms}
     assert "stations_dead" not in codes
@@ -412,6 +410,5 @@ def test_alarms_read_fuel_files_when_current_is_missing(tmp_path):
         jobs={},
         job_errors={},
         polling_error=None,
-        station_count=5,
     )
     assert "stations_dead" in {a["code"] for a in alarms}

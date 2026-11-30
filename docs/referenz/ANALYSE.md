@@ -317,12 +317,20 @@ Zellwert bleibt stehen — die Heatmap ist eine Analyse-Ansicht, sie versteckt
 nichts, sie empfiehlt nur nichts aus zu wenig Daten. `kind=level` hat keine
 Vergleichs-Basis (`reference_counts: null`) und kann deshalb nie „dünn“ sein.
 
-Rechnung und Beschriftung liegen als reine Funktionen in
-`web/src/data.ts` (`heatmapDaySummaries`, `heatmapBestDay`, `hourRunsOf`,
-`hourRunsLabel`, `heatmapCoverage`, `heatmapCoverageNote`), getestet in
-`web/src/data.test.ts` und gegen echtes Markup in
-`web/src/components/HeatmapGrid.test.tsx`; die Payload-Felder prüft
-`tests/test_b3.py::test_heatmap_reports_reach_and_reference_sample`.
+**Stand 30.11.2026:** Die oben beschriebene Satzebene („dünn“, „Noch keine
+belastbare ‚günstigste Stunde‘“) und die Schwellen `MIN_HEATMAP_POINTS`,
+`MIN_HEATMAP_CELLS_PER_DAY`, `MIN_HEATMAP_REFERENCE` existieren im aktuellen
+Code **nicht mehr** — weder in `app/heatmap.py` noch in der GUI; der Abschnitt
+beschreibt den Regelwerk-Stand ab 0.14.0 und ist Historie. Was der Server heute
+liefert (`app/heatmap.py::build_heatmap`): die 7×24-`matrix` je `kind`,
+`counts` und `reference_counts` je Zelle, `points`, `basis`,
+`range_from`/`range_to` und `law_floor`. Die GUI rendert die Zellen in
+`web/src/features/lab/WeeklyHeatmapChart.tsx` und zeigt `counts` je Zelle im
+Tooltip; eine „belastbar/nicht belastbar“-Deutung und eine „günstigste Stunde“
+zeigt keine Ansicht mehr. Die Payload-Felder prüft
+`tests/test_b3.py::test_heatmap_reports_reach_and_reference_sample`. Die
+früheren GUI-Helfer (`heatmapDaySummaries`, `hourRunsOf` … in `web/src/data.ts`)
+existieren nicht mehr.
 
 Die frühere Grenze (TODO B12: ohne Station überstrahlt der Tagesgang den
 Wochentag) ist seit 0.11.0 als **Modus** gelöst, nicht als stiller
@@ -581,7 +589,8 @@ nicht mit dem Slider.
 ### Regret (Mehrkosten zum perfekten Timing)
 
 Regret = (Preis der Regel − Preis des **Orakels**) je Entscheidung,
-gemittelt (`web/src/data.ts`, `avg_regret_ct`). Das Orakel kennt den ganzen
+gemittelt (`app/stats_summary.py`, Feld `avg_regret_ct` der `/stats/summary`-
+Antwort). Das Orakel kennt den ganzen
 Tagesverlauf vorher und tankt immer im günstigsten Fenster — es ist die
 unerreichbare Referenz. Daneben stehen Regel-€ (smart, was die Regel zahlte),
 Orakel-€ (best) und „immer warten“-€ (always): Geholtes Potenzial = Regel-€

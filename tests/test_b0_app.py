@@ -23,7 +23,7 @@ import pytest
 import app.data as app_data
 from app import backtest_cache
 from app.config import Settings, engine_config
-from app.model_jobs import run_tasks
+from model_jobs_shim import run_tasks
 from app.refresh import refresh
 from app.regimes import DEFAULT_REGIMES, regimes_from_env
 from engine.config import Config
@@ -146,7 +146,7 @@ def test_backtest_payload_traegt_die_messgrundlagen_und_ueberlebt_den_cache(
     ]
     assert fresh["ok"] and fresh["backtest_cached"] is False
     # B2 misst dieselbe Verteilung, deren PIT-Kurve später auf die
-    # Veröffentlichung angewandt wird (run_tasks-Default: Ensemble/shared).
+    # Veröffentlichung angewandt wird (Helfer-Default: Ensemble/shared).
     assert fresh["model_kind"] == "profile_ar2" and fresh["shared_draws"] is True
     assert fresh["day_pair"] is True
     candidate = fresh["calibration_candidate"]

@@ -236,8 +236,8 @@ Zeitanteil bleiben unterscheidbar. Der eingesetzte Zeitwert wird ausgewiesen.
 
 Die aktuelle Navigation und Zustände stehen in [UI](UI.md), alle Textregeln in
 [Microcopy](MICROCOPY.md). Die früheren Prototypen in `sample/` sind entfernt;
-die übernommenen Gestaltungsregeln sind in `web/src/styles.css` und
-`web/src/components/ui.tsx` umgesetzt.
+die übernommenen Gestaltungsregeln sind in `web/src/styles.css` und den
+M3-Primitiven unter `web/src/components/ui/` umgesetzt.
 
 Pi sammelt und puffert unabhängig vom NAS. Das NAS rechnet, persistiert und
 liefert API/Web-GUI. Der optionale RP2-Zugang proxyt das NAS und bleibt bei

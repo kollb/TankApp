@@ -52,7 +52,6 @@ def build_alarms(
     jobs: dict[str, Any],
     job_errors: dict[str, str],
     polling_error: str | None,
-    station_count: int,
     clock=None,
     backup: dict[str, Any] | None = None,
 ) -> list[dict[str, Any]]:

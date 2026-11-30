@@ -27,7 +27,7 @@ from engine.backtest import (
 )
 from engine.cli import main
 from engine.config import Config
-from engine.regimes import breaks_within, regime_breaks_utc, spans_break
+from engine.regimes import breaks_within, regime_breaks_utc
 from engine.storage import json_safe
 
 BREAK = {
@@ -132,8 +132,8 @@ def test_regime_helfer_filtern_nach_sorte_und_fenster():
     assert [item["announced_local"] for item in e10] == ["2026-10-01T00:00"]
     assert e10[0]["at"] == pd.Timestamp("2026-09-30T22:00:00Z")
     start = pd.Timestamp("2026-09-01T00:00Z")
-    assert spans_break(e10, start, pd.Timestamp("2026-10-01T00:00Z"))
-    assert not spans_break(e10, start, pd.Timestamp("2026-09-30T22:00:00Z"))
+    assert breaks_within(e10, start, pd.Timestamp("2026-10-01T00:00Z"))
+    assert not breaks_within(e10, start, pd.Timestamp("2026-09-30T22:00:00Z"))
     assert (
         breaks_within(
             e10, pd.Timestamp("2026-10-01T00:00Z"), pd.Timestamp("2026-11-01T00:00Z")

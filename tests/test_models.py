@@ -29,7 +29,6 @@ from engine.models import (
     noon_law_projection,
     predict,
     project_paths,
-    seasonal_scale,
     seasonal_scale_detail,
     slots,
     utc_time,
@@ -161,7 +160,7 @@ def test_short_history_does_not_generate_a_dummy_forecast(observations, cfg):
 
 def test_constant_seasonal_scale_is_undefined(cfg):
     index = pd.date_range("2026-07-01", periods=5 * 288, freq="5min", tz="UTC")
-    assert seasonal_scale(pd.Series(1.7, index=index), cfg) is None
+    assert seasonal_scale_detail(pd.Series(1.7, index=index), cfg)["scale"] is None
 
     # H5: undefiniert ist kein stilles None — der Grund steht daneben.
     detail = seasonal_scale_detail(pd.Series(1.7, index=index), cfg)

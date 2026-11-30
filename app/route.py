@@ -120,11 +120,6 @@ def _active_elsewhere_thresholds(live_data) -> dict[str, float]:
         return _defaults()
 
 
-def _active_elsewhere_net_eur(live_data) -> float:
-    """Kompatibilitätswrapper — liefert nur die Netto-Schwelle."""
-    return _active_elsewhere_thresholds(live_data)["elsewhere_net_eur"]
-
-
 def _coords(meta: dict | None) -> tuple | None:
     if not meta:
         return None

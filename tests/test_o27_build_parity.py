@@ -159,12 +159,14 @@ _COLLECTOR_IMPORT = re.compile(r"^\s*(?:from|import)\s+engine\b", re.MULTILINE)
 
 
 def _collector_test_files() -> set[str]:
-    """Testmodule der Pi-Linie: Was läuft dort, muss auf 3.11 grün sein.
+    """Testmodule der Pi-Fläche: Was dort läuft, muss auf 3.11 grün sein.
 
     Regel: ``engine``-Import, ``data_tools_shim``-Nutzung (data-tools-
     Skripte) oder Laden von ``rp2/``-Code. Das ist genau das, was Pi und
     NAS-Engine ausführen — der App-/GUI-Stack des NAS-Bildes gehört nicht
-    dazu; er läuft ausschließlich auf 3.12 (Bild-Linie).
+    dazu; er läuft ausschließlich auf 3.12 (Bild-Linie). Die CI-Matrix ist
+    seit O27 einstufig (3.12); diese Liste ist kein CI-Bein mehr, sondern
+    die lokal mit 3.11 zu fahrende Teilmenge.
     """
     hits = set()
     for path in sorted((ROOT / "tests").glob("test_*.py")):
@@ -196,11 +198,11 @@ def test_py311_teilmenge_deckt_collector_pfade_ab():
     missing = sorted(expected - listed)
     extra = sorted(listed - expected)
     assert not missing, (
-        f"Das 3.11-Bein verliert Collector-Tests: {missing} — nach "
+        f"Die Pi-Fläche (3.11) verliert Collector-Tests: {missing} — nach "
         f"tests/{PY311_SUITE.name} eintragen"
     )
     assert not extra, (
-        f"Das 3.11-Bein listet Tests ohne engine/data-tools/rp2-Bezug: {extra}"
+        f"Die 3.11-Liste führt Tests ohne engine/data-tools/rp2-Bezug: {extra}"
     )
 
 

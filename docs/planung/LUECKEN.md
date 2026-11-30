@@ -1,6 +1,6 @@
 # Projektstand und Grenzen
 
-> Stand: 29.11.2026 · App-Version 0.81.0
+> Stand: 30.11.2026 · App-Version 0.82.0
 > Abgleich von Produktkonzept, Konfiguration und Release-Stand.
 > Kein Nachweis eines neuen Hardwaretests oder einer neuen Live-Daten-Messung.
 
@@ -22,7 +22,7 @@
 | Labor | Gütekennzahlen und Modell-Pipeline; Kalibrierungs-Bins, Prognose-vs.-Ist (24 h/3 Tage/7 Tage), Wochen-Heatmap, gefiltertes Tagebuch und Parameter | [UI](../produkt/UI.md#labor-aktuelle-datenansichten) |
 | Modell | Default `profile_ar2`, gemeinsame Ziehung, Day-Pair; bei frischem Regime-Monitoralarm verkürzte Bootstrap-Halbwertszeit nur in der Live-Prognose, ohne alte PIT-Kalibrierung. Die Verkürzung ist als `bootstrap_mode` veröffentlicht und bildet eine **eigene M7-Kohorte** (`…+bootstrap=regime_short`), damit zwei verschiedene Ziehverteilungen nicht in einer Statistik landen | [Engine](../referenz/ENGINE.md) |
 | Kalibrierung | PIT-Kandidaten-/Aktivierungspfad vorhanden; 24-h-Horizontfilter und Herkunftsprüfung noch fehlerhaft, siehe NAS-/Pi-Befund M1/M6 (Bericht nicht im Bestand) | [Offene Arbeit](#offene-arbeit) |
-| Produktfreigabe | M7-Ledger-Gate getrennt vom technischen `calibrated`; kein automatisches Nachregeln der Prozent-Gates; `decision_ready=false` seit 0.70.0 dokumentierter Produkt-Blocker (Preisvergleich trägt die Übersicht, M7-Archiv `runtime/m7/archive.jsonl`, Verfügbarkeit in `/v1/health`) | [Konzept](../produkt/KONZEPT.md#ehrlichkeits-regel) |
+| Produktfreigabe | M7-Ledger-Gate getrennt vom technischen `calibrated`; kein automatisches Nachregeln der Prozent-Gates; `decision_ready=false` seit 0.70.0 dokumentierter Produkt-Blocker (Preisvergleich trägt die Übersicht, Verfügbarkeit in `/v1/health`; ein M7-Archiv je Gate-Schnitt wurde nie umgesetzt, Modul mit 0.82.0 entfernt — siehe [Bewusste Grenzen](#bewusste-grenzen)) | [Konzept](../produkt/KONZEPT.md#ehrlichkeits-regel) |
 | Entscheidung | `latest_by`, DST-sichere UTC-Blockidentität, exakt geschnittene Restfenster und getrennte €-Semantik; `/decide` liefert maximal fünf Alternativen plus `price_fresh`/`ref_price_fresh` | [API](../referenz/API.md) |
 | Mengen-/Nutzenvertrag | Physische freie Menge, explizites What-if, benanntes Medianpotenzial, ausführbare Strategie und Oracle-Untergrenze getrennt; historische Belege bleiben unverändert | [API](../referenz/API.md) |
 | Persönliche Daten | Folgen, Intents, Belege, Storno, CSV-Export, Profile und Offline-Queue | [API](../referenz/API.md) |
@@ -171,7 +171,7 @@ Das schließt weder die Regime-Implementierung noch deren Backtest-Abnahme ab.
 **Eine Oberfläche (0.78.0):** Der M3-Prototyp (`/?konzept=1`,
 `web/src/concept/`, `sample/good gui`) ist mit der UI-Konsolidierung entfernt.
 Die übernommenen Leitplanken sind in `web/src/styles.css` und
-`web/src/components/ui.tsx` umgesetzt, der ausführbare Stand ist die Live-App
+`web/src/components/ui/` umgesetzt, der ausführbare Stand ist die Live-App
 unter `/` mit den Bereichen aus
 [UI](../produkt/UI.md). Eine zweite, parallel gepflegte Konzept-Ansicht kehrt
 nicht zurück.
@@ -191,6 +191,8 @@ nicht zurück.
 | Stationslebenszyklus | Ranking darf tote Stationen ausblenden; Polling-Tausch bleibt bestätigt |
 | Archivierte Stichtagsberichte | Die datierten Berichte unter `docs/archiv/` (`BEFUND-…`, `ANALYSE-…`, `GUTACHTEN-…`, `PRUEFSTAND-…`, `TIEFENANALYSE-…`, `UMSETZUNG-…`, `GUI-UX-BEFUND`, `RP2-…`) sowie `planung/UI-NEUGESTALTUNG-2026-09-26.md` und `sample/good statistic gui` liegen in **keinem** Commit dieses Repositories. Ihre Verweise sind am 27.09.2026 entfernt (D1 in [TODO](TODO.md)): Ein Prüfbericht lässt sich nicht rekonstruieren, und ein nachträglich geschriebener wäre erfundene Evidenz (§1). Das Archiv-Verzeichnis führt ihre Titel als Text, nicht als Verweis |
 | UX-Neuentwurf, Batches 1–3 (0.73.0–0.75.0) | Historische Abnahme: **Jetzt** und **Woche** (§3/§4), Labor in drei Blöcken (§5), Stationen/Ich verdichtet (§6/§7), Rohdaten als Betreiber-Sicht in „System“ und kompakte globale Kopfzeile (C13/§13). Die gestrichenen Annahmen, Raster und Feedback-Elemente bleiben gestrichen. Für diese Batches blieb der Serververtrag unverändert; Release 0.76.0 ergänzt separat Alternativenlimit und Frischefelder und migriert die Navigation auf Übersicht/Stationen + Mehr. C13 bleibt abgenommen: bei 320 × 720 endet die Antwort-Überschrift im ersten Viewport; unter 1280 px liegen Profil und Aktionen im Kopfzeilen-Blatt |
+| M7-Archiv je Gate-Schnitt | **Nicht umgesetzt, mit 0.82.0 entfernt.** `app/m7_release.py` (0.70.0) konnte Einträge bauen, anhängen und lesen, hatte aber keinen Produktions-Aufrufer — nur zwei Tests. Entscheidung des Maintainers am 30.11.2026 ([Legacy-Audit](LEGACY-AUDIT-REPORT.md)): entfernen, nicht verdrahten. Die Freigabe-Sperre selbst (`decision_ready=false` unter n < 100 je Kohorte) ist unberührt; Beleg der Gate-Schnitte ist der Advice-Ledger unter `runtime/feedback/`. ENGINE, TODO und diese Datei sagen das jetzt offen; der Changelog-Eintrag 0.70.0 bleibt als Historie |
+| Stabilitätsabschlag (P3) | **Berechnung nie in den Live-Pfad verdrahtet, mit 0.82.0 entfernt.** `LiveData.stations()` liefert kein `stability`; `decide` reicht `cand.get("stability")` (immer leer) an `stability_discount_eur` — der Abschlag war in Produktion stets 0. Die Berechnungsfunktionen (`price_stability`, `effective_price`, `closed_night_outlier_mask`) sind entfernt. Im Vertrag bleiben `stability` (derzeit `null`), `risk_discount_eur` (0,0) und `effective_net_eur` (= `net_eur`), siehe [API](../referenz/API.md#decide-b4-primär); der Schließzeit-Puffer (`closing_buffer_status`) ist unverändert aktiv. Hinweis für eine spätere Verdrahtung: `effective_net_eur` zieht den €/L-Abschlag direkt vom €-Nettobetrag ab, nicht mal Liter — vor einer Befüllung von `stability` zu klären |
 | ~~M3-Kartenflächen der Entscheidung~~ | **Erledigt 27.09.2026 (GUI v2):** Die Entscheidungskarte trägt `CARD_TONE` auf M3-Basis (`m3-now`/`m3-relaxed`/`m3-wait`/`m3-neutral` in styles.css), Buttons/Chips sind M3-Pills, die Shell (Kopf, Navigation) folgt der M3-Vorlage. Die Vorlage selbst ist mit 0.78.0 entfernt; die Token bleiben in `styles.css` |
 
 Betriebsentscheidungen (flüchtiger Cache, Speicher, Backup), zurückgestellte

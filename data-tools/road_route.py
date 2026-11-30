@@ -55,17 +55,20 @@ CIRCUITY_WARN = 2.3
 _AUTOBAHN_RE = _re.compile(r"^A\s?\d{1,3}")
 
 
-def google_directions_link(olat: float, olon: float,
-                           dlat: float, dlon: float) -> str:
+def google_directions_link(olat: float, olon: float, dlat: float, dlon: float) -> str:
     """Google-Maps-Routenlink (eigene Google-Strecke zum direkten Vergleich)."""
-    return (f"https://www.google.com/maps/dir/?api=1"
-            f"&origin={olat:.6f},{olon:.6f}&destination={dlat:.6f},{dlon:.6f}")
+    return (
+        f"https://www.google.com/maps/dir/?api=1"
+        f"&origin={olat:.6f},{olon:.6f}&destination={dlat:.6f},{dlon:.6f}"
+    )
 
 
 def haversine_km(lat1: float, lon1: float, lat2: float, lon2: float) -> float:
     p1, p2 = math.radians(lat1), math.radians(lat2)
-    a = (math.sin((p2 - p1) / 2) ** 2
-         + math.cos(p1) * math.cos(p2) * math.sin(math.radians(lon2 - lon1) / 2) ** 2)
+    a = (
+        math.sin((p2 - p1) / 2) ** 2
+        + math.cos(p1) * math.cos(p2) * math.sin(math.radians(lon2 - lon1) / 2) ** 2
+    )
     return 2 * EARTH_R_KM * math.asin(math.sqrt(a))
 
 
@@ -77,15 +80,22 @@ def _key(profile: str, alat: float, alon: float, blat: float, blon: float) -> st
 class RoadRouter:
     """Holt Straßen-Distanzen/Fahrzeiten von OSRM, mit Datei-Cache und Fallback."""
 
-    def __init__(self, mode: str = "driving", base_url: str | None = None,
-                 cache_path: Path | None = None, circuity: float = 1.3,
-                 timeout: int = 30, quiet: bool = False):
-        self.mode = mode                      # 'driving' | 'walking' | 'cycling'
-        self.profile = {"driving": "car", "walking": "foot",
-                        "cycling": "bike"}.get(mode, "car")
+    def __init__(
+        self,
+        mode: str = "driving",
+        base_url: str | None = None,
+        cache_path: Path | None = None,
+        circuity: float = 1.3,
+        timeout: int = 30,
+        quiet: bool = False,
+    ):
+        self.mode = mode  # 'driving' | 'walking' | 'cycling'
+        self.profile = {"driving": "car", "walking": "foot", "cycling": "bike"}.get(
+            mode, "car"
+        )
         self.base_url = (base_url or DEFAULT_OSRM_URL).rstrip("/")
         self.cache_path = cache_path
-        self.circuity = circuity              # nur für den Luftlinie-Fallback
+        self.circuity = circuity  # nur für den Luftlinie-Fallback
         self.timeout = timeout
         self.quiet = quiet
         self.cache: dict[str, dict] = {}
@@ -113,32 +123,37 @@ class RoadRouter:
         try:
             self.cache_path.parent.mkdir(parents=True, exist_ok=True)
             tmp = self.cache_path.with_suffix(".tmp")
-            tmp.write_text(json.dumps(self.cache, ensure_ascii=False),
-                          encoding="utf-8")
+            tmp.write_text(json.dumps(self.cache, ensure_ascii=False), encoding="utf-8")
             tmp.replace(self.cache_path)
         except OSError:
             pass
 
     # ------------------------------------------------------------ Fallback
-    def _fallback(self, alat: float, alon: float, blat: float, blon: float
-                  ) -> tuple[float, float]:
+    def _fallback(
+        self, alat: float, alon: float, blat: float, blon: float
+    ) -> tuple[float, float]:
         """Luftlinie × Circuity; Fahrzeit über 50 km/h Stadt-Schätzung."""
         d = haversine_km(alat, alon, blat, blon) * self.circuity
         return d, d / 50.0 * 60.0
 
     # ------------------------------------------------------------ OSRM-Abruf
-    def _table_batch(self, src: tuple[float, float],
-                     targets: list[tuple[float, float]],
-                     want_duration: bool) -> list[dict | None]:
+    def _table_batch(
+        self,
+        src: tuple[float, float],
+        targets: list[tuple[float, float]],
+        want_duration: bool,
+    ) -> list[dict | None]:
         """Ein OSRM-Table-API-Aufruf für bis zu TABLE_BATCH Ziele.
 
         Liefert je Ziel {'dist_km': float, 'dur_min': float|None} oder None
         (nicht erreichbar / keine Antwort).
         """
         url = f"{self.base_url}/table/v1/{self.profile}/" + _coords(src, targets)
-        params = {"sources": "0",
-                  "destinations": ";".join(str(i + 1) for i in range(len(targets))),
-                  "annotations": "distance,duration" if want_duration else "distance"}
+        params = {
+            "sources": "0",
+            "destinations": ";".join(str(i + 1) for i in range(len(targets))),
+            "annotations": "distance,duration" if want_duration else "distance",
+        }
         url += "?" + urllib.parse.urlencode(params)
         req = urllib.request.Request(url, headers={"User-Agent": "TankApp/1.0"})
         with urllib.request.urlopen(req, timeout=self.timeout) as r:
@@ -156,13 +171,23 @@ class RoadRouter:
             if d is None or (isinstance(d, float) and math.isnan(d)) or d < 0:
                 out.append(None)
             else:
-                out.append({"dist_km": float(d) / 1000.0,
-                            "dur_min": (float(t) / 60.0) if t is not None and t >= 0 else None})
+                out.append(
+                    {
+                        "dist_km": float(d) / 1000.0,
+                        "dur_min": (float(t) / 60.0)
+                        if t is not None and t >= 0
+                        else None,
+                    }
+                )
         return out
 
-    def routes_from(self, src_lat: float, src_lon: float,
-                    targets: list[tuple[float, float]],
-                    want_duration: bool = True) -> dict[int, tuple[float, float | None]]:
+    def routes_from(
+        self,
+        src_lat: float,
+        src_lon: float,
+        targets: list[tuple[float, float]],
+        want_duration: bool = True,
+    ) -> dict[int, tuple[float, float | None]]:
         """Batch: echte Einfach-Route vom Anker zu jedem Ziel.
 
         Rückgabe: {Index in `targets`: (dist_km, dur_min|None)}.
@@ -180,20 +205,30 @@ class RoadRouter:
                 todo.append((i, (blat, blon), k))
 
         if todo:
-            self._log(f"OSRM: {len(todo)} neue Routen anfragen "
-                      f"({self.hits} aus Cache) …")
+            self._log(
+                f"OSRM: {len(todo)} neue Routen anfragen ({self.hits} aus Cache) …"
+            )
         server_ok = True
         for start in range(0, len(todo), TABLE_BATCH):
-            chunk = todo[start:start + TABLE_BATCH]
+            chunk = todo[start : start + TABLE_BATCH]
             if server_ok:
                 try:
                     answers = self._table_batch(
-                        (src_lat, src_lon), [t for _, t, _ in chunk], want_duration)
-                except (urllib.error.URLError, urllib.error.HTTPError,
-                        TimeoutError, ConnectionError, OSError,
-                        json.JSONDecodeError, RuntimeError) as e:
-                    self._log(f"  ! OSRM nicht erreichbar ({type(e).__name__}: {e}) "
-                              f"— Fallback Luftlinie × {self.circuity:g}")
+                        (src_lat, src_lon), [t for _, t, _ in chunk], want_duration
+                    )
+                except (
+                    urllib.error.URLError,
+                    urllib.error.HTTPError,
+                    TimeoutError,
+                    ConnectionError,
+                    OSError,
+                    json.JSONDecodeError,
+                    RuntimeError,
+                ) as e:
+                    self._log(
+                        f"  ! OSRM nicht erreichbar ({type(e).__name__}: {e}) "
+                        f"— Fallback Luftlinie × {self.circuity:g}"
+                    )
                     server_ok = False
                     answers = None
             else:
@@ -222,33 +257,45 @@ class RoadRouter:
                 if fac > CIRCUITY_WARN and k in self.cache:
                     self.suspicious.append((i, fac, d_road))
         if self.suspicious:
-            self._log(f"  ⚠ {len(self.suspicious)} Strecke(n) mit Straße/Luftlinie "
-                      f"> {CIRCUITY_WARN:g} (meist Autobahn-Rampen-Snap: Anker "
-                      "auf die Hausstraße setzen, nicht auf die Autobahn/Dreieck).")
+            self._log(
+                f"  ⚠ {len(self.suspicious)} Strecke(n) mit Straße/Luftlinie "
+                f"> {CIRCUITY_WARN:g} (meist Autobahn-Rampen-Snap: Anker "
+                "auf die Hausstraße setzen, nicht auf die Autobahn/Dreieck)."
+            )
         # Anker-Snap prüfen, sobald der Server erreichbar war und wir ein Ziel haben:
         # schnappt der Startpunkt auf die Autobahn, sind ALLE Routen zu lang.
         self.anchor_snap = None
         if self.misses and targets:
             self.anchor_snap = self.check_anchor_snap(
-                src_lat, src_lon, targets[0][0], targets[0][1])
+                src_lat, src_lon, targets[0][0], targets[0][1]
+            )
             if self.anchor_snap and self.anchor_snap["on_autobahn"]:
-                self._log(f"  ⚠ Anker snap auf {self.anchor_snap['first_road']} "
-                          "(AUTOBAHN/Rampe)! Jede Route läuft erst über die "
-                          "Autobahn -> Strecken zu lang. Anker-Koordinate in "
-                          "config.local.json auf die eigene HAUSstraße setzen.")
+                self._log(
+                    f"  ⚠ Anker snap auf {self.anchor_snap['first_road']} "
+                    "(AUTOBAHN/Rampe)! Jede Route läuft erst über die "
+                    "Autobahn -> Strecken zu lang. Anker-Koordinate in "
+                    "config.local.json auf die eigene HAUSstraße setzen."
+                )
         if self.misses:
             self._save_cache()
         return result
 
-    def route_one(self, src_lat: float, src_lon: float,
-                  dst_lat: float, dst_lon: float,
-                  want_duration: bool = True) -> tuple[float, float | None]:
+    def route_one(
+        self,
+        src_lat: float,
+        src_lon: float,
+        dst_lat: float,
+        dst_lon: float,
+        want_duration: bool = True,
+    ) -> tuple[float, float | None]:
         """Einzel-Route (Komfort für Reports/Skripte außerhalb der Selektion)."""
-        return self.routes_from(src_lat, src_lon, [(dst_lat, dst_lon)],
-                                want_duration)[0]
+        return self.routes_from(src_lat, src_lon, [(dst_lat, dst_lon)], want_duration)[
+            0
+        ]
 
-    def check_anchor_snap(self, src_lat: float, src_lon: float,
-                          dst_lat: float, dst_lon: float) -> dict | None:
+    def check_anchor_snap(
+        self, src_lat: float, src_lon: float, dst_lat: float, dst_lon: float
+    ) -> dict | None:
         """Eine Route mit Wegbeschreibung: schnappt der ANKER auf die Autobahn?
 
         OSRM (wie Google) schnappt jeden Punkt auf die nächste befahrbare
@@ -258,9 +305,11 @@ class RoadRouter:
         Autobahn-Umweg. Erkenntnis: erster Streckenabschnitt mit
         A-Nummer im 'ref' = Anker auf/auf der Auffahrt zur Autobahn.
         """
-        url = (f"{self.base_url}/route/v1/{self.profile}/"
-               f"{src_lon:.6f},{src_lat:.6f};{dst_lon:.6f},{dst_lat:.6f}"
-               "?steps=true&overview=false")
+        url = (
+            f"{self.base_url}/route/v1/{self.profile}/"
+            f"{src_lon:.6f},{src_lat:.6f};{dst_lon:.6f},{dst_lat:.6f}"
+            "?steps=true&overview=false"
+        )
         try:
             req = urllib.request.Request(url, headers={"User-Agent": "TankApp/1.0"})
             with urllib.request.urlopen(req, timeout=self.timeout) as r:
@@ -268,8 +317,16 @@ class RoadRouter:
             if payload.get("code") != "Ok" or not payload.get("routes"):
                 return None
             steps = (payload["routes"][0].get("legs") or [{}])[0].get("steps") or []
-        except (urllib.error.URLError, urllib.error.HTTPError, TimeoutError,
-                ConnectionError, OSError, json.JSONDecodeError, KeyError, IndexError):
+        except (
+            urllib.error.URLError,
+            urllib.error.HTTPError,
+            TimeoutError,
+            ConnectionError,
+            OSError,
+            json.JSONDecodeError,
+            KeyError,
+            IndexError,
+        ):
             return None
         roads: list[dict[str, str]] = []
         for s in steps[:8]:
@@ -279,8 +336,11 @@ class RoadRouter:
                 roads.append({"name": nm, "ref": ref})
         first = roads[0] if roads else {"name": "", "ref": ""}
         on_ab = bool(_AUTOBAHN_RE.match(first.get("ref") or ""))
-        return {"roads": roads, "on_autobahn": on_ab,
-                "first_road": (first.get("ref") or first.get("name") or "?")}
+        return {
+            "roads": roads,
+            "on_autobahn": on_ab,
+            "first_road": (first.get("ref") or first.get("name") or "?"),
+        }
 
     def _log(self, msg: str) -> None:
         if not self.quiet:
@@ -295,17 +355,26 @@ def _coords(src: tuple[float, float], targets: list[tuple[float, float]]) -> str
 
 # --------------------------------------------------------------- CLI (Test)
 
+
 def main() -> int:
     ap = argparse.ArgumentParser(
         description="OSRM-Routing testen: echte Straßen-km + Fahrzeit zwischen "
-                    "zwei Punkten ('lat,lon' je Punkt).")
-    ap.add_argument("points", nargs="+",
-                    help="Punkte als 'lat,lon' (erster = Start, weitere = Ziele)")
-    ap.add_argument("--mode", default="driving",
-                    choices=["driving", "walking", "cycling"])
-    ap.add_argument("--osrm-url", default=None,
-                    help=f"OSRM-Server (Default: {DEFAULT_OSRM_URL}; "
-                         "eigener Server z. B. http://nas:5000)")
+        "zwei Punkten ('lat,lon' je Punkt)."
+    )
+    ap.add_argument(
+        "points",
+        nargs="+",
+        help="Punkte als 'lat,lon' (erster = Start, weitere = Ziele)",
+    )
+    ap.add_argument(
+        "--mode", default="driving", choices=["driving", "walking", "cycling"]
+    )
+    ap.add_argument(
+        "--osrm-url",
+        default=None,
+        help=f"OSRM-Server (Default: {DEFAULT_OSRM_URL}; "
+        "eigener Server z. B. http://nas:5000)",
+    )
     ap.add_argument("--cache", type=Path, default=Path("results/road_route_cache.json"))
     args = ap.parse_args()
 
@@ -325,31 +394,41 @@ def main() -> int:
     print(f"Routing-Profil: {rr.profile} | Server: {rr.base_url}")
     print(f"Cache-Treffer {rr.hits}, neu geholt {rr.misses}, Fallback {rr.fallbacks}\n")
     sus = {i: (fac, d) for i, fac, d in rr.suspicious}
-    for i, ((lat, lon), (d, t)) in enumerate(zip(targets, [res[j] for j in sorted(res)]), 1):
+    for i, ((lat, lon), (d, t)) in enumerate(
+        zip(targets, [res[j] for j in sorted(res)]), 1
+    ):
         idx = i - 1
         luft = haversine_km(src[0], src[1], lat, lon)
         tstr = f"{t:.0f} min" if t is not None else "—"
         flag = "  ⚠ FAKTOR SEHR HOCH" if idx in sus else ""
-        print(f"Ziel {i} ({lat:.5f}, {lon:.5f}): Straße {d:.2f} km, {tstr} "
-              f"| Luftlinie {luft:.2f} km (Faktor {d / luft:.2f}×){flag}")
-        print(f"        Google-Vergleich: {google_directions_link(src[0], src[1], lat, lon)}")
+        print(
+            f"Ziel {i} ({lat:.5f}, {lon:.5f}): Straße {d:.2f} km, {tstr} "
+            f"| Luftlinie {luft:.2f} km (Faktor {d / luft:.2f}×){flag}"
+        )
+        print(
+            f"        Google-Vergleich: {google_directions_link(src[0], src[1], lat, lon)}"
+        )
     if rr.anchor_snap:
         s = rr.anchor_snap
         weg = " → ".join((r["ref"] or r["name"]) for r in s["roads"][:5]) or "(…)"
         print(f"\nAnker snap: Start auf [{s['first_road']}]. Erste Wegpunkte: {weg}")
         if s["on_autobahn"]:
-            print("  ⚠ Der Anker schnappt auf eine AUTOBAHN/Rampe: Jede Route ist\n"
-                  "    zu lang, weil man erst über die Autobahn muss. Ursache ist\n"
-                  "    die Anker-Koordinate (Rechtsklick aufs Autobahnkreuz?),\n"
-                  "    nicht die Routing-Engine — Google schnappt genauso. Koordinate\n"
-                  "    auf die eigene HAUSstraße setzen (Google Maps auf Adresse).")
+            print(
+                "  ⚠ Der Anker schnappt auf eine AUTOBAHN/Rampe: Jede Route ist\n"
+                "    zu lang, weil man erst über die Autobahn muss. Ursache ist\n"
+                "    die Anker-Koordinate (Rechtsklick aufs Autobahnkreuz?),\n"
+                "    nicht die Routing-Engine — Google schnappt genauso. Koordinate\n"
+                "    auf die eigene HAUSstraße setzen (Google Maps auf Adresse)."
+            )
     if sus:
-        print("\n  ⚠ Ein Faktor > ~2,3 in der Stadt heißt fast immer: der Start-Punkt\n"
-          "    wurde auf eine Autobahnrampe/-kante geschnappt (von da aus muss man\n"
-          "    erst in die falsche Richtung). Den Anker in analysis/config.local.json\n"
-          "    auf die eigene HAUSstraße setzen (Koordinaten per Google Maps auf die\n"
-          "    Adresse, nicht auf das Autobahnkreuz). Stimmt die Google-Strecke oben\n"
-          "    mit OSRM überein, ist die Route echt; weicht sie stark ab, lag es am Snap.")
+        print(
+            "\n  ⚠ Ein Faktor > ~2,3 in der Stadt heißt fast immer: der Start-Punkt\n"
+            "    wurde auf eine Autobahnrampe/-kante geschnappt (von da aus muss man\n"
+            "    erst in die falsche Richtung). Den Anker in analysis/config.local.json\n"
+            "    auf die eigene HAUSstraße setzen (Koordinaten per Google Maps auf die\n"
+            "    Adresse, nicht auf das Autobahnkreuz). Stimmt die Google-Strecke oben\n"
+            "    mit OSRM überein, ist die Route echt; weicht sie stark ab, lag es am Snap."
+        )
     return 0
 
 
