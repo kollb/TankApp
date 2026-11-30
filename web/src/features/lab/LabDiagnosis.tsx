@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Activity, Clock3, Gauge, Loader2, ShieldAlert, Timer } from "lucide-react";
-import { api } from "../../api/client";
+import { api, ApiError } from "../../api/client";
+import { requestLab, timedLabRequest } from "./useLabResource";
 import type { JobsResponse, JobStatus, ReplayRunRecord, StatsSummaryResponse } from "../../api/types";
 import { M3Card, M3Chip } from "../../components/ui/index";
 import { clockLabel, countLabel, dateLabel, percentLabel } from "../../utils/format";
@@ -97,67 +98,123 @@ function activeJobStep(job: JobStatus | null | undefined): string {
  */
 export function LabDiagnosis({
   stats,
+  stale = false,
+  unavailable = false,
+  pollingInterval = 30_000,
+  refreshKey = 0,
   onJobComplete,
 }: {
   stats: StatsSummaryResponse | null;
+  stale?: boolean;
+  unavailable?: boolean;
+  pollingInterval?: number;
+  refreshKey?: number;
   onJobComplete?: () => void;
 }) {
   const [jobs, setJobs] = useState<JobsResponse | null>(null);
   const [jobsError, setJobsError] = useState<string | null>(null);
+  const [jobsStale, setJobsStale] = useState(false);
   const [jobsLoaded, setJobsLoaded] = useState(false);
   const [displayPct, setDisplayPct] = useState<number>(0);
   const [replayPending, setReplayPending] = useState<string | null>(null);
   const [replayNote, setReplayNote] = useState<string | null>(null);
+  const jobsRef = useRef<JobsResponse | null>(null);
+  const reloadJobsRef = useRef<() => void>(() => {});
+  const cancelJobsRef = useRef<() => void>(() => {});
+  const mountedRef = useRef(false);
+  const replayControllerRef = useRef<AbortController | null>(null);
   const wasRunningRef = useRef(false);
   const activeRunKeyRef = useRef<string | null>(null);
   const onJobCompleteRef = useRef(onJobComplete);
   onJobCompleteRef.current = onJobComplete;
 
-  const fetchJobs = useCallback(async (signal?: AbortSignal) => {
-    try {
-      const payload = await api.get<JobsResponse>("jobs?lines=20", signal);
-      if (signal?.aborted) return;
-      setJobs(payload);
-      setJobsError(null);
-      setJobsLoaded(true);
-    } catch (error: unknown) {
-      if (signal?.aborted) return;
-      setJobs(null);
-      setJobsError(error instanceof Error ? error.message : "jobs_unavailable");
-      setJobsLoaded(true);
-    }
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => { mountedRef.current = false; replayControllerRef.current?.abort(); };
   }, []);
 
   useEffect(() => {
-    const controller = new AbortController();
-    void fetchJobs(controller.signal);
-    return () => controller.abort();
-  }, [fetchJobs]);
-
-  // A21-B5.4: „Historie nachrechnen“ — startet den Replay-Job und lädt die
-  // Kennzahlen nach Abschluss neu (``onJobComplete`` feuert, sobald kein Job
-  // mehr läuft; der Fortschritt kommt aus demselben ``jobs``-Poll).
-  const startReplay = useCallback(
-    async (fromDate: string) => {
-      setReplayPending(fromDate);
-      setReplayNote(null);
+    let stopped = false;
+    let sequence = 0;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    let controller: AbortController | null = null;
+    const cancel = () => {
+      sequence += 1;
+      controller?.abort();
+      if (timer !== undefined) clearTimeout(timer);
+    };
+    const load = async () => {
+      cancel();
+      const current = sequence;
+      controller = new AbortController();
       try {
-        await api.post("lab/replay", { from_date: fromDate });
-        setReplayNote(`Replay seit ${fromDate} gestartet — Fortschritt oben.`);
-        await fetchJobs();
+        const payload = await requestLab<JobsResponse>("jobs?lines=20", controller);
+        if (stopped || current !== sequence) return;
+        if (!payload || typeof payload !== "object" || !payload.jobs || typeof payload.jobs !== "object" || Array.isArray(payload.jobs)) throw new Error("Ungültiger Job-Status");
+        const running = Object.values(payload.jobs).some(isRunningJob);
+        if (wasRunningRef.current && !running) onJobCompleteRef.current?.();
+        wasRunningRef.current = running;
+        jobsRef.current = payload;
+        setJobs(payload);
+        setJobsError(null);
+        setJobsStale(false);
+        setJobsLoaded(true);
       } catch (error: unknown) {
-        const message = error instanceof Error ? error.message : "replay_failed";
-        setReplayNote(
-          message.includes("job_already_running")
-            ? "Es läuft bereits ein Replay — Fortschritt oben."
-            : `Replay nicht gestartet (${message}).`,
-        );
+        if (stopped || current !== sequence) return;
+        const message = error instanceof Error ? error.message : "jobs_unavailable";
+        if (jobsRef.current !== null) {
+          setJobsStale(true);
+          setJobsError(null);
+        } else {
+          setJobsError(message);
+        }
+        setJobsLoaded(true);
       } finally {
-        setReplayPending(null);
+        if (!stopped && current === sequence) {
+          const running = Object.values(jobsRef.current?.jobs ?? {}).some(isRunningJob);
+          timer = setTimeout(load, running ? 2500 : Math.max(5000, pollingInterval));
+        }
       }
-    },
-    [fetchJobs],
-  );
+    };
+    cancelJobsRef.current = cancel;
+    reloadJobsRef.current = () => void load();
+    void load();
+    return () => {
+      stopped = true;
+      cancel();
+      reloadJobsRef.current = () => {};
+      cancelJobsRef.current = () => {};
+    };
+  }, [pollingInterval, refreshKey]);
+
+  const startReplay = useCallback(async (fromDate: string) => {
+    if (replayControllerRef.current) return;
+    const controller = new AbortController();
+    replayControllerRef.current = controller;
+    cancelJobsRef.current();
+    setReplayPending(fromDate);
+    setReplayNote(null);
+    try {
+      await timedLabRequest(() => api.post("lab/replay", { from_date: fromDate }, controller.signal), controller);
+      if (!mountedRef.current || controller.signal.aborted) return;
+      wasRunningRef.current = true;
+      setReplayNote(`Replay seit ${fromDate} gestartet — Fortschritt oben.`);
+    } catch (error: unknown) {
+      if (!mountedRef.current) return;
+      const message = error instanceof Error ? error.message : "replay_failed";
+      const alreadyRunning = message.includes("job_already_running") || (error instanceof ApiError && error.code === "job_already_running");
+      if (alreadyRunning) wasRunningRef.current = true;
+      setReplayNote(alreadyRunning
+        ? "Es läuft bereits ein Replay — Fortschritt oben."
+        : `Replay-Start nicht bestätigt (${message}). Job-Status prüfen.`);
+    } finally {
+      if (replayControllerRef.current === controller) replayControllerRef.current = null;
+      if (mountedRef.current) {
+        setReplayPending(null);
+        reloadJobsRef.current();
+      }
+    }
+  }, []);
 
   const activeJobEntry = useMemo(() => {
     const map = jobs?.jobs;
@@ -168,23 +225,6 @@ export function LabDiagnosis({
     }
     return null;
   }, [jobs]);
-
-  const anyRunning = Boolean(activeJobEntry);
-
-  useEffect(() => {
-    if (wasRunningRef.current && !anyRunning) {
-      onJobCompleteRef.current?.();
-    }
-    wasRunningRef.current = anyRunning;
-  }, [anyRunning]);
-
-  useEffect(() => {
-    if (!anyRunning) return;
-    const timer = window.setInterval(() => {
-      void fetchJobs();
-    }, 2500);
-    return () => window.clearInterval(timer);
-  }, [anyRunning, fetchJobs]);
 
   const activeRealPct = activeJobEntry ? rawJobPct(activeJobEntry.job) : 0;
   const activeKey = activeJobEntry
@@ -307,6 +347,14 @@ export function LabDiagnosis({
           </div>
         </div>
       )}
+      <div style={{ minHeight: "56px" }}>
+        {(jobsStale || stale || unavailable || jobsError) && (
+          <p className="muted-line" role="status" style={{ margin: 0, fontSize: "12px" }}>
+            {(jobsStale || stale) && "Status-Aktualisierung verzögert – zeige letzten Stand"}
+            {(unavailable || jobsError) && " Einige Daten sind nicht verfügbar – erneuter Versuch folgt."}
+          </p>
+        )}
+      </div>
       <dl className="kv-list">
         <div>
           <dt title="Job „settlement“ rechnet Empfehlungen des Vortags gegen beobachtete Preise ab.">

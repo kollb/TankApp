@@ -1,0 +1,435 @@
+{
+  "description": "Synthetic four-station 14-day walk-forward, one 12:30 Berlin origin per day; 42-day training; 500 bootstrap samples; production replay path, single worker. Each fold uses the same synthetic pre-origin calibrated 160-settlement history to exercise the real M7 gate. No real-data acceptance claim.",
+  "config": {
+    "timezone": "Europe/Berlin",
+    "step_minutes": 5,
+    "ffill_minutes": 30,
+    "train_days": 42,
+    "min_train_days": 28,
+    "min_slot_days": 7,
+    "bootstrap_samples": 500,
+    "seed": 42,
+    "city_subdivs": {
+      "Frankfurt": "HE"
+    },
+    "holiday_pool_days": 365,
+    "bootstrap_ew_half_life_days": 14.0,
+    "poll_start": 6,
+    "poll_end": 24,
+    "decision_hour": 12,
+    "price_law_local": "2026-04-01T12:00",
+    "regimes": []
+  },
+  "results": {
+    "baseline": {
+      "seconds": 408.611,
+      "speedup": 1.0,
+      "overall": {
+        "n_folds": 14,
+        "n_scored": 14,
+        "n_failed": 0,
+        "mae_q50_ct": 0.3147,
+        "picp50": 0.7538,
+        "picp95": 0.9385,
+        "sharpness95_ct": 1.6553,
+        "pit_mean": 0.5484,
+        "event_brier": 0.0794,
+        "ece": 0.0813,
+        "reliability_bins": [
+          {
+            "lo": 0.0,
+            "hi": 0.4,
+            "n": 1,
+            "mean_p": 0.024,
+            "share": 1.0
+          },
+          {
+            "lo": 0.4,
+            "hi": 0.6,
+            "n": 0,
+            "mean_p": null,
+            "share": null
+          },
+          {
+            "lo": 0.6,
+            "hi": 0.8,
+            "n": 0,
+            "mean_p": null,
+            "share": null
+          },
+          {
+            "lo": 0.8,
+            "hi": 1.0001,
+            "n": 11,
+            "mean_p": 1.0,
+            "share": 1.0
+          }
+        ],
+        "net_benefit_ct_median": 2.905,
+        "regret_median_ct": 2.03
+      },
+      "comparison": {
+        "quantiles": {
+          "same_keys": true,
+          "n": 60200,
+          "max_abs_diff": 0.0
+        },
+        "p_besser": {
+          "same_keys": true,
+          "n": 12,
+          "max_abs_diff": 0.0
+        },
+        "p_correct": {
+          "same_keys": true,
+          "n": 12,
+          "max_abs_diff": 0.0
+        },
+        "recommendations_equal": true
+      },
+      "actions": [
+        "wait",
+        "wait",
+        "wait",
+        "wait",
+        "wait",
+        "wait",
+        "wait",
+        "refuel_now",
+        "wait",
+        "wait",
+        "wait",
+        "wait",
+        "no_advice",
+        "no_advice"
+      ]
+    },
+    "method1": {
+      "seconds": 415.576,
+      "speedup": 0.983,
+      "overall": {
+        "n_folds": 14,
+        "n_scored": 14,
+        "n_failed": 0,
+        "mae_q50_ct": 0.3147,
+        "picp50": 0.7538,
+        "picp95": 0.9385,
+        "sharpness95_ct": 1.6553,
+        "pit_mean": 0.5484,
+        "event_brier": 0.0794,
+        "ece": 0.0813,
+        "reliability_bins": [
+          {
+            "lo": 0.0,
+            "hi": 0.4,
+            "n": 1,
+            "mean_p": 0.024,
+            "share": 1.0
+          },
+          {
+            "lo": 0.4,
+            "hi": 0.6,
+            "n": 0,
+            "mean_p": null,
+            "share": null
+          },
+          {
+            "lo": 0.6,
+            "hi": 0.8,
+            "n": 0,
+            "mean_p": null,
+            "share": null
+          },
+          {
+            "lo": 0.8,
+            "hi": 1.0001,
+            "n": 11,
+            "mean_p": 1.0,
+            "share": 1.0
+          }
+        ],
+        "net_benefit_ct_median": 2.905,
+        "regret_median_ct": 2.03
+      },
+      "comparison": {
+        "quantiles": {
+          "same_keys": true,
+          "n": 60200,
+          "max_abs_diff": 0.0
+        },
+        "p_besser": {
+          "same_keys": true,
+          "n": 12,
+          "max_abs_diff": 0.0
+        },
+        "p_correct": {
+          "same_keys": true,
+          "n": 12,
+          "max_abs_diff": 0.0
+        },
+        "recommendations_equal": true
+      },
+      "actions": [
+        "wait",
+        "wait",
+        "wait",
+        "wait",
+        "wait",
+        "wait",
+        "wait",
+        "refuel_now",
+        "wait",
+        "wait",
+        "wait",
+        "wait",
+        "no_advice",
+        "no_advice"
+      ]
+    },
+    "method2": {
+      "seconds": 310.536,
+      "speedup": 1.316,
+      "overall": {
+        "n_folds": 14,
+        "n_scored": 14,
+        "n_failed": 0,
+        "mae_q50_ct": 0.3147,
+        "picp50": 0.7538,
+        "picp95": 0.9385,
+        "sharpness95_ct": 1.6553,
+        "pit_mean": 0.5484,
+        "event_brier": 0.0794,
+        "ece": 0.0813,
+        "reliability_bins": [
+          {
+            "lo": 0.0,
+            "hi": 0.4,
+            "n": 1,
+            "mean_p": 0.024,
+            "share": 1.0
+          },
+          {
+            "lo": 0.4,
+            "hi": 0.6,
+            "n": 0,
+            "mean_p": null,
+            "share": null
+          },
+          {
+            "lo": 0.6,
+            "hi": 0.8,
+            "n": 0,
+            "mean_p": null,
+            "share": null
+          },
+          {
+            "lo": 0.8,
+            "hi": 1.0001,
+            "n": 11,
+            "mean_p": 1.0,
+            "share": 1.0
+          }
+        ],
+        "net_benefit_ct_median": 2.905,
+        "regret_median_ct": 2.03
+      },
+      "comparison": {
+        "quantiles": {
+          "same_keys": true,
+          "n": 60200,
+          "max_abs_diff": 0.0
+        },
+        "p_besser": {
+          "same_keys": true,
+          "n": 12,
+          "max_abs_diff": 0.0
+        },
+        "p_correct": {
+          "same_keys": true,
+          "n": 12,
+          "max_abs_diff": 0.0
+        },
+        "recommendations_equal": true
+      },
+      "actions": [
+        "wait",
+        "wait",
+        "wait",
+        "wait",
+        "wait",
+        "wait",
+        "wait",
+        "refuel_now",
+        "wait",
+        "wait",
+        "wait",
+        "wait",
+        "no_advice",
+        "no_advice"
+      ]
+    },
+    "method3": {
+      "seconds": 368.637,
+      "speedup": 1.108,
+      "overall": {
+        "n_folds": 14,
+        "n_scored": 14,
+        "n_failed": 0,
+        "mae_q50_ct": 0.3147,
+        "picp50": 0.7538,
+        "picp95": 0.9385,
+        "sharpness95_ct": 1.6553,
+        "pit_mean": 0.5484,
+        "event_brier": 0.0794,
+        "ece": 0.0813,
+        "reliability_bins": [
+          {
+            "lo": 0.0,
+            "hi": 0.4,
+            "n": 1,
+            "mean_p": 0.024,
+            "share": 1.0
+          },
+          {
+            "lo": 0.4,
+            "hi": 0.6,
+            "n": 0,
+            "mean_p": null,
+            "share": null
+          },
+          {
+            "lo": 0.6,
+            "hi": 0.8,
+            "n": 0,
+            "mean_p": null,
+            "share": null
+          },
+          {
+            "lo": 0.8,
+            "hi": 1.0001,
+            "n": 11,
+            "mean_p": 1.0,
+            "share": 1.0
+          }
+        ],
+        "net_benefit_ct_median": 2.905,
+        "regret_median_ct": 2.03
+      },
+      "comparison": {
+        "quantiles": {
+          "same_keys": true,
+          "n": 60200,
+          "max_abs_diff": 0.0
+        },
+        "p_besser": {
+          "same_keys": true,
+          "n": 12,
+          "max_abs_diff": 0.0
+        },
+        "p_correct": {
+          "same_keys": true,
+          "n": 12,
+          "max_abs_diff": 0.0
+        },
+        "recommendations_equal": true
+      },
+      "actions": [
+        "wait",
+        "wait",
+        "wait",
+        "wait",
+        "wait",
+        "wait",
+        "wait",
+        "refuel_now",
+        "wait",
+        "wait",
+        "wait",
+        "wait",
+        "no_advice",
+        "no_advice"
+      ]
+    },
+    "combined": {
+      "seconds": 259.135,
+      "speedup": 1.577,
+      "overall": {
+        "n_folds": 14,
+        "n_scored": 14,
+        "n_failed": 0,
+        "mae_q50_ct": 0.3147,
+        "picp50": 0.7538,
+        "picp95": 0.9385,
+        "sharpness95_ct": 1.6553,
+        "pit_mean": 0.5484,
+        "event_brier": 0.0794,
+        "ece": 0.0813,
+        "reliability_bins": [
+          {
+            "lo": 0.0,
+            "hi": 0.4,
+            "n": 1,
+            "mean_p": 0.024,
+            "share": 1.0
+          },
+          {
+            "lo": 0.4,
+            "hi": 0.6,
+            "n": 0,
+            "mean_p": null,
+            "share": null
+          },
+          {
+            "lo": 0.6,
+            "hi": 0.8,
+            "n": 0,
+            "mean_p": null,
+            "share": null
+          },
+          {
+            "lo": 0.8,
+            "hi": 1.0001,
+            "n": 11,
+            "mean_p": 1.0,
+            "share": 1.0
+          }
+        ],
+        "net_benefit_ct_median": 2.905,
+        "regret_median_ct": 2.03
+      },
+      "comparison": {
+        "quantiles": {
+          "same_keys": true,
+          "n": 60200,
+          "max_abs_diff": 0.0
+        },
+        "p_besser": {
+          "same_keys": true,
+          "n": 12,
+          "max_abs_diff": 0.0
+        },
+        "p_correct": {
+          "same_keys": true,
+          "n": 12,
+          "max_abs_diff": 0.0
+        },
+        "recommendations_equal": true
+      },
+      "actions": [
+        "wait",
+        "wait",
+        "wait",
+        "wait",
+        "wait",
+        "wait",
+        "wait",
+        "refuel_now",
+        "wait",
+        "wait",
+        "wait",
+        "wait",
+        "no_advice",
+        "no_advice"
+      ]
+    }
+  }
+}

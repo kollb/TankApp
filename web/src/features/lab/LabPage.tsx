@@ -1,12 +1,11 @@
-import { useEffect, useState } from "react";
-import { api, ApiError, withQuery } from "../../api/client";
+import { useState } from "react";
+import { ApiError, withQuery } from "../../api/client";
 import type {
   AdviceDiaryResponse,
   ForecastResponse,
   HeatmapResponse,
   SelectionResponse,
   SeriesResponse,
-  Station,
   StatsSummaryResponse,
   StationsResponse,
 } from "../../api/types";
@@ -18,6 +17,7 @@ import { WeeklyHeatmapChart } from "./WeeklyHeatmapChart";
 import { CalibrationChart } from "./CalibrationChart";
 import { DecisionLogTable } from "./DecisionLogTable";
 import { LabDiagnosis } from "./LabDiagnosis";
+import { useLabResource } from "./useLabResource";
 import "../feature-pages.css";
 
 type Obj = Record<string, unknown>;
@@ -28,141 +28,46 @@ const num = (v: unknown): number | null =>
 const label = (v: unknown) => (v == null || v === "" ? "—" : String(v));
 const metric = (v: unknown, digits = 2) => deNumber(num(v), digits);
 
+const hasStations = (value: StationsResponse) => Array.isArray(value.stations);
+const hasSelection = (value: SelectionResponse) => Array.isArray(value.stations);
+const hasDiary = (value: AdviceDiaryResponse) => Array.isArray(value.entries);
+const hasPoints = (value: SeriesResponse | ForecastResponse) => Array.isArray(value.points);
+const hasHeat = (value: HeatmapResponse) => Array.isArray(value.matrix);
+
 export function LabPage() {
-  const { city, fuel, refreshKey } = useAppContext();
-  const [stats, setStats] = useState<StatsSummaryResponse | null>(null);
-  const [diary, setDiary] = useState<AdviceDiaryResponse | null>(null);
-  const [selection, setSelection] = useState<SelectionResponse | null>(null);
-  const [heat, setHeat] = useState<HeatmapResponse | null>(null);
-  const [heatLoadError, setHeatLoadError] = useState<string | null>(null);
+  const { city, fuel, refreshKey, pollingInterval } = useAppContext();
   const [heatKind, setHeatKind] = useState<"level" | "probability">("level");
-  const [forecast, setForecast] = useState<ForecastResponse | null>(null);
-  const [series, setSeries] = useState<SeriesResponse | null>(null);
-  const [stationsList, setStationsList] = useState<Station[]>([]);
-  const [selectedStationId, setSelectedStationId] = useState("");
-  const [effectiveCity, setEffectiveCity] = useState("");
+  const [chosenStation, setChosenStation] = useState<{ scope: string; id: string } | null>(null);
   const [outcome, setOutcome] = useState("");
   const [jobRefreshTick, setJobRefreshTick] = useState(0);
-  const [error, setError] = useState("");
-
-  useEffect(() => {
-    const controller = new AbortController();
-    const load = async <T,>(path: string, setter: (v: T | null) => void) => {
-      try {
-        setter(await api.get<T>(path, controller.signal));
-      } catch (e) {
-        if (!controller.signal.aborted) {
-          setter(null);
-          setError(e instanceof Error ? e.message : "Daten nicht verfügbar");
-        }
-      }
-    };
-    setError("");
-    void load<StatsSummaryResponse>(withQuery("stats/summary", { fuel, city }), setStats);
-    void load<AdviceDiaryResponse>(withQuery("advice/diary", { limit: 50, outcome }), setDiary);
-    void load<SelectionResponse>(withQuery("selection", { fuel, city }), setSelection);
-    return () => controller.abort();
-  }, [city, fuel, refreshKey, outcome, jobRefreshTick]);
-
-  useEffect(() => {
-    const controller = new AbortController();
-    api
-      .get<StationsResponse>(withQuery("stations", { fuel, city }), controller.signal)
-      .then((v) => {
-        if (controller.signal.aborted) return;
-        const list = Array.isArray(v.stations) ? v.stations : [];
-        setStationsList(list);
-        const preferred =
-          list.find((s) => s.station_id === selectedStationId) ??
-          list.find((s) => s.fresh) ??
-          list[0];
-        const nextCity = city || preferred?.city || v.cities?.[0] || "";
-        const nextStationId = preferred?.station_id ?? "";
-        setEffectiveCity(nextCity);
-        setSelectedStationId(nextStationId);
-      })
-      .catch(() => {
-        if (!controller.signal.aborted) {
-          setStationsList([]);
-          setForecast(null);
-          setSeries(null);
-        }
-      });
-    return () => controller.abort();
-  }, [city, fuel, refreshKey]);
-
-  useEffect(() => {
-    const chosen = stationsList.find((s) => s.station_id === selectedStationId);
-    const stationCity = chosen?.city || effectiveCity || city;
-    if (!selectedStationId || !stationCity) {
-      setForecast(null);
-      setSeries(null);
-      return;
-    }
-    const controller = new AbortController();
-    void api
-      .get<ForecastResponse>(
-        withQuery("forecast", {
-          city: stationCity,
-          station_id: selectedStationId,
-          fuel,
-        }),
-        controller.signal,
-      )
-      .then(setForecast)
-      .catch(() => {
-        if (!controller.signal.aborted) setForecast(null);
-      });
-    void api
-      .get<SeriesResponse>(
-        withQuery("series", {
-          city: stationCity,
-          station_id: selectedStationId,
-          fuel,
-          hours: 168,
-        }),
-        controller.signal,
-      )
-      .then((res) => {
-        if (!controller.signal.aborted && Array.isArray(res?.points)) {
-          setSeries(res);
-        }
-      })
-      .catch(() => {
-        if (!controller.signal.aborted) setSeries(null);
-      });
-    return () => controller.abort();
-  }, [stationsList, selectedStationId, effectiveCity, city, fuel, refreshKey]);
-
-  useEffect(() => {
-    if (!effectiveCity) {
-      setHeat(null);
-      setHeatLoadError("unknown_city");
-      return;
-    }
-    const controller = new AbortController();
-    setHeatLoadError(null);
-    api
-      .get<HeatmapResponse>(
-        withQuery("heatmap", {
-          city: effectiveCity,
-          fuel,
-          kind: heatKind,
-          weeks: 6,
-          basis: heatKind === "probability" ? "hour" : undefined,
-        }),
-        controller.signal,
-      )
-      .then(setHeat)
-      .catch((e) => {
-        if (!controller.signal.aborted) {
-          setHeat(null);
-          setHeatLoadError(e instanceof ApiError ? (e.code ?? `http_${e.status || "error"}`) : "backend_unavailable");
-          setError(e instanceof Error ? e.message : "Daten nicht verfügbar");
-        }
-      });
-    return () => controller.abort();
-  }, [effectiveCity, fuel, heatKind, refreshKey]);
+  const filterScope = JSON.stringify([city, fuel]);
+  const refresh = String(refreshKey);
+  const summaryRefresh = JSON.stringify([refreshKey, jobRefreshTick]);
+  const statsResource = useLabResource<StatsSummaryResponse>(withQuery("stats/summary", { fuel, city }), summaryRefresh, pollingInterval);
+  const diaryResource = useLabResource<AdviceDiaryResponse>(withQuery("advice/diary", { limit: 50, outcome }), summaryRefresh, pollingInterval, hasDiary, JSON.stringify([city, fuel, outcome]));
+  const selectionResource = useLabResource<SelectionResponse>(withQuery("selection", { fuel, city }), summaryRefresh, pollingInterval, hasSelection);
+  const stationsResource = useLabResource<StationsResponse>(withQuery("stations", { fuel, city }), refresh, pollingInterval, hasStations);
+  const stationsList = stationsResource.data?.stations ?? [];
+  const preferred = stationsList.find((station) => chosenStation?.scope === filterScope && station.station_id === chosenStation.id)
+    ?? stationsList.find((station) => station.fresh) ?? stationsList[0];
+  const selectedStationId = preferred?.station_id ?? "";
+  const effectiveCity = city || preferred?.city || stationsResource.data?.cities?.[0] || "";
+  const stationCity = preferred?.city || effectiveCity;
+  const detail = selectedStationId && stationCity ? { city: stationCity, station_id: selectedStationId, fuel } : null;
+  const forecastResource = useLabResource<ForecastResponse>(detail ? withQuery("forecast", detail) : null, refresh, pollingInterval, hasPoints);
+  const seriesResource = useLabResource<SeriesResponse>(detail ? withQuery("series", { ...detail, hours: 168 }) : null, refresh, pollingInterval, hasPoints);
+  const heatResource = useLabResource<HeatmapResponse>(effectiveCity ? withQuery("heatmap", { city: effectiveCity, fuel, kind: heatKind, weeks: 6, basis: heatKind === "probability" ? "hour" : undefined }) : null, refresh, pollingInterval, hasHeat);
+  const { data: stats } = statsResource;
+  const { data: diary } = diaryResource;
+  const { data: selection } = selectionResource;
+  const { data: forecast } = forecastResource;
+  const { data: series } = seriesResource;
+  const { data: heat } = heatResource;
+  const heatError = heatResource.error;
+  const heatLoadError = heatError && !heat ? (heatError instanceof ApiError ? (heatError.code ?? `http_${heatError.status || "error"}`) : "backend_unavailable") : !effectiveCity && stationsResource.error ? "unknown_city" : null;
+  const resources = [statsResource, diaryResource, selectionResource, stationsResource, forecastResource, seriesResource, heatResource];
+  const stale = resources.some((resource) => resource.stale);
+  const unavailable = resources.some((resource) => resource.error && !resource.data);
 
   const backtest = obj(stats?.backtest);
   const backtestTotals = obj(backtest.totals);
@@ -271,12 +176,6 @@ export function LabPage() {
 
   return (
     <div className="feature-stack">
-      {error && (
-        <p role="status" className="feature-error">
-          {error}
-        </p>
-      )}
-
       <h2 className="sr-only">Empirische Güte</h2>
       <div className="lab-kpi-row">
         <StatTile
@@ -346,7 +245,7 @@ export function LabPage() {
           series={series}
           stations={stationsList}
           selectedStationId={selectedStationId}
-          onSelectStation={setSelectedStationId}
+          onSelectStation={(id) => setChosenStation({ scope: filterScope, id })}
         />
         <WeeklyHeatmapChart
           id="lab-heatmap"
@@ -384,6 +283,10 @@ export function LabPage() {
           CLS 0,12–0,17 auf ?tab=labor, Budget 0,1). */}
       <LabDiagnosis
         stats={stats}
+        stale={stale}
+        unavailable={unavailable}
+        pollingInterval={pollingInterval}
+        refreshKey={refreshKey}
         onJobComplete={() => setJobRefreshTick((tick) => tick + 1)}
       />
 

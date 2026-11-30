@@ -23,9 +23,50 @@ from pathlib import Path
 
 import numpy as np
 
+# Method 3 (Fast Grids): typ-dispatched ``json_safe`` + gepuffertes ``write_json``.
+# Bit-identisch zum isinstance-Pfad, nur schneller — das Flag existiert, damit
+# der Replay-Benchmark Methode 3 isoliert an-/ausschalten kann.
+METHOD_3_FAST_JSON_SAFE: bool = True
+
+
+def _json_safe_classic(value):
+    """Referenz-Pfad (isinstance-Kette) — bitgleich zum schnellen Pfad."""
+    if isinstance(value, np.ndarray):
+        return _json_safe_classic(value.tolist())
+    if isinstance(value, dict):
+        return {key: _json_safe_classic(item) for key, item in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [_json_safe_classic(item) for item in value]
+    if isinstance(value, (np.bool_,)):
+        return bool(value)
+    if isinstance(value, (np.integer,)):
+        return int(value)
+    if isinstance(value, (float, np.floating)):
+        return float(value) if math.isfinite(value) else None
+    return value
+
 
 def json_safe(value):
+    if not METHOD_3_FAST_JSON_SAFE:
+        return _json_safe_classic(value)
+    t = type(value)
+    if t is float:
+        return value if math.isfinite(value) else None
+    if t is str or t is int or t is bool or value is None:
+        return value
+    if t is list:
+        return [json_safe(item) for item in value]
+    if t is dict:
+        return {key: json_safe(item) for key, item in value.items()}
+    if t is tuple:
+        return [json_safe(item) for item in value]
     if isinstance(value, np.ndarray):
+        if value.dtype.kind == "f":
+            if value.dtype.itemsize <= 8 and np.isfinite(value).all():
+                return value.tolist()
+            return json_safe(value.tolist())
+        if value.dtype.kind in ("i", "u", "b"):
+            return value.tolist()
         return json_safe(value.tolist())
     if isinstance(value, dict):
         return {key: json_safe(item) for key, item in value.items()}
@@ -36,7 +77,8 @@ def json_safe(value):
     if isinstance(value, (np.integer,)):
         return int(value)
     if isinstance(value, (float, np.floating)):
-        return float(value) if math.isfinite(value) else None
+        f = float(value)
+        return f if math.isfinite(f) else None
     return value
 
 
@@ -48,34 +90,63 @@ def write_json(path: Path, value, *, indent: int | None = 2) -> int:
     Zehntausenden Werten einer Veröffentlichung sind das Megabytes.
     """
     path.parent.mkdir(parents=True, exist_ok=True)
+    if not METHOD_3_FAST_JSON_SAFE:
+        # Klassischer Streaming-Pfad (Referenz) — bytegleich zum gepufferten.
+        name = None
+        try:
+            with tempfile.NamedTemporaryFile(
+                mode="w",
+                encoding="utf-8",
+                dir=path.parent,
+                prefix=f".{path.name}.",
+                suffix=".tmp",
+                delete=False,
+            ) as handle:
+                name = handle.name
+                json.dump(
+                    json_safe(value),
+                    handle,
+                    ensure_ascii=False,
+                    allow_nan=False,
+                    indent=indent,
+                    separators=None if indent else (",", ":"),
+                )
+                handle.write("\n")
+                handle.flush()
+                os.fsync(handle.fileno())
+            os.replace(name, path)
+            name = None
+            return path.stat().st_size
+        finally:
+            if name and os.path.exists(name):
+                os.unlink(name)
+    payload = (
+        json.dumps(
+            json_safe(value),
+            ensure_ascii=False,
+            allow_nan=False,
+            indent=indent,
+            separators=None if indent else (",", ":"),
+        )
+        + "\n"
+    )
+    data = payload.encode("utf-8")
     name = None
     try:
         with tempfile.NamedTemporaryFile(
-            mode="w",
-            encoding="utf-8",
+            mode="wb",
             dir=path.parent,
             prefix=f".{path.name}.",
             suffix=".tmp",
             delete=False,
         ) as handle:
             name = handle.name
-            json.dump(
-                json_safe(value),
-                handle,
-                ensure_ascii=False,
-                allow_nan=False,
-                indent=indent,
-                separators=None if indent else (",", ":"),
-            )
-            handle.write("\n")
+            handle.write(data)
             handle.flush()
             os.fsync(handle.fileno())
         os.replace(name, path)
         name = None
-        # Byte-Größe des Artefakts. ``tell()`` auf einem Text-Handle ist ein
-        # positions-Cookie, keine Bytezahl — Umlaute in Stationsnamen sind
-        # Mehrbytezeichen.
-        return path.stat().st_size
+        return len(data)
     finally:
         if name and os.path.exists(name):
             os.unlink(name)

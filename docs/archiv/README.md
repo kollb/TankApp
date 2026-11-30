@@ -2,11 +2,11 @@
 
 > Stand: 20.09.2026 · Stichtagsberichte und historische Belege.
 >
-> **Hinweis (27.09.2026, D1):** Die unten aufgeführten Berichte liegen in
-> keinem Commit dieses Repositories. Ihre Namen stehen deshalb als Text und
-> nicht als Verweis; die Spalte „Aktueller Ort“ nennt, wo die Aussage heute
-> steht. Nachziehen lassen sie sich nicht — ein Prüfbericht ohne Belege wäre
-> eine erfundene Evidenz.
+> **Hinweis (27.09.2026, D1):** Einige ältere Berichte liegen in keinem Commit
+> dieses Repositories. Ihre Namen stehen deshalb als Text und nicht als
+> Verweis; die Spalte „Aktueller Ort“ nennt, wo die Aussage heute steht.
+> Nachziehen lassen sie sich nicht — ein Prüfbericht ohne Belege wäre eine
+> erfundene Evidenz. Vorhandene Berichte sind verlinkt.
 
 Archivierung bedeutet nicht, dass jeder Vorschlag umgesetzt ist. Aktuell sind
 [Projektstand](../planung/LUECKEN.md), [TODO](../planung/TODO.md) und
@@ -36,6 +36,7 @@ Archivierung bedeutet nicht, dass jeder Vorschlag umgesetzt ist. Aktuell sind
 | `OPTIMIERUNGS-BEFUND-2026-09-18.md` | Stichtagsprüfung, keine aktuelle Anleitung | [Projektstand](../planung/LUECKEN.md) |
 | [POLLING-MERGED-2026-09-11.md](POLLING-MERGED-2026-09-11.md) | Polling-Schnappschuss, nicht das aktive Set | [Stations-Tausch](../betrieb/STATIONEN-TAUSCH.md) |
 | `PRUEFSTAND-2026-09-10.md` | Stichtagsprüfung, keine aktuelle Anleitung | [Projektstand](../planung/LUECKEN.md) |
+| [REPLAY-OPTIMIERUNG-2026-11-30.md](REPLAY-OPTIMIERUNG-2026-11-30.md) | Synthetischer Replay-Messstand, keine Produktionsabnahme | [Replay](../referenz/REPLAY.md) |
 | `REVIEW-NEUE-GUI-FALLBACK-2026-09-15.md` | Alte Anleitung oder Fallback-Prüfung | [RP2](../betrieb/RP2.md) |
 | `RP2-AENDERUNGEN-2026-09-08.md` | Alte Anleitung oder Fallback-Prüfung | [RP2](../betrieb/RP2.md) |
 | `RP2-ANLEITUNG-ALT.md` | Alte Anleitung oder Fallback-Prüfung | [RP2](../betrieb/RP2.md) |

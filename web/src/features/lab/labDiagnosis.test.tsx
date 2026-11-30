@@ -3,9 +3,11 @@ import "fake-indexeddb/auto";
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
-import { api } from "../../api/client";
+import { api, ApiError } from "../../api/client";
 import type { StatsSummaryResponse } from "../../api/types";
+import { AppProvider, useAppContext } from "../../state/AppContext";
 import { LabDiagnosis } from "./LabDiagnosis";
+import { LabPage } from "./LabPage";
 
 let root: Root | null = null;
 let host: HTMLDivElement | null = null;
@@ -249,7 +251,7 @@ describe("A21-B5.4 — Historie nachrechnen im Labor", () => {
     });
     await settle();
 
-    expect(post).toHaveBeenCalledWith("lab/replay", { from_date: "2026-04-01" });
+    expect(post).toHaveBeenCalledWith("lab/replay", { from_date: "2026-04-01" }, expect.any(AbortSignal));
     expect(host.textContent).toContain("Replay seit 2026-04-01 gestartet");
   });
 
@@ -273,7 +275,7 @@ describe("A21-B5.4 — Historie nachrechnen im Labor", () => {
 
   it("erklärt ein bereits laufendes Replay statt einen zweiten Start zu behaupten", async () => {
     vi.spyOn(api, "get").mockResolvedValue({ jobs_enabled: true, jobs: {} });
-    vi.spyOn(api, "post").mockRejectedValue(new Error("job_already_running"));
+    vi.spyOn(api, "post").mockRejectedValue(new ApiError("API-Anfrage fehlgeschlagen (409)", 409, "job_already_running"));
     host = document.createElement("div");
     document.body.append(host);
     root = createRoot(host);
@@ -340,5 +342,245 @@ describe("A21-B5.4 — Historie nachrechnen im Labor", () => {
     expect(text).toContain("no_advice: 1");
     expect(text).toContain("ValueError: invalid fold");
     expect(text).toContain("replay: Tag 4/5 · Fehler");
+  });
+});
+
+describe("Stale-While-Revalidate Polling im Labor", () => {
+  beforeAll(() => {
+    (globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+  });
+  afterAll(() => {
+    delete (globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT;
+  });
+  afterEach(() => {
+    if (root) act(() => root?.unmount());
+    root = null;
+    host?.remove();
+    host = null;
+    vi.restoreAllMocks();
+  });
+
+  it("behält bestehende Job-Daten bei einem 503-Folgepoll sichtbar, zeigt den Verzögerungs-Hinweis und aktualisiert beim nächsten 200-Poll", async () => {
+    vi.useFakeTimers();
+    try {
+      let pollCount = 0;
+      vi.spyOn(api, "get").mockImplementation(async <T,>(path: string) => {
+        if (path.startsWith("jobs")) {
+          pollCount += 1;
+          if (pollCount === 1) {
+            return {
+              jobs_enabled: true,
+              jobs: {
+                replay: {
+                  state: "running",
+                  started_at: "2026-11-30T10:00:00Z",
+                  progress_pct: 35,
+                  current_step: "Tag 5/14",
+                },
+              },
+            } as T;
+          }
+          if (pollCount === 2) {
+            throw new ApiError("Service Unavailable", 503, "backend_busy");
+          }
+          return {
+            jobs_enabled: true,
+            jobs: {
+              replay: {
+                state: "running",
+                started_at: "2026-11-30T10:00:00Z",
+                progress_pct: 64,
+                current_step: "Tag 9/14",
+              },
+            },
+          } as T;
+        }
+        return {} as T;
+      });
+
+      const baseStats: StatsSummaryResponse = {
+        generated_at: "2026-11-30T10:00:00Z",
+        quality_metrics: { picp_95: 89.2 },
+        live_advice: {
+          gate_n: 28,
+          min_recommendations: 100,
+          gate_context: { fuel: "e10", calibration_mode: "raw" },
+        },
+      };
+
+      host = document.createElement("div");
+      document.body.append(host);
+      root = createRoot(host);
+      await act(async () => {
+        root?.render(<LabDiagnosis stats={baseStats} />);
+        await Promise.resolve();
+      });
+      await act(async () => {
+        await Promise.resolve();
+      });
+
+      expect(pollCount).toBe(1);
+      expect(host.textContent).toContain("Tag 5/14");
+      expect(host.textContent).not.toContain("Status-Aktualisierung verzögert – zeige letzten Stand");
+
+      // Zweiter Poll schlägt mit 503 fehl: bestehende Daten bleiben sichtbar + Hinweis erscheint
+      await act(async () => {
+        vi.advanceTimersByTime(2600);
+        await Promise.resolve();
+      });
+      await act(async () => {
+        await Promise.resolve();
+      });
+
+      expect(pollCount).toBe(2);
+      expect(host.textContent).toContain("Tag 5/14");
+      expect(host.querySelector('[role="progressbar"]')).not.toBeNull();
+      expect(host.textContent).toContain("Status-Aktualisierung verzögert – zeige letzten Stand");
+      expect(host.textContent).not.toContain("Jobs nicht lesbar");
+
+      // Dritter Poll liefert wieder 200: neue Daten werden übernommen, Hinweis verschwindet
+      await act(async () => {
+        vi.advanceTimersByTime(2600);
+        await Promise.resolve();
+      });
+      await act(async () => {
+        await Promise.resolve();
+      });
+
+      expect(pollCount).toBeGreaterThanOrEqual(3);
+      expect(host.textContent).toContain("Tag 9/14");
+      expect(host.textContent).not.toContain("Status-Aktualisierung verzögert – zeige letzten Stand");
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("überschreibt LabPage-Kennzahlen bei fehlgeschlagenem Refresh-Poll (503) nicht mit null", async () => {
+    let failMode = false;
+    let failHeat = false;
+    let updatedN = 45;
+    vi.spyOn(api, "get").mockImplementation(async <T,>(path: string) => {
+      if (path.startsWith("profiles")) {
+        return { profiles: [], active: "" } as T;
+      }
+      if (failMode || (failHeat && path.startsWith("heatmap"))) {
+        throw new ApiError("Service Unavailable", 503, "busy");
+      }
+      if (path.startsWith("stats/summary")) {
+        return {
+          generated_at: "2026-11-30T10:00:00Z",
+          quality_metrics: { picp_95: 92.4 },
+          live_advice: {
+            n: updatedN,
+            wins: 34,
+            gate_n: updatedN,
+            min_recommendations: 100,
+            brier: 0.142,
+            mae: 0.018,
+            breakdown: { win: 34, loss: 9, tie: 2, void: 1 },
+            gate_context: { fuel: "e10", calibration_mode: "raw" },
+          },
+        } as T;
+      }
+      if (path.startsWith("advice/diary")) {
+        return { entries: [] } as T;
+      }
+      if (path.startsWith("selection")) {
+        return { stations: [] } as T;
+      }
+      if (path.startsWith("stations")) {
+        return {
+          cities: ["Demostadt"],
+          stations: [
+            {
+              station_id: "s-1",
+              city: "Demostadt",
+              name: "Demo-Tank",
+              brand: "Demo",
+              price: 1.679,
+              fresh: true,
+            },
+          ],
+        } as T;
+      }
+      if (path.startsWith("forecast")) {
+        return { station_id: "s-1", points: [] } as T;
+      }
+      if (path.startsWith("series")) {
+        return { station_id: "s-1", points: [] } as T;
+      }
+      if (path.startsWith("heatmap")) {
+        return { city: "Demostadt", fuel: "e10", matrix: [] } as T;
+      }
+      if (path.startsWith("jobs")) {
+        return { jobs_enabled: true, jobs: {} } as T;
+      }
+      return {} as T;
+    });
+
+    function RefreshTrigger() {
+      const { refresh } = useAppContext();
+      return (
+        <button type="button" data-testid="trigger-refresh" onClick={refresh}>
+          Refresh
+        </button>
+      );
+    }
+
+    host = document.createElement("div");
+    document.body.append(host);
+    root = createRoot(host);
+    await act(async () => {
+      root?.render(
+        <AppProvider>
+          <RefreshTrigger />
+          <LabPage />
+        </AppProvider>,
+      );
+    });
+    await settle();
+
+    expect(host.textContent).toContain("34 / 45");
+    expect(host.textContent).toContain("45 / 100");
+    expect(host.textContent).not.toContain("Status-Aktualisierung verzögert – zeige letzten Stand");
+
+    // Folge-Poll schlägt mit 503 fehl: Kennzahlen bleiben erhalten statt auf 0 / Noch offen zu springen
+    failMode = true;
+    const btn = host.querySelector('[data-testid="trigger-refresh"]');
+    await act(async () => {
+      btn?.dispatchEvent(new MouseEvent("click", { bubbles: true }));
+    });
+    await settle();
+
+    expect(host.textContent).toContain("34 / 45");
+    expect(host.textContent).toContain("45 / 100");
+    expect(host.textContent).toContain("Status-Aktualisierung verzögert – zeige letzten Stand");
+
+    // Nächster Poll ist wieder 200 mit aktualisiertem Stand (48 Tage)
+    failMode = false;
+    updatedN = 48;
+    await act(async () => {
+      btn?.dispatchEvent(new MouseEvent("click", { bubbles: true }));
+    });
+    await settle();
+
+    expect(host.textContent).toContain("34 / 48");
+    expect(host.textContent).toContain("48 / 100");
+    expect(host.textContent).not.toContain("Status-Aktualisierung verzögert – zeige letzten Stand");
+
+    // Ein erfolgreicher Summary-Poll darf den Fehler einer anderen Ressource
+    // nicht löschen; erst deren eigene Wiederherstellung beendet den Hinweis.
+    failHeat = true;
+    await act(async () => {
+      btn?.dispatchEvent(new MouseEvent("click", { bubbles: true }));
+    });
+    await settle();
+    expect(host.textContent).toContain("Status-Aktualisierung verzögert – zeige letzten Stand");
+    failHeat = false;
+    await act(async () => {
+      btn?.dispatchEvent(new MouseEvent("click", { bubbles: true }));
+    });
+    await settle();
+    expect(host.textContent).not.toContain("Status-Aktualisierung verzögert – zeige letzten Stand");
   });
 });

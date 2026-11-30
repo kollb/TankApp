@@ -494,9 +494,65 @@ def _records(frame) -> list[dict[str, Any]]:
     Bands use :func:`_published_quantile` at 0.1 ct/L (O10); draw prices stay
     separately compact at four decimals for the O22 publication budget.
     """
-    values = frame.loc[:, HORIZON_VALUE_COLUMNS].itertuples(index=False, name=None)
+    from engine import models as _models_mod
+
     supports = frame.get("support_days")
     supported = frame.get("supported")
+    has_prov = supports is not None or supported is not None
+    if _models_mod.METHOD_3_FAST_GRIDS:
+        stamps = [stamp.isoformat() for stamp in frame.index]
+        col_arrays = [
+            frame[col].to_numpy(dtype=float, copy=False).tolist()
+            for col in HORIZON_VALUE_COLUMNS
+        ]
+        sup_days_list = (
+            supports.to_numpy(copy=False).tolist() if supports is not None else None
+        )
+        sup_bool_list = (
+            supported.to_numpy(copy=False).tolist() if supported is not None else None
+        )
+        keys = ("timestamp", *HORIZON_VALUE_COLUMNS)
+        records = []
+        for pos, ts_str in enumerate(stamps):
+            q_vals = []
+            for col_vals in col_arrays:
+                v = col_vals[pos]
+                if v is None:
+                    q_vals.append(None)
+                else:
+                    num = float(v)
+                    q_vals.append(num if math.isnan(num) else round(num, 3))
+            record = dict(zip(keys, (ts_str, *q_vals)))
+            if has_prov:
+                s_days = None
+                if sup_days_list is not None:
+                    try:
+                        parsed = float(sup_days_list[pos])
+                        s_days = (
+                            int(parsed)
+                            if math.isfinite(parsed) and parsed >= 0
+                            else None
+                        )
+                    except (TypeError, ValueError):
+                        pass
+                s_val = None
+                if sup_bool_list is not None:
+                    raw = sup_bool_list[pos]
+                    try:
+                        s_val = (
+                            bool(raw)
+                            if raw is not None
+                            and not (isinstance(raw, float) and math.isnan(raw))
+                            else None
+                        )
+                    except (TypeError, ValueError):
+                        s_val = None
+                record["support_days"] = s_days
+                record["supported"] = s_val
+            records.append(record)
+        return records
+
+    values = frame.loc[:, HORIZON_VALUE_COLUMNS].itertuples(index=False, name=None)
     records = []
     for position, (stamp, row) in enumerate(zip(frame.index, values)):
         support_days = None
@@ -512,8 +568,6 @@ def _records(frame) -> list[dict[str, Any]]:
         if supported is not None:
             raw = supported.iloc[position]
             try:
-                # Pandas NA has no truth value and float NaN must not turn
-                # into True merely because bool(nan) is truthy.
                 supported_value = (
                     bool(raw)
                     if raw is not None
@@ -528,10 +582,7 @@ def _records(frame) -> list[dict[str, Any]]:
                 (stamp.isoformat(), *(_published_quantile(value) for value in row)),
             )
         )
-        # Compatibility/size: synthetic and historic frames without support
-        # columns keep the compact old payload. Real predict() frames have
-        # both columns and always publish the O10 provenance together.
-        if supports is not None or supported is not None:
+        if has_prov:
             record["support_days"] = support_days
             record["supported"] = supported_value
         records.append(record)

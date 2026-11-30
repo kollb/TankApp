@@ -64,6 +64,7 @@ Die aktuelle App-Version wird in `app/version.py` geführt.
 
 ## Historische Belege
 
+- [Replay-Optimierungsbenchmark vom 30.11.2026](archiv/REPLAY-OPTIMIERUNG-2026-11-30.md): synthetische Messung mit Qualitätsgrenzen.
 - [Release-Historie](releases/CHANGELOG.md): Änderungen je App-Version.
 - [Archiv](archiv/README.md): datierte Prüfungen, Messbelege und alte Anleitungen.
 - [UX-Neuentwurf](archiv/UX-NEUENTWURF.md): Historischer Entwurf und Abnahme

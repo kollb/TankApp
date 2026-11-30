@@ -17,6 +17,7 @@ tests/test_backtest_cache.py
 tests/test_bootstrap.py
 tests/test_cli.py
 tests/test_data.py
+tests/test_engine_optimization_parity.py
 tests/test_gapfill.py
 tests/test_lifecycle_twins.py
 tests/test_market_drift.py
