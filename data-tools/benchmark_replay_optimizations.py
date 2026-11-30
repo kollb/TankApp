@@ -637,7 +637,12 @@ def load_history(path: Path, *, fuel: str) -> pd.DataFrame:
     ``export_influx.py``-Bestand; fehlende Schmuckspalten (``city``,
     ``station_name``, ``status``, ``source``) werden ehrlich ergänzt, nicht
     erfunden. Die Datei wird **nur gelesen**.
+
+    ``path`` darf ``Path`` oder ``str`` sein (die CLI liefert ``Path``,
+    Aufrufer aus Skripten oft einen String) — ohne die Umwandlung bricht die
+    Endungsprüfung mit ``AttributeError`` ab statt mit einer lesbaren Meldung.
     """
+    path = Path(path)
     suffix = path.suffix.lower()
     if suffix in (".parquet", ".pq"):
         try:
