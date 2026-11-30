@@ -194,7 +194,7 @@ export function PriceHistoryChart({ overview, stations = [], loading = false }: 
         : horizon === "3d"
           ? [forecast?.points_3d, forecast?.points_7d, forecast?.points]
           : [forecast?.points_7d, forecast?.points_3d, forecast?.points];
-    const modelMs = Date.parse(forecast?.origin || forecast?.generated_at || "");
+    const modelMs = Date.parse(forecast?.origin || forecast?.published_at || forecast?.generated_at || "");
     const startMs = Number.isFinite(modelMs) && modelMs <= nowMs ? modelMs : nowMs;
     let sliced: NonNullable<ForecastResponse["points"]> = [];
     for (const raw of candidates) {
@@ -218,6 +218,7 @@ export function PriceHistoryChart({ overview, stations = [], loading = false }: 
     };
   }, [
     forecast?.origin,
+    forecast?.published_at,
     forecast?.generated_at,
     nowMs,
     forecast?.points,
@@ -351,7 +352,7 @@ export function PriceHistoryChart({ overview, stations = [], loading = false }: 
       });
     }
 
-    const origin = Date.parse(forecast?.origin || forecast?.generated_at || "");
+    const origin = Date.parse(forecast?.origin || forecast?.published_at || forecast?.generated_at || "");
     const visible = (x: number) => Number.isFinite(x) && (!window || (x >= window.min && x <= window.max));
     const near = Number.isFinite(origin) && Math.abs(nowMs - origin) < 10 * 60_000;
     const addClockLine = (x: number, text: string, color: string) => {
@@ -364,7 +365,7 @@ export function PriceHistoryChart({ overview, stations = [], loading = false }: 
     if (near) {
       addClockLine(nowMs, `Jetzt & Modell · ${clockLabel(new Date(nowMs).toISOString())}`, M3_CHART_COLORS.wait);
     } else {
-      addClockLine(origin, `Modellstand · ${clockLabel(forecast?.origin || forecast?.generated_at)}`, M3_CHART_COLORS.wait);
+      addClockLine(origin, `Modellstand · ${clockLabel(forecast?.origin || forecast?.published_at || forecast?.generated_at)}`, M3_CHART_COLORS.wait);
       addClockLine(nowMs, `Jetzt · ${clockLabel(new Date(nowMs).toISOString())}`, M3_CHART_COLORS.neutral);
     }
 
@@ -567,6 +568,7 @@ export function PriceHistoryChart({ overview, stations = [], loading = false }: 
   }, [
     overview?.decide?.primary?.recommended_window,
     forecast?.origin,
+    forecast?.published_at,
     forecast?.generated_at,
     nowMs,
     overview?.decide?.primary?.station?.price_now,

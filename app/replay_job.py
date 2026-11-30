@@ -122,12 +122,12 @@ def replay_window(
         except ValueError:
             raise ValueError("to_date muss ein ISO-Datum (JJJJ-MM-TT) sein.") from None
     else:
-        stop = today
-    if stop > today:
-        raise ValueError("to_date darf nicht in der Zukunft liegen.")
-    if stop <= start:
-        raise ValueError("to_date muss nach from_date liegen.")
-    if (stop - start).days > MAX_REPLAY_DAYS:
+        stop = today - dt.timedelta(days=1)
+    if stop >= today:
+        raise ValueError("to_date muss vor heute liegen (nur abgerechnete Tage).")
+    if stop < start:
+        raise ValueError("to_date darf nicht vor from_date liegen.")
+    if (stop - start).days + 1 > MAX_REPLAY_DAYS:
         raise ValueError(f"Zeitraum ist länger als {MAX_REPLAY_DAYS} Tage.")
     return start.isoformat(), (stop + dt.timedelta(days=1)).isoformat()
 
@@ -162,6 +162,7 @@ def _scratch_settings(settings, workdir):
         settings,
         data=workdir / "data",
         archive=workdir / "archive",
+        model_workers=1,
     )
 
 
@@ -180,10 +181,15 @@ def load_dataset(settings, from_date: str, to_date: str, *, fuel: str = "e10"):
     lookup = export_influx.station_lookup(settings.polling)
     export_influx.wait_until_ready(env, timeout=30)
     target = settings.runtime / "replay" / f"history_{fuel}.csv.gz"
+    # Auch der erste Fold braucht dieselbe Vorgeschichte wie der Live-Refresh.
+    # Ein zusätzlicher Tag deckt die lokale Kalenderkante (DST) ab.
+    export_start = dt.datetime.fromisoformat(start).replace(tzinfo=UTC) - dt.timedelta(
+        days=max(0, int(settings.model_days)) + 1
+    )
     summary = (
         export_influx.export_prices(
             env,
-            dt.datetime.fromisoformat(start).replace(tzinfo=UTC),
+            export_start,
             dt.datetime.fromisoformat(stop).replace(tzinfo=UTC),
             lookup,
             fuel,
@@ -207,6 +213,7 @@ def load_dataset(settings, from_date: str, to_date: str, *, fuel: str = "e10"):
     summary = dict(summary)
     summary["checked_station_ids"] = [str(value) for value in lookup]
     summary["history_file"] = target.name
+    summary["history_from"] = export_start.isoformat()
     return frame, summary
 
 
@@ -443,7 +450,8 @@ def run_replay_job(
             dataset, export_summary = load_dataset(
                 settings,
                 from_date,
-                to_date or (today or dt.date.today()).isoformat(),
+                to_date
+                or ((today or dt.date.today()) - dt.timedelta(days=1)).isoformat(),
                 fuel=fuel,
             )
         except Exception as exc:

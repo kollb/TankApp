@@ -31,12 +31,11 @@ Aufruf: ``.venv/bin/python data-tools/run_replay.py --help``.
 
 from __future__ import annotations
 
-import contextlib
 import json
 import math
 from dataclasses import dataclass, field, replace
 from pathlib import Path
-from typing import Any, Callable, Iterator
+from typing import Any, Callable
 
 import numpy as np
 import pandas as pd
@@ -338,29 +337,6 @@ def block_bootstrap_ci(
     return round(float(lo), 4), round(float(hi), 4)
 
 
-@contextlib.contextmanager
-def inject_data_sources(
-    history_csv: Path,
-) -> Iterator[None]:
-    """Dateneingänge der Produktionskette injizieren (nur Quellen, nie Logik).
-
-    ``app.history.prepare_archive`` liefert die Historie-CSV des Folds.
-    Die Live-/Coverage-CSV wird direkt aus demselben Point-in-Time-Datensatz
-    an ``refresh`` übergeben; es gibt keinen Influx-Export pro Fold.
-    """
-    import app.history as history_mod
-
-    def _archive(*_args, **_kwargs):
-        return ([history_csv], {"events": 1, "missing_days": 0})
-
-    orig_archive = history_mod.prepare_archive
-    history_mod.prepare_archive = _archive
-    try:
-        yield
-    finally:
-        history_mod.prepare_archive = orig_archive
-
-
 def legacy_mixed_verdict(store: dict[str, Any]) -> dict[str, Any]:
     """Bisheriges gemischtes Gate (vor 0.68.0): **alle** Historie gepoolt.
 
@@ -636,6 +612,7 @@ def run_fold(
     workdir.mkdir(parents=True, exist_ok=True)
     dataset = dataset.copy()
     dataset["timestamp"] = pd.to_datetime(dataset["timestamp"], utc=True)
+    dataset = dataset.sort_values("timestamp", kind="stable")
     before = dataset.loc[dataset["timestamp"] < origin]
     after = dataset.loc[dataset["timestamp"] >= origin]
     stations = sorted(before["station_id"].unique())
@@ -678,8 +655,23 @@ def run_fold(
                 rows_per_day=8,
                 now=origin,
             )
-        with inject_data_sources(history_csv):
-            refresh(settings, now=origin, offline_dataset=before)
+        refresh_result = refresh(
+            settings,
+            now=origin,
+            offline_dataset=before,
+            offline_history_csv=history_csv,
+            offline_config=cfg,
+        )
+        if not isinstance(refresh_result, dict) or refresh_result.get("state") not in (
+            "success",
+            "partial",
+        ):
+            detail = (
+                refresh_result.get("error_code")
+                if isinstance(refresh_result, dict)
+                else "invalid_result"
+            )
+            raise RuntimeError(f"replay_refresh_failed: {detail or 'unknown'}")
         published = publication(settings)
         fold.regime_ref = (published or {}).get("regime_ref")
         # A21-B5.1: Der Fold weist den Vertrag aus, den der Lauf tatsächlich
