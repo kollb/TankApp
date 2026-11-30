@@ -631,6 +631,8 @@ _METRIC_KNOWN_ROUTES = frozenset(
         "/api/v1/stats/summary",
         "/api/v1/day",
         "/api/v1/jobs",
+        "/api/lab/replay",
+        "/api/v1/lab/replay",
         "/api/v1/jobs/run",
     )
 )
@@ -1339,6 +1341,52 @@ class Handler(SimpleHTTPRequestHandler):
         # Keep-Alive-Verbindung sauber bleibt (Fehlercodes unverändert).
         payload = self._payload()
         if payload is None:
+            return
+
+        # --- A21-B5.4: Historie nachrechnen (Labor-Knopf) --------------
+        # ``POST /api/lab/replay`` mit ``{"from_date": "2026-07-01"}`` (oder
+        # ``"2026-04-01"``) startet den Replay-Job asynchron. Fortschritt,
+        # Log und Zustand laufen über dieselben Dateien wie die
+        # Intervall-Jobs (``runtime/jobs/replay.*``), damit das Labor keinen
+        # zweiten Statuskanal braucht.
+        if norm_path in ("/api/lab/replay", "/api/v1/lab/replay"):
+            scheduler = getattr(self.data, "scheduler", None)
+            if (
+                not getattr(self.data, "jobs_enabled", False)
+                or not getattr(self.data.settings, "gui_job_start", True)
+                or scheduler is None
+            ):
+                # Ohne Job-Betrieb existiert der Knopf nicht (dieselbe Regel
+                # wie beim GUI-Startknopf): ein Replay braucht die
+                # Modellkette, nicht nur den Lesepfad.
+                self.json({"error_code": "not_found"}, 404)
+                return
+            from .replay_job import (
+                REPLAY_FROM_DEFAULT,
+                start_replay,
+                validate_from_date,
+            )
+
+            raw_from = payload.get("from_date") or REPLAY_FROM_DEFAULT
+            raw_to = payload.get("to_date")
+            try:
+                from_date = validate_from_date(raw_from)
+                res = start_replay(
+                    self.data.settings,
+                    from_date=from_date,
+                    to_date=str(raw_to).strip() if raw_to else None,
+                )
+            except ValueError as exc:
+                self.json({"error_code": "invalid_from_date", "detail": str(exc)}, 400)
+                return
+            except Exception:
+                self.json({"error_code": "server_error"}, 503)
+                return
+            status = 202 if res.get("status") == "started" else 200
+            if res.get("status") == "running":
+                self.json({**res, "error_code": "job_already_running"}, 409)
+                return
+            self.json(res, status)
             return
 
         # --- Startknopf im GUI: POST /api/v1/jobs/{job}/run (B6) ---

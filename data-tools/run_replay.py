@@ -130,6 +130,21 @@ def main(argv: list[str] | None = None) -> int:
         help="Ursprungsstunden (Wanduhr, kommagetrennt)",
     )
     parser.add_argument("--legacy-history-rows", type=int, default=0)
+    # A21-B5.4: Evidenz-Modus. Ohne ``--record`` bleibt der Lauf ein Bericht
+    # (Abnahme); mit ``--record`` schreibt jeder Tag seine Abrechnung als
+    # ``source="replay"`` in den Advice-Store und die Früh-Kalibrierung läuft
+    # danach automatisch, sobald n ≥ 30 erreicht ist.
+    parser.add_argument(
+        "--record",
+        action="store_true",
+        help="Replay-Evidenz in den Advice-Store schreiben (+ Früh-Kalibrierung)",
+    )
+    parser.add_argument(
+        "--data-dir",
+        type=Path,
+        default=None,
+        help="Datenverzeichnis der App für --record (Default: TANKAPP_DATA_DIR)",
+    )
     parser.add_argument("--out", type=Path, default=Path("results/replay"))
     parser.add_argument("--workdir", type=Path, default=Path("results/replay/work"))
     args = parser.parse_args(argv)
@@ -151,6 +166,39 @@ def main(argv: list[str] | None = None) -> int:
     sample = dataset.loc[dataset["timestamp"] == dataset["timestamp"].min()].iloc[0:1]
     probe = workspace_settings(args.workdir / "probe", sample, fuel=args.fuel)
     cfg = engine_config(probe)
+    if args.record:
+        # Evidenz-Modus: derselbe Datensatz, dieselbe Kette — nur mit
+        # Ablage. ``--last-day`` ist exklusiv, ``run_replay_job`` erwartet
+        # den letzten eingeschlossenen Tag.
+        import dataclasses
+        import datetime as dt
+
+        from app.replay_job import run_replay_job
+
+        last_included = (
+            dt.date.fromisoformat(args.last_day) - dt.timedelta(days=1)
+        ).isoformat()
+        settings = Settings.from_env()
+        if args.data_dir is not None:
+            settings = dataclasses.replace(
+                settings,
+                data=args.data_dir,
+                archive=args.data_dir / "raw",
+            )
+        summary = run_replay_job(
+            settings,
+            from_date=args.first_day,
+            to_date=last_included,
+            dataset=dataset,
+            settings_factory=lambda workdir: workspace_settings(
+                workdir, dataset, fuel=args.fuel
+            ),
+            cfg=cfg,
+            fuel=args.fuel,
+        )
+        print(json.dumps(summary, indent=2, ensure_ascii=False, default=str))
+        return 0 if summary.get("status") == "ok" else 1
+
     origins = fold_origins(
         args.first_day,
         args.last_day,

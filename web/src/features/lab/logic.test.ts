@@ -4,7 +4,9 @@ import {
   CALIBRATION_QUARTILE_BELOW,
   calibrationBarLabel,
   calibrationBins,
+  REPLAY_OPTIONS,
   gateCountdown,
+  gateStageLabel,
   jobRunLine,
   picpExplanation,
   reliabilityBinView,
@@ -199,5 +201,27 @@ describe("Labor: Gate-Countdown und Void-Diagnose (AP4)", () => {
     expect(jobRunLine({ last_success_at: recent, error_detail: "influx_read_failed" })).toContain(
       "letzter Fehler: influx_read_failed",
     );
+  });
+});
+
+describe("A21-B5.4 — Stufen des Gates", () => {
+  it("nennt die vorläufige Stufe mit Nenner und Vorläufigkeit im selben Satz", () => {
+    expect(gateStageLabel("calibrated", 140)).toBe("Aktiv (voll kalibriert)");
+    expect(gateStageLabel("calibrated_early", 42)).toBe(
+      "Aktiv (vorläufig kalibriert · n=42/100)",
+    );
+    expect(gateStageLabel("raw", 12)).toBe("Sammeln läuft (n=12/30)");
+    // Unbekannte Stufe fällt nie auf „Aktiv“ zurück — Sammeln ist die ehrliche Seite.
+    expect(gateStageLabel(undefined, null)).toBe("Sammeln läuft (n=0/30)");
+    // Zähler reicht, Urteil fehlt: kein „Sammeln (36/30)“.
+    expect(gateStageLabel("raw", 36)).toBe("Kalibrierung ausstehend (n=36)");
+  });
+
+  it("bietet die beiden Replay-Startpunkte als benannte Optionen", () => {
+    expect(REPLAY_OPTIONS.map((option) => option.fromDate)).toEqual([
+      "2026-07-01",
+      "2026-04-01",
+    ]);
+    expect(REPLAY_OPTIONS[0].label).toContain("01.07.2026");
   });
 });

@@ -317,3 +317,34 @@ export function jobRunLine(job: { last_success_at?: string | null; finished_at?:
   const age = minutes < 90 ? `${minutes} min` : `${Math.round(minutes / 60)} h`;
   return `Letzter erfolgreicher Lauf: vor ${age}${error}`;
 }
+
+/** A21-B5.4: Stufen des M7-Gates — dieselben Grenzen wie `app/gate_context.py`. */
+export type GateStage = "raw" | "calibrated_early" | "calibrated";
+
+/**
+ * Stufenbezeichnung im Klartext. Die vorläufige Stufe nennt ihren Nenner und
+ * ihre Vorläufigkeit im selben Satz — „Aktiv“ allein wäre eine Vollfreigabe.
+ */
+export function gateStageLabel(
+  stage: unknown,
+  n: number | null,
+  target: number = GATE_TARGET_N,
+): string {
+  const count = Math.max(0, Math.round(n ?? 0));
+  if (stage === "calibrated") return "Aktiv (voll kalibriert)";
+  if (stage === "calibrated_early") {
+    return `Aktiv (vorläufig kalibriert · n=${count}/${target})`;
+  }
+  // Zähler reicht, Urteil fehlt: „Sammeln läuft (n=36/30)“ wäre falsch.
+  if (count >= GATE_EARLY_N) return `Kalibrierung ausstehend (n=${count})`;
+  return `Sammeln läuft (n=${count}/${GATE_EARLY_N})`;
+}
+
+/**
+ * Startpunkte des Labor-Knopfs. Der Standard ist die aktive Regime-Kante; der
+ * zweite Wert geht bis zur Bodenkante der 12-Uhr-Regel zurück.
+ */
+export const REPLAY_OPTIONS = [
+  { fromDate: "2026-07-01", label: "Historie nachrechnen (seit 01.07.2026)" },
+  { fromDate: "2026-04-01", label: "ab 01.04.2026" },
+] as const;

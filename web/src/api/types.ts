@@ -507,6 +507,16 @@ export interface LiveAdviceStats {
   gate_reliability_slope?: number | null;
   gate_reliability_ok?: boolean;
   gate_status?: string | null;
+  // A21-B5.4: Zwei-Stufen-Freigabe (raw / calibrated_early / calibrated) und
+  // die ehrliche Aufteilung der Gate-Zeilen nach Herkunft.
+  gate_stage?: string | null;
+  gate_stage_label?: string | null;
+  calibrated_early?: boolean;
+  release_ready?: boolean;
+  gate_n_live?: number | null;
+  gate_n_replay?: number | null;
+  replay_n?: number | null;
+  replay_days?: number | null;
   gate_context_key?: string | null;
   gate_context?: Record<string, unknown>;
   gate_target_n?: number | null;

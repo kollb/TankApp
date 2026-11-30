@@ -20,7 +20,7 @@ import json
 import math
 import statistics
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
 
 from .data import haversine_km, metadata, publication
 from . import metrics
@@ -1612,7 +1612,10 @@ def _previous_recommendation_action(settings) -> str | None:
 
 
 def evaluate_decide(
-    live_data, params: dict[str, Any], read: ReadBundle | None = None
+    live_data,
+    params: dict[str, Any],
+    read: ReadBundle | None = None,
+    on_snapshot: Callable[[dict[str, Any], dict[str, Any]], None] | None = None,
 ) -> dict[str, Any]:
     """Entscheidung rechnen.
 
@@ -1621,6 +1624,14 @@ def evaluate_decide(
     innerhalb dieses Aufrufs einen Stand. ``/overview`` reicht denselben
     Zustand an ``stats_summary`` weiter, damit beide Antwortteile aus einer
     Rechnung stammen.
+
+    ``on_snapshot`` ist der **Messhaken des Replays** (A21-B5.4): Er bekommt
+    ``(store, episode)`` genau nach dem Ledger-Schreibvorgang. Der Replay
+    braucht den Snapshot *in-memory*, weil die 90-Tage-Retention historische
+    Tage beim nächsten Speichern auslagert — auf der Platte wäre der Beweis
+    nach dem Lauf weg. Der Haken ändert keine Entscheidung; ein Fehler in
+    ihm darf die Antwort nicht kippen (dieselbe Regel wie bei der
+    Verfügbarkeitsmetrik).
     """
     fuel = (params.get("fuel") or "e10").lower()
     if fuel not in FUELS:
@@ -1920,6 +1931,12 @@ def evaluate_decide(
     )
     gate_entry = select_gate_cohort(advice_stats, gate_context)
     is_calibrated = bool(gate_entry.get("calibrated", False))
+    # A21-B5.4: Die vorläufige Stufe (30 ≤ n < 100) trägt ebenfalls eine
+    # Handlung — aber ausdrücklich als „vorläufig kalibriert“ gekennzeichnet
+    # und nur solange der Vertragskontext vollständig ist. Sie ersetzt die
+    # volle Stufe nicht: ``calibrated`` bleibt das starke Urteil.
+    is_calibrated_early = bool(gate_entry.get("calibrated_early", False))
+    release_ready = bool(is_calibrated or is_calibrated_early)
 
     thresholds, tuning = bundle.thresholds, bundle.tuning
 
@@ -2107,7 +2124,7 @@ def evaluate_decide(
         blocking_reasons.append("tank_full")
     if quantity_mode == "what_if":
         blocking_reasons.append("what_if_only")
-    if not is_calibrated:
+    if not release_ready:
         blocking_reasons.append("m7_pending")
     if blocking_reasons:
         action = "no_advice"
@@ -2294,6 +2311,12 @@ def evaluate_decide(
             clock=live_data.clock,
             store=store,
         )
+        if on_snapshot is not None:
+            try:
+                on_snapshot(_, ep)
+            except Exception:
+                # Der Messhaken ist Beobachtung, kein Entscheidungsbestandteil.
+                pass
 
     return {
         "primary": {
@@ -2382,6 +2405,17 @@ def evaluate_decide(
             "default_fills": wh_default_n,
         },
         "calibrated": is_calibrated,
+        # A21-B5.4: Zwei-Stufen-Freigabe sichtbar machen — die GUI zeigt
+        # „Aktiv (vorläufig kalibriert · n=XX/100)“ statt eines blanken
+        # „kalibriert“, und ``release_ready`` ist die gemeinsame Wahrheit
+        # für die Sperrkette.
+        "calibrated_early": is_calibrated_early,
+        "release_ready": release_ready,
+        "gate_stage": gate_entry.get("gate_stage"),
+        "gate_stage_label": gate_entry.get("gate_stage_label"),
+        "gate_n_live": gate_entry.get("gate_n_live"),
+        "gate_n_replay": gate_entry.get("gate_n_replay"),
+        "early_calibration": gate_entry.get("early_calibration"),
         # A21-B5.1 (#211): Gültigkeitsbereich dieser M7-Entscheidung — die
         # Antwort unterscheidet historische Güte (``personal_stats``),
         # Vertragsfreigabe (``calibrated`` + ``gate_context``) und aktuelle

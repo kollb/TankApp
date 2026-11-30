@@ -118,3 +118,61 @@ und tragen in der App nie die Kalibrierungs-Sprache (UI.md, Woche).
   [docs/planung/LUECKEN.md](../planung/LUECKEN.md).
 - Das Ereignis-„Warten lohnt“ bewertet den Tagesverlauf nach Anker; die
   VOT-/Fahrtkostenlogik steht im Ledger-Settlement, nicht im Replay.
+
+## Replay als Kohorten-Evidenz (A21-B5.4, seit 0.81.0)
+
+Der Harness oben bewertet einen Lauf und schreibt einen Bericht. Seit 0.81.0
+kann derselbe Lauf zusätzlich **Evidenz** liefern:
+
+```bash
+# Historie ab der aktiven Regime-Kante bis gestern, Evidenz in den Store
+.venv/bin/python data-tools/run_replay.py --synthetic --first-day 2026-07-01 \
+    --last-day 2026-11-29 --origin-hours 12 --record --days 200
+```
+
+- **Ein Ursprung je Tag** auf `TANKAPP_DECISION_HOUR` (Standard 12 Uhr). Der
+  Fold schneidet Historie und Live-Eingänge vor dem Ursprung; Preise danach
+  dienen nur der Abrechnung — kein Blick in die Zukunft.
+- **Abrechnung wie im Betrieb:** `app/replay.py::fold_evidence` liest den
+  Ledger-Snapshot in-memory (die 90-Tage-Retention lagert historische Tage
+  beim Speichern aus) und rechnet mit derselben θ = 1 ct/L-Regel und
+  derselben Gleichstandsregel ab wie `_settle_one_snapshot`.
+- **Gemessen wird die Tabellenaktion** (`action` im Snapshot, Shadow-Betrieb),
+  nicht die durch M7 gesperrte Anzeige. Tage ohne Tabellenaktion bleiben
+  `no_advice`; der Laufbericht zählt sie unter `skip_reasons` **und** nennt in
+  `decline_reasons`, warum die Tabelle schwieg (`quality_gate`,
+  `no_anchor`, `no_window`, `gray_zone` …). Ohne diese zweite Zählung bliebe
+  „viele Tage `no_advice`“ eine Antwort ohne Ursache.
+- **Ablage:** `store["replay"]["settlements"]`, jede Zeile mit
+  `source="replay"`. Schlüssel ist Emit-Zeitpunkt + Station + Kraftstoff →
+  ein zweiter Lauf über dieselben Tage fügt nichts doppelt hinzu.
+  `store["replay"]["runs"]` führt je Lauf einen knappen Bericht (Zeitraum,
+  Tage, geschrieben/übersprungen, Aktionen, `skip_reasons`,
+  `decline_reasons`). Beide Bereiche sind gedeckelt (500 Zeilen, 50 Läufe):
+  Der Store hat eine harte 10-MB-Grenze, und ein Replay darf den Live-Ledger
+  nicht dorthin treiben.
+- **Wirkung:** `compute_advice_stats` zählt Live- und Replay-Zeilen über
+  dieselbe Messdefinition (`gate_row_from`) **gemeinsam** ins Gate und weist
+  die Aufteilung als `gate_n_live`/`gate_n_replay` aus. Tagebuch, Wallet und
+  die 30-Tage-Anzeige bleiben Live.
+- **Danach automatisch:** `app/calibration_job.py::run_calibration` ab
+  `n ≥ 30` (Isotonic + Split-Conformal, siehe
+  [Engine](ENGINE.md#früh-kalibrierung-seit-0810)).
+
+Start aus der App: `POST /api/lab/replay` (Labor-Knopf „Historie
+nachrechnen“), Fortschritt unter `GET /api/v1/jobs`
+(`jobs.replay.progress`, „Tag 45/150 · …“).
+
+**Laufzeit und Platz.** Ein Fold fährt die volle Modellkette (Fit, Bootstrap,
+Backtest, Veröffentlichung); gemessen mit dem Ersatzbestand (2 Stationen)
+≈ 20 s je Tag — 150 Tage sind also gut eine Stunde, mit mehr Stationen länger.
+Deshalb läuft der Job im Hintergrund und der Knopf ist währenddessen gesperrt.
+Jeder Fold braucht ~8 MB Arbeitsverzeichnis; **erfolgreiche** Folds räumen
+ihr Verzeichnis nach dem Schreiben der Evidenz auf, gescheiterte bleiben unter
+`runtime/replay/folds/fold-XXXX/` zum Nachsehen. Ein zweiter Lauf über dieselben
+Tage schreibt nichts doppelt (`ids` aus Emit-Zeitpunkt, Station und Kraftstoff).
+
+**Grenze:** Der Evidenz-Lauf braucht echte InfluxDB-Historie. Ein Lauf ohne
+Zugang endet als `waiting` mit `influx_unavailable`; ein Lauf gegen den
+Ersatzbestand ist Regression, kein Betriebsnachweis
+([LUECKEN](../planung/LUECKEN.md)).

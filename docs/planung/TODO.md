@@ -1,11 +1,12 @@
 # Notwendige nächste Schritte
 
-> Stand: 29.11.2026 · App-Version 0.80.0
+> Stand: 29.11.2026 · App-Version 0.81.0
 
 ## Inhaltsverzeichnis
 
 - [A14: Rechts- und Terminbasis klären](#a14-rechts--und-terminbasis-klären)
 - [N1: NAS/Pi-Integrationsfehler beheben](#n1-naspi-integrationsfehler-beheben)
+- [B54: Replay-Evidenz im Betrieb erzeugen](#b54-replay-evidenz-im-betrieb-erzeugen)
 
 **Statusmodell:** Drei Zustände, keine vierte Liste. **Offen** sind A14 und
 NP2 unten — die einzigen P0-Aufträge dieser Datei. **Zustandsgesperrt** ist
@@ -75,3 +76,31 @@ Gegenproben des Befunds laufen als dauerhafte Regressionstests.
   tatsächlich durchsetzen (S2). **Abnahme:** Cold-cache-Erstabruf,
   Tokenentzug und 24-h-Offline-Cache mit aktivem Worker im echten Browser
   testen; keine Abschaltung des Workers nur für diese Zusicherungen.
+
+### B54: Replay-Evidenz im Betrieb erzeugen
+
+**P1 · einmalig, danach ist die vorläufige Stufe belegt oder begründet
+abgelehnt.**
+
+- [ ] Auf dem NAS `POST /api/lab/replay` mit `{"from_date": "2026-07-01"}`
+  auslösen (oder `data-tools/run_replay.py … --record`). Abnahmekriterium:
+  `GET /api/v1/jobs` → `jobs.replay.state` endet in `success`, und
+  `stats/summary` meldet `gate_n_replay > 0` sowie `gate_n_live +
+  gate_n_replay = gate_n`.
+- [ ] Laufbericht festhalten: `skip_reasons` (Tage ohne Tabellenaktion mit
+  `decline_reason`) und `actions` (wait/refuel_now/refuel_elsewhere).
+  Abnahmekriterium: Für jeden übersprungenen Tag steht ein Grund; kein Tag
+  „verschwindet“.
+- [ ] Stufe prüfen: `gate_stage` ist `calibrated_early` (mit
+  `early_calibration.status = accepted_early`, `picp ≥ 0.90`) **oder**
+  `raw` mit `early_calibration.status = rejected_validation` und
+  nachvollziehbarem Grund. Abnahmekriterium: Beide Ausgänge sind zulässig —
+  ein stilles „Aktiv“ ohne Artefakt ist es nicht.
+- [ ] Ergebnis in `docs/planung/LUECKEN.md` (Zeile „A21-B5.4
+  Replay-Evidenz“) durch die gemessenen Zahlen ersetzen.
+
+**Abnahme:** `jobs.replay.state = success`, `gate_n = gate_n_live +
+gate_n_replay > 0`, für jeden übersprungenen Tag ein `skip_reason`-Eintrag, und
+`gate_stage` entweder `calibrated_early` mit `early_calibration.status =
+accepted_early` und `picp ≥ 0.90` oder `raw` mit dokumentiertem
+Ablehnungsgrund.

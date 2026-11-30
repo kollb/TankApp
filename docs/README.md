@@ -1,6 +1,6 @@
 # Dokumentation
 
-> Stand: 29.11.2026 · App-Version **0.80.0**
+> Stand: 29.11.2026 · App-Version **0.81.0**
 > Dieser Index ist kein pauschaler Prüfvermerk für alle verlinkten Dokumente.
 > Technische Einzelreferenzen behalten ihren jeweiligen Prüfstand.
 
@@ -52,6 +52,7 @@
 | [Qualität](entwicklung/QUALITAET.md) | Demo-Stack, Browser-Prüfungen und Messbudgets |
 | [Prüfstände](entwicklung/PRUEFSTAENDE.md) | Nicht gegen die aktuelle App-Version geprüfte Referenzen |
 | [Dokumentationspflege](entwicklung/DOKUMENTATION.md) | Ordnerstruktur, Aufräumprotokoll und Pflegekonventionen |
+| [QS-Prüfprotokoll A21-B5.4](entwicklung/QS-PRUEFUNG-A21-B5-4.md) | Übergabe an die unabhängige Prüfung: Umsetzung, Abweichungen, Prüfwege, offene Grenzen |
 | [Projektstand](planung/LUECKEN.md) | Implementiert, unbewiesen oder bewusst begrenzt |
 | [TODO](planung/TODO.md) | Offene Aufgaben mit Abhängigkeiten und Abnahmekriterien |
 | [Regime-Plan](planung/REGIME.md) | Geplante Regime-Behandlung, Messstand und offene Rechtsfragen |

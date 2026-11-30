@@ -8,7 +8,9 @@ import {
   COHORT_LABEL,
   GATE_EARLY_N,
   GATE_TARGET_N,
+  REPLAY_OPTIONS,
   gateCountdown,
+  gateStageLabel,
   jobRunLine,
   picpExplanation,
   voidReasonViews,
@@ -27,6 +29,7 @@ const JOB_DISPLAY_NAMES: Record<string, string> = {
   settlement: "Empfehlungs-Abrechnung",
   selection: "Stations-Selektion",
   archive: "Archiv-Abgleich",
+  replay: "Historie nachrechnen",
 };
 
 function isRunningJob(job: JobStatus | null | undefined): boolean {
@@ -75,6 +78,8 @@ export function LabDiagnosis({
   const [jobsError, setJobsError] = useState<string | null>(null);
   const [jobsLoaded, setJobsLoaded] = useState(false);
   const [displayPct, setDisplayPct] = useState<number>(0);
+  const [replayPending, setReplayPending] = useState<string | null>(null);
+  const [replayNote, setReplayNote] = useState<string | null>(null);
   const wasRunningRef = useRef(false);
   const activeRunKeyRef = useRef<string | null>(null);
   const onJobCompleteRef = useRef(onJobComplete);
@@ -101,10 +106,35 @@ export function LabDiagnosis({
     return () => controller.abort();
   }, [fetchJobs]);
 
+  // A21-B5.4: „Historie nachrechnen“ — startet den Replay-Job und lädt die
+  // Kennzahlen nach Abschluss neu (``onJobComplete`` feuert, sobald kein Job
+  // mehr läuft; der Fortschritt kommt aus demselben ``jobs``-Poll).
+  const startReplay = useCallback(
+    async (fromDate: string) => {
+      setReplayPending(fromDate);
+      setReplayNote(null);
+      try {
+        await api.post("lab/replay", { from_date: fromDate });
+        setReplayNote(`Replay seit ${fromDate} gestartet — Fortschritt oben.`);
+        await fetchJobs();
+      } catch (error: unknown) {
+        const message = error instanceof Error ? error.message : "replay_failed";
+        setReplayNote(
+          message.includes("job_already_running")
+            ? "Es läuft bereits ein Replay — Fortschritt oben."
+            : `Replay nicht gestartet (${message}).`,
+        );
+      } finally {
+        setReplayPending(null);
+      }
+    },
+    [fetchJobs],
+  );
+
   const activeJobEntry = useMemo(() => {
     const map = jobs?.jobs;
     if (!map) return null;
-    for (const key of ["models", "settlement", "selection", "archive"]) {
+    for (const key of ["replay", "models", "settlement", "selection", "archive"]) {
       const candidate = map[key];
       if (isRunningJob(candidate)) return { key, job: candidate! };
     }
@@ -173,6 +203,11 @@ export function LabDiagnosis({
     estimatedDaysRemaining: num(live.estimated_days_remaining),
     noAdviceCount,
   });
+  const gateStage = text(live.gate_stage);
+  const stageText =
+    text(live.gate_stage_label) ?? gateStageLabel(gateStage, n, target);
+  const replayN = num(live.gate_n_replay ?? live.replay_n);
+  const liveN = num(live.gate_n_live);
   const calibrationMode = text(gateContext.calibration_mode);
   const decisionContract = text(gateContext.decision_contract);
   const fuel = text(gateContext.fuel);
@@ -274,13 +309,60 @@ export function LabDiagnosis({
           </dt>
           <dd>
             {countdown.text}
+            <M3Chip
+              tone={gateStage === "calibrated" ? "go" : gateStage === "calibrated_early" ? "wait" : "neutral"}
+            >
+              {stageText}
+            </M3Chip>
+            {(replayN ?? 0) > 0 && (
+              <p className="muted-line" style={{ marginTop: 4, fontSize: "11px" }}>
+                davon {countLabel(replayN ?? 0)} aus dem Replay
+                {liveN != null ? `, ${countLabel(liveN)} live` : ""} — gezählt wird gemeinsam,
+                getrennt ausgewiesen.
+              </p>
+            )}
             {countdown.explanation && (
               <p className="muted-line" style={{ marginTop: 4, fontSize: "11px" }}>
                 {countdown.explanation}
               </p>
             )}
+            {/* Der Knopf bleibt im DOM, auch wenn er nicht wirken kann: Er
+                erscheint mit der Karte (kein Layout-Sprung nach dem ersten
+                Abruf — CLS-Budget 0,1 auf ?tab=labor) und ist ohne
+                Job-Betrieb deaktiviert. Der Grund steht in der Statuszeile,
+                ein aktiver Knopf, der nur 404 liefert, wäre eine leere
+                Zusage. */}
+            <div
+              className="lab-replay-actions"
+              role="group"
+              aria-label="Historie nachrechnen"
+            >
+              {REPLAY_OPTIONS.map((option) => (
+                <button
+                  key={option.fromDate}
+                  type="button"
+                  className="secondary-action"
+                  disabled={
+                    jobsEnabled !== true ||
+                    replayPending !== null ||
+                    activeJobEntry?.key === "replay"
+                  }
+                  onClick={() => void startReplay(option.fromDate)}
+                >
+                  {replayPending === option.fromDate ? "Startet …" : option.label}
+                </button>
+              ))}
+            </div>
+            {replayNote && (
+              <p className="muted-line" role="status" style={{ marginTop: 4, fontSize: "11px" }}>
+                {replayNote}
+              </p>
+            )}
             {jobsEnabled === false && (
               <span className="muted-line"> · Hintergrundjobs sind in diesem Dienst aus (--jobs)</span>
+            )}
+            {jobsLoaded && jobsError !== null && (
+              <span className="muted-line"> · Job-Status nicht verfügbar — kein Replay-Start</span>
             )}
           </dd>
         </div>

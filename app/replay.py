@@ -108,13 +108,25 @@ class ReplayFold:
     gate_new_context: dict[str, Any] | None = None
     gate_legacy_calibrated: bool | None = None
     gate_legacy_n: int | None = None
+    # A21-B5.4: Beweisstück des Tages — der Ledger-Snapshot (Tabellenaktion,
+    # Verteilungs-P, Fenster) plus die aus den historischen Preisen
+    # abgerechnete Realisierung. ``app/replay_job.py`` schreibt daraus die
+    # Replay-Evidenz in den Store; im Report steht nur die Bewertung, nicht
+    # der ganze Snapshot.
+    evidence: dict[str, Any] | None = None
     error: str | None = None
 
     def as_dict(self) -> dict[str, Any]:
         out = {
-            key: value for key, value in self.__dict__.items() if key != "pit_values"
+            key: value
+            for key, value in self.__dict__.items()
+            if key not in ("pit_values", "evidence")
         }
         out["pit_values"] = list(self.pit_values)
+        if self.evidence:
+            out["evidence"] = {
+                key: value for key, value in self.evidence.items() if key != "snapshot"
+            }
         return out
 
 
@@ -539,6 +551,80 @@ def synthetic_holdout(
     return pd.concat(rows, ignore_index=True)
 
 
+def fold_evidence(
+    snapshot: dict[str, Any] | None,
+    origin: pd.Timestamp,
+    truth_by_station: dict[str, pd.Series],
+) -> dict[str, Any]:
+    """Tagesbeweis aus dem Ledger-Snapshot + historischer Realisierung.
+
+    Der Snapshot trägt die **Tabellenaktion** (``action``) und die
+    Verteilungs-P (``p_correct``/``p_source``), also genau das, was im
+    Shadow-Betrieb gemessen wird. Die Realisierung kommt aus den
+    historischen Preisen **nach** dem Ursprung — der Replay braucht dafür
+    keinen InfluxDB-Lesezugriff zur Abrechnungszeit.
+
+    Abrechnungsregeln sind dieselben wie im Live-Settlement
+    (``app/feedback.py::_settle_one_snapshot``, θ = 1 ct/L, gleiche
+    Gleichstandsregel): Nur so sind Replay- und Live-Zeilen im Gate
+    vergleichbar.
+    """
+    from .feedback import _parse_ts
+    from .outcomes import symmetric_threshold_outcome, threshold_outcome
+
+    newest = snapshot
+    if not isinstance(newest, dict) or not newest.get("emitted_at"):
+        return {"reason": "no_snapshot"}
+    stamped = _parse_ts(newest.get("emitted_at"))
+    if stamped is None or abs((stamped - origin.to_pydatetime()).total_seconds()) > 60:
+        # Die 30-Minuten-Kollapsregel hat keinen neuen Snapshot geschrieben —
+        # derselbe Tag zweimal zu zählen wäre doppelte Evidenz.
+        return {"reason": "collapsed"}
+    action = newest.get("action")
+    if action == "no_advice":
+        return {
+            "reason": "no_advice",
+            "action": action,
+            "decline_reason": newest.get("decline_reason"),
+        }
+    truth = truth_by_station.get(str(newest.get("station_id")))
+    if truth is None or truth.empty:
+        return {"reason": "no_truth", "action": action}
+    start = _parse_ts(newest.get("window_start"))
+    end = _parse_ts(newest.get("window_end"))
+    window = truth
+    if start is not None and end is not None:
+        window = truth.loc[(truth.index >= start) & (truth.index <= end)]
+    if window.empty:
+        window = truth.loc[truth.index > origin]
+    if window.empty:
+        return {"reason": "no_realized_price", "action": action}
+    anchor = newest.get("price_now")
+    try:
+        anchor_value = float(anchor)
+        p_real = float(window.min())
+    except (TypeError, ValueError):
+        return {"reason": "no_emit_price", "action": action}
+    saving = anchor_value - p_real
+    theta = 0.01
+    if action == "wait":
+        outcome = symmetric_threshold_outcome(saving, theta)
+    elif action == "refuel_now":
+        outcome = threshold_outcome(saving, theta, positive_is_win=False)
+    elif action == "refuel_elsewhere":
+        outcome = symmetric_threshold_outcome(saving, theta)
+    else:
+        return {"reason": f"unknown_action:{action}", "action": action}
+    return {
+        "snapshot": newest,
+        "action": action,
+        "p_realized": round(p_real, 3),
+        "p_emit": round(anchor_value, 3),
+        "saving_ct": round(saving * 100.0, 2),
+        "outcome": outcome,
+    }
+
+
 def run_fold(
     *,
     dataset: pd.DataFrame,
@@ -681,7 +767,20 @@ def run_fold(
             query=_query,
             clock=lambda: origin.to_pydatetime(),
         )
-        decision = evaluate_decide(live, dict(params or DECISION_PARAMS))
+        # A21-B5.4: Der Ledger-Snapshot wird **in-memory** mitgenommen — die
+        # 90-Tage-Retention lagert historische Tage beim Speichern aus, auf
+        # der Platte wäre der Tagesbeweis nach dem Lauf nicht mehr da.
+        captured: dict[str, Any] = {}
+        decision = evaluate_decide(
+            live,
+            dict(params or DECISION_PARAMS),
+            # Der Snapshot selbst wird festgehalten, nicht der Store: Die
+            # Retention archiviert alte Episoden beim Speichern aus dem
+            # Store-Dict — der Snapshot-Knoten bleibt dabei erhalten.
+            on_snapshot=lambda _store, ep: captured.update(
+                snapshot=(ep or {}).get("last_snapshot") or captured.get("snapshot")
+            ),
+        )
         primary = decision.get("primary") or {}
         fold.action = primary.get("action")
         anchor = (primary.get("station") or {}).get("price_now")
@@ -708,11 +807,18 @@ def run_fold(
             )
             fold.net_benefit_ct = decision_result["net_benefit_ct"]
             fold.regret_ct = decision_result["regret_ct"]
-        fold.gate_new_calibrated = decision.get("calibrated")
+        fold.gate_new_calibrated = decision.get(
+            "release_ready", decision.get("calibrated")
+        )
         fold.gate_new_context = decision.get("gate_context")
         from app.feedback import load_store
 
         store = load_store(settings)
+        # A21-B5.4: Der Tagesbeweis wird **vor** der Bewertung des Gates
+        # abgeleitet — er beschreibt den Snapshot, nicht das Verdict.
+        fold.evidence = fold_evidence(
+            captured.get("snapshot"), origin, truth_by_station
+        )
         legacy = legacy_mixed_verdict(store)
         fold.gate_legacy_calibrated = legacy.get("calibrated")
         fold.gate_legacy_n = legacy.get("gate_n")

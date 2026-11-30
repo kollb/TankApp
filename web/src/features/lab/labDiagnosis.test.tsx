@@ -177,3 +177,118 @@ describe("AP4 — Gate-Status & Pipeline im Labor", () => {
     }
   });
 });
+
+describe("A21-B5.4 — Historie nachrechnen im Labor", () => {
+  beforeAll(() => {
+    (globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+  });
+  afterAll(() => {
+    delete (globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT;
+  });
+  afterEach(() => {
+    if (root) act(() => root?.unmount());
+    root = null;
+    host?.remove();
+    host = null;
+    vi.restoreAllMocks();
+  });
+
+  const stageStats = (overrides: Record<string, unknown> = {}): StatsSummaryResponse => ({
+    generated_at: "2026-11-29T10:00:00Z",
+    quality_metrics: { picp_95: 91.5 },
+    live_advice: {
+      gate_n: 42,
+      gate_n_live: 12,
+      gate_n_replay: 30,
+      replay_n: 30,
+      gate_stage: "calibrated_early",
+      gate_stage_label: "Aktiv (vorläufig kalibriert · n=42/100)",
+      min_recommendations: 100,
+      estimated_days_remaining: 58,
+      gate_context: {
+        fuel: "e10",
+        calibration_mode: "raw",
+        decision_contract: "decision-v1-sliding-60m",
+      },
+      ...overrides,
+    },
+  });
+
+  it("zeigt die vorläufige Stufe und die Herkunft der Zählung", async () => {
+    vi.spyOn(api, "get").mockResolvedValue({ jobs_enabled: true, jobs: {} });
+    host = document.createElement("div");
+    document.body.append(host);
+    root = createRoot(host);
+    await act(async () => root?.render(<LabDiagnosis stats={stageStats()} />));
+    await settle();
+
+    const text = host.textContent ?? "";
+    expect(text).toContain("Aktiv (vorläufig kalibriert · n=42/100)");
+    expect(text).toContain("davon 30 aus dem Replay");
+    expect(text).toContain("12 live");
+    expect(text).toContain("Historie nachrechnen (seit 01.07.2026)");
+    expect(text).toContain("ab 01.04.2026");
+  });
+
+  it("startet den Replay über POST /api/lab/replay mit dem gewählten Startdatum", async () => {
+    vi.spyOn(api, "get").mockResolvedValue({ jobs_enabled: true, jobs: {} });
+    const post = vi.spyOn(api, "post").mockResolvedValue({ status: "started" });
+    host = document.createElement("div");
+    document.body.append(host);
+    root = createRoot(host);
+    await act(async () => root?.render(<LabDiagnosis stats={stageStats()} />));
+    await settle();
+
+    const button = Array.from(host.querySelectorAll("button")).find((node) =>
+      (node.textContent ?? "").includes("01.04.2026"),
+    );
+    expect(button).not.toBeUndefined();
+    await act(async () => {
+      button?.dispatchEvent(new MouseEvent("click", { bubbles: true }));
+      await Promise.resolve();
+    });
+    await settle();
+
+    expect(post).toHaveBeenCalledWith("lab/replay", { from_date: "2026-04-01" });
+    expect(host.textContent).toContain("Replay seit 2026-04-01 gestartet");
+  });
+
+  it("zeigt ohne Job-Betrieb keinen Startknopf, sondern den Grund", async () => {
+    vi.spyOn(api, "get").mockResolvedValue({ jobs_enabled: false, jobs: {} });
+    host = document.createElement("div");
+    document.body.append(host);
+    root = createRoot(host);
+    await act(async () => root?.render(<LabDiagnosis stats={stageStats()} />));
+    await settle();
+
+    // Der Knopf bleibt im DOM (kein Layout-Sprung), ist aber nicht bedienbar:
+    // Ein aktiver Knopf, der nur 404 zurückgibt, wäre eine leere Zusage.
+    const buttons = Array.from(host.querySelectorAll("button")).filter((node) =>
+      (node.textContent ?? "").includes("Historie nachrechnen"),
+    );
+    expect(buttons).toHaveLength(1);
+    expect(buttons[0].disabled).toBe(true);
+    expect(host.textContent).toContain("Hintergrundjobs sind in diesem Dienst aus");
+  });
+
+  it("erklärt ein bereits laufendes Replay statt einen zweiten Start zu behaupten", async () => {
+    vi.spyOn(api, "get").mockResolvedValue({ jobs_enabled: true, jobs: {} });
+    vi.spyOn(api, "post").mockRejectedValue(new Error("job_already_running"));
+    host = document.createElement("div");
+    document.body.append(host);
+    root = createRoot(host);
+    await act(async () => root?.render(<LabDiagnosis stats={stageStats()} />));
+    await settle();
+
+    const button = Array.from(host.querySelectorAll("button")).find((node) =>
+      (node.textContent ?? "").includes("01.07.2026"),
+    );
+    await act(async () => {
+      button?.dispatchEvent(new MouseEvent("click", { bubbles: true }));
+      await Promise.resolve();
+    });
+    await settle();
+
+    expect(host.textContent).toContain("Es läuft bereits ein Replay");
+  });
+});

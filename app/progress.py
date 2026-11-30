@@ -53,6 +53,11 @@ PHASE_LABELS = {
     "publish": "Veröffentlichen",
     "sync": "Archiv-Sync",
     "settle": "Empfehlungen abrechnen",
+    # A21-B5.4: Replay-Job (historische Tage nachrechnen + Kalibrierung).
+    "replay_export": "Historie exportieren",
+    "replay_simulate": "Tage simulieren",
+    "replay_store": "Evidenz schreiben",
+    "calibration": "Kalibrierung bauen",
     "settle_load": "Daten laden",
     "settle_match": "Empfehlungen abgleichen",
     "settle_calibrate": "Kalibrierungskurve berechnen",
@@ -96,6 +101,26 @@ JOB_PHASE_SCHEDULES: dict[str, tuple[dict[str, float], list[str]]] = {
     "selection": (
         {"start": 0.0, "selection": 0.10, "publish": 0.90, "done": 1.0},
         ["start", "selection", "publish", "done"],
+    ),
+    # A21-B5.4: Der Replay-Job arbeitet die Tage seriell ab; der Löwenanteil
+    # des Balkens gehört der Simulation, Kalibrierung und Ablage sind kurz.
+    "replay": (
+        {
+            "start": 0.0,
+            "replay_export": 0.05,
+            "replay_simulate": 0.10,
+            "replay_store": 0.95,
+            "calibration": 0.97,
+            "done": 1.0,
+        },
+        [
+            "start",
+            "replay_export",
+            "replay_simulate",
+            "replay_store",
+            "calibration",
+            "done",
+        ],
     ),
 }
 

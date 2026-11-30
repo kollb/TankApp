@@ -81,7 +81,38 @@ jobs:
           done
           curl -fsS http://127.0.0.1:1356/api/v1/health | head -c 400
       - name: Lighthouse CI mit Budget
-        run: npx --yes @lhci/cli@0.15.x autorun --config=web/lighthouserc.json
+        # Ein rotes Budget ohne lesbare Ursache kostet einen Blindflug: Der
+        # LHCI-Log landet nur im Blob, Report und Artefakt sind von außen oft
+        # nicht erreichbar. Deshalb geht die Kurzfassung der verletzten
+        # Assertions als **Annotation** raus — dieselbe Regel wie beim
+        # NAS-Bild in tests.yml.
+        run: |
+          set +e
+          npx --yes @lhci/cli@0.15.x autorun --config=web/lighthouserc.json
+          status=$?
+          set -e
+          if [ "$status" -ne 0 ]; then
+            python - <<'PY'
+          import json
+          import pathlib
+
+          path = pathlib.Path(".lighthouseci/assertion-results.json")
+          broken = []
+          if path.is_file():
+              for item in json.loads(path.read_text(encoding="utf-8")):
+                  if item.get("passed", True) or item.get("level") != "error":
+                      continue
+                  broken.append(
+                      f"{item.get('auditId')}: {item.get('actual')} "
+                      f"(erwartet {item.get('operator')} {item.get('expected')}) "
+                      f"{item.get('url', '')}"
+                  )
+          message = " · ".join(broken[:6]) or "keine assertion-results.json"
+          message = message.replace("%", "%25").replace("\n", "%0A")
+          print(f"::error title=Lighthouse-Budget::{message}")
+          PY
+          fi
+          exit "$status"
         env:
           # Chrome aus dem Playwright-Cache; LHCI findet ihn über CHROME_PATH.
           CHROME_PATH: ${{ steps.chrome.outputs.path }}

@@ -4,6 +4,72 @@ Alle nennenswerten Änderungen ab jetzt. Format lose an
 [Keep a Changelog](https://keepachangelog.com/de/1.1.0/) angelehnt;
 Version folgt [Semantic Versioning](https://semver.org/lang/de/).
 
+## [0.81.0] – 2026-11-29
+
+**Kalibrierung per historischem Replay — vorläufige Stufe ab n = 30**
+
+- **Replay wird Evidenz (A21-B5.4).** `app/replay_job.py` fährt die
+  vorhandene Point-in-Time-Kette (`app/replay.py`: Fit → Bootstrap → PIT →
+  Projektion → Veröffentlichung → Entscheidung) je lokalem Tag um
+  `TANKAPP_DECISION_HOUR` und schreibt jeden abgerechneten Tag als
+  `source="replay"` in `store["replay"]`. Abgerechnet wird mit derselben
+  θ-Regel und derselben Gleichstandsregel wie im Live-Settlement; gemessen
+  wird die **Tabellenaktion** (Shadow), nicht die gesperrte Anzeige.
+  Das Gate zählt Live und Replay **gemeinsam**, weist die Aufteilung aber
+  getrennt aus (`gate_n_live`, `gate_n_replay`, `replay_n`, `replay_days`).
+  Tagebuch, Belege und 30-Tage-Zahlen bleiben Live — Replay erzeugt keine
+  Episoden.
+- **Zwei-Stufen-Gate.** `app/gate_context.py` definiert die Grenzen einmal
+  (`GATE_EARLY_MIN_N = 30`, `GATE_FULL_MIN_N = 100`); `M7_MIN_RECOMMENDATIONS`
+  leitet sich daraus ab. Stufe 1 `< 30` = `raw` (sammeln), Stufe 2
+  `30–99` = `calibrated_early` (Isotonic + Conformal zeitgetrennt
+  abgenommen, Freigabe ausdrücklich vorläufig), Stufe 3 `≥ 100` =
+  `calibrated`. Ausgespielt wird weiter die Verteilungs-P — die Kurve ändert
+  das **Urteil**, nicht die Zahl. Die vorläufige
+  Stufe öffnet nur mit vollständigem Vertragskontext, vorhandenem
+  Kalibrierungsartefakt und Punkt-Brier unter der besseren naiven Referenz
+  bei |Bias| ≤ 10 pp.
+- **Früh-Kalibrierung als Job (`run_calibration`).** `app/calibration_job.py`
+  baut aus der Gate-Evidenz einer Kohorte Isotonic (PAVA) und
+  Split-Conformal (`engine/conformal.py`), nimmt zeitlich getrennt ab
+  (frühere zwei Drittel lernen, letztes Drittel prüfen) und speichert das
+  Artefakt unter `store["calibration"][<context_key>]`. Zielabdeckung ist
+  PICP ≥ 90 %; eine Verschlechterung des Brier auf der Prüfmenge lehnt ab
+  (`rejected_validation`) und lässt die Stufe zu.
+- **Labor-Knopf „Historie nachrechnen“.** `POST /api/lab/replay` mit
+  `{"from_date": "2026-07-01"}` (oder `"2026-04-01"` bis zur Bodenkante der
+  12-Uhr-Regel) startet den Job asynchron, meldet Fortschritt als
+  „Tag 45/150 · …“ über `runtime/jobs/replay.progress.json` und läuft nach
+  Abschluss automatisch in die Früh-Kalibrierung. Die Karte
+  „Gate-Status & Pipeline“ zeigt neben „Tage bis n = 100“ die Stufe
+  („Aktiv (vorläufig kalibriert · n=42/100)“), die Replay-Herkunft und zwei
+  Startknöpfe; nach dem Lauf lädt die Seite die Kennzahlen neu.
+- **CLS auf der Übersicht.** Der GUI-Build setzt `preload`-Verweise für die
+  Inter-Schnitte und die Mono-Grundschrift (`web/vite.config.ts`,
+  `preloadFonts`): Die Schriften kamen bisher erst nach der CSS-Ausgabe und
+  setzten den Text nach dem ersten Malen neu — genau im Messfenster des
+  Lighthouse-Budgets (CLS ≤ 0,1). Geladen wird dieselbe Schrift, nur früher;
+  `font-display: swap` bleibt, ein unsichtbarer Text entsteht nicht.
+- **Kleine Ehrlichkeiten nach der Nachprüfung.** `n ≥ 30` ohne Urteil heißt
+  „Kalibrierung ausstehend (n=36)“ statt „Sammeln läuft (n=36/30)“. Die
+  Allzeitbilanz (`n_all`, `brier_all`, `brier_all_by_source`) zählt Live und
+  Replay gemeinsam; der A/B-Block der PIT-Kurve bleibt Live (sonst überdeckt
+  ein historischer Block die rohe Seite), der Replay-Beitrag steht getrennt
+  als `replay_brier`. „Tage bis n = 100“ schätzt aus der **Live**-Rate — ein
+  Replay-Block ist Evidenz, keine Tagesrate. Erfolgreiche Folds räumen ihr
+  Arbeitsverzeichnis (~8 MB je Tag) auf, gescheiterte bleiben zum Nachsehen.
+  Der Abrechnungslauf prüft die Früh-Kalibrierung einmal je lokalem Tag neu,
+  damit die vorläufige Stufe auch **ohne** Replay erreichbar ist. Jeder Lauf
+  trägt seinen Bericht in `store["replay"]["runs"]`; Replay-Settlements und
+  Läufe sind auf 500/50 gedeckelt, damit sie die 10-MB-Grenze des Stores
+  nicht verschieben.
+- **e10 `raw` bleibt ehrlich.** Der Replay erfindet keine Empfehlung: Tage
+  ohne Tabellenaktion erscheinen in `skip_reasons` **und** mit ihrem
+  `decline_reason` in `decline_reasons` — der Laufbericht trennt „Modellgüte
+  außerhalb Toleranz“ (`quality_gate`) von „keine Daten“. Ein Lauf ohne
+  InfluxDB-Zugang endet als `waiting` mit `influx_unavailable` statt als
+  „fertig“.
+
 ## [0.80.0] – 2026-11-29
 
 **Wochen-Heatmap liest wieder, Verläufe reichen 7 Tage, Lernphase wird erklärt**
