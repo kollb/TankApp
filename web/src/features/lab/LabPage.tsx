@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { api, ApiError, withQuery } from "../../api/client";
 import type {
   AdviceDiaryResponse,
@@ -44,32 +44,102 @@ export function LabPage() {
   const [outcome, setOutcome] = useState("");
   const [jobRefreshTick, setJobRefreshTick] = useState(0);
   const [error, setError] = useState("");
+  const [staleResources, setStaleResources] = useState<Set<string>>(() => new Set());
+  const markStale = (key: string, stale: boolean) => {
+    setStaleResources((current) => {
+      if (current.has(key) === stale) return current;
+      const next = new Set(current);
+      if (stale) next.add(key);
+      else next.delete(key);
+      return next;
+    });
+  };
+
+  const filterScope = `${city}|${fuel}`;
+  const summaryScopeRef = useRef(filterScope);
+  const diaryScopeRef = useRef(`${filterScope}|${outcome}`);
+  const stationsScopeRef = useRef(filterScope);
+  const stationDetailScopeRef = useRef("");
+  const heatScopeRef = useRef("");
+  const statsRef = useRef(stats);
+  statsRef.current = stats;
+  const diaryRef = useRef(diary);
+  diaryRef.current = diary;
+  const selectionRef = useRef(selection);
+  selectionRef.current = selection;
+  const stationsListRef = useRef(stationsList);
+  stationsListRef.current = stationsList;
+  const forecastRef = useRef(forecast);
+  forecastRef.current = forecast;
+  const seriesRef = useRef(series);
+  seriesRef.current = series;
+  const heatRef = useRef(heat);
+  heatRef.current = heat;
 
   useEffect(() => {
     const controller = new AbortController();
-    const load = async <T,>(path: string, setter: (v: T | null) => void) => {
+    const isSummaryScopeChange = summaryScopeRef.current !== filterScope;
+    const diaryKey = `${filterScope}|${outcome}`;
+    const isDiaryScopeChange = diaryScopeRef.current !== diaryKey;
+    summaryScopeRef.current = filterScope;
+    diaryScopeRef.current = diaryKey;
+
+    const load = async <T,>(
+      key: string,
+      path: string,
+      setter: (v: T | null) => void,
+      hasCached: boolean,
+    ) => {
       try {
-        setter(await api.get<T>(path, controller.signal));
+        const next = await api.get<T>(path, controller.signal);
+        if (!controller.signal.aborted) {
+          setter(next);
+          markStale(key, false);
+        }
       } catch (e) {
         if (!controller.signal.aborted) {
-          setter(null);
-          setError(e instanceof Error ? e.message : "Daten nicht verfügbar");
+          if (hasCached) {
+            markStale(key, true);
+          } else {
+            markStale(key, false);
+            setter(null);
+            setError(e instanceof Error ? e.message : "Daten nicht verfügbar");
+          }
         }
       }
     };
+
     setError("");
-    void load<StatsSummaryResponse>(withQuery("stats/summary", { fuel, city }), setStats);
-    void load<AdviceDiaryResponse>(withQuery("advice/diary", { limit: 50, outcome }), setDiary);
-    void load<SelectionResponse>(withQuery("selection", { fuel, city }), setSelection);
+    void load<StatsSummaryResponse>(
+      "stats",
+      withQuery("stats/summary", { fuel, city }),
+      setStats,
+      !isSummaryScopeChange && statsRef.current !== null,
+    );
+    void load<AdviceDiaryResponse>(
+      "diary",
+      withQuery("advice/diary", { limit: 50, outcome }),
+      setDiary,
+      !isDiaryScopeChange && diaryRef.current !== null,
+    );
+    void load<SelectionResponse>(
+      "selection",
+      withQuery("selection", { fuel, city }),
+      setSelection,
+      !isSummaryScopeChange && selectionRef.current !== null,
+    );
     return () => controller.abort();
-  }, [city, fuel, refreshKey, outcome, jobRefreshTick]);
+  }, [city, fuel, filterScope, refreshKey, outcome, jobRefreshTick]);
 
   useEffect(() => {
     const controller = new AbortController();
+    const isScopeChange = stationsScopeRef.current !== filterScope;
+    stationsScopeRef.current = filterScope;
     api
       .get<StationsResponse>(withQuery("stations", { fuel, city }), controller.signal)
       .then((v) => {
         if (controller.signal.aborted) return;
+        markStale("stations", false);
         const list = Array.isArray(v.stations) ? v.stations : [];
         setStationsList(list);
         const preferred =
@@ -83,22 +153,32 @@ export function LabPage() {
       })
       .catch(() => {
         if (!controller.signal.aborted) {
-          setStationsList([]);
-          setForecast(null);
-          setSeries(null);
+          if (!isScopeChange && stationsListRef.current.length > 0) {
+            markStale("stations", true);
+          } else {
+            markStale("stations", false);
+            setStationsList([]);
+            setForecast(null);
+            setSeries(null);
+          }
         }
       });
     return () => controller.abort();
-  }, [city, fuel, refreshKey]);
+  }, [city, fuel, filterScope, refreshKey]);
 
   useEffect(() => {
     const chosen = stationsList.find((s) => s.station_id === selectedStationId);
     const stationCity = chosen?.city || effectiveCity || city;
     if (!selectedStationId || !stationCity) {
+      markStale("forecast", false);
+      markStale("series", false);
       setForecast(null);
       setSeries(null);
       return;
     }
+    const detailScope = `${stationCity}|${selectedStationId}|${fuel}`;
+    const isScopeChange = stationDetailScopeRef.current !== detailScope;
+    stationDetailScopeRef.current = detailScope;
     const controller = new AbortController();
     void api
       .get<ForecastResponse>(
@@ -109,9 +189,21 @@ export function LabPage() {
         }),
         controller.signal,
       )
-      .then(setForecast)
+      .then((res) => {
+        if (!controller.signal.aborted) {
+          markStale("forecast", false);
+          setForecast(res);
+        }
+      })
       .catch(() => {
-        if (!controller.signal.aborted) setForecast(null);
+        if (!controller.signal.aborted) {
+          if (!isScopeChange && forecastRef.current !== null) {
+            markStale("forecast", true);
+          } else {
+            markStale("forecast", false);
+            setForecast(null);
+          }
+        }
       });
     void api
       .get<SeriesResponse>(
@@ -125,21 +217,33 @@ export function LabPage() {
       )
       .then((res) => {
         if (!controller.signal.aborted && Array.isArray(res?.points)) {
+          markStale("series", false);
           setSeries(res);
         }
       })
       .catch(() => {
-        if (!controller.signal.aborted) setSeries(null);
+        if (!controller.signal.aborted) {
+          if (!isScopeChange && seriesRef.current !== null) {
+            markStale("series", true);
+          } else {
+            markStale("series", false);
+            setSeries(null);
+          }
+        }
       });
     return () => controller.abort();
   }, [stationsList, selectedStationId, effectiveCity, city, fuel, refreshKey]);
 
   useEffect(() => {
     if (!effectiveCity) {
+      markStale("heat", false);
       setHeat(null);
       setHeatLoadError("unknown_city");
       return;
     }
+    const heatScope = `${effectiveCity}|${fuel}|${heatKind}`;
+    const isScopeChange = heatScopeRef.current !== heatScope;
+    heatScopeRef.current = heatScope;
     const controller = new AbortController();
     setHeatLoadError(null);
     api
@@ -153,12 +257,22 @@ export function LabPage() {
         }),
         controller.signal,
       )
-      .then(setHeat)
+      .then((res) => {
+        if (!controller.signal.aborted) {
+          markStale("heat", false);
+          setHeat(res);
+        }
+      })
       .catch((e) => {
         if (!controller.signal.aborted) {
-          setHeat(null);
-          setHeatLoadError(e instanceof ApiError ? (e.code ?? `http_${e.status || "error"}`) : "backend_unavailable");
-          setError(e instanceof Error ? e.message : "Daten nicht verfügbar");
+          if (!isScopeChange && heatRef.current !== null) {
+            markStale("heat", true);
+          } else {
+            markStale("heat", false);
+            setHeat(null);
+            setHeatLoadError(e instanceof ApiError ? (e.code ?? `http_${e.status || "error"}`) : "backend_unavailable");
+            setError(e instanceof Error ? e.message : "Daten nicht verfügbar");
+          }
         }
       });
     return () => controller.abort();
@@ -384,6 +498,7 @@ export function LabPage() {
           CLS 0,12–0,17 auf ?tab=labor, Budget 0,1). */}
       <LabDiagnosis
         stats={stats}
+        stale={staleResources.size > 0}
         onJobComplete={() => setJobRefreshTick((tick) => tick + 1)}
       />
 

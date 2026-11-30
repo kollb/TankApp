@@ -40,6 +40,29 @@ def _holiday_days(subdiv: str, first: int, last: int) -> frozenset[pd.Timestamp]
     return days
 
 
+def _holiday_flags_cache_key(
+    index: pd.DatetimeIndex, subdiv: str, timezone: str
+) -> tuple | None:
+    if len(index) == 0:
+        return None
+    asi8 = getattr(index, "asi8", None)
+    if asi8 is None:
+        return None
+    return (
+        subdiv,
+        timezone,
+        str(index.dtype),
+        index.freqstr,
+        len(index),
+        int(asi8[0]),
+        int(asi8[-1]),
+    )
+
+
+_FLAGS_CACHE: dict[tuple, np.ndarray] = {}
+METHOD_3_FAST_HOLIDAY_CACHE = True
+
+
 def holiday_flags(
     index: pd.DatetimeIndex,
     subdiv: str | None,
@@ -62,6 +85,13 @@ def holiday_flags(
     subdiv = subdiv.strip().upper()
     if _holidays is None:
         return zeros, "none"
+    cache_key = (
+        _holiday_flags_cache_key(index, subdiv, timezone)
+        if METHOD_3_FAST_HOLIDAY_CACHE and getattr(index, "freq", None) is not None
+        else None
+    )
+    if cache_key is not None and cache_key in _FLAGS_CACHE:
+        return _FLAGS_CACHE[cache_key].copy(), f"holidays:{subdiv}"
     local = index.tz_convert(timezone).tz_localize(None)
     years = (int(local.year.min()), int(local.year.max()))
     days = _holiday_days(subdiv, *years)
@@ -80,7 +110,11 @@ def holiday_flags(
         flags = np.asarray(day_values[found] == local_values, dtype=float)
     else:
         flags = zeros.copy()
-    return flags, f"holidays:{subdiv}"
+    if cache_key is not None:
+        if len(_FLAGS_CACHE) >= 256:
+            _FLAGS_CACHE.clear()
+        _FLAGS_CACHE[cache_key] = flags
+    return flags.copy() if cache_key is not None else flags, f"holidays:{subdiv}"
 
 
 # P4: Feiertage und Brückentage für die Wochenansicht (Hessen / DE).

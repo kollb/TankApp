@@ -680,26 +680,93 @@ def _day_block_bootstrap(
     Mit ``half_life_days`` (Issue 46) werden neuere Tagesblöcke
     exponentiell höher gewichtet gezogen; ``None`` = uniform.
     """
-    uniq = np.unique(days[~np.isnan(days)])
-    blocks = []
-    for day in uniq:
-        values = delta[days == day]
-        values = values[np.isfinite(values)]
-        if len(values):
-            blocks.append(values)
-    boots = np.empty(n_boot)
-    boots[:] = np.nan
-    day_med = np.array([np.median(block) for block in blocks])
-    if not blocks:
+    from . import models as _models_mod
+
+    if not _models_mod.METHOD_2_FAST_BOOTSTRAP:
+        uniq = np.unique(days[~np.isnan(days)])
+        blocks = []
+        for day in uniq:
+            values = delta[days == day]
+            values = values[np.isfinite(values)]
+            if len(values):
+                blocks.append(values)
+        boots = np.empty(n_boot)
+        boots[:] = np.nan
+        day_med = np.array([np.median(block) for block in blocks])
+        if not blocks:
+            return boots, day_med
+        weights = exp_weights(len(blocks), half_life_days)
+        for b in range(n_boot):
+            if weights is None:
+                take = rng.integers(0, len(blocks), size=len(blocks))
+            else:
+                take = rng.choice(len(blocks), size=len(blocks), p=weights)
+            pooled = np.concatenate([blocks[i] for i in take])
+            boots[b] = np.median(pooled)
         return boots, day_med
-    weights = exp_weights(len(blocks), half_life_days)
+
+    valid_mask = ~np.isnan(days) & np.isfinite(delta)
+    if not valid_mask.any():
+        return np.full(n_boot, np.nan, dtype=float), np.array([], dtype=float)
+    v_days = days[valid_mask]
+    v_delta = delta[valid_mask]
+    order_d = np.argsort(v_days, kind="stable")
+    s_days = v_days[order_d]
+    s_delta = v_delta[order_d]
+    breaks = np.flatnonzero(np.concatenate(([True], s_days[1:] != s_days[:-1], [True])))
+    blocks = [s_delta[breaks[i] : breaks[i + 1]] for i in range(len(breaks) - 1)]
+    n_blocks = len(blocks)
+    boots = np.full(n_boot, np.nan, dtype=float)
+    day_med = np.array([float(np.median(b)) for b in blocks], dtype=float)
+    if n_blocks == 0 or n_boot == 0:
+        return boots, day_med
+    weights = exp_weights(n_blocks, half_life_days)
+    takes = np.empty((n_boot, n_blocks), dtype=np.intp)
+    if weights is None:
+        for b in range(n_boot):
+            takes[b] = rng.integers(0, n_blocks, size=n_blocks)
+    else:
+        cdf = np.cumsum(weights)
+        cdf /= cdf[-1]
+        for b in range(n_boot):
+            takes[b] = np.searchsorted(cdf, rng.random(n_blocks), side="right")
+
+    # Exakte diskrete Ordnungsstatistik über Block-Histogramme (bitgleich zu
+    # np.median(pooled)): Preise/δ̂ liegen auf 0,1- bzw. 0,05-ct-Gittern, sodass
+    # die Menge eindeutiger Werte U typischerweise ≤ 300 ist. Damit reduziert
+    # sich 2000 × Konkatenieren+Sortieren auf eine einzige Matrixmultiplikation
+    # M (n_boot × n_blocks) @ H (n_blocks × U).
+    u_vals, inv_val = np.unique(s_delta, return_inverse=True)
+    n_u = len(u_vals)
+    lengths = np.diff(breaks)
+    if n_u <= 1024:
+        block_ids = np.repeat(np.arange(n_blocks, dtype=np.intp), lengths)
+        hist = np.zeros((n_blocks, n_u), dtype=np.int32)
+        np.add.at(hist, (block_ids, inv_val), 1)
+        mult = np.zeros((n_boot, n_blocks), dtype=np.int32)
+        rows_idx = np.broadcast_to(
+            np.arange(n_boot, dtype=np.intp)[:, None], takes.shape
+        )
+        np.add.at(mult, (rows_idx, takes), 1)
+        counts = (mult.astype(np.float64) @ hist.astype(np.float64)).astype(np.int64)
+        cum = np.cumsum(counts, axis=1)
+        totals = cum[:, -1]
+        half = totals >> 1
+        idx_hi = (cum <= half[:, None]).sum(axis=1)
+        idx_lo = (cum <= (half - 1)[:, None]).sum(axis=1)
+        odd = (totals & 1) == 1
+        boots = np.where(odd, u_vals[idx_hi], 0.5 * (u_vals[idx_lo] + u_vals[idx_hi]))
+        return boots, day_med
+
     for b in range(n_boot):
-        if weights is None:
-            take = rng.integers(0, len(blocks), size=len(blocks))
+        pooled = np.concatenate([blocks[i] for i in takes[b]])
+        m = pooled.size
+        h = m >> 1
+        if m & 1:
+            boots[b] = np.partition(pooled, h)[h]
         else:
-            take = rng.choice(len(blocks), size=len(blocks), p=weights)
-        pooled = np.concatenate([blocks[i] for i in take])
-        boots[b] = np.median(pooled)
+            part = np.partition(pooled, (h - 1, h))
+            boots[b] = 0.5 * (part[h - 1] + part[h])
     return boots, day_med
 
 

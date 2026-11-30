@@ -97,17 +97,22 @@ function activeJobStep(job: JobStatus | null | undefined): string {
  */
 export function LabDiagnosis({
   stats,
+  stale = false,
   onJobComplete,
 }: {
   stats: StatsSummaryResponse | null;
+  stale?: boolean;
   onJobComplete?: () => void;
 }) {
   const [jobs, setJobs] = useState<JobsResponse | null>(null);
   const [jobsError, setJobsError] = useState<string | null>(null);
+  const [jobsStale, setJobsStale] = useState(false);
   const [jobsLoaded, setJobsLoaded] = useState(false);
   const [displayPct, setDisplayPct] = useState<number>(0);
   const [replayPending, setReplayPending] = useState<string | null>(null);
   const [replayNote, setReplayNote] = useState<string | null>(null);
+  const jobsRef = useRef<JobsResponse | null>(null);
+  jobsRef.current = jobs;
   const wasRunningRef = useRef(false);
   const activeRunKeyRef = useRef<string | null>(null);
   const onJobCompleteRef = useRef(onJobComplete);
@@ -119,11 +124,18 @@ export function LabDiagnosis({
       if (signal?.aborted) return;
       setJobs(payload);
       setJobsError(null);
+      setJobsStale(false);
       setJobsLoaded(true);
     } catch (error: unknown) {
       if (signal?.aborted) return;
-      setJobs(null);
-      setJobsError(error instanceof Error ? error.message : "jobs_unavailable");
+      const message = error instanceof Error ? error.message : "jobs_unavailable";
+      if (jobsRef.current !== null) {
+        setJobsStale(true);
+        setJobsError(null);
+      } else {
+        setJobs(null);
+        setJobsError(message);
+      }
       setJobsLoaded(true);
     }
   }, []);
@@ -307,6 +319,13 @@ export function LabDiagnosis({
           </div>
         </div>
       )}
+      <div style={{ minHeight: "24px" }}>
+        {(jobsStale || stale) && (
+          <p className="muted-line" role="status" style={{ margin: 0, fontSize: "12px" }}>
+            Status-Aktualisierung verzögert – zeige letzten Stand
+          </p>
+        )}
+      </div>
       <dl className="kv-list">
         <div>
           <dt title="Job „settlement“ rechnet Empfehlungen des Vortags gegen beobachtete Preise ab.">
