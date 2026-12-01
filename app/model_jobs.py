@@ -124,6 +124,25 @@ def model_parameter_fields(model: dict[str, Any]) -> dict[str, Any]:
         fields["bootstrap_mode"] = bootstrap_mode(
             config.get("bootstrap_ew_half_life_days"), DEFAULT_EW_HALF_LIFE_DAYS
         )
+    # Phase 2 (0.85.0): Niveau-Modus veröffentlichen. Ein Lauf mit adaptivem
+    # Niveau trägt eine andere Punktlage als der frühere Legacy-Lauf; ohne
+    # dieses Feld wäre im Labor und im Rückblick nicht zu sehen, welcher der
+    # beiden gerechnet wurde. Quelle ist das **Artefakt**
+    # (``market_drift.level_anchor``), nicht die Config — dort steht, was
+    # tatsächlich gelaufen ist. Alt-Artefakte ohne den Eintrag liefern das
+    # Feld nicht (Leser behandeln fehlend wie ``null``).
+    drift = model.get("market_drift")
+    if isinstance(drift, dict) and drift.get("level_anchor"):
+        fields["level_anchor"] = drift["level_anchor"]
+        # Veröffentlicht wird der Kern, der auch die Prognose trägt
+        # (``profile_ar2``); fehlt er, der erste vorhandene Eintrag.
+        level_map = drift.get("adaptive_level_eur") or {}
+        level_spec = level_map.get("profile_ar2") or next(
+            (value for value in level_map.values() if isinstance(value, dict)),
+            {},
+        )
+        if "eur" in level_spec:
+            fields["level_anchor_eur"] = level_spec.get("eur")
     return fields
 
 

@@ -1,0 +1,394 @@
+"""Phase 2: Tagesform g(s) und Niveau ΔL_t sind entkoppelt.
+
+Der Testmarkt ist bewusst einfach: ein konstantes Tagesprofil plus ein
+stückweise konstantes Niveau. Damit ist die Wahrheit bekannt und jede
+Behauptung über Niveau, AR(2)-Zustand und Startanker prüfbar, ohne auf
+Modellgüte zu hoffen (das macht der A/B-Backtest, ``data-tools/
+ab_backtest.py``).
+"""
+
+from __future__ import annotations
+
+import importlib.util
+from dataclasses import replace
+from pathlib import Path
+
+import numpy as np
+import pandas as pd
+import pytest
+
+from engine.config import Config
+from engine.data import normalize_observations, prepare_series
+from engine.models import (
+    ADAPTIVE_LEVEL_NOON_WEIGHT,
+    fit,
+    level_anchor_mode,
+    predict,
+)
+
+ROOT = Path(__file__).resolve().parents[1]
+
+
+def _frame(days: int, level_ct: np.ndarray, *, start: str = "2026-06-01"):
+    """Konstantes Tagesprofil (±1 ct) plus vorgegebenes Tagesniveau in ct.
+
+    ``level_ct`` hat einen Eintrag je Kalendertag; das Niveau springt also
+    um Mitternacht und ist am Morgen danach vollständig sichtbar.
+    """
+    index = pd.date_range(start, periods=days * 288, freq="5min", tz="Europe/Berlin")
+    hour = np.asarray(index.hour + index.minute / 60, dtype=float)
+    day = np.arange(len(index)) // 288
+    price = (
+        1.70
+        + 0.01 * np.cos(hour * 2 * np.pi / 24)
+        + np.asarray(level_ct, dtype=float)[day] / 100.0
+    )
+    return pd.DataFrame(
+        {
+            "timestamp": index.astype(str),
+            "city": "Testmarkt",
+            "station_id": "station-1",
+            "station_name": "Teststation",
+            "fuel": "E10",
+            "price": price,
+            "status": "open",
+            "source": "influxdb",
+        }
+    )
+
+
+def _series(frame, cfg):
+    normalized, _ = normalize_observations(frame, cfg)
+    return prepare_series(normalized, cfg)[0]
+
+
+def _level(model: dict) -> float:
+    return float(model["market_drift"]["adaptive_level_eur"]["profile_ar2"]["eur"])
+
+
+def _levels_equal(*, days: int, size_ct: float, start_day: int) -> np.ndarray:
+    level = np.zeros(days)
+    level[start_day:] = size_ct
+    return level
+
+
+@pytest.fixture
+def jump_series(cfg):
+    """Niveau +5 ct ab Tag 15, Ursprung zwei Tage später (Wechsel sichtbar)."""
+    return _series(_frame(20, _levels_equal(days=20, size_ct=5.0, start_day=15)), cfg)
+
+
+@pytest.fixture
+def flat_series(cfg):
+    return _series(_frame(20, np.zeros(20)), cfg)
+
+
+def test_config_rejects_unknown_level_anchor():
+    with pytest.raises(ValueError, match="level_anchor"):
+        Config(level_anchor="irgendwas")
+    assert Config(level_anchor="LEGACY").level_anchor == "legacy"
+    assert level_anchor_mode(Config()) == "adaptive"
+
+
+def test_adaptive_level_reads_the_visible_step(jump_series, cfg):
+    """Ein **vor** dem Ursprung sichtbarer Sprung steht sofort im Niveau."""
+    origin = pd.Timestamp("2026-06-18 08:30", tz="Europe/Berlin")
+    model = fit(jump_series, origin, cfg)
+    level = _level(model)
+    assert model["market_drift"]["level_anchor"] == "adaptive"
+    # Der Sprung ist zwei Tage alt: das Niveau kennt ihn vollständig.
+    assert 4.0 <= level * 100.0 <= 5.5
+    detail = model["market_drift"]["adaptive_level_eur"]["profile_ar2"]
+    assert detail["applied"] is True
+    assert detail["reason"] is None  # kein Deckel, keine Rauschschwelle
+    assert detail["capped"] is False
+    assert detail["freshness"] > 0.95
+
+
+def test_legacy_fits_no_level(jump_series, cfg):
+    origin = pd.Timestamp("2026-06-18 08:30", tz="Europe/Berlin")
+    model = fit(jump_series, origin, replace(cfg, level_anchor="legacy"))
+    assert model["market_drift"]["level_anchor"] == "legacy"
+    assert _level(model) == 0.0
+    # Die frühere Tages-Lücke bleibt als Messgröße im Artefakt — nur ohne
+    # Wirkung auf den Punktpfad.
+    assert model["market_drift"]["level_gap_eur"]["profile_ar2"]["eur"] > 0.03
+
+
+def test_level_applies_in_the_running_segment(jump_series, cfg):
+    """Kern des Fehlers von vorher: ``steps == 0`` hieß „kein Niveau“.
+
+    Innerhalb des laufenden Mittagssegments — genau dort, wo ein Sprung
+    sichtbar wird — muss das Niveau bereits wirken.
+    """
+    origin = pd.Timestamp("2026-06-18 08:30", tz="Europe/Berlin")
+    diagnostics: dict = {}
+    model = fit(jump_series, origin, cfg)
+    forecast = predict(model, hours=2, kind="profile_ar2", diagnostics=diagnostics)
+    stages = diagnostics["level_stages"]
+    assert int(stages["steps"][0]) == 0
+    assert stages["level_anchor"] == "adaptive"
+    assert stages["level_shift"][0] == pytest.approx(_level(model), abs=1e-9)
+    # Der erste veröffentlichte Punkt liegt am Markt, nicht auf dem
+    # 14-Tage-Mittelprofil des Vorsprungsniveaus.
+    assert forecast["q50"].iloc[0] == pytest.approx(1.75, abs=0.01)
+
+
+def test_legacy_point_lags_inside_the_running_segment(jump_series, cfg):
+    """Der alte Fehler in einer Zeile: im laufenden Segment fehlt das Niveau.
+
+    Der Legacy-Modus setzt die Niveau-Lücke erst ab ``steps > 0`` — also erst
+    an der nächsten 12-Uhr-Grenze. Von 08:30 bis 12:00 (dem Sprung schon zwei
+    Tage hinterher) prognostiziert er deshalb auf dem alten Niveau.
+    """
+    origin = pd.Timestamp("2026-06-18 08:30", tz="Europe/Berlin")
+    legacy = fit(jump_series, origin, replace(cfg, level_anchor="legacy"))
+    adaptive = fit(jump_series, origin, cfg)
+    lagging = predict(legacy, hours=2, kind="profile_ar2")["q50"]
+    current = predict(adaptive, hours=2, kind="profile_ar2")["q50"]
+    # +1 h liegt mitten im laufenden Segment (vor der 12-Uhr-Grenze).
+    assert lagging.iloc[12] < current.iloc[12] - 0.02
+    # Am Ursprung selbst trägt der Legacy-Modus einen Teil über den
+    # AR(2)-Zustand (die Residuen enthalten den Sprung noch) — genau die
+    # doppelte Zählung, die Phase 2 trennt.
+    assert abs(float(np.asarray(legacy["profile_state"]).max())) > 0.02
+    assert abs(float(np.asarray(adaptive["profile_state"]).max())) < 1e-9
+
+
+def test_adaptive_level_is_zero_without_step(flat_series, cfg):
+    origin = pd.Timestamp("2026-06-18 08:30", tz="Europe/Berlin")
+    model = fit(flat_series, origin, cfg)
+    assert abs(_level(model)) < 1e-9
+    detail = model["market_drift"]["adaptive_level_eur"]["profile_ar2"]
+    assert detail["applied"] is True
+    assert detail["reason"] == "below_noise_floor"
+
+
+def test_noon_spike_is_damped_against_a_sustained_step(cfg):
+    """Ein einzelner 12-Uhr-Tick ist kein dauerhaftes Niveau."""
+    days = 20
+    spike = _frame(days, np.zeros(days))
+    local = pd.DatetimeIndex(spike["timestamp"]).tz_convert("Europe/Berlin")
+    minutes = local.hour * 60 + local.minute
+    day4 = local.normalize() == pd.Timestamp("2026-06-18", tz="Europe/Berlin")
+    window = day4 & (minutes >= 12 * 60 + 5) & (minutes < 12 * 60 + 20)
+    spike.loc[window, "price"] = spike.loc[window, "price"] + 0.06
+    origin = pd.Timestamp("2026-06-18 14:00", tz="Europe/Berlin")
+    level_spike = _level(fit(_series(spike, cfg), origin, cfg))
+
+    sustained = _frame(days, np.zeros(days))
+    moved = day4 & (minutes >= 12 * 60 + 5)
+    sustained.loc[moved, "price"] += 0.06
+    level_step = _level(fit(_series(sustained, cfg), origin, cfg))
+
+    assert level_step > 0.015
+    assert level_spike <= ADAPTIVE_LEVEL_NOON_WEIGHT * level_step
+
+
+def test_ar_state_and_blocks_run_on_level_cleaned_residuals(jump_series, cfg):
+    """AR(2) und Tagesblöcke dürfen den Sprung nicht ein zweites Mal tragen."""
+    origin = pd.Timestamp("2026-06-18 08:30", tz="Europe/Berlin")
+    adaptive = fit(jump_series, origin, cfg)
+    legacy = fit(jump_series, origin, replace(cfg, level_anchor="legacy"))
+    assert abs(float(np.asarray(adaptive["profile_state"]).max())) < abs(
+        float(np.asarray(legacy["profile_state"]).max())
+    )
+    # Die Tages-Offsets sind zentriert: der Tages-Niveauunterschied steckt im
+    # Niveau, nicht in den gezogenen Blöcken.
+    offsets = np.asarray(
+        adaptive["market_drift"]["level_offsets_eur"]["profile_ar2"], dtype=float
+    )
+    assert offsets.size >= 5
+    assert float(np.median(offsets)) == pytest.approx(0.0, abs=1e-9)
+    assert float(np.ptp(offsets)) <= 0.05
+
+
+def test_anchor_projection_never_lifts_the_start_anchor(jump_series, cfg):
+    """Der Startanker bleibt, was er war; nur die Projektion nach unten ist frei."""
+    origin = pd.Timestamp("2026-06-18 08:30", tz="Europe/Berlin")
+    on = fit(jump_series, origin, cfg)
+    off = fit(jump_series, origin, replace(cfg, anchor_projection=False))
+    with_anchor = predict(on, hours=4, kind="profile_ar2")["q50"].to_numpy()
+    without = predict(off, hours=4, kind="profile_ar2")["q50"].to_numpy()
+    # Bis zur nächsten 12-Uhr-Grenze (dem erlaubten Sprung) gilt: gehalten
+    # heißt nicht angehoben.
+    until_noon = pd.DatetimeIndex(predict(on, hours=4, kind="profile_ar2").index)
+    local = until_noon.tz_convert("Europe/Berlin")
+    before_noon = np.asarray(local.hour < 12)
+    assert np.all(with_anchor[before_noon] <= without[before_noon] + 1e-12)
+
+
+# ---------------------------------------------------------------------------
+# Der A/B-Backtest selbst: Label und Urteil sind prüfbar, nicht erzählt.
+# ---------------------------------------------------------------------------
+def _load_ab():
+    path = ROOT / "data-tools/ab_backtest.py"
+    spec = importlib.util.spec_from_file_location("tankapp_ab_backtest", path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+@pytest.fixture(scope="module")
+def ab():
+    return _load_ab()
+
+
+def test_pit_label_ignores_a_jump_after_the_origin(ab):
+    """Ein 12-Uhr-Sprung ist um 08:30 nicht sichtbar — und zählt nicht."""
+    index = pd.date_range(
+        "2026-06-01", periods=6 * 288, freq="5min", tz="Europe/Berlin"
+    )
+    local = index
+    price = np.full(len(index), 1.70)
+    # Ab dem vierten Tag (12:00 Uhr) liegt der Preis 6 ct höher.
+    noon_day = local.normalize()[0] + pd.Timedelta(days=4) + pd.Timedelta(hours=12)
+    price[local >= noon_day] += 0.06
+    truth = pd.Series(price, index=index)
+    morning = (
+        local.normalize()[0] + pd.Timedelta(days=4) + pd.Timedelta(hours=8, minutes=30)
+    )
+    afternoon = local.normalize()[0] + pd.Timedelta(days=4) + pd.Timedelta(hours=15)
+    assert ab.pit_level_change(truth, morning, 3.0) is False
+    assert ab.pit_level_change(truth, afternoon, 3.0) is True
+    # Die Schwelle ist ein Parameter, kein Gefühl.
+    assert ab.pit_level_change(truth, afternoon, 3.0, recent_hours=0.5) is True
+
+
+def _horizon(*, blocks: int, mean: float, low: float, high: float) -> dict:
+    entry = {
+        "n_blocks": blocks,
+        "mean": mean,
+        "ci_low": low,
+        "ci_high": high,
+        "excludes_zero": (
+            None if low is None or high is None else bool(low > 0 or high < 0)
+        ),
+    }
+    return {"paired": {"level_change": {"mae_ct": entry, "abs_bias_ct": dict(entry)}}}
+
+
+def _summary(
+    horizons: dict[str, dict],
+    *,
+    picp: float = 95.0,
+    brier: float = 0.2,
+    n_points: int = 84,
+    n_level_change: int = 20,
+):
+    return {
+        "n_level_change_points": n_level_change,
+        "horizons": {
+            name: {
+                "n_points": n_points,
+                "A": {"picp95_pct": picp, "brier": brier},
+                "B": {"picp95_pct": picp, "brier": brier},
+                **entry,
+            }
+            for name, entry in horizons.items()
+        },
+    }
+
+
+def test_verdict_requires_significance_not_just_a_sign(ab):
+    """Ein Mittelwert unter 0 ohne KI ist kein Nachweis — die Regel bleibt hart."""
+    weak = _summary(
+        {
+            f"{h}h": _horizon(blocks=7, mean=-0.2, low=-0.9, high=0.4)
+            for h in (1, 3, 6, 12)
+        }
+    )
+    assert ab.verdict(weak)["model_b_adopted"] is False
+
+    strong = _summary(
+        {
+            f"{h}h": _horizon(blocks=7, mean=-2.0, low=-3.0, high=-1.0)
+            for h in (1, 3, 6, 12)
+        }
+    )
+    assert ab.verdict(strong)["model_b_adopted"] is True
+
+
+def test_verdict_rejects_a_significant_regression_on_a_primary_horizon(ab):
+    horizons = {
+        f"{h}h": _horizon(blocks=7, mean=-2.0, low=-3.0, high=-1.0) for h in (1, 3, 12)
+    }
+    horizons["6h"] = _horizon(blocks=7, mean=0.8, low=0.2, high=1.4)
+    result = ab.verdict(_summary(horizons))
+    assert result["model_b_adopted"] is False
+    assert result["criteria"]["per_horizon"]["6h"]["significantly_worse"] is True
+
+
+def test_verdict_accepts_a_wash_on_the_secondary_horizon(ab):
+    """+12 h kreuzt die nächste 12-Uhr-Grenze: dort genügt „nicht schlechter“."""
+    horizons = {
+        f"{h}h": _horizon(blocks=7, mean=-2.0, low=-3.0, high=-1.0) for h in (1, 3, 6)
+    }
+    horizons["12h"] = _horizon(blocks=7, mean=0.2, low=-0.5, high=0.9)
+    result = ab.verdict(_summary(horizons))
+    assert result["model_b_adopted"] is True
+    assert result["criteria"]["per_horizon"]["12h"]["role"] == "secondary"
+
+
+def test_verdict_changes_nothing_on_picp_or_brier(ab):
+    horizons = {
+        f"{h}h": _horizon(blocks=7, mean=-2.0, low=-3.0, high=-1.0)
+        for h in (1, 3, 6, 12)
+    }
+    summary = _summary(horizons, picp=95.0, brier=0.2)
+    summary["horizons"]["3h"]["B"]["picp95_pct"] = 93.0
+    assert ab.verdict(summary)["model_b_adopted"] is False
+    summary = _summary(horizons, picp=95.0, brier=0.2)
+    summary["horizons"]["3h"]["B"]["brier"] = 0.30
+    assert ab.verdict(summary)["model_b_adopted"] is False
+
+
+def test_verdict_is_honest_without_evidence(ab):
+    """Null Blöcke heißt „ohne Aussage“, nicht „bestanden“ — und nicht „nein“."""
+    horizons = {
+        f"{h}h": _horizon(blocks=0, mean=None, low=None, high=None)
+        for h in (1, 3, 6, 12)
+    }
+    result = ab.verdict(_summary(horizons, n_level_change=0))
+    assert result["criteria"]["per_horizon"]["1h"]["evidence"] == "no_evidence"
+    assert result["criteria"]["primary_horizons_with_significant_evidence"] == 0
+    assert result["model_b_adopted"] is False
+    assert result["status"] == "inconclusive"
+    assert "Holdout" in result["reason"]
+
+
+def test_verdict_decides_when_coverage_fails_even_without_level_changes(ab):
+    """PICP und Brier hängen nicht an Niveauwechsel-Tagen — sie entscheiden immer."""
+    horizons = {
+        f"{h}h": _horizon(blocks=0, mean=None, low=None, high=None)
+        for h in (1, 3, 6, 12)
+    }
+    summary = _summary(horizons, picp=95.0, brier=0.2)
+    summary["horizons"]["3h"]["B"]["picp95_pct"] = 90.0
+    result = ab.verdict(summary)
+    assert result["status"] == "rejected"
+    assert "PICP95" in result["reason"]
+
+
+def test_verdict_does_not_judge_coverage_on_too_few_points(ab):
+    """28 Punkte auf +12 h: ein Treffer ist 3,6 pp — daraus kein Urteil bauen."""
+    horizons = {
+        f"{h}h": _horizon(blocks=7, mean=-2.0, low=-3.0, high=-1.0)
+        for h in (1, 3, 6, 12)
+    }
+    summary = _summary(horizons, picp=100.0, brier=0.2)
+    summary["horizons"]["12h"]["n_points"] = 28
+    summary["horizons"]["12h"]["B"]["picp95_pct"] = 85.7
+    summary["horizons"]["12h"]["A"]["picp95_pct"] = 89.3
+    result = ab.verdict(summary)
+    assert result["criteria"]["picp95_not_worse"] is True
+    assert result["model_b_adopted"] is True
+
+
+def test_block_bootstrap_reports_a_direction(ab):
+    diffs = np.full(10, -2.0)
+    ci = ab.block_bootstrap_ci(diffs, samples=200, seed=3)
+    assert ci["n_blocks"] == 10
+    assert ci["ci_high"] < 0.0
+    assert ci["excludes_zero"] is True
+    assert ab.block_bootstrap_ci(np.array([]), samples=10, seed=1)["mean"] is None

@@ -57,6 +57,20 @@ class Config:
     # ``regime_breaks_in_window``). Das Rechenwerk (Dummy, Kante, Warmstart)
     # ist R1–R3 und kommt mit eigenem Schalter. Leer = keine Kante bekannt.
     regimes: tuple[dict, ...] = ()
+    # Phase 2: Entkopplung von Tagesform und Preisniveau.
+    #   "adaptive" (Standard seit 0.85.0): Der Punktpfad trägt ein kausales,
+    #       robust geschätztes Niveau ΔL_t, das sofort ab ``steps >= 0``
+    #       wirkt; AR(2) und Block-Bootstrap arbeiten auf den niveau-
+    #       bereinigten Restresiduen.
+    #   "legacy": das frühere Verhalten (Niveau-Lücke des letzten
+    #       abgeschlossenen Tages, erst ab ``steps > 0``) — nur noch für den
+    #       gepaarten A/B-Backtest (data-tools/ab_backtest.py) und als
+    #       Regressionsanker (tests/test_b0_invariance.py).
+    level_anchor: str = "adaptive"
+    # Phase 2: Die 12-Uhr-Projektion hält den Startanker (erster
+    # veröffentlichter Punkt) fest, statt ihn beim Poolen einer späteren
+    # Anhebung mit anzuheben. Aus = bitgleiches Verhalten vor 0.85.0.
+    anchor_projection: bool = True
 
     def __hash__(self):
         # Das Dict bleibt unhashbar — über den sortierten Inhalt hashen,
@@ -83,6 +97,8 @@ class Config:
                     tuple(sorted(entry.items(), key=lambda item: item[0]))
                     for entry in self.regimes
                 ),
+                self.level_anchor,
+                self.anchor_projection,
             )
         )
 
@@ -126,6 +142,13 @@ class Config:
             raise ValueError("Polling-Fenster muss innerhalb 00–24 Uhr liegen.")
         if not 0 <= self.decision_hour <= 23:
             raise ValueError("decision_hour muss eine Tagesstunde 0–23 sein.")
+        mode = str(self.level_anchor or "").strip().lower()
+        if mode not in ("adaptive", "legacy"):
+            raise ValueError(
+                "level_anchor muss 'adaptive' (Niveau-entkoppelt) oder "
+                f"'legacy' (frühere Niveau-Lücke) sein, erhalten {self.level_anchor!r}."
+            )
+        object.__setattr__(self, "level_anchor", mode)
         # B0: Regime-Kanten normalisieren (Liste aus JSON → Tupel, feste
         # Feldmenge, chronologisch) — frozen, deshalb über object.__setattr__.
         object.__setattr__(

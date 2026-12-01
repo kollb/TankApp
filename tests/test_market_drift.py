@@ -91,7 +91,12 @@ def test_forecast_tomorrow_not_below_todays_level_in_uptrend(cfg):
     with_drift = predict(model, hours=48, index=horizon, kind="profile_ar2")
     flat = dict(
         model,
-        market_drift={**model["market_drift"], "eur_per_day": 0.0, "level_gap_eur": {}},
+        market_drift={
+            **model["market_drift"],
+            "eur_per_day": 0.0,
+            "level_gap_eur": {},
+            "adaptive_level_eur": {},
+        },
     )
     without = predict(flat, hours=48, index=horizon, kind="profile_ar2")
 

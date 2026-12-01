@@ -4,6 +4,7 @@ Residual day blocks provide explicitly *uncalibrated* bootstrap intervals.
 These are not ACI, not live probabilities, and never an automatic release gate.
 """
 
+import math
 import warnings
 
 import numpy as np
@@ -128,6 +129,376 @@ def level_gap(
         ),
         "raw_eur": round(raw, 6),
         "n": int(mask.sum()),
+    }
+
+
+# ---------------------------------------------------------------------------
+# Phase 2: Entkopplung von Tagesform g(s) und adaptivem Niveau ΔL_t
+# ---------------------------------------------------------------------------
+# Der strukturelle Niveauversatz entstand, weil die frühere ``level_gap()`` das
+# Niveau als **Tagesgröße** behandelte: Median der In-Sample-Residuen des
+# letzten *abgeschlossenen* Tages, wirksam erst ab ``steps > 0`` (also nie im
+# laufenden Mittagssegment) und mit voller Rückkehr am nächsten Morgen. Damit
+# brauchte jeder Marktsprung einen vollen Tag Verzug — 4–6 ct/L Fehler, genau
+# in den Stunden, in denen der Sprung schon sichtbar war.
+#
+# Die Zerlegung ist jetzt sauber getrennt:
+#   * **Tagesform g(s)** — 42-Tage-Slot-Profil (Wochentag/Stunde/Feiertag),
+#     unverändert in ``_profile_level``/``features``.
+#   * **Niveau ΔL_t** — kausaler, robuster Zustand aus den profilbereinigten
+#     Residuen rτ = yτ − g(sτ) der letzten 72 h (Huber-gedämpftes EWMA mit
+#     Zeitlücken-Gewicht). Er wirkt **sofort ab ``steps >= 0``** auf den
+#     Punktpfad und klingt mit dem Alter der letzten Beobachtung sanft gegen 0
+#     ab (``age_based_decay``) — ein veraltetes Niveau ist kein Niveau.
+#   * **Restprozess eτ = rτ − ΔL_τ** — nur darauf wird AR(2) gefittet und nur
+#     daraus zieht der Tagesblock-Bootstrap. Historische Niveau-Drifts kommen
+#     damit nicht ein zweites Mal auf den bereits niveau-korrigierten Pfad.
+ADAPTIVE_LEVEL_WINDOW_HOURS = 72.0
+# Halbwertszeit des EWMA-Zustands in Minuten: Ein 5-Minuten-Tick wiegt 7,4 %,
+# ein 3-h-Nachtspalt 94 %. Der Zustand folgt einem Marktsprung damit in
+# ∼3 h zu ∼95 %, springt aber nicht auf einen einzelnen Tick — genau der
+# Unterschied zwischen „Niveau folgt dem Markt“ und „Niveau folgt dem Rauschen“.
+ADAPTIVE_LEVEL_HALF_LIFE_MINUTES = 45.0
+# Altersabhängiger Decay: Niveau einer 3 h alten Beobachtung wiegt halb, nach
+# 12 h sind es 6 % — dann trägt die Tagesform allein.
+ADAPTIVE_LEVEL_AGE_HALF_LIFE_MINUTES = 180.0
+# Startfenster für den Seed des Zustands (robuster gewichteter Median), damit
+# ein einzelner Ausreißer am Reihenanfang nicht das Niveau setzt.
+ADAPTIVE_LEVEL_SEED_HOURS = 3.0
+# Plausibilitätsgrenze des Niveau-Zustands. Bewusst *nicht* die 10-ct-Grenze
+# der früheren Tages-Lücke (``MARKET_LEVEL_GAP_CAP_EUR``): Die Lücke maß den
+# Abstand zum gestrigen Tagesmedian (ein Tag → 10 ct ist schon Extrem), der
+# adaptive Zustand misst den Abstand zum **42-Tage-Mittelprofil** g(s). Ein
+# Markt kann sich über sechs Wochen um 20–30 ct bewegen, ohne dass daran
+# etwas unplausibel wäre — die Grenze ist ein Artefakt-Schutz, keine
+# Modellannahme über Tagesbewegungen (dafür gilt der Drift-Deckel).
+ADAPTIVE_LEVEL_CAP_EUR = 0.30
+# Zaun für den Tagesniveau-Baustein der Bootstrap-Pfade: Ein *Tages*niveau
+# springt plausibel in dieser Größenordnung. Ein Unterschied zwischen zwei
+# Marktregimen über sechs Wochen gehört in das (deterministische) Niveau,
+# nicht in die gezogene Tagesstreuung — sonst erklärt die Verteilung eine
+# Regimefrage zur Tagesunsicherheit. Der Wert ist derselbe untere Zaun, den
+# ``_sanitize_residual_blocks`` für die Tagesblöcke verwendet (9 ct), damit
+# Niveau- und Residuenbaustein dieselbe Plausibilitätsgrenze haben und die
+# 95-%-Quantile zusammen im Produktrahmen bleiben (≤ 15 ct über dem Median).
+ADAPTIVE_LEVEL_OFFSET_FENCE_EUR = 0.09
+# Mittagssprung-Schutz: 12:00–13:30 Uhr ist der volatile Peak. Ein einzelner
+# Tick zählt dort nur mit 35 % — eine echte, anhaltende Niveauanhebung lernt
+# der Zustand in den Stunden danach trotzdem, eine steile 12-Uhr-Spitze wird
+# nicht als dauerhafter Niveauwechsel in den Abend fortgeschrieben.
+ADAPTIVE_LEVEL_NOON_START_MINUTE = 12 * 60
+ADAPTIVE_LEVEL_NOON_END_MINUTE = 13 * 60 + 30
+ADAPTIVE_LEVEL_NOON_WEIGHT = 0.35
+ADAPTIVE_LEVEL_HUBER_K = 1.345
+ADAPTIVE_LEVEL_TRIM_SIGMA = 2.0
+ADAPTIVE_LEVEL_MIN_OBSERVATIONS = 6
+ADAPTIVE_LEVEL_SCALE_FLOOR_EUR = 0.002
+ADAPTIVE_LEVEL_SCALE_MAX_EUR = 0.05
+# Robuste Skala der **Dämpfung** (Huber/Trim), bewusst mit Boden 3 ct/L: Ein
+# datengetriebenes MAD der Residuen kollabiert genau dann, wenn das Niveau die
+# Störung *ist* (72 h Fenster, davon 1,5 h verschoben ⇒ MAD ≈ 0) — die
+# Dämpfung würde das Signal wegdefinieren. 3 ct/L ist die Größenordnung, in
+# der Tankstellenpreise tatsächlich springen (ganze Cent).
+ADAPTIVE_LEVEL_HUBER_SCALE_EUR = 0.03
+LEVEL_ANCHOR_MODES = ("adaptive", "legacy")
+LEVEL_ANCHOR_DEFAULT = "adaptive"
+
+
+def _minutes_between(later, earlier) -> np.ndarray:
+    """Zeitdifferenz in Minuten als float-Array — auflösungsunabhängig.
+
+    ``asi8``/``.value`` tragen in pandas 3 nicht mehr garantiert Nanosekunden
+    (Raster können in µs/s vorliegen); die Division durch einen ``Timedelta``
+    ist von der Auflösung des Index unabhängig.
+    """
+    delta = later - earlier
+    return np.asarray(delta / pd.Timedelta(minutes=1), dtype=float).reshape(-1)
+
+
+def adaptive_level_detail(
+    residual: np.ndarray,
+    index: pd.DatetimeIndex,
+    origin: pd.Timestamp,
+    cfg: Config,
+    *,
+    local_index: pd.DatetimeIndex | None = None,
+) -> dict:
+    """Kausaler, robuster Niveau-Zustand ΔL_t aus profilbereinigten Residuen.
+
+    ``residual`` sind die **profilbereinigten** Residuen rτ = yτ − g(sτ) auf
+    dem Trainingsraster ``index`` (NaN = keine Beobachtung). Zurück kommt
+    ``(detail, trace)``-förmig ein Wörterbuch: der Skalar ``eur`` (das am
+    Cutoff wirksame Niveau) und ``trace`` — ΔL_τ je Rasterpunkt, also der
+    Zustand **nach** jeder Beobachtung. Der AR(2)-Fit und der Block-Bootstrap
+    arbeiten auf eτ = rτ − trace[τ]; nur so sind Tagesform und Niveau getrennt.
+
+    Schätzung (alles kausal, nur Vergangenheit):
+
+    1. **Seed** — gewichteter Median der ersten ``ADAPTIVE_LEVEL_SEED_HOURS``
+       (ein Ausreißer am Reihenanfang setzt das Niveau nicht).
+    2. **Update** — Huber-gedämpftes EWMA mit Zeitlücken-Gewicht
+       ``α = 1 − exp(−Δt/τ)`` (τ aus der Halbwertszeit): frische Daten
+       dominieren, lange Lücken entkoppeln den alten Zustand, statt ihn hart
+       auf 0 zu setzen. Die Innovation wird auf ``±3σ`` getrimmt und über
+       ``min(1, 1,345·σ/|d|)`` zusätzlich gedämpft (Huber).
+    3. **Mittagssprung-Schutz** — Beobachtungen zwischen 12:00 und 13:30 Uhr
+       Ortszeit wiegen ``ADAPTIVE_LEVEL_NOON_WEIGHT``; die 12-Uhr-Spitze wird
+       nicht als dauerhafter Niveauwechsel fortgeschrieben.
+    4. **Alters-Decay** — der Zustand am Cutoff wird mit
+       ``0,5 ** (age_minutes / age_half_life)`` abgeklungen; ohne frische
+       Beobachtung bleibt die Tagesform allein.
+    5. **Rauschschwelle/Deckel** — unter 1 ct/L gilt das Niveau als Rauschen
+       der Medianen (0), darüber wird es auf ``ADAPTIVE_LEVEL_CAP_EUR``
+       begrenzt.
+
+    Der Schlüssel ``trace`` ist die einzige Nicht-JSON-Größe; die Artefakte
+    speichern ``{k: v for k, v in detail.items() if k != "trace"}``.
+    """
+    values = np.asarray(residual, dtype=float).reshape(-1)
+    size = int(len(values))
+    trace = np.zeros(size, dtype=float)
+    local = local_index if local_index is not None else index.tz_convert(cfg.timezone)
+    detail = {
+        "eur": 0.0,
+        "raw_eur": None,
+        "n": 0,
+        "age_minutes": None,
+        "freshness": 1.0,
+        "scale_eur": None,
+        "huber_scale_eur": ADAPTIVE_LEVEL_HUBER_SCALE_EUR,
+        "capped": False,
+        "reason": "no_observations",
+        "applied": True,
+        "method": "robust_causal_ewma",
+        "window_hours": ADAPTIVE_LEVEL_WINDOW_HOURS,
+        "half_life_minutes": ADAPTIVE_LEVEL_HALF_LIFE_MINUTES,
+        "age_half_life_minutes": ADAPTIVE_LEVEL_AGE_HALF_LIFE_MINUTES,
+        "noon_weight": ADAPTIVE_LEVEL_NOON_WEIGHT,
+        "cap_eur": ADAPTIVE_LEVEL_CAP_EUR,
+        "trace": trace,
+    }
+    if (
+        size == 0
+        or not np.isfinite(values).any()
+        or len(index) != size
+        or len(local) != size
+    ):
+        return detail
+    from .selection import weighted_median
+
+    finite = np.isfinite(values)
+    if int(finite.sum()) < ADAPTIVE_LEVEL_MIN_OBSERVATIONS:
+        detail["reason"] = "too_few_points"
+        detail["n"] = int(finite.sum())
+        return detail
+
+    minutes = _minutes_between(index, index[0])
+    horizon_minutes = _minutes_between(origin, index)
+    hour_minute = np.asarray(local.hour, dtype=float) * 60.0 + np.asarray(
+        local.minute, dtype=float
+    )
+    noon = (hour_minute >= ADAPTIVE_LEVEL_NOON_START_MINUTE) & (
+        hour_minute < ADAPTIVE_LEVEL_NOON_END_MINUTE
+    )
+    noon_weight = np.where(noon, ADAPTIVE_LEVEL_NOON_WEIGHT, 1.0)
+
+    recent = finite & (horizon_minutes <= ADAPTIVE_LEVEL_WINDOW_HOURS * 60.0)
+    pool = recent if int(recent.sum()) >= ADAPTIVE_LEVEL_MIN_OBSERVATIONS else finite
+    # Rauschskala aus Tick-Differenzen (diagnostisch) — robust über den Median
+    # der absoluten Nachbar-Differenzen, nur über direkte Raster-Nachbarn.
+    pool_positions = np.flatnonzero(pool)
+    noise = 0.0
+    if len(pool_positions) > 1:
+        deltas = values[pool_positions[1:]] - values[pool_positions[:-1]]
+        gaps = minutes[pool_positions[1:]] - minutes[pool_positions[:-1]]
+        adjacent = gaps <= max(3.0 * cfg.step_minutes, 15.0)
+        if int(adjacent.sum()) >= ADAPTIVE_LEVEL_MIN_OBSERVATIONS:
+            # Var(Δ) = 2σ² ⇒ σ = 1,4826·MAD(Δ)/√2
+            noise = 1.4826 * float(np.median(np.abs(deltas[adjacent]))) / math.sqrt(2.0)
+    noise = float(
+        np.clip(noise, ADAPTIVE_LEVEL_SCALE_FLOOR_EUR, ADAPTIVE_LEVEL_SCALE_MAX_EUR)
+    )
+    # Gedämpft wird gegen die *Markt*-Skala, nicht gegen das Restrauschen.
+    scale = max(noise, ADAPTIVE_LEVEL_HUBER_SCALE_EUR)
+
+    first = int(np.flatnonzero(finite)[0])
+    seed_end = float(minutes[first] + ADAPTIVE_LEVEL_SEED_HOURS * 60.0)
+    seed = finite & (minutes <= seed_end)
+    state = weighted_median(values[seed], noon_weight[seed])
+    if not np.isfinite(state):
+        state = float(values[first])
+
+    tau = ADAPTIVE_LEVEL_HALF_LIFE_MINUTES / math.log(2.0)
+    last_minute: float | None = None
+    for position in np.flatnonzero(finite):
+        position = int(position)
+        minute = float(minutes[position])
+        if last_minute is not None and minute > seed_end:
+            gap = max(minute - last_minute, float(cfg.step_minutes))
+            alpha = 1.0 - math.exp(-gap / tau)
+            innovation = float(
+                np.clip(
+                    values[position] - state,
+                    -ADAPTIVE_LEVEL_TRIM_SIGMA * scale,
+                    ADAPTIVE_LEVEL_TRIM_SIGMA * scale,
+                )
+            )
+            huber = (
+                1.0
+                if innovation == 0.0
+                else min(1.0, ADAPTIVE_LEVEL_HUBER_K * scale / abs(innovation))
+            )
+            state += alpha * float(noon_weight[position]) * huber * innovation
+        trace[position] = state
+        last_minute = minute
+
+    last = int(np.flatnonzero(finite)[-1])
+    age_minutes = float(max(0.0, horizon_minutes[last]))
+    freshness = 0.5 ** (age_minutes / ADAPTIVE_LEVEL_AGE_HALF_LIFE_MINUTES)
+    raw = float(state) * float(freshness)
+    capped = abs(raw) > ADAPTIVE_LEVEL_CAP_EUR
+    if abs(raw) < MARKET_DRIFT_NOISE_FLOOR_EUR:
+        eur = 0.0
+        reason = "below_noise_floor"
+    else:
+        eur = float(np.clip(raw, -ADAPTIVE_LEVEL_CAP_EUR, ADAPTIVE_LEVEL_CAP_EUR))
+        reason = None
+    detail.update(
+        {
+            "eur": round(eur, 6),
+            "raw_eur": round(raw, 6),
+            "n": int(recent.sum()),
+            "age_minutes": round(age_minutes, 1),
+            "freshness": round(float(freshness), 4),
+            "scale_eur": round(noise, 6),
+            "huber_scale_eur": round(scale, 6),
+            "capped": bool(capped),
+            "reason": reason,
+        }
+    )
+    return detail
+
+
+def _daily_level_offsets(
+    trace: np.ndarray, day_codes: np.ndarray, cfg: Config | None = None
+) -> tuple[np.ndarray, np.ndarray]:
+    """Tagesniveau und zentrierte Niveau-Offsets je Trainingstag.
+
+    ``trace`` ist der kausale Niveau-Zustand ΔL_τ, ``day_codes`` die
+    chronologischen Tagesschlüssel (0 = ältester Tag). Zurück kommen
+
+    * ``day_level[d]`` — Median des Niveau-Zustands am Tag ``d`` (NaN ohne
+      Beobachtung). Damit werden die Tagesblöcke **tagesweise** bereinigt:
+      ``r_τ − day_level[Tag(τ)]``. Der Tag bringt so keine Niveau-Differenz
+      zum heutigen Stand mehr mit.
+    * ``offsets[d]`` — ``day_level[d] − day_level[heute]``, zentriert um den
+      **ziehungsgewichteten** Median der Tagesniveaus (dieselben
+      Exponentialgewichte wie die Tagesblöcke, mit derselben Regel für einen
+      frischen Regimewechsel wie ``_sanitize_residual_blocks``) und an
+      fehlenden Tagen 0. Das ist die ehrliche *Unsicherheit* über das
+      Tagesniveau: Streuung wie die historische Streuung der Tagesniveaus,
+      Median 0 **unter der Ziehung** — sie verschiebt also keinen Punktpfad,
+      sondern nur die Verteilung.
+
+    Die Zentrierung ist nicht kosmetisch: Ein ungewichteter Tagesmedian ist
+    bei einem Regimewechsel *nicht* der Median der gezogenen Tage (die
+    Ziehung bevorzugt die jüngeren). Genau daran verschob sich der
+    Pfad-Median um den vollen Niveauunterschied — der Punkt war richtig, die
+    veröffentlichten Quantile lagen 30 ct darunter. Der Zaun
+    (``ADAPTIVE_LEVEL_OFFSET_FENCE_EUR``) begrenzt den Baustein auf die
+    Größenordnung, die ein *Tagesniveau* plausibel springt; ein Sechs-Wochen-
+    Regimeunterschied gehört in das Niveau, nicht in die Tagesstreuung.
+
+    Die Trennung ist der Kern von Phase 2: Das **Niveau** ist eine Messung
+    (deterministisch, sofort wirksam), die **Unsicherheit über das künftige
+    Niveau** bleibt eine Verteilung (gezogen, wie die Profilabweichung).
+    """
+    codes = np.asarray(day_codes)
+    n_days = int(codes.max()) + 1 if codes.size else 0
+    day_level = np.full(n_days, np.nan, dtype=float)
+    offsets = np.zeros(n_days, dtype=float)
+    if not n_days:
+        return day_level, offsets
+    values = np.asarray(trace, dtype=float)
+    with warnings.catch_warnings():
+        warnings.filterwarnings("ignore", category=RuntimeWarning)
+        for day in range(n_days):
+            mask = (codes == day) & np.isfinite(values)
+            if mask.any():
+                day_level[day] = float(np.median(values[mask]))
+    finite = np.isfinite(day_level)
+    if not finite.any():
+        return day_level, offsets
+    current = float(day_level[finite][-1])
+    raw = np.where(finite, day_level - current, np.nan)
+    center = _weighted_level_center(raw[finite], cfg)
+    centered = np.clip(
+        raw - center, -ADAPTIVE_LEVEL_OFFSET_FENCE_EUR, ADAPTIVE_LEVEL_OFFSET_FENCE_EUR
+    )
+    offsets = np.where(finite, centered, 0.0)
+    return day_level, offsets
+
+
+def _weighted_level_center(values: np.ndarray, cfg: Config | None) -> float:
+    """Zentrum der Tagesniveaus — so gewichtet, wie die Tagesblöcke gezogen werden.
+
+    ``_sanitize_residual_blocks`` zentriert die Residuen bereits so; die
+    Tagesniveau-Offsets müssen derselben Verteilung folgen, sonst verschiebt
+    die Ziehung den Pfad-Median. Die Regel für einen frischen Regimewechsel
+    (die letzten drei Tage weichen geschlossen um mehr als 5 ct ab → das
+    Zentrum folgt der Gegenwart) ist dieselbe wie dort: Ein alter Block darf
+    nicht die Gegenwart bestimmen.
+    """
+    from .selection import weighted_median
+
+    finite = np.isfinite(values)
+    if not finite.any():
+        return 0.0
+    half_life = getattr(cfg, "bootstrap_ew_half_life_days", None) if cfg else None
+    weights = exp_block_weights(len(values), half_life)
+    if weights is None:
+        weights = np.ones(len(values), dtype=float)
+    center = float(weighted_median(values[finite], weights[finite]))
+    if not np.isfinite(center):
+        return 0.0
+    recent = values[finite][-3:]
+    if len(recent) == 3:
+        if np.all(recent - center < -0.05) or np.all(recent - center > 0.05):
+            center = float(np.median(recent))
+    return center
+
+
+def level_anchor_mode(cfg: Config) -> str:
+    """Wirksamer Niveau-Modus einer Config (``adaptive`` | ``legacy``)."""
+    mode = str(getattr(cfg, "level_anchor", LEVEL_ANCHOR_DEFAULT) or "").strip().lower()
+    return mode if mode in LEVEL_ANCHOR_MODES else LEVEL_ANCHOR_DEFAULT
+
+
+def _level_detail_disabled(size: int, reason: str) -> dict:
+    """Niveau-Eintrag für den Modus ``legacy``: explizit nicht angewandt.
+
+    ``applied=False`` ist die Markierung, an der ``predict`` erkennt, dass
+    kein adaptives Niveau im Artefakt steckt (Altartefakt oder Legacy-Fit)
+    und deshalb die frühere Niveau-Lücke gilt — nie ein stilles Niveau 0.
+    """
+    return {
+        "eur": 0.0,
+        "raw_eur": None,
+        "n": 0,
+        "age_minutes": None,
+        "freshness": 1.0,
+        "scale_eur": None,
+        "huber_scale_eur": ADAPTIVE_LEVEL_HUBER_SCALE_EUR,
+        "capped": False,
+        "reason": reason,
+        "applied": False,
+        "method": "disabled",
+        "window_hours": ADAPTIVE_LEVEL_WINDOW_HOURS,
+        "half_life_minutes": ADAPTIVE_LEVEL_HALF_LIFE_MINUTES,
+        "age_half_life_minutes": ADAPTIVE_LEVEL_AGE_HALF_LIFE_MINUTES,
+        "noon_weight": ADAPTIVE_LEVEL_NOON_WEIGHT,
+        "cap_eur": ADAPTIVE_LEVEL_CAP_EUR,
+        "trace": np.zeros(int(size), dtype=float),
     }
 
 
@@ -450,6 +821,8 @@ def noon_law_projection(
     index: pd.DatetimeIndex,
     cfg: Config,
     segments: list[tuple[int, int, pd.Timestamp]] | None = None,
+    *,
+    anchor: tuple[int, float] | None = None,
 ) -> np.ndarray:
     """Projektiert einen Preisverlauf auf die 12-Uhr-Regel.
 
@@ -465,6 +838,17 @@ def noon_law_projection(
     ``segments`` erlaubt es, die Segmentgrenzen einmal zu berechnen und für
     alle Bootstrap-Pfade wiederzuverwenden (predict() projiziert bis zu
     2000 Pfade auf dasselbe Raster).
+
+    ``anchor`` (Phase 2, ``(position, wert)``) hält den **Startanker** fest:
+    Der Wert an ``position`` bleibt unverändert, alle späteren endlichen
+    Punkte seines Segments werden auf ``≤ anker`` begrenzt, bevor die
+    nicht-steigende PAVA läuft. Ohne Anker konnte ein späterer Anstieg den
+    ersten Punkt über das beobachtete Niveau heben (Pooling-Mittel liegt
+    zwischen den Werten) — die Projektion verschob damit genau den Anker,
+    den die Prognose treffen soll. Das Begrenzen-vor-Projizieren ist die
+    L2-Projektion auf die zulässige Menge {y ≤ anker, nicht steigend}
+    (Box- dann Ordnungsprojektion; die PAVA lässt den größten, ersten Block
+    unberührt).
     """
     result = np.asarray(values, dtype=float).copy()
     if len(index) < 2:
@@ -477,6 +861,19 @@ def noon_law_projection(
             continue
         chunk = result[start:stop]
         finite_mask = np.isfinite(chunk)
+        if (
+            anchor is not None
+            and np.isfinite(anchor[1])
+            and start <= int(anchor[0]) < stop
+        ):
+            rel = int(anchor[0]) - start
+            anchor_value = float(anchor[1])
+            chunk[rel] = anchor_value
+            finite_mask[rel] = True
+            above = finite_mask & (chunk > anchor_value)
+            above[rel] = False
+            chunk[above] = anchor_value
+            finite_mask = np.isfinite(chunk)
         if not np.any(finite_mask):
             continue
         finite_vals = chunk[finite_mask]
@@ -484,6 +881,125 @@ def noon_law_projection(
         chunk[finite_mask] = projected
         result[start:stop] = chunk
     return result
+
+
+def pipeline_check(
+    quantiles: np.ndarray,
+    point_raw: np.ndarray,
+    index: pd.DatetimeIndex,
+    cfg: Config,
+    *,
+    supported: np.ndarray,
+    segments: list[tuple[int, int, pd.Timestamp]] | None = None,
+    at_origin: bool = False,
+    calibration_applied: bool = False,
+    anchor_projection: bool = False,
+) -> dict:
+    """Abnahmeprüfung der **finalen** Pipeline (Phase 2).
+
+    Geprüft wird, was die Veröffentlichung tatsächlich liefert — nach
+    nicht-steigender Projektion, Kalibrierung und Quantil-Ordnung:
+
+    * **Startanker** — der erste veröffentlichte Punkt (``q50`` an der ersten
+      gestützten Position) gegen den unprojizierten Punktpfad an derselben
+      Position. ``retained`` heißt: Differenz ≤ 1 ct/L. Der Anker beschreibt
+      das Niveau, von dem die Prognose losläuft; ein verschobener Anker wäre
+      ein Niveaufehler direkt am Entscheidungspunkt.
+    * **Quantil-Ordnung** ``q025 ≤ q10 ≤ q50 ≤ q90 ≤ q975`` auf allen
+      gestützten Punkten (Sicherheitsnetz der unabhängigen Spaltenprojektion).
+    * **12-Uhr-Regel** — innerhalb jedes Segments [12:00, nächste 12:00 Uhr)
+      darf kein veröffentlichter Quantilwert steigen.
+    * **Kalibrierungstreue** — ob eine PIT-Kurve angewandt wurde und ob die
+      Projektion danach weiter gilt (Reihenfolge und Regel unverletzt).
+
+    Es sind Messwerte, keine Prognosezahlen: ``predict`` ruft die Funktion nur
+    mit ``diagnostics`` auf.
+    """
+    q = np.asarray(quantiles, dtype=float)
+    sup = np.asarray(supported, dtype=bool)
+    report = {
+        "anchor": {
+            "position": None,
+            "at_origin": bool(at_origin),
+            "anchor_projection": bool(anchor_projection),
+            "point_raw_eur": None,
+            "q50_eur": None,
+            "delta_eur": None,
+            "retained": None,
+        },
+        "quantile_order_ok": None,
+        "noon_law_ok": None,
+        "calendar": {},
+        "calibration_applied": bool(calibration_applied),
+        "calibration_faithful": None,
+    }
+    if not len(q) or not sup.any():
+        return report
+    columns = [Q_COLUMNS.index(name) for name in Q_COLUMNS]
+    ordered = q[np.ix_(sup, columns)]
+    report["quantile_order_ok"] = bool(np.all(np.diff(ordered, axis=1) >= -1e-12))
+    if segments is None:
+        segments = _segment_bounds(index.tz_convert(cfg.timezone))
+    law = law_since_utc(cfg).tz_convert(cfg.timezone)
+    noon_ok = True
+    for start, stop, boundary in segments:
+        if boundary < law or stop - start < 2:
+            continue
+        chunk = q[start:stop, columns]
+        finite = np.isfinite(chunk)
+        if not finite.any():
+            continue
+        for column in range(chunk.shape[1]):
+            mask = finite[:, column]
+            if mask.sum() < 2:
+                continue
+            values = chunk[mask, column]
+            if np.any(np.diff(values) > 1e-12):
+                noon_ok = False
+                break
+        if not noon_ok:
+            break
+    report["noon_law_ok"] = bool(noon_ok)
+    position = int(np.flatnonzero(sup)[0])
+    q50_index = Q_COLUMNS.index("q50")
+    raw_value = float(np.asarray(point_raw, dtype=float)[position])
+    published = float(q[position, q50_index])
+    delta = published - raw_value
+    report["anchor"].update(
+        {
+            "position": position,
+            "point_raw_eur": round(raw_value, 6),
+            "q50_eur": round(published, 6),
+            "delta_eur": round(delta, 6),
+            "retained": bool(abs(delta) <= 0.01),
+        }
+    )
+    report["calendar"] = {
+        "first_hour_local": int(index[position].tz_convert(cfg.timezone).hour),
+        "segments": int(len(segments)),
+    }
+    report["calibration_faithful"] = bool(
+        report["quantile_order_ok"] and report["noon_law_ok"]
+    )
+    return report
+
+
+def _start_anchor(values: np.ndarray, enabled: bool) -> tuple[int, float] | None:
+    """``(position, wert)`` des ersten endlichen Punktes — oder ``None``.
+
+    Der Startanker ist der erste veröffentlichte Punkt einer Prognose: Er
+    beschreibt das Niveau, von dem der Pfad losläuft, und darf durch die
+    nicht-steigende Projektion nicht verschoben werden (Phase 2,
+    ``Config.anchor_projection``). Ohne endlichen Punkt gibt es keinen Anker.
+    """
+    if not enabled:
+        return None
+    array = np.asarray(values, dtype=float).reshape(-1)
+    finite = np.flatnonzero(np.isfinite(array))
+    if not len(finite):
+        return None
+    position = int(finite[0])
+    return position, float(array[position])
 
 
 def project_paths(
@@ -828,6 +1344,9 @@ def ensemble_detail(
     phi_h: np.ndarray,
     phi_p: np.ndarray,
     window_days: int = VALIDATION_WINDOW_DAYS,
+    *,
+    level_h: np.ndarray | None = None,
+    level_p: np.ndarray | None = None,
 ) -> dict:
     """Gewichte ∝ 1/MASE aus einem Validierungsfenster (A10, Konzept §3.2 M3).
 
@@ -836,6 +1355,11 @@ def ensemble_detail(
     ``window_days`` Trainingstagen; Nenner ist die saisonale Naive
     (derselbe Slot am Vortag) — damit ist es ein echter MASE, nicht nur ein
     MAE-Vergleich.
+
+    ``level_h``/``level_p`` (Phase 2): Der Niveau-Zustand ΔL_τ, auf dem die
+    übergebenen Restresiduen bereits bereinigt sind. Die Eine-Schritt-
+    Prognose ist ``g + ΔL_τ + φ·e``; ohne die Niveau-Spalte wäre der
+    Vergleich beider Kerne auf einer um das Niveau verschobenen Skala.
 
     Ausgewiesen wird alles, was das Gewicht trägt: MAE, MASE, Stichprobe und
     Fenster. Ist ein MASE nicht bestimmbar (zu wenig Daten, Naive konstant),
@@ -865,10 +1389,16 @@ def ensemble_detail(
     start = max(288, n - int(window_days) * 288)
     idx = np.arange(start, n)
 
-    def errors(structure: np.ndarray, residual: np.ndarray, phi: np.ndarray):
-        prediction = (
-            structure[idx] + phi[0] * residual[idx - 1] + phi[1] * residual[idx - 2]
-        )
+    def errors(
+        structure: np.ndarray,
+        residual: np.ndarray,
+        phi: np.ndarray,
+        level: np.ndarray | None = None,
+    ):
+        base = structure[idx]
+        if level is not None:
+            base = base + np.asarray(level, dtype=float)[idx]
+        prediction = base + phi[0] * residual[idx - 1] + phi[1] * residual[idx - 2]
         return np.abs(adjusted[idx] - prediction)
 
     naive = np.abs(adjusted[idx] - adjusted[idx - 288])
@@ -879,8 +1409,8 @@ def ensemble_detail(
     if not np.isfinite(scale) or scale <= 0:
         return empty
     errs = {
-        "harmonic_ar2": errors(harmonic, residual_h, phi_h),
-        "profile_ar2": errors(profile, residual_p, phi_p),
+        "harmonic_ar2": errors(harmonic, residual_h, phi_h, level_h),
+        "profile_ar2": errors(profile, residual_p, phi_p, level_p),
     }
     mae: dict[str, float | None] = {}
     mase: dict[str, float | None] = {}
@@ -1107,13 +1637,6 @@ def fit(series: PriceSeries, origin, cfg: Config) -> dict:
     adjusted = price_values - holiday_beta * hol_train
     beta = huber_fit(x[valid], adjusted[valid])
     residual = adjusted - x @ beta
-    phi, ar_detail_h = fit_ar2_detail(residual)
-    # [epsilon(t-1), epsilon(t-2)] at the forecast origin. No stale carryover.
-    # B0: Der stille Zustands-Reset (Lücke direkt vor dem Cutoff → AR startet
-    # bei 0) wird als ``state_reset`` ausgewiesen (Befund §5.12: ohne die
-    # letzten beiden Residuen läuft die AR-Korrektur die ersten Stunden leer).
-    ar_state_reset = not bool(np.isfinite(residual[-2:]).all())
-    state = residual[-2:][::-1] if not ar_state_reset else np.zeros(2)
     # A10: Zweitmodell „profile_ar2“ — Tagesprofil je Slot (Median) statt
     # Harmonischer, sonst dieselbe Kette (Holiday-Bereinigung, AR(2),
     # Tagesblock-Bootstrap). Es ist bewusst **nicht** eine zweite Variante
@@ -1123,40 +1646,105 @@ def fit(series: PriceSeries, origin, cfg: Config) -> dict:
     profile_level = _profile_level(adjusted, slot_train)
     profile_structure = profile_level[slot_train]
     profile_residual = adjusted - profile_structure
-    profile_phi, ar_detail_p = fit_ar2_detail(profile_residual)
-    profile_state_reset = not bool(np.isfinite(profile_residual[-2:]).all())
-    profile_state = (
-        profile_residual[-2:][::-1] if not profile_state_reset else np.zeros(2)
+    # Phase 2: Tagesform g(s) und Niveau ΔL_t werden getrennt geschätzt. Der
+    # AR(2)-Fit und die Bootstrap-Blöcke arbeiten ausschließlich auf den
+    # **niveau-bereinigten Restresiduen** eτ = rτ − ΔL_τ; sonst käme ein
+    # historischer Niveau-Drift auf dem bereits niveau-korrigierten Pfad ein
+    # zweites Mal an. ``legacy`` fit das frühere, unbereinigte Modell
+    # (A/B-Backtest und Regressionsanker).
+    anchor_mode = level_anchor_mode(cfg)
+    if anchor_mode == "adaptive":
+        level_h = adaptive_level_detail(
+            residual, index, origin, cfg, local_index=local_index
+        )
+        level_p = adaptive_level_detail(
+            profile_residual, index, origin, cfg, local_index=local_index
+        )
+    else:
+        level_h = _level_detail_disabled(len(index), "legacy_config")
+        level_p = _level_detail_disabled(len(index), "legacy_config")
+    # AR(2) lernt auf dem **kontinuierlichen** Rest eτ = rτ − ΔL_τ (jede
+    # Beobachtung rechnet gegen den Zustand von damals), der Tagesblock-
+    # Bootstrap dagegen auf der **tagesweise** bereinigten Profilabweichung
+    # r − Median(ΔL_τ am selben Tag). Grund: Die Blöcke dürfen den
+    # Tages-Niveauunterschied nicht mitbringen (er würde auf dem bereits
+    # niveau-korrigierten Pfad doppelt zählen), die *Unsicherheit* über das
+    # künftige Tagesniveau bleibt aber real — sie wird als eigener,
+    # zentrierter Baustein ``level_offsets`` je gezogenem Tag mitgezogen
+    # (``predict``), statt in den Residuen versteckt zu sein.
+    rest_h = residual - level_h["trace"]
+    rest_p = profile_residual - level_p["trace"]
+    day_level_h, offsets_h = _daily_level_offsets(
+        level_h["trace"], day_codes_train, cfg
     )
+    day_level_p, offsets_p = _daily_level_offsets(
+        level_p["trace"], day_codes_train, cfg
+    )
+    block_source_h = residual - day_level_h[day_codes_train]
+    block_source_p = profile_residual - day_level_p[day_codes_train]
+    if anchor_mode != "adaptive":
+        block_source_h = residual
+        block_source_p = profile_residual
+        offsets_h = np.zeros(int(day_codes_train.max()) + 1, dtype=float)
+        offsets_p = np.zeros(int(day_codes_train.max()) + 1, dtype=float)
+    phi, ar_detail_h = fit_ar2_detail(rest_h)
+    # [epsilon(t-1), epsilon(t-2)] at the forecast origin. No stale carryover.
+    # B0: Der stille Zustands-Reset (Lücke direkt vor dem Cutoff → AR startet
+    # bei 0) wird als ``state_reset`` ausgewiesen (Befund §5.12: ohne die
+    # letzten beiden Residuen läuft die AR-Korrektur die ersten Stunden leer).
+    # Phase 2: Das Niveau wird **nicht** mit zurückgesetzt — sein Zustand läuft
+    # über Datenlücken weiter und klingt nur mit dem Alter der letzten
+    # Beobachtung ab (``adaptive_level_detail``).
+    ar_state_reset = not bool(np.isfinite(rest_h[-2:]).all())
+    state = rest_h[-2:][::-1] if not ar_state_reset else np.zeros(2)
+    profile_phi, ar_detail_p = fit_ar2_detail(rest_p)
+    profile_state_reset = not bool(np.isfinite(rest_p[-2:]).all())
+    profile_state = rest_p[-2:][::-1] if not profile_state_reset else np.zeros(2)
     profile_blocks = _residual_blocks(
         index,
-        profile_residual,
+        block_source_p,
         cfg,
         day_codes=day_codes_train,
         slot_index=slot_train,
     )
-    # P1: Niveau-Lücke des letzten abgeschlossenen Tages je Kern (PIT: nur Daten
-    # vor dem Cutoff, siehe level_gap).
+    # P1/Phase 2: Die frühere Tages-Lücke bleibt als Messgröße im Artefakt
+    # (Vergleichbarkeit, Diagnose); wirksam ist sie nur im Modus ``legacy``.
     drift["level_gap_eur"] = {
         "harmonic_ar2": level_gap(residual, index, origin, cfg, local_days=local_norm),
         "profile_ar2": level_gap(
             profile_residual, index, origin, cfg, local_days=local_norm
         ),
     }
+    drift["level_anchor"] = anchor_mode
+    drift["level_offsets_eur"] = {
+        "harmonic_ar2": [round(float(value), 6) for value in offsets_h],
+        "profile_ar2": [round(float(value), 6) for value in offsets_p],
+        "method": "daily_level_offsets_centered_median_zero",
+        "n_days": int(len(offsets_h)),
+    }
+    drift["adaptive_level_eur"] = {
+        "harmonic_ar2": {
+            key: value for key, value in level_h.items() if key != "trace"
+        },
+        "profile_ar2": {key: value for key, value in level_p.items() if key != "trace"},
+    }
     ensemble = ensemble_detail(
         adjusted,
         x @ beta,
         profile_structure,
-        residual,
-        profile_residual,
+        rest_h,
+        rest_p,
         phi,
         profile_phi,
+        level_h=level_h["trace"],
+        level_p=level_p["trace"],
     )
     # B16(a)+(c): Residuen-Tagesblöcke als direkte (Tag, Slot)-Index-Zuweisung
     # statt pivot_table(aggfunc="median") — bitgleich, siehe _residual_blocks.
+    # Phase 2: gezogen werden die niveau-bereinigten Restresiduen.
     blocks = _residual_blocks(
         index,
-        residual,
+        block_source_h,
         cfg,
         day_codes=day_codes_train,
         slot_index=slot_train,
@@ -2127,7 +2715,21 @@ def predict(
     # [12:00 Uhr, nächste 12:00 Uhr) nicht steigen; der erlaubte Sprung liegt
     # an der Segmentgrenze. Segmente vor dem Gesetzesbeginn bleiben unverändert.
     raw_harmonic = structure + correction[offsets]
-    point_harmonic = noon_law_projection(raw_harmonic, index, cfg, segments=segments)
+    # Phase 2: Der Startanker (Wert am Cutoff) wird nur dann festgehalten,
+    # wenn das Raster am Cutoff beginnt — genau der produktive Aufruf. Ein
+    # Ausschnitt-Raster (Mehrtage-Fenster, Teilraster im Backtest) hat keinen
+    # „jetzt“-Anker; dort gilt weiter die reine 12-Uhr-Projektion, damit
+    # Teilraster bitgleich zum Ausschnitt des Vollrasters bleiben.
+    anchor_enabled = bool(getattr(cfg, "anchor_projection", False)) and (
+        index[0] == origin
+    )
+    point_harmonic = noon_law_projection(
+        raw_harmonic,
+        index,
+        cfg,
+        segments=segments,
+        anchor=_start_anchor(raw_harmonic, anchor_enabled),
+    )
     # A10: Zweitmodell und Ensemble-Punkt. Ohne Profil im Artefakt (Altbestand
     # oder Schema-1-Fit) bleibt der Hauptpfad allein — nie ein halbes Ensemble.
     raw_profile = model.get("profile_level")
@@ -2190,7 +2792,11 @@ def predict(
         if sparse_or_rare_slot.any():
             raw_profile_point = np.where(sparse_or_rare_slot, np.nan, raw_profile_point)
         point_profile = noon_law_projection(
-            raw_profile_point, index, cfg, segments=segments
+            raw_profile_point,
+            index,
+            cfg,
+            segments=segments,
+            anchor=_start_anchor(raw_profile_point, anchor_enabled),
         )
     if kind == "ensemble" and point_profile is not None:
         total = w_harmonic + w_profile
@@ -2201,36 +2807,56 @@ def predict(
         point = point_profile
     else:
         point = point_harmonic
-    # P1: Mehr-Tages-Drift wirkt nur auf Segmente nach dem Cutoff (h>0); das
-    # Segment des Cutoffs bleibt auf dem verankerten Preisniveau. Fehlt der
-    # Eintrag (Altartefakt), ist der Schritt exakt null.
+    # P1/Phase 2: Niveau und Drift. Der **Drift** ist ein Trend und wirkt je
+    # Segment nach dem Cutoff (steps > 0). Das **Niveau** ist eine Messung
+    # („wo steht der Markt gerade“) und wirkt deshalb sofort — auch im
+    # laufenden Mittagssegment (steps == 0), in dem ein Marktsprung sichtbar
+    # wird, aber der nächste erlaubte Erhöhungspunkt noch aussteht.
     drift_model = model.get("market_drift") or {}
     drift_rate = float(drift_model.get("eur_per_day") or 0.0)
     gap_map = drift_model.get("level_gap_eur") or {}
+    adaptive_map = drift_model.get("adaptive_level_eur") or {}
     gap_key = "profile_ar2" if kind == "profile_ar2" else "harmonic_ar2"
     if kind == "ensemble":
         gap_key = "harmonic_ar2"
     gap = float((gap_map.get(gap_key) or {}).get("eur") or 0.0)
-    if (drift_rate or gap) and np.isfinite(drift_rate) and np.isfinite(gap):
-        steps = drift_steps(index, origin, cfg)
-        point = point + drift_rate * steps + gap * (steps > 0)
+    level_spec = adaptive_map.get(gap_key) or {}
+    # Fehlt der Eintrag oder ist er als „nicht angewandt“ markiert
+    # (Altartefakt, Legacy-Fit), gilt die frühere Niveau-Lücke.
+    adaptive_active = (
+        level_anchor_mode(cfg) == "adaptive"
+        and bool(level_spec)
+        and bool(level_spec.get("applied", True))
+    )
+    level = float(level_spec.get("eur") or 0.0) if adaptive_active else 0.0
+    if not adaptive_active:
+        level = 0.0
+    if not np.isfinite(drift_rate):
+        drift_rate = 0.0
+    if not np.isfinite(gap):
+        gap = 0.0
+    if not np.isfinite(level):
+        level = 0.0
+    steps = drift_steps(index, origin, cfg)
+    level_shift = drift_rate * steps
+    if adaptive_active:
+        level_shift = level_shift + level
+    else:
+        level_shift = level_shift + gap * (steps > 0)
+    if np.any(level_shift):
+        point = point + level_shift
     if diagnostics is not None:
         # Phase 0 (``data-tools/diagnose_level_gap.py``): die Stufen des
         # Punktpfads **vor** dem Bootstrap, aus derselben Rechnung wie die
         # Veröffentlichung — keine Nachbildung außerhalb der Engine.
         #   profile    Stufe 1: reines Slot-Median-Profil g(s) des Kerns
         #              (``profile_ar2``; für ``harmonic_ar2`` die Struktur)
-        #   point_raw  Stufe 2: Punktpfad nach AR(2), Drift & Niveau-Lücke,
+        #   point_raw  Stufe 2: Punktpfad nach AR(2), Drift & Niveau,
         #              **unprojiziert** (vor 12-Uhr-Projektion/Bootstrap)
-        #   point      der produktive Punkt (projiziert + Drift/Lücke), auf
+        #   point      der produktive Punkt (projiziert + Drift/Niveau), auf
         #              dem die Pfade aufsetzen
         # Keine Prognosezahl ändert sich: Es sind Kopien bzw. Nebenrechnungen.
-        steps_diag = drift_steps(index, origin, cfg)
-        level_shift = (
-            drift_rate * steps_diag + gap * (steps_diag > 0)
-            if np.isfinite(drift_rate) and np.isfinite(gap)
-            else np.zeros(len(index))
-        )
+        steps_diag = steps
         if kind == "profile_ar2" and raw_profile_point is not None:
             stage_profile = profile_level[slot]
             stage_raw = raw_profile_point
@@ -2252,6 +2878,8 @@ def predict(
             "steps": steps_diag,
             "drift_eur_per_day": drift_rate,
             "level_gap_eur": gap,
+            "level_anchor": "adaptive" if adaptive_active else "legacy",
+            "adaptive_level_eur": level,
         }
     supported = (counts[slot] >= cfg.min_slot_days) & ~rare_outlier[slot]
     paths = np.full((cfg.bootstrap_samples, len(index)), np.nan)
@@ -2289,6 +2917,20 @@ def predict(
         pair_starts=pair_starts,
         antithetic=antithetic,
     )
+    # Phase 2: gezielte Niveau-Unsicherheit je Prognosetag. Der gezogene
+    # Tagesblock liefert die tagesweise bereinigte Profilabweichung; der
+    # Offset-Baustein liefert die Streuung der Tagesniveaus um den heutigen
+    # Stand (Median 0, siehe ``_daily_level_offsets``). Zusammen ergibt das
+    # dieselbe Verteilungsbreite wie der frühere, unbereinigte Tagesblock —
+    # nur ohne den Niveau-Versatz doppelt zu zählen.
+    level_extra = np.zeros((cfg.bootstrap_samples, len(index)), dtype=float)
+    if adaptive_active:
+        offset_values = np.asarray(
+            (drift_model.get("level_offsets_eur") or {}).get(gap_key) or [],
+            dtype=float,
+        )
+        if offset_values.size == len(block) and np.isfinite(offset_values).all():
+            level_extra = offset_values[day_draws][:, day_codes]
     policy_norm = (missingness_policy or MISSINGNESS_POLICY_DEFAULT).strip().lower()
     if policy_norm not in MISSINGNESS_POLICIES:
         raise ValueError(
@@ -2313,7 +2955,7 @@ def predict(
             null_fills.astype(float) / n_samp if n_samp else null_fills.astype(float)
         )
         release_ok = effective_draws >= min_eff
-        paths = point[None, :] + np.where(missing_all, 0.0, drawn_all)
+        paths = point[None, :] + np.where(missing_all, 0.0, drawn_all) + level_extra
     else:
         # ``coherent_block`` verwirft gezogene Tage **zeilenweise** (ein Tag
         # mit irgendeiner Lücke wird ganz zu Struktur) — das ist keine
@@ -2330,7 +2972,7 @@ def predict(
             effective_draws[positions] = miss_info["effective_draws"]
             null_fill_share[positions] = miss_info["null_fill_share"]
             release_ok[positions] = miss_info["release_ok"]
-            paths[:, positions] = point[positions] + drawn
+            paths[:, positions] = point[positions] + drawn + level_extra[:, positions]
     if sparse_or_rare_slot.any():
         paths[:, sparse_or_rare_slot] = np.nan
     # Die 12-Uhr-Regel gilt für jedes Szenario, nicht nur für den Median.
@@ -2397,8 +3039,13 @@ def predict(
     # nach dem Clippen erhalten.
     raw_quantiles = quantiles.copy() if diagnostics is not None else None
     for qi in range(quantiles.shape[1]):
+        column = quantiles[:, qi]
         quantiles[:, qi] = noon_law_projection(
-            quantiles[:, qi], index, cfg, segments=segments
+            column,
+            index,
+            cfg,
+            segments=segments,
+            anchor=_start_anchor(column, anchor_enabled),
         )
     if diagnostics is not None:
         diagnostics["pava_pool_stats"] = pava_pool_stats(
@@ -2472,6 +3119,24 @@ def predict(
             ),
             "release_ok_all": bool(release_ok.all()),
         }
+        # Phase 2 / Abnahmeprotokoll: die **finale** Pipeline wird nach der
+        # nicht-steigenden Projektion und der Kalibrierung geprüft, nicht
+        # behauptet. Gemessen werden (a) die Erhaltung des Startankers —
+        # der erste veröffentlichte Punkt darf durch die Projektion nicht
+        # verschoben werden —, (b) die Quantil-Ordnung, (c) die 12-Uhr-Regel
+        # auf der Veröffentlichung und (d) ob die Kalibrierung wirkt, ohne
+        # (b)/(c) zu brechen.
+        diagnostics["pipeline_check"] = pipeline_check(
+            quantiles,
+            stages["point_raw"],
+            index,
+            cfg,
+            supported=supported,
+            segments=segments,
+            at_origin=bool(index[0] == origin),
+            calibration_applied=calibration is not None,
+            anchor_projection=bool(anchor_enabled),
+        )
     if return_paths:
         # P-Seite (Konzept §4.1–4.3): die volle Verteilung mitliefern. An
         # ungestützten Punkten gibt es keine definierte Wahrscheinlichkeit —
