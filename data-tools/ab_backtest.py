@@ -61,6 +61,7 @@ import argparse
 import json
 import sys
 from dataclasses import replace
+import datetime as dt
 from datetime import date
 from pathlib import Path
 from typing import Any
@@ -1046,6 +1047,52 @@ def _load_series(args, cfg: Config) -> tuple[PriceSeries, str, str]:
     return series, source, description
 
 
+def status_summary(report: dict[str, Any]) -> dict[str, Any]:
+    """Kompakter, maschinenlesbarer Status eines Laufs.
+
+    Gedacht für ``ab_latest.json``: Timer und Monitoring sollen **eine**
+    kleine Datei lesen, nicht den vollen Bericht. Enthalten ist genau das,
+    was ein Urteil trägt — Status und Begründung, Rolle des Laufs, Fenster,
+    Punktzahl, je Horizont die Blockzahl und die paarweise MAE-Differenz —,
+    keine Rohzeilen.
+    """
+    verdict_report = report["verdict"]
+    meta = report["meta"]
+    horizons: dict[str, Any] = {}
+    for name, check in verdict_report["criteria"]["per_horizon"].items():
+        entry = report["summary"]["horizons"].get(name, {})
+        paired = (entry.get("paired") or {}).get("mae_ct") or {}
+        horizons[name] = {
+            "role": check["role"],
+            "n_blocks": check["n_blocks"],
+            "evidence": check["evidence"],
+            "criterion_met": check["criterion_met"],
+            "mae_delta_ct": paired.get("mean"),
+            "mae_delta_ci": [paired.get("ci_low"), paired.get("ci_high")],
+            "mae_a_ct": (entry.get("A") or {}).get("mae_ct"),
+            "mae_b_ct": (entry.get("B") or {}).get("mae_ct"),
+        }
+    return {
+        "tool": report.get("tool"),
+        "generated_at": dt.datetime.now().astimezone().isoformat(timespec="seconds"),
+        "role": meta.get("role"),
+        "status": verdict_report.get("status"),
+        "reason": verdict_report.get("reason"),
+        "data_source": meta["data"]["source"],
+        "station": meta["station"],
+        "holdout": meta["holdout"],
+        "n_points": report["summary"]["n_points"],
+        "n_days": report["summary"]["n_days"],
+        "n_level_change_points": report["summary"]["n_level_change_points"],
+        "horizons": horizons,
+        "note": (
+            "Beobachtung auf rollierendem Fenster (kein Abnahmeakt)"
+            if meta.get("role") == "observation"
+            else "Abnahmeakt: Fenster muss unangetastet sein"
+        ),
+    }
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
         description=(
@@ -1090,6 +1137,35 @@ def main(argv: list[str] | None = None) -> int:
     )
     parser.add_argument("--markdown", help="Zielpfad des Markdown-Berichts.")
     parser.add_argument("--json", help="Zielpfad des JSON-Berichts.")
+    parser.add_argument(
+        "--record-dir",
+        type=Path,
+        help=(
+            "Verzeichnis für datierte Berichte: schreibt ``ab_<Stempel>.json``, "
+            "``ab_<Stempel>.md`` und ``ab_latest.json`` (kompakter Status für "
+            "Timer, Monitoring und Nachschau)."
+        ),
+    )
+    parser.add_argument(
+        "--role",
+        choices=("acceptance", "observation"),
+        default="acceptance",
+        help=(
+            "Wozu der Lauf dient: ``acceptance`` (Abnahmeakt, Default) oder "
+            "``observation`` (wiederkehrende Beobachtung auf rollierendem "
+            "Fenster). Der Unterschied steht im Bericht — eine Beobachtung "
+            "ersetzt keine Abnahme."
+        ),
+    )
+    parser.add_argument(
+        "--strict",
+        action="store_true",
+        help=(
+            "Exit-Code 1, wenn das Urteil nicht „adopted“ ist (für Timer und "
+            "Monitoring). Ohne das Flag ist der Exit-Code 0, sobald ein Punkt "
+            "bewertet wurde."
+        ),
+    )
     args = parser.parse_args(argv)
 
     cfg = _build_config(args)
@@ -1175,6 +1251,7 @@ def main(argv: list[str] | None = None) -> int:
         },
         "summary": summary,
     }
+    report["meta"]["role"] = args.role
     report["verdict"] = verdict(summary)
     if args.json:
         path = Path(args.json)
@@ -1187,7 +1264,27 @@ def main(argv: list[str] | None = None) -> int:
         path = Path(args.markdown)
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(markdown_report(report) + "\n", encoding="utf-8")
-    if not args.json and not args.markdown:
+    if args.record_dir:
+        stamp = dt.datetime.now().strftime("%Y-%m-%dT%H%M")
+        record_dir = Path(args.record_dir)
+        record_dir.mkdir(parents=True, exist_ok=True)
+        (record_dir / f"ab_{stamp}.json").write_text(
+            json.dumps(report, indent=2, ensure_ascii=False, default=str) + "\n",
+            encoding="utf-8",
+        )
+        (record_dir / f"ab_{stamp}.md").write_text(
+            markdown_report(report) + "\n", encoding="utf-8"
+        )
+        # Kompakter Status für Timer, Monitoring und Nachschau: eine Datei,
+        # die man in einem Blick liest, statt eines 25-kB-Berichts.
+        (record_dir / "ab_latest.json").write_text(
+            json.dumps(
+                status_summary(report), indent=2, ensure_ascii=False, default=str
+            )
+            + "\n",
+            encoding="utf-8",
+        )
+    if not args.json and not args.markdown and not args.record_dir:
         print(markdown_report(report))
     verdict_report = report["verdict"]
     status = verdict_report.get("status")
@@ -1204,6 +1301,14 @@ def main(argv: list[str] | None = None) -> int:
     )
     if status == "inconclusive":
         print(f"Hinweis: {verdict_report.get('reason')}")
+    if args.record_dir:
+        print(f"Beleg: {Path(args.record_dir) / 'ab_latest.json'}")
+    if args.strict and status != "adopted":
+        print(
+            f"Strenger Modus: Urteil „{status}“ zählt als nicht bestanden "
+            "(Exit-Code 1)."
+        )
+        return 1
     return 0
 
 

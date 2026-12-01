@@ -14,6 +14,7 @@
 - [PIT-sauberer Conformal-Split](#pit-sauberer-conformal-split)
 - [A/B-Backtest](#ab-backtest)
 - [Wann läuft der A/B?](#wann-läuft-der-ab)
+  - [Was automatisiert ist — und was nicht](#was-automatisiert-ist--und-was-nicht)
   - [Woher weiß ich, was produktiv läuft?](#woher-weiß-ich-was-produktiv-läuft)
 - [Ergebnis](#ergebnis)
 - [Grenzen](#grenzen)
@@ -202,6 +203,47 @@ Artefakt, und das produktive Modell läuft davon unabhängig mit
 Der Lauf ist bewusst **kein Cronjob**: Er braucht ein zeitlich unangetastetes
 Holdout. Wer ihn täglich auf die jeweils frischesten Tage richtet, misst
 dieselben Tage immer wieder und nennt das Evidenz.
+
+### Was automatisiert ist — und was nicht
+
+**Automatisiert (und sinnvoll):**
+
+1. **Wächter in der CI** (`tests/test_ab_guard.py`): Der Lauf startet als
+   echter Prozess auf dem reduzierten Fixture (zwei Ursprünge, 100 Ziehungen,
+   ~12 s) und prüft den statistischen Kern — an sichtbaren Niveauwechsel-
+   Ursprüngen muss B bei +1 h und +3 h signifikant besser sein. Eine
+   Regression der Entkopplung fällt damit im Testlauf auf, ohne dass jemand
+   an den Bericht denken muss. „Ohne Aussage“ gilt dort als ehrliches
+   Ergebnis, nicht als Fehlschlag.
+2. **Wiederkehrender Beleg per Timer** (Beobachtung, kein Abnahmeakt):
+
+```bash
+# /etc/systemd/system/tankapp-ab.service  (Type=oneshot, monatlich per .timer)
+ExecStart=/bin/sh -c 'cd /mnt/user/appdata/TankApp \
+  && .venv/bin/python data-tools/export_influx.py --fuel e10 --env-file data/influx.env \
+       --since $(date -d "-60 days" +%%F) --out data/engine/influx_e10.csv.gz \
+  && .venv/bin/python data-tools/ab_backtest.py --history-csv data/engine/influx_e10.csv.gz \
+       --fuel e10 --holdout-days 28 --bootstrap-samples 1000 --role observation \
+       --record-dir results/ab_e10'
+```
+
+   `--record-dir` schreibt `ab_<Stempel>.json`, `ab_<Stempel>.md` und
+   `ab_latest.json` (kompakter Status für Monitoring und Nachschau);
+   `--strict` macht aus jedem Urteil außer „adopted“ einen Exit-Code 1, damit
+   `systemd`/Monitoring anschlagen kann.
+
+**Bewusst nicht automatisiert:** Das **Umschalten des Produktionsmodells**.
+Ein Lauf, der sich selbst zum Standard macht, würde eine statistische
+Momentaufnahme in eine Dauerentscheidung verwandeln — genau das, was der
+Abnahmeakt mit unangetastetem Fenster verhindert. Der Timer sammelt Belege und
+meldet Widersprüche; die Entscheidung bleibt beim Commit (Config-Default plus
+Documentation).
+
+Ebenso bewusst kein Modell-Job im Worker (`archive`/`models`/`selection`/
+`settlement`): Diese Jobs erzeugen die Publikation. Ein A/B-Lauf dort würde
+minutenlang NAS-Zeit für eine Frage verbrauchen, die sich höchstens monatlich
+ändert — und er braucht ein Fenster, das der Tagesbetrieb gerade *nicht*
+anfasst.
 
 ### Drei Urteile, nicht zwei
 

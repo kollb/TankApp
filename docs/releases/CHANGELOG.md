@@ -44,7 +44,11 @@ Belegt und abgenommen in
   Eine Stichprobe ohne sichtbaren Niveauwechsel meldet „ohne Aussage“ samt
   Abhilfe, statt fälschlich „nein“; PICP95 und Brier werden erst ab 50
   Punkten je Horizont abgenommen (bei 28 Punkten wäre ein Treffer 3,6 pp).
-  `--holdout-days` steht deshalb auf 28.
+  `--holdout-days` steht deshalb auf 28. Für den Regelbetrieb: `--record-dir`
+  schreibt datierte Berichte plus `ab_latest.json` (kompakter Status),
+  `--strict` macht daraus einen Exit-Code für Timer, `--role observation`
+  kennzeichnet den Lauf als wiederkehrende Beobachtung statt Abnahmeakt.
+  Ein CI-Wächter (`tests/test_ab_guard.py`) hält den statistischen Kern fest.
 - **Sichtbarkeit.** Die Modell-Parameter der Veröffentlichung tragen
   `level_anchor` und `level_anchor_eur` (Labor-Karten „Modell & Parameter“);
   das Artefakt führt `market_drift.level_anchor`. Ohne diese Felder wäre im

@@ -265,7 +265,9 @@ fünf Tagesblöcke mit **sichtbarem** Niveauwechsel. Reicht die Stichprobe
 nicht, lautet das Urteil `inconclusive` („ohne Aussage“) und der Lauf nennt
 den Grund samt Abhilfe — er meldet dann ausdrücklich **kein** „nein“. Das
 Werkzeug läuft **nicht** im Tagesbetrieb und nicht über `nas-up`;
-Einordnung und Kadenz: [LEVEL-ENTKOPPLUNG.md](LEVEL-ENTKOPPLUNG.md#wann-läuft-der-ab).
+Einordnung, Kadenz und die beiden automatisierten Teile (CI-Wächter
+`tests/test_ab_guard.py`, wiederkehrender Timer-Beleg über `--record-dir` und
+`--strict`): [LEVEL-ENTKOPPLUNG.md](LEVEL-ENTKOPPLUNG.md#was-automatisiert-ist--und-was-nicht).
 
 Der Rückgabewert beschreibt den **Lauf**, nicht das Urteil: 0, sobald
 mindestens ein Punkt bewertet wurde — auch wenn Modell B das Kriterium
