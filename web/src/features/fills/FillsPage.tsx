@@ -11,9 +11,12 @@ import { M3Card, StatTile } from "../../components/ui/index";
 import { countLabel, dateLabel, euroPerLiter, euros, litersLabel } from "../../utils/format";
 import "../feature-pages.css";
 
+export const belegeLabel = (count: number | null | undefined): string =>
+  `${countLabel(count)} ${count === 1 ? "Beleg" : "Belege"}`;
+
 /**
  * Belege & Bilanz — eigenständige Alltagsfunktion, nicht länger ein
- * versteckter Unterbereich der Einstellungen. Erfasst Tankbelege (auch
+ * versteckter Unterbereich der Einstellungen. Erfasst Belege (auch
  * offline in die Outbox) und zeigt die Bilanz der Tankvorgänge.
  */
 export function FillsPage() {
@@ -99,7 +102,7 @@ export function FillsPage() {
             <StatTile
               label="Verifizierte Ersparnis"
               value={euros(summary?.overall?.saved_verified_eur ?? null)}
-              detail={`${countLabel(summary?.n_fills_total)} Belege`}
+              detail={belegeLabel(summary?.n_fills_total)}
             />
             <StatTile
               label="Getankte Menge"
@@ -136,7 +139,7 @@ export function FillsPage() {
               </table>
             </div>
           ) : (
-            <p className="muted-line">Noch keine Tankbelege erfasst.</p>
+            <p className="muted-line">Noch keine Belege erfasst.</p>
           )}
         </M3Card>
 
@@ -190,7 +193,7 @@ export function FillsPage() {
                 className="secondary-action"
                 onClick={() =>
                   void listOutbox()
-                    .then((entries) => setMessage(`${entries.length} Belege in der Outbox`))
+                    .then((entries) => setMessage(`${belegeLabel(entries.length)} in der Outbox`))
                     .catch(() => setMessage("Outbox konnte nicht gelesen werden"))
                 }
               >

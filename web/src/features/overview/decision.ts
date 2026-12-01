@@ -355,7 +355,8 @@ export function getDecisionView(
     return {
       state: "elsewhere",
       title: "Woanders tanken",
-      detail: primary.reason_short || "Eine andere Station in der Nähe ist netto günstiger.",
+      detail:
+        primary.reason_short || "Eine andere Station in der Nähe ist nach Fahrtkosten günstiger.",
       price: station.price_now,
       stationName: station.name,
       validUntil,

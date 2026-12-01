@@ -6,7 +6,7 @@ import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } 
 import { api, ApiError } from "./api/client";
 import { clearOutbox, listOutbox } from "./api/outbox";
 import type { Fuel, VehicleProfile } from "./api/types";
-import { FillsPage } from "./features/fills/FillsPage";
+import { FillsPage, belegeLabel } from "./features/fills/FillsPage";
 import { SettingsPage } from "./features/settings/SettingsPage";
 import { AppProvider } from "./state/AppContext";
 
@@ -275,5 +275,20 @@ describe("Einstellungen der aktuellen Feature-Shell", () => {
     await settle();
     expect(await listOutbox()).toHaveLength(0);
     expect(host.querySelector('[role="status"]')?.textContent).toContain("API-Anfrage fehlgeschlagen (400)");
+  });
+
+  it("benennt den Leerzustand mikrocopy-konform und zählt Belege in der Einzahl korrekt", async () => {
+    host = document.createElement("div");
+    document.body.append(host);
+    root = createRoot(host);
+    await act(async () => root?.render(<AppProvider><FillsPage /></AppProvider>));
+    await settle();
+
+    // Namenskonvention MICROCOPY §3: „Belege“, nicht „Tankbelege“.
+    expect(host.textContent).toContain("Noch keine Belege erfasst.");
+    expect(host.textContent).not.toContain("Tankbelege");
+    expect(host.textContent).toContain("0 Belege");
+    expect(belegeLabel(1)).toBe("1 Beleg");
+    expect(belegeLabel(2)).toBe("2 Belege");
   });
 });
