@@ -272,9 +272,10 @@ export interface GateCountdown {
 /**
  * Resttage bis n = 100 aus dem Ledger — nicht aus der Kalenderzeit.
  *
- * Ohne belastbare Tagesrate (weniger als zwei Tagesblöcke) existiert keine
- * Zahl; dann bleibt `daysRemaining` leer und der Text nennt die Rohgröße
- * „~1 Empfehlung/Tag“ nur als Annahme, nicht als Termin.
+ * Ohne belastbare, positive Fallrate aus abgeschlossenen Tagen (weniger als
+ * zwei Tagesblöcke oder keine Rate) existiert keine Zahl; dann bleibt
+ * `daysRemaining` leer und der Text nennt keine Hochrechnung. Erst das
+ * Erreichen der Stichprobe selbst meldet 0 Resttage.
  */
 export function gateCountdown(input: {
   n: number | null;
@@ -288,11 +289,12 @@ export function gateCountdown(input: {
       ? Math.round(input.target)
       : GATE_TARGET_N;
   const complete = n >= target;
+  const estimate = input.estimatedDaysRemaining;
   const days =
-    input.estimatedDaysRemaining != null && Number.isFinite(input.estimatedDaysRemaining)
-      ? Math.max(0, Math.round(input.estimatedDaysRemaining))
-      : complete
-        ? 0
+    complete
+      ? 0
+      : estimate != null && Number.isFinite(estimate) && estimate > 0
+        ? Math.max(0, Math.round(estimate))
         : null;
   const parts: string[] = [];
   if (complete) {

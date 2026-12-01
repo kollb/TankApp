@@ -47,6 +47,38 @@ const BLOCKING_REASON_LABELS: Record<string, string> = {
   tank_full: "Tank ist bereits voll — keine Tankempfehlung.",
 };
 
+/**
+ * Sichtbarkeitsmodus des Empfehlungsfensters im Preisverlauf.
+ *
+ * Das grüne „Empf. Fenster“ behauptet eine Empfehlung — grün darf es nur
+ * erscheinen, wenn die Freigabe sie trägt: `decision_ready === true` und eine
+ * aktive Handlung (`wait` oder `refuel_now`) mit gültigem Zielfenster. Ist die
+ * Entscheidung gesperrt (`decision_ready === false`) oder die Handlung
+ * `no_advice`, bleibt der Bereich höchstens dezent neutral sichtbar
+ * („Modelliertes Preisfenster — keine Empfehlung“); ohne gültiges Fenster
+ * entfällt die Marke ganz.
+ */
+export type RecommendationWindowMode = "advice" | "modeled" | "hidden";
+
+export function recommendationWindowMode(
+  decide: DecisionResponse | undefined | null,
+): RecommendationWindowMode {
+  const primary = decide?.primary;
+  const window = primary?.recommended_window;
+  const start = window?.start ? Date.parse(window.start) : NaN;
+  const end = window?.end ? Date.parse(window.end) : NaN;
+  const validWindow =
+    window != null && Number.isFinite(start) && Number.isFinite(end) && end > start;
+  if (!validWindow) return "hidden";
+  if (
+    decide?.decision_ready === true &&
+    (primary?.action === "wait" || primary?.action === "refuel_now")
+  ) {
+    return "advice";
+  }
+  return "modeled";
+}
+
 export function formatBlockingReason(
   reason: string | null | undefined,
   fallback = "Modell derzeit ohne belastbare Empfehlung.",
@@ -203,17 +235,14 @@ function comparisonView(
     return {
       state: "forecast",
       title: "Keine Prognose",
-      detail: formatBlockingReason(
-        decide?.blocking_reasons?.[0],
-        "Noch keine ausreichenden frischen Preise.",
-      ),
+      detail: "Noch keine ausreichenden frischen Preise.",
       price: null,
       stationName: null,
       validUntil: null,
       mapsUrl: null,
       saving: null,
       confidenceLabel: confidenceLabel(undefined, decide),
-      biasLine: learningBias(decide),
+      biasLine: null,
       learningLine: learningLine(decide),
     };
   }
@@ -228,33 +257,20 @@ function comparisonView(
   return {
     state: close ? "close" : "compare",
     title: close ? "Kaum Unterschied" : "Preisvergleich",
+    // Eine Tatsache, keine Sperrwiederholung: Der Grund der gesperrten
+    // Freigabe steht bereits im Statusbanner über der Karte.
     detail: close
       ? "Die frischen Preise liegen eng beieinander."
-      : formatBlockingReason(
-          decide?.blocking_reasons?.[0],
-          "Keine belastbare Tankempfehlung; günstigster frischer Preis im Vergleich.",
-        ),
+      : "Günstigster frischer Preis im Vergleich.",
     price: cheapest.price,
     stationName: cheapest.name,
     validUntil: null,
     mapsUrl: cheapest.maps_url ?? null,
     saving: null,
     confidenceLabel: confidenceLabel(undefined, decide),
-    biasLine: learningBias(decide),
+    biasLine: null,
     learningLine: learningLine(decide),
   };
-}
-
-/**
- * Im gesperrten Fall gibt es keinen erwarteten Vorteil — die Karte sagt das
- * ausdrücklich, statt eine Zahl aus einem gesperrten Payload zu zeigen.
- */
-function learningBias(decide: DecisionResponse | undefined): string | null {
-  if (!decide) return null;
-  if (decide.decision_ready === false || decide.primary?.action === "no_advice") {
-    return "Kein freigegebenes Zeitfenster; die Karte zeigt nur den frischen Preisvergleich.";
-  }
-  return null;
 }
 
 export function getDecisionView(
@@ -339,7 +355,8 @@ export function getDecisionView(
     return {
       state: "elsewhere",
       title: "Woanders tanken",
-      detail: primary.reason_short || "Eine andere Station in der Nähe ist netto günstiger.",
+      detail:
+        primary.reason_short || "Eine andere Station in der Nähe ist nach Fahrtkosten günstiger.",
       price: station.price_now,
       stationName: station.name,
       validUntil,

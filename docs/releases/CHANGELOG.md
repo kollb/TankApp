@@ -4,6 +4,49 @@ Alle nennenswerten Änderungen ab jetzt. Format lose an
 [Keep a Changelog](https://keepachangelog.com/de/1.1.0/) angelehnt;
 Version folgt [Semantic Versioning](https://semver.org/lang/de/).
 
+## [0.84.0] – 2026-12-01
+
+**Phase 1: UX-Konsistenz, Chart-Semantik & Entschlackung der
+Alltags-Oberfläche**
+
+Fünf Arbeitspakete in der Web-Oberfläche; weder Prognosezahlen noch
+Entscheidungsschwellen oder die Statistik-Engine ändern sich. Die
+Nomenklatur folgt `docs/produkt/MICROCOPY.md`.
+
+- **AP1 — Chart-Gate-Sync.** Die grüne Empfehlungs-Annotation
+  (`Empf. …`) im Preisverlauf erscheint nur noch, wenn die Entscheidung
+  freigegeben ist (`decision_ready === true`) **und** eine aktive Handlung
+  mit gültigem Fenster vorliegt. Bei gesperrter Entscheidung oder
+  `no_advice` bleibt ein neutrales „Modelliertes Preisfenster — keine
+  Empfehlung“ oder das Fenster entfällt; „In dieser Zeit wird es nicht
+  günstiger“ und der Diagramm-Block sind nicht mehr gleichzeitig grün.
+  `comparisonView` der gesperrten Karte nennt nur noch Tatsachen.
+- **AP2 — Semantik des Preisverlaufs.** Der Ist-Preis wird als
+  Stufenlinie gezeichnet (diskrete Preisänderungen, keine Glättung).
+  Lange unveränderte Preise („Preis unverändert“) und echte
+  Meldungslücken („Datenlücke — keine Meldungen“) werden getrennt
+  benannt; „Nachtruhe / keine Änderung“ entfällt. 12:00-Regelgrenzen,
+  Median-Hilfslinie und Tiefpunkt-Pins liegen hinter einem
+  `Details`-Schalter; die Standardansicht bleibt ruhig.
+- **AP3 — Übersicht & Stationen entschlackt.** Die Hauptkarte zeigt genau
+  fünf Kernelemente (Handlung/Status, Station mit Preisalter, Vorteil in
+  € und ct/L, Zielzeitfenster, Route/Entfernung); interne Labor-Anker
+  (`#lab-…`) werden nicht mehr verlinkt, „Details & Modell-Status im
+  Labor“ bleibt. Die Stationenliste gruppiert frische, geöffnete
+  Stationen vor veralteten/geschlossenen und nennt „Server-Netto“ jetzt
+  **„Vorteil nach Fahrtkosten“**; der A-gegen-B-Vergleich liegt in einem
+  aufklappbaren Detailbereich.
+- **AP4 — Belege & Bilanz als eigener Bereich.** Belege und Tankbilanz
+  sind aus den Einstellungen herausgelöst und über `?tab=belege`
+  erreichbar (mobil hinter „Menü“, die untere Navigation bleibt
+  „Übersicht · Stationen · Menü“). Die Einstellungen behalten „Fahrzeug &
+  Tank“ und „Profile“. Ohne gespeicherten Tankstand steht „Unbekannt“
+  mit optionaler Eingabe statt eines 50-%-Scheinwerts.
+- **AP5 — Labor ohne Scheingenauigkeit.** Die Tages-Hochrechnung auf
+  n=100 erscheint nur noch mit belastbarer positiver Tagesrate
+  (`estimated_days_remaining > 0`); sonst bleibt ein neutraler Status
+  ohne irreführende Resttage.
+
 ## [0.83.0] – 2026-12-01
 
 **Phase 0: Messen statt raten — Niveaufehler-Diagnose, Hysterese-Kontext,

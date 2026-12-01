@@ -1,6 +1,6 @@
 # Projektstand und Grenzen
 
-> Stand: 01.12.2026 · App-Version 0.83.0
+> Stand: 01.12.2026 · App-Version 0.84.0
 > Abgleich von Produktkonzept, Konfiguration und Release-Stand.
 > Kein Nachweis eines neuen Hardwaretests oder einer neuen Live-Daten-Messung.
 
@@ -18,7 +18,7 @@
 |---|---|---|
 | Datenerhebung | Mehrstadt-Collector, RAM-Ring, Heartbeat, Upload mit Ack und Wiederholung | [Architektur](../architektur/ARCHITEKTUR.md) |
 | NAS | Archiv-Nachholung, Modell- und Selektionsjobs, Fortschritt, Alarme, Backup; `/health`-Readiness vor Modell-Refresh und Hintergrund-Prewarm mit maximal 30 s Wartezeit | [Betrieb](../betrieb/BETRIEB.md) |
-| Oberfläche | Seit 0.76.0: Übersicht + Stationen als Alltagsnavigation, dahinter Labor/System/Einstellungen/Glossar; alte Woche- und Ich-Links werden weitergeleitet. Die Übersicht beantwortet eine Frage; der Atlas nutzt ausgewählte → angeheftete → nächste frische Referenz. Server-Netto erfordert dieselbe Referenz-ID und `ref_price_fresh=true`; veraltete Alternativpreise sind markiert. Historische Umsetzung der drei UX-Batches (0.73–0.75) und mobile Kopfzeile siehe Release-Historie | [UI](../produkt/UI.md) |
+| Oberfläche | Seit 0.76.0: Übersicht + Stationen als Alltagsnavigation, dahinter Belege & Bilanz/Labor/System/Einstellungen/Glossar; alte Woche- und Ich-Links werden weitergeleitet. Die Übersicht beantwortet eine Frage; der Atlas nutzt ausgewählte → angeheftete → nächste frische Referenz. Vorteil nach Fahrtkosten erfordert dieselbe Referenz-ID und `ref_price_fresh=true`; veraltete Alternativpreise sind markiert. Historische Umsetzung der drei UX-Batches (0.73–0.75) und mobile Kopfzeile siehe Release-Historie | [UI](../produkt/UI.md) |
 | Labor | Gütekennzahlen und Modell-Pipeline; Kalibrierungs-Bins, Prognose-vs.-Ist (24 h/3 Tage/7 Tage), Wochen-Heatmap, gefiltertes Tagebuch und Parameter | [UI](../produkt/UI.md#labor-aktuelle-datenansichten) |
 | Modell | Default `profile_ar2`, gemeinsame Ziehung, Day-Pair; bei frischem Regime-Monitoralarm verkürzte Bootstrap-Halbwertszeit nur in der Live-Prognose, ohne alte PIT-Kalibrierung. Die Verkürzung ist als `bootstrap_mode` veröffentlicht und bildet eine **eigene M7-Kohorte** (`…+bootstrap=regime_short`), damit zwei verschiedene Ziehverteilungen nicht in einer Statistik landen | [Engine](../referenz/ENGINE.md) |
 | Kalibrierung | PIT-Kandidaten-/Aktivierungspfad vorhanden; 24-h-Horizontfilter und Herkunftsprüfung noch fehlerhaft, siehe NAS-/Pi-Befund M1/M6 (Bericht nicht im Bestand) | [Offene Arbeit](#offene-arbeit) |

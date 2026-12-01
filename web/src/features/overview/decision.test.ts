@@ -1,6 +1,12 @@
 import { describe, expect, it } from "vitest";
 import type { OverviewResponse, Station } from "../../api/types";
-import { biasLine, formatBlockingReason, getDecisionView, validityLabel } from "./decision";
+import {
+  biasLine,
+  formatBlockingReason,
+  getDecisionView,
+  recommendationWindowMode,
+  validityLabel,
+} from "./decision";
 
 const stations: Station[] = [
   { station_id: "a", city: "Frankfurt", name: "A", price: 1.70, fresh: true, observed_at: null },
@@ -54,6 +60,10 @@ describe("Übersicht: Entscheidungszustände", () => {
       saving: null,
     });
     expect(blocked.title).not.toBe("Warten");
+    // Keine doppelten Sperrtexte: Die Begründung steht im Statusbanner, die
+    // Karte benennt die Tatsache und behauptet keinen Vorteil.
+    expect(blocked.detail).toBe("Günstigster frischer Preis im Vergleich.");
+    expect(blocked.biasLine).toBeNull();
   });
   it("erfindet aus einem gesperrten oder fehlenden Datensatz keinen Preis", () => {
     expect(getDecisionView(null, false).state).toBe("forecast");
@@ -123,5 +133,72 @@ describe("Entscheidungsgültigkeit", () => {
   it("gibt bei null oder ungültiger Frist einen Gedankenstrich aus", () => {
     expect(validityLabel(null)).toBe("—");
     expect(validityLabel("keine Zeit")).toBe("—");
+  });
+});
+
+describe("Chart-Gate des Empfehlungsfensters", () => {
+  const window = {
+    start: "2026-11-28T16:00:00Z",
+    end: "2026-11-28T18:00:00Z",
+    expected_price: 1.71,
+  };
+  const withWindow = (
+    action: string,
+    overrides: Record<string, unknown> = {},
+  ) =>
+    recommendationWindowMode(
+      response("wait", {
+        decision_ready: true,
+        primary: {
+          action,
+          station: { id: "a", name: "A", price_now: 1.7 },
+          recommended_window: window,
+          expected_saving_eur: null,
+          p_correct: null,
+          confidence_badge: "low",
+          reason_short: "",
+        },
+        ...overrides,
+      }).decide,
+    );
+
+  it("erlaubt grün nur mit Freigabe und aktiver Handlung mit gültigem Zielfenster", () => {
+    expect(withWindow("wait")).toBe("advice");
+    expect(withWindow("refuel_now")).toBe("advice");
+  });
+
+  it("zeigt bei gesperrter Freigabe oder no_advice nur das neutrale Modellfenster", () => {
+    expect(withWindow("wait", { decision_ready: false })).toBe("modeled");
+    expect(withWindow("no_advice")).toBe("modeled");
+    expect(withWindow("refuel_elsewhere")).toBe("modeled");
+  });
+
+  it("lässt ein fehlendes oder ungültiges Fenster ganz weg", () => {
+    expect(
+      recommendationWindowMode(
+        response("wait", { decision_ready: true }).decide,
+      ),
+    ).toBe("hidden");
+    expect(
+      recommendationWindowMode(undefined),
+    ).toBe("hidden");
+    const invalid = withWindow("wait");
+    expect(invalid).toBe("advice");
+    expect(
+      recommendationWindowMode(
+        response("wait", {
+          decision_ready: true,
+          primary: {
+            action: "wait",
+            station: { id: "a", name: "A", price_now: 1.7 },
+            recommended_window: { start: "2026-11-28T18:00:00Z", end: "2026-11-28T16:00:00Z", expected_price: 1.71 },
+            expected_saving_eur: null,
+            p_correct: null,
+            confidence_badge: "low",
+            reason_short: "",
+          },
+        }).decide,
+      ),
+    ).toBe("hidden");
   });
 });

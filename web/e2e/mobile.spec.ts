@@ -6,6 +6,7 @@ import { expect, test } from "@playwright/test";
 const VIEWS = [
   { tab: "overview", title: "Übersicht", ready: ".decision-card" },
   { tab: "stationen", title: "Stationen", ready: ".station-row" },
+  { tab: "belege", title: "Belege & Bilanz", ready: "h2" },
   { tab: "labor", title: "Labor", ready: "h2" },
   { tab: "system", title: "System", ready: "h2" },
   { tab: "einstellungen", title: "Einstellungen", ready: "h2" },
@@ -28,7 +29,7 @@ test.describe("mobile shell: current views fit the viewport", () => {
     }
 
     await page.goto("/?tab=einstellungen");
-    for (const label of ["Fahrzeug & Tank", "Profile", "Belege & Bilanz"]) {
+    for (const label of ["Fahrzeug & Tank", "Profile"]) {
       await page.getByRole("tab", { name: label, exact: true }).click();
       const overflow = await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
       expect(overflow, `Einstellungen → ${label} overflows at ${width}px`).toBeLessThanOrEqual(1);

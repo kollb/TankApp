@@ -23,8 +23,13 @@ type SortMode = "price" | "dist" | "net";
 const SORT_OPTIONS: Array<{ value: SortMode; label: string }> = [
   { value: "price", label: "Preis" },
   { value: "dist", label: "Distanz" },
-  { value: "net", label: "Netto" },
+  { value: "net", label: "Vorteil" },
 ];
+
+/** Frische, geöffnete Stationen stehen klar vor veralteten oder geschlossenen. */
+function freshnessTier(station: Station): number {
+  return station.fresh && station.status !== "closed" ? 0 : 1;
+}
 
 const selectedKey = "tankapp.v2.stations.selected";
 const pinnedKey = "tankapp.v2.stations.pinned";
@@ -82,7 +87,7 @@ export function StationsPage() {
       if (decisionResult.status === "fulfilled") {
         setDecision(decisionResult.value);
       } else {
-        setDecisionError("Nettovergleich gerade nicht verfügbar.");
+        setDecisionError("Vorteil nach Fahrtkosten gerade nicht verfügbar.");
       }
       setBusy(false);
     });
@@ -106,6 +111,9 @@ export function StationsPage() {
     );
     const altMap = new Map(alternatives.map((a) => [a.station_id, a]));
     return [...filtered].sort((a, b) => {
+      // Gruppierung zuerst: frisch und geöffnet vor veraltet/geschlossen.
+      const tier = freshnessTier(a) - freshnessTier(b);
+      if (tier !== 0) return tier;
       if (sortBy === "dist") {
         const da = a.dist_km ?? Number.POSITIVE_INFINITY;
         const db = b.dist_km ?? Number.POSITIVE_INFINITY;
@@ -163,7 +171,7 @@ export function StationsPage() {
         setDecisionError(null);
       })
       .catch(() => {
-        if (!controller.signal.aborted) setDecisionError("Nettovergleich gerade nicht verfügbar.");
+        if (!controller.signal.aborted) setDecisionError("Vorteil nach Fahrtkosten gerade nicht verfügbar.");
       });
     return () => controller.abort();
   }, [referenceId, city, fuel, liters, refreshKey]);
@@ -285,7 +293,7 @@ export function StationsPage() {
                       {freshNetAllowed ? (
                         <>
                           <strong className="numeric">{euros(alternative?.net_eur)}</strong>
-                          <small>Server-Netto</small>
+                          <small>Vorteil nach Fahrtkosten</small>
                         </>
                       ) : staleServerNet ? (
                         <>
@@ -386,7 +394,7 @@ export function StationsPage() {
                   typeof selectedAlternative.net_eur === "number" &&
                   Number.isFinite(selectedAlternative.net_eur) ? (
                     <M3Chip tone="go">
-                      {euros(selectedAlternative.net_eur)} Server-Netto inkl. Umweg
+                      {euros(selectedAlternative.net_eur)} Vorteil nach Fahrtkosten inkl. Umweg
                     </M3Chip>
                   ) : (
                     <M3Chip tone="neutral">Reiner Preisvergleich</M3Chip>
@@ -403,7 +411,9 @@ export function StationsPage() {
             title="A gegen B"
             className="compare-card"
           >
-            <div className="compare-selects">
+            <details className="compare-details">
+              <summary>Zwei Stationen direkt vergleichen</summary>
+              <div className="compare-selects">
               <label>
                 Station A
                 <select
@@ -445,6 +455,7 @@ export function StationsPage() {
                 {typeof second?.detour_km === "number" ? kilometers(second.detour_km) : "—"}
               </strong>
             </div>
+            </details>
           </M3Card>
         </div>
       </div>

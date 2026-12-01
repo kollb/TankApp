@@ -4,7 +4,7 @@ TankApp beantwortet mit echten Tankstellenpreisen drei Fragen: **Jetzt oder
 warten? Hier oder woanders? Heute oder später?** Preisbeobachtung,
 Modellprognose und persönliche Tankbilanz bleiben dabei getrennt.
 
-> Stand: 01.12.2026 · App-Version **0.83.0**
+> Stand: 01.12.2026 · App-Version **0.84.0**
 > [Dokumentation](docs/README.md) · [Offene Aufgaben](docs/planung/TODO.md) ·
 > [Release-Historie](docs/releases/CHANGELOG.md) · [Mitwirken](CONTRIBUTING.md)
 
@@ -34,8 +34,9 @@ Modellprognose und persönliche Tankbilanz bleiben dabei getrennt.
   Port 1355. Persönliche Belege und Jobzustände liegen in `runtime/`.
 - **PC/Handy:** Browser; der PC ist kein notwendiger Dauerdienst.
 
-Die Hauptnavigation besteht aus **Übersicht, Stationen** und **Mehr**.
-Hinter „Mehr“ liegen Labor, System, Einstellungen und Glossar; auf dem Desktop
+Die Hauptnavigation besteht aus **Übersicht, Stationen** und **Menü**.
+Hinter „Menü“ liegen Belege & Bilanz, Labor, System, Einstellungen und
+Glossar; auf dem Desktop
 sind sie als Studio-Gruppe erreichbar. Alte Woche- und Ich-Links bleiben als
 Weiterleitungen erhalten. Details: [UI](docs/produkt/UI.md).
 

@@ -1,10 +1,10 @@
 import { useState } from "react";
 import { ArrowUpRight, CalendarClock, Clock3, FlaskConical, HelpCircle, Info, Loader2, MapPin, ShieldCheck, WifiOff } from "lucide-react";
 import type { OverviewResponse, Station } from "../../api/types";
-import { clockLabel, countLabel, euroPerLiter, euros, kilometers } from "../../utils/format";
+import { clockLabel, ageLabel, centsPerLiter, euroPerLiter, euros, kilometers } from "../../utils/format";
 import { M3Card, M3Chip } from "../../components/ui/index";
 import type { OverviewState } from "../../state/useOverview";
-import { formatBlockingReason, getDecisionView, validityLabel } from "./decision";
+import { formatBlockingReason, getDecisionView, priceBias, validityLabel } from "./decision";
 import { PriceHistoryChart } from "./PriceHistoryChart";
 import { TopStationsCard } from "./TopStationsCard";
 import { MarketContextCard } from "./MarketContextCard";
@@ -112,6 +112,15 @@ function HeroDecisionCard({
     ? stations.find((item) => item.station_id === primary.station.id)
     : undefined;
   const distKm = !initialLoading ? (primary?.station?.dist_km ?? matchedStation?.dist_km) : undefined;
+  // Erreichbarer Vorteil in zwei Einheiten: Ersparnis in Euro (Kachel) und
+  // der Preisvorteil je Liter in ct/L gegenüber jetzt (Unterzeile).
+  const advantageCt = !initialLoading
+    ? priceBias(
+        primary?.action,
+        primary?.station?.price_now ?? null,
+        primary?.recommended_window?.expected_price ?? null,
+      )
+    : null;
 
   return (
     <M3Card tone={tone} className="decision-card">
@@ -145,7 +154,12 @@ function HeroDecisionCard({
           ) : state.saving != null && state.saving > 0 ? (
             <>
               <span className="hero-kpi-main decision-metric numeric">ca. {euros(state.saving)} sparen</span>
-              <span className="hero-kpi-sub numeric">Bestpreis {euroPerLiter(state.price)}</span>
+              <span className="hero-kpi-sub numeric">
+                {advantageCt != null && Number.isFinite(advantageCt)
+                  ? `${centsPerLiter(Math.abs(advantageCt))} · `
+                  : ""}
+                Bestpreis {euroPerLiter(state.price)}
+              </span>
             </>
           ) : (
             <span className="hero-kpi-main decision-metric numeric">
@@ -163,6 +177,7 @@ function HeroDecisionCard({
             <MapPin size={14} />
             {state.stationName ?? "Station —"}
             {distKm != null && Number.isFinite(distKm) ? ` · ${kilometers(distKm)}` : ""}
+            {!initialLoading && state.stationName ? ` · Preis ${ageLabel(matchedStation?.observed_at)}` : ""}
           </span>
         )}
         {!initialLoading &&
@@ -224,19 +239,6 @@ function HeroDecisionCard({
       {whyOpen && (
         <div className="decision-why">
           <p>{primary?.reason_short || state.detail}</p>
-          <p className="muted-line">
-            <button type="button" className="inline-link" onClick={() => onOpenLab("lab-calibration")}>
-              #lab-calibration
-            </button>
-            {" · "}
-            <button type="button" className="inline-link" onClick={() => onOpenLab("lab-status")}>
-              #lab-status
-            </button>
-            {" · "}
-            <button type="button" className="inline-link" onClick={() => onOpenLab("lab-heatmap")}>
-              #lab-heatmap
-            </button>
-          </p>
         </div>
       )}
       {!overview.loading && !stationsLoading && stations.length === 0 && !offline && (

@@ -208,6 +208,8 @@
 .detail-kpis strong { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; font-size:13px; }
 .detail-actions { display:flex; align-items:center; flex-wrap:wrap; gap:10px; margin-top:14px; }
 .compare-selects { display:grid; grid-template-columns:1fr 1fr; gap:8px; }
+.compare-details summary { cursor:pointer; color:var(--text-secondary); font-size:12px; }
+.compare-details summary:hover { color:var(--text-primary); }
 .compare-selects label { display:grid; gap:4px; color:var(--text-muted); font-size:11px; }
 .compare-selects select { width:100%; }
 .compare-results { display:grid; grid-template-columns:1fr auto; gap:8px; margin-top:13px; font-size:12px; }

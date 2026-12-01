@@ -206,7 +206,8 @@ direkt sichtbar. Update- und Installationshinweise bleiben im Seitenfluss.
 - **Stationen:** Preis-Atlas mit Karte, Liste, Verlauf und A-gegen-B. Die
   Referenz ist die ausgewählte frische Station, sonst die erste angeheftete
   frische Station, sonst die nächste frische Station. Ihre ID geht als
-  `station_id` an den Overview-Aufruf. Server-Netto erscheint nur, wenn
+  `station_id` an den Overview-Aufruf. Der Vorteil nach Fahrtkosten erscheint
+  nur, wenn
   `primary.station.id` mit dieser Referenz übereinstimmt und
   `ref_price_fresh` wahr ist; andernfalls bleibt es beim Preisvergleich ohne
   Umweg. Eine Alternative mit `price_fresh: false` ist sichtbar als

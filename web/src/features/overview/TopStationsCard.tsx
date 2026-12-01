@@ -50,7 +50,7 @@ export function TopStationsCard({
                   <th>Distanz</th>
                   <th>Preis</th>
                   <th>Δ Best</th>
-                  <th>Netto</th>
+                  <th title="Vorteil nach Fahrtkosten">Vorteil</th>
                 </tr>
               </thead>
               <tbody>

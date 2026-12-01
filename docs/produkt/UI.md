@@ -22,6 +22,12 @@
 > als eingeklapptes Blatt, kein vierter Untertab), der Konzept-Einstieg ist
 > entfernt, und die Übersicht endet mit „Alle X Stationen & Karte anzeigen“
 > ([Release 0.78.0](../releases/CHANGELOG.md#0780--2026-11-28)).
+> Neu in 0.84.0 (seit 0.84.0): Belege & Bilanz als eigener Bereich
+> (`?tab=belege`), Preisverlauf als Stufenlinie mit getrennten
+> „Datenlücke“/„Preis unverändert“-Phasen und Details-Schalter,
+> Chart-Empfehlungsfenster nur bei freigegebener Handlung, „Vorteil nach
+> Fahrtkosten“ statt „Server-Netto“, Tankstand „Unbekannt“ statt 50 %
+> ([Release 0.84.0](../releases/CHANGELOG.md#0840--2026-12-01)).
 >
 > Prüfhinweis (28.11.2026): Navigation, Kopfzeile, Bereichsübersicht,
 > Entscheidungskarte, Labor und Testverzeichnis wurden mit der 0.79-Shell
@@ -37,7 +43,7 @@
 - [Tank-Guide: eine Frage, eine Antwort](#tank-guide-eine-frage-eine-antwort)
 - [Übersicht: eine Antwort, ein Tipp in die Tiefe](#übersicht-eine-antwort-ein-tipp-in-die-tiefe)
 - [Wochenblick: kein eigener Bereich](#wochenblick-kein-eigener-bereich)
-- [Stationen: Atlas-Referenz und Server-Netto](#stationen-atlas-referenz-und-server-netto)
+- [Stationen: Atlas-Referenz und Vorteil nach Fahrtkosten](#stationen-atlas-referenz-und-vorteil-nach-fahrtkosten)
 - [Labor: aktuelle Datenansichten](#labor-aktuelle-datenansichten)
 - [Antwort, Begründung und Beweis](#antwort-begründung-und-beweis)
 - [Urteilstöne und Elevation](#urteilstöne-und-elevation)
@@ -60,12 +66,13 @@ Komponente mit der Vollversion, bleibt aber ausdrücklich beim lesenden
 Server und Notausgabe, wenn kein React-Build installiert ist;
 [Deployment](../betrieb/RP2.md#template-updates).
 
-Die Desktop-Seitenleiste zeigt alle sechs Bereiche. Mobil bleiben Übersicht
-und Stationen in der unteren Navigation direkt erreichbar; „Mehr“ öffnet die
+Die Desktop-Seitenleiste zeigt alle sieben Bereiche. Mobil bleiben Übersicht
+und Stationen in der unteren Navigation direkt erreichbar; „Menü“ öffnet die
 übrigen Bereiche:
 
 ```text
-Übersicht · Stationen · Mehr
+Übersicht · Stationen · Menü
+├── Belege & Bilanz
 ├── Labor
 ├── System
 ├── Einstellungen
@@ -76,8 +83,9 @@ Das mobile Bereiche-Blatt ist ein modales Dialogfenster mit Fokusführung.
 Escape schließt es und stellt den Fokus am Menü-Auslöser wieder her. Auf dem
 Desktop stehen dieselben Bereiche in der Seitenleiste.
 
-Die kanonischen URLs sind `?tab=stationen`, `?tab=einstellungen`,
-`?tab=labor`, `?tab=system` und `?tab=glossar`; beim Bereichswechsel bleiben
+Die kanonischen URLs sind `?tab=stationen`, `?tab=belege`,
+`?tab=einstellungen`, `?tab=labor`, `?tab=system` und `?tab=glossar`; beim
+Bereichswechsel bleiben
 andere Query-Parameter und der Hash erhalten. `?section=…` wird derzeit nicht
 als Sprungziel im Labor ausgewertet. Alte Links `?tab=woche`/`?tab=week`
 führen zur Übersicht, `?tab=ich` zur Einstellungen-Seite. Das Update-Banner
@@ -92,8 +100,8 @@ damit die übrigen Steuerungen in schmalen Viewports erreichbar bleiben. Es gibt
 hier kein Profil-und-Aktionen-Blatt und keinen Teilen-Knopf; Profilverwaltung
 liegt in „Einstellungen“.
 
-Die Responsive-Browserprüfung misst bei 390 px und 320 px, dass alle sechs
-Hauptbereiche und die drei Einstellungen-Unterbereiche ohne horizontalen
+Die Responsive-Browserprüfung misst bei 390 px und 320 px, dass alle sieben
+Bereiche und die zwei Einstellungen-Unterbereiche ohne horizontalen
 Seitenüberlauf bleiben. Sie prüft außerdem, dass das modale Bereiche-Blatt per
 Escape schließt und den Fokus an den Menü-Auslöser zurückgibt. Die alte
 Abnahme der 80-px-Kopfzeile und der Antwort-Überschrift im ersten Viewport ist
@@ -104,8 +112,9 @@ kein aktueller Testvertrag.
 | Bereich | Verantwortung | Abgrenzung |
 |---|---|---|
 | Übersicht | Entscheidung, Tagesverlauf, fünf günstigste frische Stationen sowie Reichweiten- und Datenstatus | Ungefilterter Tagesverlauf bleibt ehrlich leer, wenn keine Tagesdaten vorliegen |
-| Stationen | Karte, Liste, Frischfilter, Stationsreferenz und A-gegen-B-Vergleich | Server-Netto nur bei passender Referenz und bestätigten frischen Preisen |
-| Einstellungen | Fahrzeug/Tankstand, Profile sowie Belege/Bilanz in drei Unterbereichen | Tankstand wird lokal gespeichert; Receipt-Schreibfehler 400 wird nicht in die Offline-Queue übernommen |
+| Stationen | Karte, Liste mit Frische-Gruppierung, Frischfilter, Stationsreferenz und aufklappbarem A-gegen-B-Vergleich | Vorteil nach Fahrtkosten nur bei passender Referenz und bestätigten frischen Preisen |
+| Belege & Bilanz | Beleg-Erfassung (auch offline in die Outbox) und Tankbilanz | Eigener Alltagsbereich, kein Einstellungen-Unterbereich; Receipt-Schreibfehler 400 wird nicht in die Offline-Queue übernommen |
+| Einstellungen | Fahrzeug/Tankstand und Profile in zwei Unterbereichen | Tankstand wird lokal gespeichert; ohne gespeicherten Wert steht „Unbekannt“ statt eines 50-%-Scheinwerts |
 | Labor | Gütekennzahlen, Modell-Pipeline, Reliability-Bins, Prognose/Beobachtung, Heatmap und Tagebuch | Diagnoseansicht; keine Freigabe einer gesperrten Entscheidung |
 | System | Jobs, Datenstand, Outbox-Synchronisierung, Exporte und API-Explorer | Betreiberfunktionen getrennt von den Alltagskarten |
 | Glossar | Begriffe mit verständlicher Kurz- und Langform | Fachwörter erst erklären, dann vertiefen |
@@ -189,7 +198,7 @@ Der Aufbau ist fest (Befund UX/Mathe 2026-09-19, Neuentwurf §3):
 ```text
 Kopf        Ort · Kraftstoff · Frische-Chip
 Banner      höchstens einer (offline → keine Prognose → Tankrabatt)
-Antwort     Chip · Überschrift · eine Zahl in € · eine Handlung · „Warum?“
+Antwort     Chip · Überschrift · Vorteil in € und ct/L · eine Handlung · „Warum?“
 Tageszeile  Mini-Kurve + Tief + „Heute: …“ — ein Tipp auf die große Kurve
 ```
 
@@ -206,9 +215,10 @@ sammelt (`calibrated !== true`), trägt die Entscheidungskarte das Wort
    Tage) · bis dahin Roh-Prognose.“ Ohne Zähler entfällt die Zeile.
 
 Der Knopf „Details & Modell-Status im Labor“ führt als Deep-Link zu
-`?tab=labor#lab-calibration`; aus „Warum?“ heraus sind `#lab-status` und
-`#lab-heatmap` verlinkt. Die Anker sitzen auf den Labor-Karten und beachten die
-Kopfzeilenhöhe (`scroll-margin-top`). Ist die Kohorte kalibriert, verschwindet
+`?tab=labor#lab-calibration`. Die Anker sitzen auf den Labor-Karten und
+beachten die Kopfzeilenhöhe (`scroll-margin-top`); interne Anker
+(`#lab-status`, `#lab-heatmap`) werden aus der Alltagskarte nicht verlinkt.
+Ist die Kohorte kalibriert, verschwindet
 die Lernphasen-Kennzeichnung und das Wort nennt das Ergebnis
 („belastbar“ / „sehr sicher“).
 
@@ -217,7 +227,7 @@ Was 0.73.0 gestrichen hat und **nicht** zurückkehrt (§7):
 | Entfällt | Warum | Wohin stattdessen |
 |---|---|---|
 | Was-wäre-wenn-Annahmen (Tankmenge, Zeitwert, Spätestens) | die App rechnet mit der Menge, die der Server nutzt (`used_liters`) | „Einstellungen“ → Fahrzeug |
-| Feedback-Intents („Ich warte“), Fällig-Prompt | eine Bestätigung ist kein Beleg; Belege werden gepflegt, nicht bestätigt (Entscheidung 04.10.2026) | „Einstellungen“ → Belege und Bilanz |
+| Feedback-Intents („Ich warte“), Fällig-Prompt | eine Bestätigung ist kein Beleg; Belege werden gepflegt, nicht bestätigt (Entscheidung 04.10.2026) | „Belege & Bilanz“ (eigener Bereich) |
 | „Nächste Schritte“, drei Fakten, Benefit-Block | die Antwort steht oben; darunter stand dreimal dieselbe Zahl | „Warum?“ (≤ 5 Zeilen), Labor |
 | „Heute im Blick“ mit 19 Zellen und Stundenbalken | die Entscheidung braucht kein Raster | Tageszeile, ein Tipp entfernt |
 | Konfidenz-Balken, Prozentwerte | eine Prozentzahl ist keine Handlung | Sicherheit als **ein Wort** (`ziemlich sicher` · `eher sicher` · `unsicher` · `noch nicht messbar`) |
@@ -235,9 +245,11 @@ Alltagsbereich „Übersicht“. Alte `?tab=woche`- und `?tab=week`-Links landen
 auf dieser Übersicht, nicht auf einer leeren Seite.
 
 Der Tankstand wird in der Übersicht nicht gepflegt. Die einzige Pflege-Stelle
-ist „Einstellungen“ → „Fahrzeug“.
+ist „Einstellungen“ → „Fahrzeug“. Ohne gespeicherten Wert steht er als
+„Unbekannt“; die Eingabe ist optional, ein 50-%-Scheinwert wird nie
+vorgelegt.
 
-## Stationen: Atlas-Referenz und Server-Netto
+## Stationen: Atlas-Referenz und Vorteil nach Fahrtkosten
 
 Der Atlas verwendet genau eine Bezugsstation und zeigt sie sichtbar als
 „Referenz“:
@@ -248,12 +260,16 @@ Der Atlas verwendet genau eine Bezugsstation und zeigt sie sichtbar als
 
 Die gewählte ID geht im Stations-Tab als `station_id` an `/api/v1/overview`
 (und damit an `/decide`). `primary.station.id` muss mit der lokalen
-Referenz-ID übereinstimmen. Server-Netto, Umweg und Urteil erscheinen nur,
+Referenz-ID übereinstimmen. Vorteil nach Fahrtkosten (in Fassungen bis
+0.83.0 „Server-Netto“), Umweg und Urteil erscheinen nur,
 wenn zusätzlich `ref_price_fresh === true` vorliegt. Andernfalls zeigt die
 Liste nur den Preisunterschied × Tankmenge („ohne Umweg“); Karte und A-gegen-B
 bleiben ebenfalls beim Preisvergleich. Eine Alternative mit `last_price`
 bleibt zulässig, trägt aber `price_fresh: false` und wird im Atlas als
-„Serverpreis nicht frisch“ markiert. Die Serverantwort enthält höchstens fünf
+„Serverpreis nicht frisch“ markiert. Die Liste gruppiert frische, geöffnete
+Stationen vor veralteten oder geschlossenen; der A-gegen-B-Vergleich liegt
+hinter einem aufklappbaren Detailbereich („Zwei Stationen direkt vergleichen“).
+Die Serverantwort enthält höchstens fünf
 Alternativen zusätzlich zur Referenz, absteigend nach `net_eur`.
 
 ## Labor: aktuelle Datenansichten

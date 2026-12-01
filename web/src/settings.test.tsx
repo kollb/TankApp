@@ -6,6 +6,7 @@ import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } 
 import { api, ApiError } from "./api/client";
 import { clearOutbox, listOutbox } from "./api/outbox";
 import type { Fuel, VehicleProfile } from "./api/types";
+import { FillsPage, belegeLabel } from "./features/fills/FillsPage";
 import { SettingsPage } from "./features/settings/SettingsPage";
 import { AppProvider } from "./state/AppContext";
 
@@ -121,7 +122,7 @@ describe("Einstellungen der aktuellen Feature-Shell", () => {
     localStorage.clear();
   });
 
-  it("bietet Tankstand, Profile und Belege als die drei aktuellen Einstellungen-Bereiche", async () => {
+  it("bietet Fahrzeug & Tank und Profile als Einstellungen-Bereiche und stellt den Tankstand ehrlich als Unbekannt dar", async () => {
     host = document.createElement("div");
     document.body.append(host);
     root = createRoot(host);
@@ -131,25 +132,53 @@ describe("Einstellungen der aktuellen Feature-Shell", () => {
     expect(host.textContent).toContain("Fahrzeug & Tank");
     expect(host.textContent).toContain("Tankstand wird nur auf diesem Gerät gespeichert.");
     expect(host.querySelector('[role="tablist"][aria-label="Einstellungen"]')).not.toBeNull();
+    // Belege & Bilanz sind eine eigenständige Alltagsfunktion, kein
+    // versteckter Einstellungen-Unterbereich mehr.
     expect([...host.querySelectorAll('[role="tab"]')].map((item) => item.textContent?.trim()))
-      .toEqual(["Fahrzeug & Tank", "Profile", "Belege & Bilanz"]);
+      .toEqual(["Fahrzeug & Tank", "Profile"]);
+    expect(host.textContent).toContain("Unbekannt");
+    // Kein 50-%-Slider als scheinbarer Messwert ohne gespeicherten Wert.
+    expect(host.querySelector('input[type="range"]')).toBeNull();
     expect(host.textContent).toContain("50 L");
-    expect(api.get.mock.calls.some(([path]) => path === "stations?fuel=e5")).toBe(true);
+    expect(api.get.mock.calls.some(([path]) => path === "profiles")).toBe(true);
   });
 
-  it("speichert eine Tankstand-Bearbeitung lokal auf diesem Gerät", async () => {
+  it("speichert einen eingegebenen Tankstand lokal auf diesem Gerät", async () => {
     host = document.createElement("div");
     document.body.append(host);
     root = createRoot(host);
     await act(async () => root?.render(<AppProvider><SettingsPage /></AppProvider>));
     await settle();
 
+    const input = host.querySelector<HTMLInputElement>('input[type="number"]');
+    expect(input).not.toBeNull();
+    await act(async () => setInputValue(input!, "64"));
+    const form = input!.closest("form");
+    expect(form).not.toBeNull();
+    await act(async () => {
+      form!.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
+      await new Promise((resolve) => window.setTimeout(resolve, 0));
+    });
+    await settle();
+
+    expect(localStorage.getItem("tankapp.tank.percent")).toBe("64");
     const slider = host.querySelector<HTMLInputElement>('input[type="range"]');
     expect(slider).not.toBeNull();
-    await act(async () => setInputValue(slider!, "64"));
-
+    expect(slider!.value).toBe("64");
     expect(host.textContent).toContain("64%");
-    expect(localStorage.getItem("tankapp.tank.percent")).toBe("64");
+    expect(host.textContent).not.toContain("Unbekannt");
+  });
+
+  it("zeigt einen gespeicherten Tankstand als Slider statt als Unbekannt", async () => {
+    localStorage.setItem("tankapp.tank.percent", "42");
+    host = document.createElement("div");
+    document.body.append(host);
+    root = createRoot(host);
+    await act(async () => root?.render(<AppProvider><SettingsPage /></AppProvider>));
+    await settle();
+
+    expect(host.textContent).toContain("42%");
+    expect(host.querySelector('input[type="range"]')).not.toBeNull();
   });
 
   it("schreibt Profiländerungen über die sichtbare Bearbeitungsmaske", async () => {
@@ -179,7 +208,9 @@ describe("Einstellungen der aktuellen Feature-Shell", () => {
     host = document.createElement("div");
     document.body.append(host);
     root = createRoot(host);
-    await act(async () => root?.render(<AppProvider><SettingsPage /></AppProvider>));
+    // FillsPage ist die Alltagsfläche mit Stationsbezug; sie reagiert auf den
+    // Kraftstoffwechsel der Profilaktivierung.
+    await act(async () => root?.render(<AppProvider><><SettingsPage /><FillsPage /></></AppProvider>));
     await settle();
 
     await act(async () => clickTab("Profile"));
@@ -203,9 +234,8 @@ describe("Einstellungen der aktuellen Feature-Shell", () => {
     host = document.createElement("div");
     document.body.append(host);
     root = createRoot(host);
-    await act(async () => root?.render(<AppProvider><SettingsPage /></AppProvider>));
+    await act(async () => root?.render(<AppProvider><FillsPage /></AppProvider>));
     await settle();
-    await act(async () => clickTab("Belege & Bilanz"));
 
     const station = host.querySelector<HTMLSelectElement>("select");
     const inputs = [...(host.querySelectorAll<HTMLInputElement>('form input[type="number"]'))];
@@ -245,5 +275,20 @@ describe("Einstellungen der aktuellen Feature-Shell", () => {
     await settle();
     expect(await listOutbox()).toHaveLength(0);
     expect(host.querySelector('[role="status"]')?.textContent).toContain("API-Anfrage fehlgeschlagen (400)");
+  });
+
+  it("benennt den Leerzustand mikrocopy-konform und zählt Belege in der Einzahl korrekt", async () => {
+    host = document.createElement("div");
+    document.body.append(host);
+    root = createRoot(host);
+    await act(async () => root?.render(<AppProvider><FillsPage /></AppProvider>));
+    await settle();
+
+    // Namenskonvention MICROCOPY §3: „Belege“, nicht „Tankbelege“.
+    expect(host.textContent).toContain("Noch keine Belege erfasst.");
+    expect(host.textContent).not.toContain("Tankbelege");
+    expect(host.textContent).toContain("0 Belege");
+    expect(belegeLabel(1)).toBe("1 Beleg");
+    expect(belegeLabel(2)).toBe("2 Belege");
   });
 });

@@ -1,11 +1,13 @@
 import { describe, expect, it } from "vitest";
 import type { DayPoint, ForecastPoint } from "../../api/types";
+import type { MappedHistoryPoint } from "../../components/charts";
 import {
   actualPointsFor,
   berlinNoonsBetween,
   chartWindow,
   forecastSeries,
   largestGap,
+  phaseRuns,
   sliceForecastPoints,
   windowForecast,
   FORECAST_HORIZON_HOURS,
@@ -150,5 +152,53 @@ describe("95-%-Band", () => {
     expect(series.band.map((p) => p.x)).toEqual(series.median.map((p) => p.x));
     expect(series.band.map((p) => p.y)).toEqual([[1.6, 1.8], [1.61, 1.79], [1.61, 1.79]]);
     expect(forecastSeries([{ timestamp: iso(0), q50: 1.7 }]).band).toEqual([]);
+  });
+});
+
+describe("Phasen des Ist-Verlaufs: Plateau vs. Datenlücke (AP2)", () => {
+  const pt = (offsetHours: number, y: number | null): MappedHistoryPoint => ({
+    x: NOW + offsetHours * hourMs,
+    y,
+    timestamp: new Date(NOW + offsetHours * hourMs).toISOString(),
+  });
+
+  it("benennt lange unveränderte Preise als Plateau, nicht als Nachtruhe", () => {
+    const points = Array.from({ length: 5 }, (_, index) => pt(index, 1.702));
+    const runs = phaseRuns(points);
+    expect(runs).toEqual([{ kind: "plateau", start: points[0].x, end: points[4].x, hours: 4 }]);
+  });
+
+  it("benennt fehlende Preise über der Schwelle als Datenlücke", () => {
+    const points = Array.from({ length: 9 }, (_, index) => pt(index / 2, null));
+    const runs = phaseRuns(points);
+    expect(runs).toHaveLength(1);
+    expect(runs[0].kind).toBe("gap");
+    expect(runs[0].hours).toBe(4);
+  });
+
+  it("sieht auch stille Strecken ohne Messpunkte als Datenlücke — trotz gleicher Preise", () => {
+    const points = [pt(0, 1.7), pt(1, 1.7), pt(9, 1.7), pt(10, 1.7)];
+    const runs = phaseRuns(points);
+    expect(runs).toEqual([
+      { kind: "gap", start: pt(1, 1.7).x, end: pt(9, 1.7).x, hours: 8 },
+    ]);
+  });
+
+  it("trennt Lücke und Plateau im selben Verlauf und lässt kurze Stille weg", () => {
+    const points = [
+      pt(0, null),
+      pt(1, null),
+      pt(2, null),
+      pt(3, null),
+      pt(4, 1.69),
+      pt(5, 1.69),
+      pt(6, 1.69),
+      pt(7, 1.69),
+      pt(7.5, 1.71),
+    ];
+    const runs = phaseRuns(points);
+    expect(runs.map((run) => run.kind)).toEqual(["gap", "plateau"]);
+    // Die kurze Schlussphase (0,5 h) bleibt unbeschriftet.
+    expect(runs[1]).toMatchObject({ start: pt(4, 1.69).x, end: pt(7, 1.69).x });
   });
 });

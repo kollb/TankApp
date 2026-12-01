@@ -1,6 +1,6 @@
 # Prüfstände der technischen Referenzen
 
-> Stand: 01.12.2026 · App-Version 0.83.0
+> Stand: 01.12.2026 · App-Version 0.84.0
 
 ## Inhaltsverzeichnis
 
@@ -11,12 +11,14 @@
 
 Diese Dokumente behalten ihre ursprüngliche fachliche Stand-Zeile. Umzug,
 Linkreparatur oder redaktionelle Neuordnung sind keine Vollabnahme gegen
-0.83.0. Einzelne neuere Abschnitte können zusätzlich gekennzeichnet sein
+0.84.0. Einzelne neuere Abschnitte können zusätzlich gekennzeichnet sein
 (so die Legacy-Audit-Korrekturen vom 30.11.2026 in API, ANALYSE, MICROCOPY,
 ENGINE, QUALITAET, BETRIEB und DATENWERKZEUGE: punktuelle Fehler korrigiert,
 keine Vollabnahme; ebenso die mit „seit 0.83.0“ gekennzeichneten
 Phase-0-Abschnitte in ANALYSE, API, DATENWERKZEUGE und BETRIEB
-(Ledger-Schema 8)). Der Legacy-Audit-
+(Ledger-Schema 8) und die mit „seit 0.84.0“ gekennzeichneten Phase-1-Partien
+in MICROCOPY und UI: UX-Konsistenz, Chart-Semantik, Belege & Bilanz — keine
+Vollabnahme). Der Legacy-Audit-
 Bericht ist ein datierter Stichtagsbericht zu 0.82.0 und wird nicht gegen
 spätere Versionen nachgeführt.
 

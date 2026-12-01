@@ -166,6 +166,13 @@ describe("Labor: Gate-Countdown und Void-Diagnose (AP4)", () => {
     expect(unknown.text).toContain("erst ab zwei Tagesblöcken");
   });
 
+  it("rechnet nur mit belastbarer, positiver Fallrate hoch", () => {
+    // Ohne positive Rate aus abgeschlossenen Tagen keine Tageszahl.
+    expect(gateCountdown({ n: 3, estimatedDaysRemaining: 0 }).daysRemaining).toBeNull();
+    expect(gateCountdown({ n: 3, estimatedDaysRemaining: -4 }).daysRemaining).toBeNull();
+    expect(gateCountdown({ n: 3, estimatedDaysRemaining: 97 }).daysRemaining).toBe(97);
+  });
+
   it("meldet erreichte Stichprobe mit 0 Resttagen", () => {
     expect(gateCountdown({ n: 100 })).toEqual({
       n: 100,
