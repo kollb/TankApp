@@ -113,6 +113,11 @@ class Settings:
     # A12: Tote Stationen nach N Kalendertagen ohne Preis aus dem Ranking
     # (konfigurierbar, Default 7; 0 = nie tot). Das Polling-Set bleibt stabil.
     dead_after_days: int = 7
+    # Phase 3 (WP2): erreichbares Fenster-Quantil — None = ex-post-Minimum
+    # (klassisch, produktiv), 0.25/0.50 = erreichbares Zeit-Quantil innerhalb
+    # des Fensters (Shadow/A/B). Nur die Policy ändert sich, die Pfade bleiben
+    # identisch (gepaarter Vergleich). TANKAPP_REACHABLE_QUANTILE=0.25|0.50.
+    reachable_quantile: float | None = None
     # O33: Ziel der Laufzeit-Backups (``ops/nas/backup.sh`` schreibt dorthin
     # ``tankapp-runtime-<datum>.tar.gz``). Die App liest es **nur** per stat,
     # um die Backup-Alterung zu melden (Alarm ``backup_stale``). None = keine
@@ -190,6 +195,7 @@ class Settings:
             backup_dir=_env_path("TANKAPP_BACKUP_DIR"),
             city_subdivs=_city_subdivs_from_env(),
             dead_after_days=_env_int("TANKAPP_DEAD_AFTER_DAYS", 7, low=0, high=365),
+            reachable_quantile=_env_reachable_quantile(),
         )
 
 
@@ -271,6 +277,22 @@ def _env_path(name: str) -> Path | None:
     """Pfad aus der Umgebung; leer oder nur Leerzeichen bedeutet „nicht gesetzt“."""
     raw = os.environ.get(name, "").strip()
     return Path(raw) if raw else None
+
+
+def _env_reachable_quantile() -> float | None:
+    """TANKAPP_REACHABLE_QUANTILE=0.25|0.50 — None = ex-post-Minimum (produktiv)."""
+    raw = os.environ.get("TANKAPP_REACHABLE_QUANTILE", "").strip().lower()
+    if not raw or raw in ("none", "null", "min", "minimum", "off"):
+        return None
+    try:
+        value = float(raw.replace(",", "."))
+    except (TypeError, ValueError):
+        return None
+    if value in (0.25, 0.50):
+        return value
+    if value in (0.0, 1.0):
+        return None
+    return None
 
 
 def _env_int(name: str, default: int, low: int, high: int) -> int:

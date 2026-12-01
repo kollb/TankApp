@@ -1065,7 +1065,7 @@ Dateien bleiben bei reinem `stat`, damit das Healthcheck-Budget bleibt. Seit
 Index mit Zeigern, jede Stations-Prognose liegt unter `forecasts/` (O22
 Maßnahme d); die Klippe gilt der **einzelnen** Datei. `bytes` (Summe aller
 Dateien, `null` wenn kein Index), `budget_bytes` (= 6 MB,
-`app.data.PUBLICATION_BUDGET_BYTES`), `max_bytes` (= 10 MB,
+`app.data.PUBLICATION_BUDGET_BYTES`), `max_bytes` (= 15 MB,
 `READ_JSON_MAX_BYTES` — darüber liest `read_json` eine Datei nicht),
 `over_budget` (seit der Aufteilung: die größte Datei über dem Budget),
 `readable`, `error_code` (`publication_unreadable` oder `null`) und `reason`

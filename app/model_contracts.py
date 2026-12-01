@@ -44,6 +44,15 @@ STATUS_KNOWN_OPEN = "bekannt_offen"
 PRODUCTIVE_MODEL_KIND = "profile_ar2"
 PRODUCTIVE_SHARED_DRAWS = True
 PRODUCTIVE_DAY_PAIR = True
+PRODUCTIVE_LEVEL_ANCHOR = "adaptive"  # Phase 3: Niveau-entkoppelt (0.85.0+)
+
+# Preisniveau-Verfahren — Teil des Modellvertrags seit Phase 3 (WP3):
+# ``adaptive`` = Tagesform und Niveau entkoppelt (0.85.0, Standard),
+# ``legacy``   = frühere Tages-Lücke (nur noch für A/B-Backtest und
+#               Regressionsanker). Zwei verschiedene Punktlagen tragen
+#               zwei M7-Kohorten (kohortenrein).
+LEVEL_ANCHOR_MODES = ("adaptive", "legacy")
+LEVEL_ANCHOR_DEFAULT = "adaptive"
 
 # Die Bootstrap-Halbwertszeit ist verteilungsrelevant (Issue 46): Sie
 # verändert die Ziehgewichte der Tagesblöcke und damit die Abdeckung der
@@ -217,6 +226,7 @@ def contract_from_forecast(forecast: Any) -> dict[str, Any]:
             "shared_draws": None,
             "day_pair": None,
             "bootstrap_mode": None,
+            "level_anchor": None,
         }
     draws = forecast.get("draws_24h")
     shared = draws.get("shared") if isinstance(draws, dict) else None
@@ -227,11 +237,17 @@ def contract_from_forecast(forecast: Any) -> dict[str, Any]:
     # in den Vertrag gehört.
     if mode not in BOOTSTRAP_MODES:
         mode = None
+    level_anchor = forecast.get("level_anchor")
+    if isinstance(level_anchor, str):
+        level_anchor = level_anchor.strip().lower()
+    if level_anchor not in LEVEL_ANCHOR_MODES:
+        level_anchor = None
     return {
         "model_kind": forecast.get("model_kind"),
         "shared_draws": forecast.get("shared_draws", shared),
         "day_pair": forecast.get("day_pair"),
         "bootstrap_mode": mode,
+        "level_anchor": level_anchor,
     }
 
 
@@ -268,6 +284,8 @@ def describe() -> dict[str, Any]:
             "shared_draws": PRODUCTIVE_SHARED_DRAWS,
             "day_pair": PRODUCTIVE_DAY_PAIR,
             "bootstrap_modes": list(BOOTSTRAP_MODES),
+            "level_anchor": PRODUCTIVE_LEVEL_ANCHOR,
+            "level_anchor_modes": list(LEVEL_ANCHOR_MODES),
         },
         "calibration_by_horizon": dict(CALIBRATION_BY_HORIZON),
         "contracts": {key: dict(value) for key, value in MODEL_CONTRACTS.items()},

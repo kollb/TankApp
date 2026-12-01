@@ -65,6 +65,7 @@ from .gate_context import (
 from .quantity import QUANTITY_MODES, resolve_quantity
 from .pside import (
     THETA_CT,
+    expected_net_saving,
     expected_saving,
     expected_window_min_price,
     p_better,
@@ -80,7 +81,7 @@ from .route import (
     net_economics,
 )
 from .thresholds import DEFAULT_THRESHOLDS
-from engine.timeblocks import block_key_utc
+from engine.timeblocks import REACHABLE_QUANTILES, block_key_utc
 
 FUELS = {"e10", "e5", "diesel"}
 
@@ -504,6 +505,116 @@ def _calendar_block_key(stamp: dt.datetime) -> dt.datetime:
     return block_key_utc(stamp, "Europe/Berlin", 120)
 
 
+def _reachable_quantile_setting(settings) -> float | None:
+    """Welches Fenster-Quantil die Policy nutzt — None = ex-post-Minimum."""
+    raw = getattr(settings, "reachable_quantile", None)
+    # Settings trägt den Wert bereits via TANKAPP_REACHABLE_QUANTILE — Env-
+    # Fallback nur für Ad-hoc-A/B ohne Settings-Neustart.
+    if raw is None:
+        import os
+
+        env = os.environ.get("TANKAPP_REACHABLE_QUANTILE", "").strip().lower()
+        if not env or env in ("none", "null", "min", "minimum", "off"):
+            return None
+        try:
+            raw = float(env.replace(",", "."))
+        except ValueError:
+            return None
+    try:
+        value = float(raw) if raw is not None else None
+    except (TypeError, ValueError):
+        return None
+    if value is None:
+        return None
+    if value in REACHABLE_QUANTILES:
+        return value
+    if value in (0.0, 1.0):
+        return None
+    return None
+
+
+def _decode_quantile_payload(payload: dict[str, Any] | None) -> list[list[Any]] | None:
+    """Dekodiere komprimierte Block-Quantil-Payload (O22-kompakt)."""
+    if not isinstance(payload, dict):
+        return None
+    try:
+        if payload.get("version") != 1 or payload.get("encoding") != "zlib-int32-1e4":
+            return None
+        rows = payload.get("rows")
+        cols = payload.get("columns")
+        b64 = payload.get("minima_b64")
+        if (
+            not isinstance(rows, int)
+            or not isinstance(cols, int)
+            or not isinstance(b64, str)
+        ):
+            return None
+        if not 0 <= rows <= 500 or not 0 <= cols <= 200 or len(b64) > 500_000:
+            return None
+        import base64
+        import struct
+        import zlib
+
+        packed = base64.b64decode(b64, validate=True)
+        expected = rows * cols * 4
+        inflater = zlib.decompressobj()
+        raw = inflater.decompress(packed, expected + 1)
+        if len(raw) != expected or not inflater.eof or inflater.unused_data:
+            return None
+        flat = struct.unpack(f"<{rows * cols}i", raw)
+        matrix: list[list[Any]] = []
+        for r in range(rows):
+            row = []
+            for c in range(cols):
+                val = flat[r * cols + c]
+                row.append(None if val == -2147483648 else val / 10000)
+            matrix.append(row)
+        return matrix
+    except Exception:
+        return None
+
+
+def _effective_draw_minima(
+    draws: dict[str, Any] | None, quantile: float | None
+) -> list[list[Any]] | None:
+    """Wähle minima vs. erreichbares Quantil je Policy — fallback auf minima."""
+    if not isinstance(draws, dict):
+        return None
+    if quantile == 0.25:
+        val = draws.get("quantile_25")
+        if isinstance(val, list):
+            return val
+        decoded = _decode_quantile_payload(val) if isinstance(val, dict) else None
+        if decoded is not None:
+            return decoded
+    if quantile == 0.50:
+        val = draws.get("quantile_50")
+        if isinstance(val, list):
+            return val
+        decoded = _decode_quantile_payload(val) if isinstance(val, dict) else None
+        if decoded is not None:
+            return decoded
+    return draws.get("minima")
+
+
+def _sliding_draws_for_quantile(
+    draws: dict[str, Any] | None, quantile: float | None
+) -> dict[str, Any] | None:
+    """Sliding-Payload für das gewählte Quantil — fallback auf klassisch."""
+    if not isinstance(draws, dict):
+        return None
+    if quantile == 0.25 and isinstance(draws.get("sliding_q25"), dict):
+        # Temporär als „sliding“ umverpacken, damit _sliding_draws es versteht.
+        return _sliding_draws(
+            {"sliding": draws.get("sliding_q25"), "n": draws.get("n")}
+        )
+    if quantile == 0.50 and isinstance(draws.get("sliding_q50"), dict):
+        return _sliding_draws(
+            {"sliding": draws.get("sliding_q50"), "n": draws.get("n")}
+        )
+    return _sliding_draws(draws)
+
+
 def _sliding_draws(draws: dict[str, Any] | None) -> dict[str, Any] | None:
     """Decode and validate the additive hourly-grid artifact with strict bounds."""
     import base64
@@ -590,12 +701,23 @@ def _block_for_window(draws: dict[str, Any], window_start: str) -> int | None:
 
 
 def _p_besser_value(
-    draws: dict[str, Any] | None, window_start: str | None, anchor: float | None
+    draws: dict[str, Any] | None,
+    window_start: str | None,
+    anchor: float | None,
+    *,
+    quantile: float | None = None,
 ) -> float | None:
     """F1: ``P(min über Fenster ≤ p_jetzt − θ)`` aus den veröffentlichten Draws."""
     if not draws or not window_start or anchor is None:
         return None
-    minima = draws.get("minima")
+    # Phase 3 (WP2): erreichbares Quantil bereits in die Draws eingerechnet
+    # (über _policy_draws/_draws_for_window); hier nur noch lesen. Direktes
+    # Aufrufen mit quantile wählt die passende Matrix je Policy.
+    if quantile is not None:
+        eff = _effective_draw_minima(draws, quantile)
+        minima = eff if eff is not None else draws.get("minima")
+    else:
+        minima = draws.get("minima")
     if not minima:
         return None
     return p_better(minima, _block_for_window(draws, window_start), anchor, THETA_CT)
@@ -617,10 +739,34 @@ def _window_p_value(
     )
 
 
+def _policy_draws(
+    draws: dict[str, Any] | None, quantile: float | None, *, sliding: bool = False
+) -> dict[str, Any] | None:
+    """Draws mit der Policy-Entscheidung: ex-post-Minimum vs. erreichbares Quantil.
+
+    Gibt eine Kopie der Draws zurück, deren ``minima``-Matrix dem gewählten
+    Zeit-Quantil entspricht (Phase 3, WP2). Altveröffentlichungen ohne
+    Quantil-Felder fallen ehrlich auf das klassische Minimum zurück.
+    """
+    if not isinstance(draws, dict):
+        return None
+    if sliding:
+        decoded = _sliding_draws_for_quantile(draws, quantile)
+        return decoded
+    # Nicht-sliding: Block-Quantil über ``quantile_25``/``quantile_50`` oder Fallback.
+    effective = _effective_draw_minima(draws, quantile)
+    if effective is None:
+        return None
+    # Nur die Minima-Matrix tauschen — Blöcke, Scope etc. identisch.
+    return {**draws, "minima": effective}
+
+
 def _draws_for_window(
     window: dict[str, Any],
     draws: dict[str, Any] | None,
     latest_by: dt.datetime | None = None,
+    *,
+    quantile: float | None = None,
 ) -> tuple[dict[str, Any] | None, int | None, str]:
     """Return draw minima only when they cover the *same* usable time range.
 
@@ -630,11 +776,23 @@ def _draws_for_window(
     distribution-based minimum for such a partial block; the q50 median still
     describes the visible usable points. This is a missing-evidence state, not
     an invented partial minimum.
+
+    Phase 3 (WP2): bei überlappenden 2-h-Fenstern (sliding) wird je Policy
+    das passende Zeit-Quantil gewählt — ex-post-Minimum oder erreichbares
+    Quantil (25 %/Median). Altveröffentlichungen ohne Quantil-Feld fallen
+    auf das klassische Minimum zurück.
     """
     if not draws:
         return None, None, "unavailable"
+    # Sliding-Fenster brauchen die decodierte Quantil-Payload, nicht-sliding
+    # die Block-Quantil-Matrix. Die Policy-Quantile werden über den
+    # ``quantile``-Parameter gesteuert; None = klassisches Minimum.
     if window.get("_sliding"):
-        draws = _sliding_draws(draws)
+        draws = _policy_draws(draws, quantile, sliding=True)
+        if draws is None:
+            return None, None, "unavailable"
+    elif quantile is not None:
+        draws = _policy_draws(draws, quantile, sliding=False)
         if draws is None:
             return None, None, "unavailable"
     block_idx = _block_for_window(
@@ -755,12 +913,21 @@ def _format_window_item(
     anchor: float | None,
     liters: float,
     latest_by: dt.datetime | None = None,
+    *,
+    quantile: float | None = None,
 ) -> dict[str, Any]:
     """Formatiert ein Fenster aus genau seinem ausführbaren Restzeitraum."""
-    scoped_draws, block_idx, draw_scope = _draws_for_window(w, draws, latest_by)
+    scoped_draws, block_idx, draw_scope = _draws_for_window(
+        w, draws, latest_by, quantile=quantile
+    )
     minima, minima_idx = _scoped_minima(w, scoped_draws, block_idx, draw_scope)
     saving_draws = (
         expected_saving(minima, minima_idx, anchor, liters)
+        if minima and block_idx is not None and anchor is not None
+        else None
+    )
+    net_draws = (
+        expected_net_saving(minima, minima_idx, anchor, liters)
         if minima and block_idx is not None and anchor is not None
         else None
     )
@@ -796,6 +963,7 @@ def _format_window_item(
             saving_draws if saving_draws is not None else saving_median
         ),
         "expected_saving_median_eur": saving_median,
+        "expected_net_saving_eur": net_draws,
         "p": (p_info or {}).get("normalized"),
         "p_raw": (p_info or {}).get("raw"),
         "p_competitors": (p_info or {}).get("competitors"),
@@ -1902,8 +2070,31 @@ def evaluate_decide(
     wh_default_n = int(wallet_stats.get("wh_default_n") or 0)
     wh_profile = wh_weekday if wh_personalized else None
 
-    sliding_24h = _sliding_draws(draws_24h)
-    sliding_7d = _sliding_draws(draws_7d)
+    # Phase 3 (WP2): erreichbares Fenster-Quantil — ex-post-Minimum (None)
+    # oder 25-%-/Median-Zeit-Quantil innerhalb des Fensters. Nur Policy-
+    # Variation auf identischen Prognosepfaden (A/B-Vergleich); die
+    # Einstellung kommt aus Settings oder explizit aus params (für Replay/A/B).
+    reachable_quantile = _reachable_quantile_setting(live_data.settings)
+    if "reachable_quantile" in params:
+        try:
+            raw_q = params["reachable_quantile"]
+            reachable_quantile = (
+                float(raw_q) if raw_q is not None and str(raw_q).strip() != "" else None
+            )
+            if reachable_quantile not in REACHABLE_QUANTILES:
+                reachable_quantile = (
+                    None if reachable_quantile in (0.0, 1.0) else reachable_quantile
+                )
+                if reachable_quantile not in REACHABLE_QUANTILES:
+                    reachable_quantile = None
+        except (TypeError, ValueError):
+            reachable_quantile = None
+    sliding_24h = _sliding_draws_for_quantile(draws_24h, reachable_quantile)
+    if sliding_24h is None and "sliding" in draws_24h:
+        sliding_24h = _sliding_draws(draws_24h)
+    sliding_7d = _sliding_draws_for_quantile(draws_7d, reachable_quantile)
+    if sliding_7d is None and "sliding" in draws_7d:
+        sliding_7d = _sliding_draws(draws_7d)
 
     # Beste Fenster heute und über die Woche (echte 2-h-Blöcke).
     # latest_by schneidet den Horizont ab (Konzept §4.3: Fenster ⊆ [jetzt, T_max]).
@@ -1951,7 +2142,7 @@ def evaluate_decide(
         start_hour_later = windows_today[0]["start_hour"]
         end_hour_later = windows_today[0]["end_hour"]
         scoped_draws, rec_block_idx, rec_draw_scope = _draws_for_window(
-            windows_today[0], draws_24h, latest_by
+            windows_today[0], draws_24h, latest_by, quantile=reachable_quantile
         )
         min_draws, min_draw_idx = _scoped_minima(
             windows_today[0], scoped_draws, rec_block_idx, rec_draw_scope
@@ -1959,6 +2150,11 @@ def evaluate_decide(
         expected_min_price_later = expected_window_min_price(min_draws, min_draw_idx)
         saving_from_draws = (
             expected_saving(min_draws, min_draw_idx, anchor, liters)
+            if min_draws and rec_block_idx is not None and anchor is not None
+            else None
+        )
+        net_from_draws = (
+            expected_net_saving(min_draws, min_draw_idx, anchor, liters)
             if min_draws and rec_block_idx is not None and anchor is not None
             else None
         )
@@ -1976,6 +2172,7 @@ def evaluate_decide(
         start_hour_later = None
         end_hour_later = None
         saving_from_draws = None
+        net_from_draws = None
 
     if anchor is not None and expected_price_later is not None:
         expected_saving_median_eur = round(
@@ -1988,6 +2185,7 @@ def evaluate_decide(
         expected_saving_eur = saving_from_draws
     else:
         expected_saving_eur = expected_saving_median_eur
+    expected_net_saving_eur = net_from_draws
 
     # M7-Schwellen (§13): Startwerte, optional an gemessene Trefferquoten
     # nachgezogen (nur wenn der Betreiber auto-apply gesetzt hat).
@@ -2044,7 +2242,9 @@ def evaluate_decide(
     # Ohne Draws bleibt p None — dann entscheidet die €-Seite ohne Prozent-Gate.
     rec_start = recommended_window["start"] if recommended_window else None
     rec_draws, _rec_draw_idx, _rec_draw_scope = (
-        _draws_for_window(windows_today[0], draws_24h, latest_by)
+        _draws_for_window(
+            windows_today[0], draws_24h, latest_by, quantile=reachable_quantile
+        )
         if windows_today
         else (None, None, "unavailable")
     )
@@ -2063,25 +2263,30 @@ def evaluate_decide(
         if windows_today and windows_today[0].get("_sliding")
         else rec_start
     )
-    p_better_own = _p_besser_value(rec_draw_view, rec_block_key, anchor)
+    p_better_own = _p_besser_value(
+        rec_draw_view, rec_block_key, anchor, quantile=reachable_quantile
+    )
     alt_draws = (
         by_station.get(best_alt["station_id"], {}).get("draws_24h")
         if best_alt
         else None
     )
-    if windows_today and windows_today[0].get("_sliding"):
+    if windows_today:
+        # Auch im nicht-sliding-Fall muss die Alt-Bewertung das Policy-Quantil
+        # treffen — sonst vergleicht sie ex-post-Minimum gegen erreichbares Quantil.
         alt_scoped, alt_index, alt_scope = _draws_for_window(
-            windows_today[0], alt_draws, latest_by
+            windows_today[0], alt_draws, latest_by, quantile=reachable_quantile
         )
-        alt_minima, _ = _scoped_minima(
-            windows_today[0], alt_scoped, alt_index, alt_scope
-        )
-        alt_draws = (
-            {**alt_scoped, "minima": alt_minima}
-            if alt_scoped and alt_minima is not None
-            else None
-        )
-    p_better_alt = _p_besser_value(alt_draws, rec_block_key, anchor)
+        if alt_scoped is not None:
+            alt_minima, _ = _scoped_minima(
+                windows_today[0], alt_scoped, alt_index, alt_scope
+            )
+            alt_draws = (
+                {**alt_scoped, "minima": alt_minima} if alt_minima is not None else None
+            )
+    p_better_alt = _p_besser_value(
+        alt_draws, rec_block_key, anchor, quantile=reachable_quantile
+    )
 
     no_window_reason = (
         "Kein Fenster mehr vor deinem spätesten Tankzeitpunkt "
@@ -2335,6 +2540,8 @@ def evaluate_decide(
         else None,
         "expected_saving_eur": expected_saving_eur,
         "expected_saving_median_eur": expected_saving_median_eur,
+        "expected_net_saving_eur": expected_net_saving_eur,
+        "reachable_quantile": reachable_quantile,
         # Der Grund einer Ablehnung wandert mit ins Ledger: Das Tagebuch
         # zeigt damit je Zeile, **warum** nichts empfohlen wurde, statt nur
         # „keine Empfehlung“ zu wiederholen. Für Empfehlungen ist das Feld
@@ -2426,17 +2633,22 @@ def evaluate_decide(
             "recommended_window": recommended_window,
             "expected_saving_eur": expected_saving_eur,
             "expected_saving_median_eur": expected_saving_median_eur,
+            "expected_net_saving_eur": expected_net_saving_eur,
             "p_correct": p_correct,
             "confidence_badge": confidence_badge,
             "reason_short": reason_short,
         },
         "alternatives_nearby": alternatives_nearby,
         "windows_today": [
-            _format_window_item(w, draws_24h, anchor, liters, latest_by)
+            _format_window_item(
+                w, draws_24h, anchor, liters, latest_by, quantile=reachable_quantile
+            )
             for w in windows_today
         ],
         "windows_week": [
-            _format_window_item(w, draws_7d, anchor, liters, latest_by)
+            _format_window_item(
+                w, draws_7d, anchor, liters, latest_by, quantile=reachable_quantile
+            )
             for w in windows_week
         ],
         "episode": {
@@ -2458,6 +2670,7 @@ def evaluate_decide(
             expected_eur=expected_saving_eur,
             worst_eur=policy_worst,
             adjusted_eur=policy_adjusted,
+            expected_net_eur=expected_net_saving_eur,
         ),
         # A21-B4.3: requested, usable and hypothetical amounts are never
         # collapsed into one unlabeled ``liters`` value.

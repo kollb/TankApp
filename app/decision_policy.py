@@ -83,7 +83,10 @@ def worst_case_saving(
     """Ersparnis im ungünstigen Fall: Anker − 90-%-Quantil der Fensterminima.
 
     Das 90-%-Quantil ist der Preis, den das Fenster in einem von zehn Pfaden
-    mindestens erreicht. Null nach unten abgeschnitten, wie die Median-Ersparnis.
+    mindestens erreicht. Seit Phase 3 **signiert**: ein Preisanstieg
+    während des Wartens (Anker < q_bad) zählt als echter negativer Verlust
+    in ct/L und €, statt auf 0 gekappt zu werden — genau wie
+    :func:`app.pside.expected_net_saving`.
     """
     if not minima or block_idx is None or anchor is None or liters <= 0:
         return None
@@ -95,7 +98,7 @@ def worst_case_saving(
     lo = int(math.floor(pos))
     hi = min(lo + 1, len(column) - 1)
     q_bad = column[lo] + (column[hi] - column[lo]) * (pos - lo)
-    return round(max(0.0, (anchor - q_bad) * liters), 2)
+    return round((anchor - q_bad) * liters, 2)
 
 
 def risk_adjusted_saving(
@@ -104,12 +107,15 @@ def risk_adjusted_saving(
     """Erwartete Ersparnis minus Gewicht × Abstand zum Worst-Case.
 
     Bei vollem Tank (Gewicht 0) bleibt die Ersparnis unverändert. Der Abschlag
-    wirkt nur nach unten: eine bessere Worst-Case-Lage erhöht sie nie.
+    wirkt nur nach unten: eine bessere Worst-Case-Lage erhöht sie nie. Seit
+    Phase 3 darf das Ergebnis negativ werden — ein schwerer Warterisiko-
+    Abschlag (schlechtestes 10-%-Quantil deutlich über dem Anker) zählt als
+    echter Verlust, statt auf 0 gekappt zu werden.
     """
     if worst_eur is None or weight <= 0:
         return round(expected_eur, 2)
     penalty = weight * max(0.0, expected_eur - worst_eur)
-    return round(max(0.0, expected_eur - penalty), 2)
+    return round(expected_eur - penalty, 2)
 
 
 def hysteresis(
@@ -169,6 +175,7 @@ def policy_summary(
     expected_eur: float | None,
     worst_eur: float | None,
     adjusted_eur: float | None,
+    expected_net_eur: float | None = None,
 ) -> dict[str, Any]:
     """Der transparente Block im Entscheidungsobjekt (Ledger- und UI-Quelle)."""
     return {
@@ -178,6 +185,7 @@ def policy_summary(
             "tank_fraction": None if fraction is None else round(fraction, 4),
             "weight": round(weight, 4),
             "expected_saving_eur": expected_eur,
+            "expected_net_saving_eur": expected_net_eur,
             "worst_case_saving_eur": worst_eur,
             "risk_adjusted_saving_eur": adjusted_eur,
         },

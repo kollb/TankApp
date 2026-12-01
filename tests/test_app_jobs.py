@@ -186,7 +186,10 @@ def test_publication_is_written_compact_parseable_and_measured(model_setup, caps
     text = path.read_text(encoding="utf-8")
     assert text.count("\n") == 1  # nur der Abschluss-Umbruch, keine Einrückung
     assert '": ' not in text and '", ' not in text
-    assert "NaN" not in text and "Infinity" not in text
+    # O22: kein JSON-NaN-Token — base64 darf zufällig "NaN" enthalten (Phase 3).
+    assert ":NaN" not in text and ",NaN" not in text
+    assert ":Infinity" not in text and ",Infinity" not in text
+    assert ":-Infinity" not in text
     index = json.loads(text)
     assert index["layout"] == "split-forecast-files"
     assert isinstance(index["failures"], list)
@@ -196,7 +199,9 @@ def test_publication_is_written_compact_parseable_and_measured(model_setup, caps
     part_text = part_path.read_text(encoding="utf-8")
     assert part_text.count("\n") == 1
     assert '": ' not in part_text and '", ' not in part_text
-    assert "NaN" not in part_text and "Infinity" not in part_text
+    assert ":NaN" not in part_text and ",NaN" not in part_text
+    assert ":Infinity" not in part_text and ",Infinity" not in part_text
+    assert ":-Infinity" not in part_text
     # Gerundete Preise/Quantile (Maßnahme c) — sechs Stellen sind Ballast.
     row = json.loads(part_text)["forecast"]
     for point in row["points"][:5]:

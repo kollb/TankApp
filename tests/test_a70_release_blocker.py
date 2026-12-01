@@ -113,6 +113,7 @@ def _evidence_row(**overrides):
         # A21-B5.1: Ohne ausgewiesenen Bootstrap-Modus ist der Vertrag nicht
         # belegt — ein regimeverkürzter Lauf trägt eine andere
         # Pfadverteilung als der Standardlauf.
+        "level_anchor": "adaptive",
         "bootstrap_mode": "default",
         "draws_24h": {
             "n": 4,

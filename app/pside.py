@@ -121,6 +121,36 @@ def expected_saving(
     return round(saving, 2)
 
 
+def expected_net_saving(
+    minima,
+    block_idx: int,
+    anchor: float,
+    liters: float = 1.0,
+) -> float | None:
+    """Echter Erwartungswert des Nutzens über alle Bootstrap-Pfade (Phase 3).
+
+    Rechnet das arithmetische Mittel über ``(anchor - m) * liters``,
+    wobei ``m = min_{t in Fenster} p(t)`` je Pfad das Fensterminimum ist.
+    Anders als :func:`expected_saving` wird **nicht** bei 0 abgeschnitten:
+    ein Preisanstieg im Fenster zählt als negativer Nutzen (Verlust), ein
+    kleiner Vorteil als positiver. Rundung auf 2 Stellen, ``None`` bei
+    fehlenden Draws — genau wie die Median-Variante, nur ohne Kappung und
+    mit Mittel statt Median.
+
+    Beide Größen stehen nebeneinander in der Entscheidung: der Median
+    beschreibt das typische Einsparpotenzial, der Erwartungswert die
+    **gewichtete Gewinn-/Verlustbilanz** (docs/referenz/ENGINE.md).
+    """
+    if not minima or block_idx is None or anchor is None or liters <= 0:
+        return None
+    column = [row[block_idx] for row in minima if block_idx < len(row)]
+    finite = _finite(column)
+    if not finite:
+        return None
+    mean_saving = sum((anchor - value) * liters for value in finite) / len(finite)
+    return round(mean_saving, 2)
+
+
 def window_p_details(
     minima,
     block_idx: int,

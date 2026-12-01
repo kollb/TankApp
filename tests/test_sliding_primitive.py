@@ -198,6 +198,7 @@ def test_regime_bootstrap_is_its_own_gate_cohort():
     forecast = {
         "model_kind": "profile_ar2",
         "day_pair": True,
+        "level_anchor": "adaptive",
         "bootstrap_mode": "default",
         "draws_24h": {"shared": True},
     }

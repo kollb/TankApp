@@ -98,6 +98,34 @@ def block_minima(paths: np.ndarray, ids: np.ndarray) -> np.ndarray:
     return out
 
 
+def block_quantile(
+    paths: np.ndarray, ids: np.ndarray, quantile: float = 0.25
+) -> np.ndarray:
+    """``(B, n_blocks)`` Quantil je Draw und Block; NaN für leere Blöcke.
+
+    Wie :func:`block_minima`, aber für ein erreichbares Fenster-Quantil
+    statt des ex-post-Minimums: z. B. 25-%-Perzentil oder Median
+    innerhalb des 60–120-Min-Fensters. Ein kurzer Preis-Dip (einzelner
+    5-Min-Punkt) schlägt damit nicht mehr als „bestes Fenster“ durch,
+    während ein anhaltend günstiges Fenster weiter günstig bleibt
+    (Phase 3, WP2).
+    """
+    if len(ids) == 0 or paths.shape[0] == 0:
+        return np.full((paths.shape[0], 0), np.nan)
+    if not 0.0 <= quantile <= 1.0:
+        raise ValueError("quantile must be in [0, 1]")
+    n_blocks = int(ids.max()) + 1
+    out = np.full((paths.shape[0], n_blocks), np.nan)
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore", RuntimeWarning)
+        for block in range(n_blocks):
+            mask = ids == block
+            if mask.any():
+                # nanquantile ignores NaN (ungestützte Punkte) — wie nanmin.
+                out[:, block] = np.nanquantile(paths[:, mask], quantile, axis=1)
+    return out
+
+
 def nowcast_draws(paths: np.ndarray) -> np.ndarray:
     """``paths[:, 0]`` — Verteilung des aktuellen Preisniveaus (Nowcast, §4.2)."""
     if paths.shape[1] == 0:
@@ -148,6 +176,52 @@ def sliding_block_minima(
         safe = np.where(np.isfinite(segment), segment, np.inf)
         values = safe.min(axis=1) if len(paths) else np.array([], dtype=float)
         columns.append(np.where(np.isfinite(values), values, np.nan))
+        starts.append(stamp)
+    result = np.column_stack(columns) if columns else np.empty((paths.shape[0], 0))
+    return pd.DatetimeIndex(starts, tz="UTC"), result
+
+
+def sliding_block_quantile(
+    index: pd.DatetimeIndex,
+    paths: np.ndarray,
+    timezone: str,
+    quantile: float = 0.25,
+    *,
+    step_minutes: int = 5,
+) -> tuple[pd.DatetimeIndex, np.ndarray]:
+    """Erreichbares Fenster-Quantil je Draw für stündlich startende 2-h-Fenster.
+
+    Wie :func:`sliding_block_minima`, aber als Zeit-Quantil innerhalb des
+    Fensters (z. B. 25-%-Perzentil) statt ex-post-Minimum. Kurze Dips zählen
+    weniger, die Verteilung bleibt je Pfad erhalten (Phase 3, WP2).
+    """
+    if index.tz is None:
+        raise ValueError("sliding windows require a timezone-aware index")
+    if step_minutes <= 0 or BLOCK_MINUTES % step_minutes or 60 % step_minutes:
+        raise ValueError("step must divide both the stride and window duration")
+    if not 0.0 <= quantile <= 1.0:
+        raise ValueError("quantile must be in [0, 1]")
+    if paths.ndim != 2 or paths.shape[1] != len(index):
+        raise ValueError("paths must have one column per timestamp")
+    utc = index.tz_convert("UTC")
+    if len(utc) > 1 and not np.all(
+        (utc[1:] - utc[:-1]) == pd.Timedelta(minutes=step_minutes)
+    ):
+        raise ValueError("sliding windows require a regular increasing time grid")
+    count = BLOCK_MINUTES // step_minutes
+    starts = []
+    columns = []
+    for position in range(max(0, len(utc) - count + 1)):
+        stamp = utc[position]
+        if stamp.to_pydatetime() != block_key_utc(stamp.to_pydatetime(), timezone, 60):
+            continue
+        segment = paths[:, position : position + count]
+        # nanquantile ignores NaN — ungestützte Punkte tragen keine Aussage.
+        try:
+            values = np.nanquantile(segment, quantile, axis=1)
+        except ValueError:
+            values = np.full(paths.shape[0], np.nan)
+        columns.append(values)
         starts.append(stamp)
     result = np.column_stack(columns) if columns else np.empty((paths.shape[0], 0))
     return pd.DatetimeIndex(starts, tz="UTC"), result

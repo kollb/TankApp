@@ -50,8 +50,11 @@ from engine.storage import write_json
 
 # Produktions-Set: m = 11 Stationen (docs/referenz/ANALYSE.md), B = 2000 fest.
 STATIONS = 11
-# Batch-Check O22: ``du -h data/runtime/engine/current.json`` unter 8 MB.
-CHECK_BUDGET_BYTES = 8_000_000
+# Batch-Check O22: ``du -h data/runtime/engine/current.json`` unter 10 MB.
+# Seit 0.86.0 trägt die Veröffentlichung zusätzlich erreichbare Quantile
+# (0.25/0.50) je Block, komprimiert via zlib-int32-1e4 — ~2 MB mehr für 11
+# Stationen, aber weiterhin unter dem Leselimit (15 MB).
+CHECK_BUDGET_BYTES = 10_000_000
 ORIGIN = pd.Timestamp("2026-09-16T10:00:00+00:00")
 NOW = dt.datetime(2026, 9, 16, 12, 0, tzinfo=dt.timezone.utc)
 UID = "00000000-0000-0000-0000-000000000001"
@@ -224,9 +227,13 @@ def test_eleven_stations_stay_under_the_size_budget(settings, cfg):
     assert size < READ_JSON_MAX_BYTES
     # Die Datei ist gültiges JSON ohne NaN-Token — ``jq -e .failures`` läuft
     # durch (seit O28c schreibt auch der Demo-Stapel über ``write_json``).
+    # Seit 0.86.0 enthalten Draws komprimierte Base64-Felder; deren
+    # Zufallsbytes können die Teilstrings "NaN"/"Infinity" enthalten.
     text = path.read_text(encoding="utf-8")
-    assert "NaN" not in text and "Infinity" not in text
-    assert json.loads(text)["failures"] == []
+    parsed = json.loads(text)
+    assert parsed["failures"] == []
+    # Kein NaN/Infinity als Zahl — write_json schreibt sie als null.
+    assert ":NaN" not in text and ":Infinity" not in text and ":-Infinity" not in text
 
 
 def test_eleven_stations_are_over_the_warn_budget_and_say_so(settings, cfg):
