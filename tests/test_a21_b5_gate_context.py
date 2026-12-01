@@ -48,7 +48,7 @@ NOW = dt.datetime(2026, 9, 10, 14, 0, tzinfo=dt.timezone.utc)  # 16:00 Berlin
 # Der Vertragskontext der Skill-Historie dieser Datei (vollständig belegt).
 CONTEXT = {
     "fuel": "e10",
-    "model_contract": "profile_ar2+day_pair=1+shared=1+bootstrap=default",
+    "model_contract": "profile_ar2+day_pair=1+shared=1+bootstrap=default+level_anchor=adaptive",
     "calibration_mode": "raw",
     "decision_contract": decision_contract_id(),
     "regime_ref": None,
@@ -108,6 +108,7 @@ def test_model_contract_id_ignores_fit_refresh_fields():
         "day_pair": True,
         "bootstrap_mode": "default",
         "draws_24h": {"shared": True},
+        "level_anchor": "adaptive",
         "origin": "2026-09-10T12:00:00+00:00",
         "n_points": 8064,
     }
@@ -127,6 +128,7 @@ def test_model_contract_id_switches_on_kernel_and_draw_mode():
                 "model_kind": "harmonic_ar2",
                 "day_pair": True,
                 "bootstrap_mode": "default",
+                "level_anchor": "adaptive",
                 "draws_24h": {"shared": True},
             }
         )
@@ -137,6 +139,7 @@ def test_model_contract_id_switches_on_kernel_and_draw_mode():
             {
                 "model_kind": "profile_ar2",
                 "day_pair": False,
+                "level_anchor": "adaptive",
                 "bootstrap_mode": "default",
                 "draws_24h": {"shared": True},
             }
@@ -148,6 +151,7 @@ def test_model_contract_id_switches_on_kernel_and_draw_mode():
             {
                 "model_kind": "profile_ar2",
                 "day_pair": True,
+                "level_anchor": "adaptive",
                 "bootstrap_mode": "default",
                 "draws_24h": {"shared": False},
             }
@@ -412,6 +416,7 @@ def _evidence_row(**overrides):
         "origin": NOW.isoformat(),
         "points": POINTS,
         "model_kind": "profile_ar2",
+        "level_anchor": "adaptive",
         "day_pair": True,
         "bootstrap_mode": "default",
         "draws_24h": {

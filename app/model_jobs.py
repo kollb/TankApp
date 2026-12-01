@@ -587,9 +587,11 @@ def _draws(
         DECISION_DRAWS,
         block_ids,
         block_minima,
+        block_quantile,
         block_starts,
         nowcast_draws,
         sliding_block_minima,
+        sliding_block_quantile,
     )
     import numpy as np
     import pandas as pd
@@ -598,6 +600,11 @@ def _draws(
     ids = block_ids(index, cfg.timezone, BLOCK_MINUTES)
     starts = block_starts(index, cfg.timezone, BLOCK_MINUTES)
     minima = block_minima(paths[:n], ids)
+    # Phase 3 (WP2): erreichbare Fenster-Quantile je Pfad — dieselbe
+    # Block-Struktur, aber als Zeit-Quantil innerhalb des Fensters statt
+    # ex-post-Minimum. Für A/B-Vergleich und künftige Policy-Entscheidung.
+    q25 = block_quantile(paths[:n], ids, quantile=0.25)
+    q50 = block_quantile(paths[:n], ids, quantile=0.50)
     blocks = []
     for position, stamp in enumerate(starts):
         # The next canonical start is the real end. On a DST transition this
@@ -614,6 +621,8 @@ def _draws(
     # wie die Quantile. Die Fenster-Minima sind die größte einzelne Zahlengruppe
     # der Veröffentlichung (500 Draws × 84 Blöcke je Station).
     minima_rows = [[_published(v) for v in row] for row in minima.tolist()]
+    q25_rows = [[_published(v) for v in row] for row in q25.tolist()]
+    q50_rows = [[_published(v) for v in row] for row in q50.tolist()]
     nowcast_row = [_published(v) for v in nowcast_draws(paths[:n]).tolist()]
     # A21-B4.2: the first forecast block is the only block that can be
     # partially consumed by the next API request. Publish exact suffix minima
@@ -682,12 +691,44 @@ def _draws(
                 "ascii"
             ),
         }
+    # Sliding-Quantile für WP2 — identische Kompression wie Minima, nur
+    # andere Quelle (erreichbares Zeit-Quantil statt ex-post-Minimum).
+    sliding_q25 = sliding_q50 = None
+    if sliding:
+        import zlib as _zlib2
+
+        for quant, storage in ((0.25, "q25"), (0.50, "q50")):
+            starts_q, values_q = sliding_block_quantile(
+                index, paths[:n], cfg.timezone, quantile=quant, step_minutes=cfg.step_minutes
+            )
+            q_quantized = np.full(values_q.shape, -2147483648, dtype="<i4")
+            q_rounded = np.rint(values_q * 10000)
+            q_valid = np.isfinite(q_rounded) & (q_rounded > -2147483648) & (q_rounded <= 2147483647)
+            q_quantized[q_valid] = q_rounded[q_valid].astype("<i4")
+            payload = {
+                "version": 1,
+                "stride_minutes": 60,
+                "block_minutes": BLOCK_MINUTES,
+                "step_minutes": cfg.step_minutes,
+                "starts": [s.isoformat() for s in starts_q],
+                "rows": n,
+                "encoding": "zlib-int32-1e4",
+                "minima_b64": base64.b64encode(_zlib2.compress(q_quantized.tobytes())).decode("ascii"),
+            }
+            if storage == "q25":
+                sliding_q25 = payload
+            else:
+                sliding_q50 = payload
     return {
         "n": n,
         "block_minutes": BLOCK_MINUTES,
         "blocks": blocks,
         "minima": minima_rows,
+        "quantile_25": q25_rows,
+        "quantile_50": q50_rows,
         **({"sliding": sliding_payload} if sliding else {}),
+        **({"sliding_q25": sliding_q25} if sliding_q25 else {}),
+        **({"sliding_q50": sliding_q50} if sliding_q50 else {}),
         "nowcast": nowcast_row,
         "suffix_minima": suffix,
         # A11: gemeinsame Ziehung über Stationen (Konzept §4.2). False =

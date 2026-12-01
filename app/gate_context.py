@@ -178,21 +178,28 @@ def decision_contract_id(forecast: Any = None) -> str:
     return f"decision-v{STATISTICAL_CONTRACT_VERSION}"
 
 
+LEVEL_ANCHOR_MODES = ("adaptive", "legacy")
+
+
 def model_contract_id(forecast: Any) -> str:
     """Fachliche Modell-Vertrags-ID einer Veröffentlichung.
 
     Enthält Modellkern und die verteilungsrelevanten Ziehungsmodi
-    (Day-Pair, Shared Draws, Bootstrap-Halbwertszeit) — **keine** Fit-ID,
-    keinen Origin, keine Parameter eines einzelnen Fits. Ein Refresh im selben
-    statistischen Vertrag verwirft damit die Historie nicht (Issue 211); ein
-    Wechsel des Kerns, der Ziehungslogik oder der Regime-Verkürzung bildet
-    eine neue Kohorte.
+    (Day-Pair, Shared Draws, Bootstrap-Halbwertszeit) **plus** das
+    Preisniveau-Verfahren (``level_anchor``: ``adaptive`` vs. ``legacy``) —
+    **keine** Fit-ID, keinen Origin, keine Parameter eines einzelnen Fits.
+    Ein Refresh im selben statistischen Vertrag verwirft damit die Historie
+    nicht (Issue 211); ein Wechsel des Kerns, der Ziehungslogik, der
+    Regime-Verkürzung **oder des Niveau-Verfahrens** bildet eine neue Kohorte.
 
     Die Regime-Halbwertszeit (sieben statt vierzehn Tage) ist
     verteilungsrelevant: Sie verschiebt die Ziehgewichte der Tagesblöcke und
     damit die Pfadabdeckung. Solche Settlements gehören deshalb nicht in
     dieselbe Kohorte wie der Standardlauf — und eine vor der Verkürzung
-    gemessene M7-Freigabe öffnet den verkürzten Lauf nicht.
+    gemessene M7-Freigabe öffnet den verkürzten Lauf nicht. Gleiches gilt
+    seit Phase 2 für das Niveau-Verfahren: ``adaptive`` (Tagesform und
+    Niveau entkoppelt) vs. ``legacy`` (Tages-Lücke) tragen verschiedene
+    Punktlagen und werden als eigene Kohorte geführt (Phase 3, WP3).
     """
     if not isinstance(forecast, dict):
         return UNKNOWN
@@ -201,12 +208,21 @@ def model_contract_id(forecast: Any) -> str:
     draws = forecast.get("draws_24h")
     shared = draws.get("shared") if isinstance(draws, dict) else None
     mode = forecast.get("bootstrap_mode")
+    level_anchor = forecast.get("level_anchor")
+    if level_anchor is None:
+        # Alt-Artefakte vor 0.85.0 ohne Niveau-Feld — ebenfalls keine
+        # belegte Kohorte (kohortenrein, Phase 3).
+        return UNKNOWN
+    if isinstance(level_anchor, str):
+        level_anchor = level_anchor.strip().lower()
+    if level_anchor not in LEVEL_ANCHOR_MODES:
+        return UNKNOWN
     if not kind or day_pair is None or shared is None or mode not in BOOTSTRAP_MODES:
         # Teilweise bekannte Alt-Artefakte erklären keinen Vertrag.
         return UNKNOWN
     return (
         f"{kind}+day_pair={int(bool(day_pair))}+shared={int(bool(shared))}"
-        f"+bootstrap={mode}"
+        f"+bootstrap={mode}+level_anchor={level_anchor}"
     )
 
 

@@ -1846,6 +1846,7 @@ def record_snapshot(
             "expected_saving_median_eur": snapshot_data.get(
                 "expected_saving_median_eur", 0.0
             ),
+            "expected_net_saving_eur": snapshot_data.get("expected_net_saving_eur"),
             # Grund der Ablehnung in Klartext (nur bei ``no_advice``): Das
             # Tagebuch zeigt damit „warum“, nicht nur „keine Empfehlung“.
             "decline_reason": snapshot_data.get("decline_reason"),

@@ -5,6 +5,15 @@ an der lokalen Wanduhr hängt. Die zwei 02:00-Uhren am Herbstwechsel sind daher
 zwei Blöcke; die nicht existente 02:00-Uhr im Frühjahr wird durch den
 Transitionszeitpunkt repräsentiert. Dieses Modul ist absichtlich frei von
 pandas, damit API und Worker denselben Vertrag verwenden können.
+
+Phase 3 (WP2): Das ex-post-Pfad-Minimum ``min_{u∈W} P_u`` ist die
+theoretische Untergrenze, aber kein im Alltag treffbarer Preis — ein
+einzelner 5-Min-Dip bestimmt das Fenster. Als realistischere Größe dient
+das **erreichbare Fenster-Quantil** innerhalb des 60–120-Min-Fensters:
+z. B. 25-%-Perzentil oder Fenster-Median je Pfad (``REACHABLE_QUANTILES``).
+Die eigentliche Quantil-Berechnung liegt in :mod:`engine.probabilities`
+(``block_quantile``, ``sliding_block_quantile``); hier stehen die
+Konstanten und die DST-sichere Fensterdefinition.
 """
 
 from __future__ import annotations
@@ -52,3 +61,30 @@ def block_key_utc(stamp: datetime, timezone_name: str, minutes: int = 120) -> da
     choices = valid or mappings
     eligible = [candidate for candidate in choices if candidate <= instant]
     return max(eligible) if eligible else min(choices)
+
+
+# Phase 3 (WP2): erreichbares Preis-Quantil innerhalb eines Fensters.
+#   0.25 = 25-%-Perzentil (empirisch „realistisch treffbar“ — kurze Dips
+#           zählen weniger, ein breites Tief bleibt günstig),
+#   0.50 = Fenster-Median (noch konservativer).
+# Die A/B-Entscheidung (data-tools/ab_policy_backtest.py) vergleicht beide
+# gegen das ex-post-Minimum (1.0 = klassisches Minimum) auf identischen
+# Prognosepfaden; übernommen wird nur bei nachgewiesenem Gewinn.
+REACHABLE_QUANTILES: tuple[float, ...] = (0.25, 0.50)
+REACHABLE_QUANTILE_DEFAULT: float | None = None  # None = ex-post-Minimum (0.0-Min)
+
+
+def reachable_quantile_label(quantile: float | None) -> str:
+    """Menschliche Bezeichnung des Fenster-Quantils für Berichte und Gates."""
+    if quantile is None:
+        return "ex-post-Minimum (klassisch)"
+    if quantile == 0.25:
+        return "25-%-Perzentil (erreichbar)"
+    if quantile == 0.50:
+        return "Median (konservativ)"
+    return f"{quantile:.0%}-Perzentil"
+
+
+def is_reachable_quantile(value: float | None) -> bool:
+    """Ist ein Wert ein zulässiges erreichbares Fenster-Quantil?"""
+    return value is None or value in REACHABLE_QUANTILES

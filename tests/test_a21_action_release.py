@@ -208,6 +208,7 @@ def _evidence_row(**overrides):
         "origin": NOW.isoformat(),
         "points": POINTS,
         "model_kind": "profile_ar2",
+        "level_anchor": "adaptive",
         "day_pair": True,
         # A21-B5.1: Der Bootstrap-Modus gehört zum Vertrag — ohne ihn ist
         # die Empfehlung nicht belegt (``model_not_released``).

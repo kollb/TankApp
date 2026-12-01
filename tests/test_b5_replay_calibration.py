@@ -49,7 +49,7 @@ from app.replay_job import (
 BERLIN = "Europe/Berlin"
 CTX = {
     "fuel": "e10",
-    "model_contract": "profile_ar2+day_pair=1+shared=1+bootstrap=regime_short",
+    "model_contract": "profile_ar2+day_pair=1+shared=1+bootstrap=regime_short+level_anchor=adaptive",
     "calibration_mode": "raw",
     "decision_contract": "decision-v1-sliding-60m",
     "regime_ref": "2026-07-01T00:00",
@@ -1066,6 +1066,7 @@ def test_mixed_station_bootstrap_modes_use_selected_station(tmp_path, monkeypatc
             "station_id": "a",
             "fuel": "e10",
             "model_kind": "profile_ar2",
+            "level_anchor": "adaptive",
             "day_pair": True,
             "draws_24h": {"shared": True},
             "bootstrap_mode": "default",
@@ -1075,6 +1076,7 @@ def test_mixed_station_bootstrap_modes_use_selected_station(tmp_path, monkeypatc
             "station_id": "b",
             "fuel": "e10",
             "model_kind": "profile_ar2",
+            "level_anchor": "adaptive",
             "day_pair": True,
             "draws_24h": {"shared": True},
             "bootstrap_mode": "regime_short",
