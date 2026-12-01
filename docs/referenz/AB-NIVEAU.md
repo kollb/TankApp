@@ -22,6 +22,8 @@
 
 **Modell B als Standard: ja**
 
+Begründung: Abnahmekriterium erfüllt
+
 | Kriterium | Ergebnis |
 |---|---|
 | Signed Bias und MAE an Niveauwechsel-Ursprüngen | ja |

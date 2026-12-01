@@ -1681,7 +1681,38 @@ def test_model_parameter_fields_reads_fit_and_config():
     assert fields["ar_phi"] == [0.4, 0.1]
     assert fields["bootstrap_samples"] == 2000
     # Alt-Artefakt ohne die Felder: Feld fehlt, statt null zu erfinden.
-    assert "law_floor" not in model_parameter_fields({"config": {}})
+    legacy = model_parameter_fields({"config": {}})
+    assert "law_floor" not in legacy
+    assert "level_anchor" not in legacy
+
+
+def test_model_parameter_fields_publishes_the_level_mode():
+    """Phase 2: Der Niveau-Modus steht in der Veröffentlichung.
+
+    Sonst ist ein Lauf mit adaptivem Niveau später nicht von einem
+    Legacy-Lauf zu unterscheiden, obwohl beide eine andere Punktlage tragen.
+    Gelesen wird das Artefakt, nicht die Config.
+    """
+    adaptive = {
+        "config": {},
+        "market_drift": {
+            "level_anchor": "adaptive",
+            "adaptive_level_eur": {
+                "profile_ar2": {"eur": 0.031, "applied": True},
+                "harmonic_ar2": {"eur": 0.029, "applied": True},
+            },
+        },
+    }
+    fields = model_parameter_fields(adaptive)
+    assert fields["level_anchor"] == "adaptive"
+    assert fields["level_anchor_eur"] == 0.031
+
+    legacy = {
+        "config": {},
+        "market_drift": {"level_anchor": "legacy", "adaptive_level_eur": {}},
+    }
+    assert model_parameter_fields(legacy)["level_anchor"] == "legacy"
+    assert "level_anchor_eur" not in model_parameter_fields(legacy)
 
 
 def test_refresh_publishes_model_parameters_for_labor_cards(model_setup):

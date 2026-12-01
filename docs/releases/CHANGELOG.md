@@ -40,6 +40,15 @@ Belegt und abgenommen in
   Niveauwechsel, Block-Bootstrap-Konfidenzintervallen, WIS, PICP95,
   sharpness, Brier, Ersparnis und Regret; Markdown- und JSON-Bericht.
   Ergebnis auf dem synthetischen Testmarkt: Modell B wird Standard.
+  Das Urteil kennt drei Zustände (`adopted`/`rejected`/`inconclusive`):
+  Eine Stichprobe ohne sichtbaren Niveauwechsel meldet „ohne Aussage“ samt
+  Abhilfe, statt fälschlich „nein“; PICP95 und Brier werden erst ab 50
+  Punkten je Horizont abgenommen (bei 28 Punkten wäre ein Treffer 3,6 pp).
+  `--holdout-days` steht deshalb auf 28.
+- **Sichtbarkeit.** Die Modell-Parameter der Veröffentlichung tragen
+  `level_anchor` und `level_anchor_eur` (Labor-Karten „Modell & Parameter“);
+  das Artefakt führt `market_drift.level_anchor`. Ohne diese Felder wäre im
+  Rückblick nicht zu sehen, welcher Modus gerechnet wurde.
 - **Rückwärtsvertrag.** `Config.level_anchor="legacy"` plus
   `anchor_projection=False` fährt die Kette von vor 0.85.0 bitgleich weiter
   (Regressionsanker in `tests/test_b0_invariance.py`).

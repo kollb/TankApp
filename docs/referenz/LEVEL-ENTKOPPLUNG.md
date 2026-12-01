@@ -13,6 +13,8 @@
 - [Startanker der 12-Uhr-Projektion](#startanker-der-12-uhr-projektion)
 - [PIT-sauberer Conformal-Split](#pit-sauberer-conformal-split)
 - [A/B-Backtest](#ab-backtest)
+- [Wann läuft der A/B?](#wann-läuft-der-ab)
+  - [Woher weiß ich, was produktiv läuft?](#woher-weiß-ich-was-produktiv-läuft)
 - [Ergebnis](#ergebnis)
 - [Grenzen](#grenzen)
 - [Legacy-Modus und Rückwärtsvertrag](#legacy-modus-und-rückwärtsvertrag)
@@ -169,6 +171,71 @@ der Ereignis-Brier (+0,005) nicht schlechter werden. Ohne einen einzigen Block
 ist ein Horizont **ohne Aussage** — er zählt weder als bestanden noch als
 durchgefallen; ohne ausreichende Evidenz auf mindestens einem primären
 Horizont lautet das Ergebnis „nein“.
+
+## Wann läuft der A/B?
+
+**Nicht bei jedem Refresh und nicht über `nas-up`.** Der Tagesbetrieb
+(`python tankapp.py nas-up`, Modell-Refresh, Backtest, Kalibrierung) ändert
+sich durch dieses Werkzeug nicht: Es ist ein **Messwerkzeug für eine
+Modellentscheidung**, kein Laufzeitpfad. Es schreibt nur Berichte, nie ein
+Artefakt, und das produktive Modell läuft davon unabhängig mit
+`level_anchor="adaptive"`.
+
+| Anlass | Aufruf |
+|---|---|
+| Nach einer Änderung an Niveau-, AR- oder Projektionslogik | einmal, mit der Standardzeile (synthetisch) + einmal gegen den echten Export |
+| Einmalige Schließung der offenen Grenze (Echtmarkt) | einmal je Station/Sorte gegen ein **unangetastetes** Holdout |
+| Wiederkehrend (Empfehlung: vierteljährlich, oder nach einem Regimewechsel) | Standardzeile plus echter Export, Berichte unter `results/` |
+
+```bash
+# 1) Synthetisch: prüft die Mechanik, ~1 Minute, keine Daten nötig
+.venv/bin/python data-tools/ab_backtest.py \
+    --markdown results/ab_synthetisch.md --json results/ab_synthetisch.json
+
+# 2) Echtmarkt: braucht 42 Tage Training + Holdout in einem Export
+.venv/bin/python data-tools/ab_backtest.py \
+    --history-csv data/engine/influx_e10.csv.gz --fuel e10 --station <uuid> \
+    --holdout-days 28 --bootstrap-samples 2000 \
+    --markdown results/ab_e10.md --json results/ab_e10.json
+```
+
+Der Lauf ist bewusst **kein Cronjob**: Er braucht ein zeitlich unangetastetes
+Holdout. Wer ihn täglich auf die jeweils frischesten Tage richtet, misst
+dieselben Tage immer wieder und nennt das Evidenz.
+
+### Drei Urteile, nicht zwei
+
+`status` im JSON und die Kopfzeile im Bericht nennen drei Zustände:
+
+| `status` | Bedeutung | Was zu tun ist |
+|---|---|---|
+| `adopted` | Kriterium erfüllt | nichts — B bleibt Standard |
+| `rejected` | Kriterium verletzt | Befund prüfen; PICP95/Brier entscheiden auch ohne Niveauwechsel-Tage |
+| `inconclusive` | Stichprobe kann die Frage nicht beantworten | Holdout verlängern (≥ 28 Tage), Ursprünge ergänzen (`--origin-times`) oder Schwelle senken (`--level-change-ct`) |
+
+`inconclusive` ist der häufigste Fall, wenn man ein zu kurzes Holdout
+wählt: In 14 Tagen kommen selten fünf Tage mit **sichtbarem** Niveauwechsel
+zusammen. Deshalb ist der Default `--holdout-days 28`, und der Lauf gibt bei
+Bedarf den konkreten Hinweis aus, statt still „nein“ zu melden.
+
+### Woher weiß ich, was produktiv läuft?
+
+Nicht über den A/B-Lauf, sondern aus der Veröffentlichung selbst:
+
+- Das Modell-Artefakt trägt `market_drift.level_anchor` (`adaptive`/`legacy`)
+  und `market_drift.adaptive_level_eur` (wirksames Niveau je Kern, mit
+  `raw_eur`, `freshness`, `capped`, `reason`).
+- Die Modell-Parameter der Veröffentlichung (`model_parameter_fields`,
+  NAS-Lauf und Demo-Stack aus demselben Helfer) enthalten seit 0.85.0
+  `level_anchor` und `level_anchor_eur`; die Labor-Karten „Modell &
+  Parameter“ zeigen damit, welcher Modus gerechnet wurde. **Fehlt** das Feld,
+  stammt die Prognose aus einem Alt-Artefakt — dann gilt der Rückfall auf die
+  frühere Niveau-Lücke.
+
+`--level-change-ct` wirkt auf **beide** Labels (Kalendertag und point-in-time);
+`MIN_EVAL_POINTS = 50` verhindert, dass PICP95 und Brier auf einem Horizont mit
+28 Punkten beurteilt werden, wo ein einzelner Treffer 3,6 pp Abdeckung
+verschiebt.
 
 ## Ergebnis
 

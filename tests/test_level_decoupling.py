@@ -268,16 +268,25 @@ def _horizon(*, blocks: int, mean: float, low: float, high: float) -> dict:
     return {"paired": {"level_change": {"mae_ct": entry, "abs_bias_ct": dict(entry)}}}
 
 
-def _summary(horizons: dict[str, dict], *, picp: float = 95.0, brier: float = 0.2):
+def _summary(
+    horizons: dict[str, dict],
+    *,
+    picp: float = 95.0,
+    brier: float = 0.2,
+    n_points: int = 84,
+    n_level_change: int = 20,
+):
     return {
+        "n_level_change_points": n_level_change,
         "horizons": {
             name: {
+                "n_points": n_points,
                 "A": {"picp95_pct": picp, "brier": brier},
                 "B": {"picp95_pct": picp, "brier": brier},
                 **entry,
             }
             for name, entry in horizons.items()
-        }
+        },
     }
 
 
@@ -335,15 +344,45 @@ def test_verdict_changes_nothing_on_picp_or_brier(ab):
 
 
 def test_verdict_is_honest_without_evidence(ab):
-    """Null Blöcke heißt „ohne Aussage“, nicht „bestanden“."""
+    """Null Blöcke heißt „ohne Aussage“, nicht „bestanden“ — und nicht „nein“."""
     horizons = {
         f"{h}h": _horizon(blocks=0, mean=None, low=None, high=None)
         for h in (1, 3, 6, 12)
     }
-    result = ab.verdict(_summary(horizons))
+    result = ab.verdict(_summary(horizons, n_level_change=0))
     assert result["criteria"]["per_horizon"]["1h"]["evidence"] == "no_evidence"
     assert result["criteria"]["primary_horizons_with_significant_evidence"] == 0
     assert result["model_b_adopted"] is False
+    assert result["status"] == "inconclusive"
+    assert "Holdout" in result["reason"]
+
+
+def test_verdict_decides_when_coverage_fails_even_without_level_changes(ab):
+    """PICP und Brier hängen nicht an Niveauwechsel-Tagen — sie entscheiden immer."""
+    horizons = {
+        f"{h}h": _horizon(blocks=0, mean=None, low=None, high=None)
+        for h in (1, 3, 6, 12)
+    }
+    summary = _summary(horizons, picp=95.0, brier=0.2)
+    summary["horizons"]["3h"]["B"]["picp95_pct"] = 90.0
+    result = ab.verdict(summary)
+    assert result["status"] == "rejected"
+    assert "PICP95" in result["reason"]
+
+
+def test_verdict_does_not_judge_coverage_on_too_few_points(ab):
+    """28 Punkte auf +12 h: ein Treffer ist 3,6 pp — daraus kein Urteil bauen."""
+    horizons = {
+        f"{h}h": _horizon(blocks=7, mean=-2.0, low=-3.0, high=-1.0)
+        for h in (1, 3, 6, 12)
+    }
+    summary = _summary(horizons, picp=100.0, brier=0.2)
+    summary["horizons"]["12h"]["n_points"] = 28
+    summary["horizons"]["12h"]["B"]["picp95_pct"] = 85.7
+    summary["horizons"]["12h"]["A"]["picp95_pct"] = 89.3
+    result = ab.verdict(summary)
+    assert result["criteria"]["picp95_not_worse"] is True
+    assert result["model_b_adopted"] is True
 
 
 def test_block_bootstrap_reports_a_direction(ab):

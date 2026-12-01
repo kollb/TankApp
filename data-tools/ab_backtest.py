@@ -92,7 +92,15 @@ HORIZONS_HOURS = (1, 3, 6, 12)
 PRIMARY_HORIZONS_HOURS = (1, 3, 6)
 SECONDARY_HORIZONS_HOURS = (12,)
 DEFAULT_ORIGIN_TIMES = ("08:30", "12:30", "15:30")
-DEFAULT_HOLDOUT_DAYS = 14
+# 28 Tage, nicht 14: Die Abnahme braucht ≥ 5 Tagesblöcke mit **sichtbarem**
+# Niveauwechsel. Bei 14 Tagen kommen die im ruhigen Markt selten zusammen, und
+# das ehrliche Urteil lautet dann „ohne Aussage“ — kein Befund.
+DEFAULT_HOLDOUT_DAYS = 28
+DEFAULT_SYNTHETIC_DAYS = 70
+# Mindest-Punktzahl je Horizont, damit PICP95 und Brier überhaupt abgenommen
+# werden: Bei 28 Punkten ist ein Treffer 3,6 pp Abdeckung — daraus ein Urteil
+# zu bauen hieße Rauschen messen.
+MIN_EVAL_POINTS = 50
 DEFAULT_LEVEL_CHANGE_CT = 3.0
 LEVEL_REFERENCE_DAYS = 7
 # Kaufregel (Konzept §6, Schicht A): Warten lohnt erst ab 1 ct/L erwarteter
@@ -122,8 +130,16 @@ POLICY = {
     "level_reference_days": LEVEL_REFERENCE_DAYS,
 }
 VARIANTS = {
-    "A": {"label": "Modell A — Niveau-Lücke (Legacy)", "level_anchor": "legacy"},
-    "B": {"label": "Modell B — Niveau-entkoppelt", "level_anchor": "adaptive"},
+    "A": {
+        "label": "Modell A — Niveau-Lücke (Legacy)",
+        "level_anchor": "legacy",
+        "anchor_projection": False,
+    },
+    "B": {
+        "label": "Modell B — Niveau-entkoppelt",
+        "level_anchor": "adaptive",
+        "anchor_projection": True,
+    },
 }
 METRICS = (
     "bias_ct",
@@ -405,6 +421,7 @@ def walk_forward(
     variants: dict[str, Config],
     *,
     level_change: dict[str, bool],
+    level_change_ct: float,
     hours: int = 12,
 ) -> pd.DataFrame:
     """Alle Ursprünge × Varianten; Wahrheit = **beobachteter** offener Preis."""
@@ -561,9 +578,7 @@ def _mean_by(rows: pd.DataFrame, metric: str, *, level_change: bool | None = Non
     return round(value, 4) if np.isfinite(value) else None
 
 
-def summarise(
-    rows: pd.DataFrame, *, samples: int, seed: int, level_change_ct: float
-) -> dict[str, Any]:
+def summarise(rows: pd.DataFrame, *, samples: int, seed: int) -> dict[str, Any]:
     """Kennzahlen, paarweise Differenzen und Block-KIs je Horizont."""
     report: dict[str, Any] = {
         "n_points": int(len(rows) // 2),
@@ -686,31 +701,83 @@ def verdict(
         }
         level_ok = level_ok and horizon_ok
     level_ok = bool(level_ok and sufficient_primary >= 1)
-    picp_a = [
-        entry["A"]["picp95_pct"]
+    # Abdeckung und Brier werden nur dort abgenommen, wo die Punktzahl ein
+    # Urteil trägt: Bei 28 Punkten (ein Ursprung je Tag auf +12 h) ist ein
+    # einziger Treffer 3,6 pp PICP — eine „Verschlechterung“ von 3 pp wäre
+    # reines Rauschen. Unter ``MIN_EVAL_POINTS`` Punkten bleibt der Horizont
+    # für dieses Kriterium ohne Aussage (None), statt zufällig zu kippen.
+    evaluated = [
+        entry
         for entry in summary["horizons"].values()
-        if entry["A"]["picp95_pct"] is not None
+        if int(entry.get("n_points") or 0) >= MIN_EVAL_POINTS
     ]
-    picp_b = [
-        entry["B"]["picp95_pct"]
-        for entry in summary["horizons"].values()
-        if entry["B"]["picp95_pct"] is not None
+    picp_pairs = [
+        (entry["A"]["picp95_pct"], entry["B"]["picp95_pct"])
+        for entry in evaluated
+        if entry["A"]["picp95_pct"] is not None and entry["B"]["picp95_pct"] is not None
     ]
-    brier_a = [
-        entry["A"]["brier"]
-        for entry in summary["horizons"].values()
-        if entry["A"]["brier"] is not None
+    brier_pairs = [
+        (entry["A"]["brier"], entry["B"]["brier"])
+        for entry in evaluated
+        if entry["A"]["brier"] is not None and entry["B"]["brier"] is not None
     ]
-    brier_b = [
-        entry["B"]["brier"]
-        for entry in summary["horizons"].values()
-        if entry["B"]["brier"] is not None
-    ]
-    picp_ok = bool(picp_a and picp_b) and min(picp_b) >= min(picp_a) - picp_tolerance_pp
-    brier_ok = (
-        bool(brier_a and brier_b) and max(brier_b) <= max(brier_a) + brier_tolerance
+    picp_ok = (
+        None
+        if not picp_pairs
+        else min(b for _, b in picp_pairs)
+        >= min(a for a, _ in picp_pairs) - picp_tolerance_pp
     )
+    brier_ok = (
+        None
+        if not brier_pairs
+        else max(b for _, b in brier_pairs)
+        <= max(a for a, _ in brier_pairs) + brier_tolerance
+    )
+    n_level_change_points = int(summary.get("n_level_change_points") or 0)
+    # Drei Zustände, keine stille Ablehnung: „ohne Aussage“ ist kein „nein“.
+    # Eine Stichprobe ohne einen einzigen sichtbaren Niveauwechsel kann die
+    # Frage gar nicht beantworten — sie als Ablehnung zu verbuchen wäre falsch
+    # in beide Richtungen (weder B noch A wäre damit belegt).
+    coverage_failed = picp_ok is False or brier_ok is False
+    if coverage_failed:
+        # Abdeckung und Brier hängen nicht an Niveauwechsel-Tagen: Fällt eines
+        # davon durch, ist das ein Befund — unabhängig von der Blockzahl.
+        status = "rejected"
+        failed = [
+            name
+            for name, ok in (("PICP95", picp_ok), ("Ereignis-Brier", brier_ok))
+            if ok is False
+        ]
+        reason = f"{' und '.join(failed)} schlechter als die Referenz"
+        if sufficient_primary == 0:
+            reason += (
+                "; die Niveauwechsel-Kriterien bleiben ohne Aussage "
+                f"({n_level_change_points} Niveauwechsel-Punkte im Holdout)"
+            )
+    elif sufficient_primary == 0:
+        status = "inconclusive"
+        reason = (
+            "kein primärer Horizont mit ausreichend Evidenz (≥ "
+            f"{min_blocks} Tagesblöcke); "
+            + (
+                "im Holdout liegt kein sichtbarer Niveauwechsel vor"
+                if n_level_change_points == 0
+                else f"nur {n_level_change_points} Niveauwechsel-Punkte"
+            )
+            + " — Holdout verlängern (--holdout-days ≥ 28), mehr Ursprünge "
+            "(--origin-times) oder eine niedrigere Schwelle "
+            "(--level-change-ct) prüfen"
+        )
+    elif level_ok:
+        status = "adopted"
+        reason = "Abnahmekriterium erfüllt"
+    else:
+        status = "rejected"
+        reason = "Abnahmekriterium der Niveauwechsel-Horizonte nicht erfüllt"
     return {
+        "status": status,
+        "reason": reason,
+        "n_level_change_points": n_level_change_points,
         "criteria": {
             "level_change_bias_and_mae_better": level_ok,
             "per_horizon": checks,
@@ -732,7 +799,7 @@ def verdict(
             "event_brier_not_worse": brier_ok,
             "brier_tolerance": brier_tolerance,
         },
-        "model_b_adopted": bool(level_ok and picp_ok and brier_ok),
+        "model_b_adopted": status == "adopted",
     }
 
 
@@ -814,8 +881,26 @@ def markdown_report(report: dict[str, Any]) -> str:
         "",
         "## Abnahme",
         "",
+    ]
+    status = report["verdict"].get("status")
+    headline = {
+        "adopted": "**Modell B als Standard: ja**",
+        "rejected": "**Modell B als Standard: nein**",
+        "inconclusive": (
+            "**Modell B als Standard: ohne Aussage** — die Stichprobe kann die "
+            "Frage nicht beantworten"
+        ),
+    }.get(
+        status,
         f"**Modell B als Standard: {_fmt(report['verdict']['model_b_adopted'])}**",
+    )
+    lines += [
+        headline,
         "",
+    ]
+    if report["verdict"].get("reason"):
+        lines += [f"Begründung: {report['verdict']['reason']}", ""]
+    lines += [
         "| Kriterium | Ergebnis |",
         "|---|---|",
         "| Signed Bias und MAE an Niveauwechsel-Ursprüngen "
@@ -975,7 +1060,11 @@ def main(argv: list[str] | None = None) -> int:
         "--holdout-days",
         type=int,
         default=DEFAULT_HOLDOUT_DAYS,
-        help="Unangetastete Tage am Ende der Reihe (Default: 14).",
+        help=(
+            "Unangetastete Tage am Ende der Reihe (Default: 28). Unter ~28 "
+            "Tagen kommen selten fünf Niveauwechsel-Tage zusammen; das Urteil "
+            "lautet dann „ohne Aussage“."
+        ),
     )
     parser.add_argument(
         "--origin-times",
@@ -996,8 +1085,8 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument(
         "--synthetic-days",
         type=int,
-        default=56,
-        help="Länge des synthetischen Markts (Default: 56 Tage).",
+        default=DEFAULT_SYNTHETIC_DAYS,
+        help="Länge des synthetischen Markts (Default: 70 Tage).",
     )
     parser.add_argument("--markdown", help="Zielpfad des Markdown-Berichts.")
     parser.add_argument("--json", help="Zielpfad des JSON-Berichts.")
@@ -1021,7 +1110,7 @@ def main(argv: list[str] | None = None) -> int:
         tag: replace(
             cfg,
             level_anchor=spec["level_anchor"],
-            anchor_projection=(tag == "B"),
+            anchor_projection=spec["anchor_projection"],
         )
         for tag, spec in VARIANTS.items()
     }
@@ -1031,15 +1120,11 @@ def main(argv: list[str] | None = None) -> int:
         origins,
         variants,
         level_change=level_change,
+        level_change_ct=args.level_change_ct,
     )
     if rows.empty:
         raise SystemExit("Kein auswertbarer Punkt — Holdout/Ursprünge/Historie prüfen.")
-    summary = summarise(
-        rows,
-        samples=args.block_samples,
-        seed=args.seed,
-        level_change_ct=args.level_change_ct,
-    )
+    summary = summarise(rows, samples=args.block_samples, seed=args.seed)
     report = {
         "tool": "data-tools/ab_backtest.py",
         "phase": "Phase 2 — Entkopplung von Tagesform und adaptivem Niveau",
@@ -1080,7 +1165,11 @@ def main(argv: list[str] | None = None) -> int:
                 "level_reference_days": LEVEL_REFERENCE_DAYS,
             },
             "variants": {
-                tag: {"label": spec["label"], "level_anchor": spec["level_anchor"]}
+                tag: {
+                    "label": spec["label"],
+                    "level_anchor": spec["level_anchor"],
+                    "anchor_projection": spec["anchor_projection"],
+                }
                 for tag, spec in VARIANTS.items()
             },
         },
@@ -1100,12 +1189,21 @@ def main(argv: list[str] | None = None) -> int:
         path.write_text(markdown_report(report) + "\n", encoding="utf-8")
     if not args.json and not args.markdown:
         print(markdown_report(report))
-    adopted = report["verdict"]["model_b_adopted"]
+    verdict_report = report["verdict"]
+    status = verdict_report.get("status")
+    labels = {
+        "adopted": "ja",
+        "rejected": "nein",
+        "inconclusive": "ohne Aussage",
+    }
     print(
         f"A/B-Backtest: {summary['n_points']} Punkte, "
-        f"{summary['n_days']} Tage — Modell B als Standard: "
-        f"{'ja' if adopted else 'nein'}"
+        f"{summary['n_days']} Tage, "
+        f"{verdict_report.get('n_level_change_points', 0)} Niveauwechsel-Punkte — "
+        f"Modell B als Standard: {labels.get(status, 'nein')}"
     )
+    if status == "inconclusive":
+        print(f"Hinweis: {verdict_report.get('reason')}")
     return 0
 
 

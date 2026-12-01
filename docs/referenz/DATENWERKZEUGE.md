@@ -250,16 +250,22 @@ deterministischer Testmarkt (kein Echt-Daten-Nachweis). Methodik und
 Abnahmeregel: [LEVEL-ENTKOPPLUNG.md](LEVEL-ENTKOPPLUNG.md).
 
 ```bash
-# synthetischer Lauf (Standard für Tests und Regression)
-.venv/bin/python data-tools/ab_backtest.py --synthetic-days 70 \
-    --holdout-days 28 --bootstrap-samples 300 \
-    --markdown docs/referenz/AB-NIVEAU.md --json /tmp/ab.json
+# synthetischer Lauf (Default: 70 Tage Testmarkt, 28 Tage Holdout)
+.venv/bin/python data-tools/ab_backtest.py \
+    --markdown results/ab_synthetisch.md --json results/ab_synthetisch.json
 
 # echter Lauf: Observations-Export, zeitlich unangetastetes Holdout
 .venv/bin/python data-tools/ab_backtest.py --history-csv data/engine/influx_e10.csv.gz \
     --fuel e10 --station <uuid> --holdout-days 28 --bootstrap-samples 2000 \
-    --markdown results/ab_niveau.md --json results/ab_niveau.json
+    --markdown results/ab_e10.md --json results/ab_e10.json
 ```
+
+`--holdout-days` steht auf 28, nicht auf 14: Die Abnahme braucht mindestens
+fünf Tagesblöcke mit **sichtbarem** Niveauwechsel. Reicht die Stichprobe
+nicht, lautet das Urteil `inconclusive` („ohne Aussage“) und der Lauf nennt
+den Grund samt Abhilfe — er meldet dann ausdrücklich **kein** „nein“. Das
+Werkzeug läuft **nicht** im Tagesbetrieb und nicht über `nas-up`;
+Einordnung und Kadenz: [LEVEL-ENTKOPPLUNG.md](LEVEL-ENTKOPPLUNG.md#wann-läuft-der-ab).
 
 Der Rückgabewert beschreibt den **Lauf**, nicht das Urteil: 0, sobald
 mindestens ein Punkt bewertet wurde — auch wenn Modell B das Kriterium
