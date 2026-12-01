@@ -4,6 +4,16 @@ Alle nennenswerten Änderungen ab jetzt. Format lose an
 [Keep a Changelog](https://keepachangelog.com/de/1.1.0/) angelehnt;
 Version folgt [Semantic Versioning](https://semver.org/lang/de/).
 
+## [0.86.0] – 2026-12-01
+
+**Phase 3: Signierte Ersparnis + erreichbares Fenster-Quantil + kohortenreine Verträge**
+
+Drei Arbeitspakete, keine Modelländerung — nur Entscheidung, Messung und Herkunft:
+
+- **WP1 — Signierte Ersparnis.** `app/pside.expected_net_saving` (arithmetisches Mittel, ohne Kappung) neben `expected_saving` (Median, bei 0 gekappt); `app/decision_policy.worst_case_saving` und `risk_adjusted_saving` verlieren ihre `max(0, …)`-Kappung und dürfen negativ werden (Warteverlust statt 0 €); `policy_summary` + Snapshot tragen `expected_net_saving_eur` und `reachable_quantile`.
+- **WP2 — Erreichbares Fenster-Quantil.** `engine/probabilities.block_quantile`/`sliding_block_quantile` und `engine/timeblocks.REACHABLE_QUANTILES=(0.25,0.50)` ergänzen das ex-post-Minimum um das 25-%-Perzentil/Median **innerhalb** des 2-h-Fensters; `app/model_jobs._draws` publiziert `quantile_25/50` + `sliding_q25/q50` (kompatibel: Altveröffentlichungen fallen auf Minimum zurück); `app/decide` wählt je Policy via `TANKAPP_REACHABLE_QUANTILE`/`Settings.reachable_quantile`/`params` und rechnet `p_besser`/`expected_saving`/`expected_net_saving` auf identischen Pfaden; neues Werkzeug `data-tools/ab_policy_backtest.py` vergleicht Baseline vs. Quantil gepaart mit Block-Bootstrap-95-%-CI, Urteil ab 5 Tagesblöcken (wie `ab_backtest.py`).
+- **WP3 — Kohortenreine Verträge.** `level_anchor` (adaptive/legacy, seit 0.85.0) wird Teil von `model_contract_id` und `model_contracts` (`+level_anchor=…`); Alt-Artefakte ohne Feld → `unknown`-Kohorte (nie belegt), damit eine vor 0.85.0 gemessene M7-Freigabe keinen adaptiven Lauf öffnet; `Settings.reachable_quantile` als Shadow-Schalter.
+
 ## [0.85.0] – 2026-12-01
 
 **Phase 2: Tagesform und Preisniveau entkoppelt**
