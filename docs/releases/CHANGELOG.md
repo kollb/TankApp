@@ -4,6 +4,46 @@ Alle nennenswerten Änderungen ab jetzt. Format lose an
 [Keep a Changelog](https://keepachangelog.com/de/1.1.0/) angelehnt;
 Version folgt [Semantic Versioning](https://semver.org/lang/de/).
 
+## [0.85.0] – 2026-12-01
+
+**Phase 2: Tagesform und Preisniveau entkoppelt**
+
+Tagesform `g(s)` und Niveau `ΔL_t` werden getrennt geschätzt. Das Niveau ist
+ab jetzt eine **Messung**, die sofort am Cutoff wirkt (auch im laufenden
+Mittagssegment, `steps == 0`), statt einer Tagesgröße mit einem Tag Verzug.
+Belegt und abgenommen in
+[LEVEL-ENTKOPPLUNG](../referenz/LEVEL-ENTKOPPLUNG.md) und
+[AB-NIVEAU](../referenz/AB-NIVEAU.md).
+
+- **Adaptives Niveau.** Huber-gedämpftes EWMA (45 min Halbwertszeit,
+  Zeitlücken-Gewicht) über die profilbereinigten Residuen der letzten 72 h,
+  robust geseedet, mit Alters-Decay (180 min Halbwertszeit) und
+  Plausibilitätsdeckel ±30 ct/L. Unter 1 ct/L gilt das Niveau als Rauschen.
+- **Mittagssprung-Schutz.** Beobachtungen zwischen 12:00 und 13:30 Uhr Ortszeit
+  wiegen bei der Zustandsbildung 35 % — eine einzelne 12-Uhr-Spitze wird nicht
+  als dauerhafter Niveauwechsel fortgeschrieben.
+- **AR(2) und Block-Bootstrap auf niveau-bereinigten Residuen.** Der
+  AR(2)-Zustand trägt den Niveauversatz nicht mehr ein zweites Mal; die
+  Unsicherheit über das künftige Tagesniveau steckt in einem eigenen,
+  ziehungsgewichtet zentrierten und auf ±9 ct begrenzten Baustein
+  (`level_offsets_eur`).
+- **Startanker der 12-Uhr-Projektion.** Der erste veröffentlichte Punkt wird
+  beim Poolen einer späteren Anhebung nicht mehr mit angehoben
+  (`Config.anchor_projection`, Standard `True`).
+- **PIT-sauberer Conformal-Split.** `assess_early` trennt jetzt dreifach
+  zeitlich (Isotonic-Kurve auf der früheren Lernhälfte, Conformal-Quantil auf
+  der späteren, Prüfmenge nur für die Abdeckung). Das frühere Quantil saß auf
+  denselben Zeilen wie die Kurve; die Abdeckung war dadurch zu optimistisch.
+- **A/B-Backtest.** Neues Werkzeug `data-tools/ab_backtest.py` vergleicht
+  Referenz (frühere Tages-Lücke, Projektion ohne Anker) und neues Modell
+  gepaart auf denselben Ursprüngen — mit point-in-time-Label für sichtbare
+  Niveauwechsel, Block-Bootstrap-Konfidenzintervallen, WIS, PICP95,
+  sharpness, Brier, Ersparnis und Regret; Markdown- und JSON-Bericht.
+  Ergebnis auf dem synthetischen Testmarkt: Modell B wird Standard.
+- **Rückwärtsvertrag.** `Config.level_anchor="legacy"` plus
+  `anchor_projection=False` fährt die Kette von vor 0.85.0 bitgleich weiter
+  (Regressionsanker in `tests/test_b0_invariance.py`).
+
 ## [0.84.0] – 2026-12-01
 
 **Phase 1: UX-Konsistenz, Chart-Semantik & Entschlackung der

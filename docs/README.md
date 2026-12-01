@@ -1,6 +1,6 @@
 # Dokumentation
 
-> Stand: 01.12.2026 · App-Version **0.84.0**
+> Stand: 01.12.2026 · App-Version **0.85.0**
 > Dieser Index ist kein pauschaler Prüfvermerk für alle verlinkten Dokumente.
 > Technische Einzelreferenzen behalten ihren jeweiligen Prüfstand.
 
@@ -42,6 +42,8 @@
 | [Engine](referenz/ENGINE.md) | Fit, Backtest, Kalibrierung und Messrezepte |
 | [Missingness](referenz/MISSINGNESS.md) | NaN-Residuen: Messung, Policies und Ablation |
 | [Replay](referenz/REPLAY.md) | Walk-forward-/Operational-Replay und Akzeptanzmargen |
+| [Niveau-Entkopplung](referenz/LEVEL-ENTKOPPLUNG.md) | Tagesform g(s) gegen adaptives Niveau ΔL_t: Zerlegung, PIT-Conformal-Split und Rückwärtsvertrag |
+| [A/B Niveau](referenz/AB-NIVEAU.md) | Gepaarter A/B-Backtest der Niveaukorrektur (synthetischer Lauf, Abnahme) |
 | [Datenwerkzeuge](referenz/DATENWERKZEUGE.md) | Collector, Import/Export und Offline-Prüfprogramme |
 
 ## Entwicklung und Planung

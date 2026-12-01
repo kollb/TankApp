@@ -27,6 +27,7 @@ neu erzeugen — und das im CHANGELOG sagen. Das ist der Zweck.
 from __future__ import annotations
 
 import json
+from dataclasses import replace
 from pathlib import Path
 
 import numpy as np
@@ -47,8 +48,23 @@ def golden() -> dict:
 
 
 @pytest.fixture
-def model(series, cfg):
-    return fit(series, "2026-08-01", cfg)
+def legacy_cfg(cfg):
+    """Phase 2: Der Regressionsanker gilt für den **Legacy-Modus**.
+
+    Seit 0.85.0 entkoppelt der Standard Tagesform und Niveau (adaptives
+    Niveau ΔL_t, niveau-bereinigte AR-Residuen und Tagesblöcke, gehaltener
+    Startanker). Das ist eine **beabsichtigte** Prognoseänderung und wird im
+    CHANGELOG und in docs/referenz/LEVEL-ENTKOPPLUNG.md belegt. Die
+    B0-Invariante bleibt prüfbar, weil der Legacy-Modus (``level_anchor=
+    "legacy"``, ``anchor_projection=False``) die Kette von vorher bitgleich
+    fährt — genau der Vertrag, den die Fixture festhält.
+    """
+    return replace(cfg, level_anchor="legacy", anchor_projection=False)
+
+
+@pytest.fixture
+def model(series, legacy_cfg):
+    return fit(series, "2026-08-01", legacy_cfg)
 
 
 def _close(actual, expected, *, atol=0.0, rtol=0.0) -> None:
@@ -135,10 +151,10 @@ def _assert_metrics_equal(actual: dict, expected: dict) -> None:
             assert actual[key] == value, key
 
 
-def test_backtest_kennzahlen_sind_unveraendert(series, cfg, golden):
+def test_backtest_kennzahlen_sind_unveraendert(series, legacy_cfg, golden):
     report, rows = run_backtest(
         [series],
-        cfg,
+        legacy_cfg,
         days=2,
         until="2026-08-01",
         kind="harmonic_ar2",

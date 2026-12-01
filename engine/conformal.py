@@ -177,10 +177,25 @@ def assess_early(
 ) -> dict[str, Any]:
     """Früh-Kalibrierung zeitgetrennt abnehmen (früher lernen, später prüfen).
 
-    Die früheren zwei Drittel der **Tage** (``origins``) liefern Isotonic-Kurve
-    und Conformal-Quantil, das letzte Drittel misst nur noch die Abdeckung.
+    **Dreifach zeitlich getrennt** (Phase 2, Split-/Cross-Conformal-Sauberkeit):
+
+    1. Die früheren zwei Drittel der **Tage** (``origins``) sind die Lernmenge,
+       das letzte Drittel die Prüfmenge.
+    2. Innerhalb der Lernmenge wird noch einmal geteilt: Die Isotonic-Kurve
+       (PAVA) wird auf dem **früheren** Teil angepasst, das
+       Conformal-Quantil auf dem **späteren** Teil — dessen
+       Nichtkonformitätswerte stammen aus der *out-of-sample* angewandten
+       Kurve. Vorher wurde das Quantil auf denselben Zeilen gerechnet, auf
+       denen die Kurve saß: Das ist In-Sample und damit zu optimistisch
+       (die Abdeckung der Prüfmenge wurde dadurch überschätzt).
+    3. Die Prüfmenge misst nur noch: PICP gegen Zielabdeckung und Brier
+       isotonisch gegen roh.
+
     Ohne zeitliche Trennung bleibt das Artefakt abgelehnt
     (``missing_temporal_split``) — eine In-Sample-Abdeckung ist kein Nachweis.
+    Reicht eine der drei Mengen nicht, lautet der Status
+    ``insufficient_evidence``; es wird nie auf die In-Sample-Variante
+    zurückgefallen.
     """
     raw_probs = np.asarray(p, dtype=float).reshape(-1)
     raw_outcomes = np.asarray(y, dtype=float).reshape(-1)
@@ -213,25 +228,46 @@ def assess_early(
             "n": n_total,
             "n_days": len(unique_days),
         }
-    train_days = set(unique_days[:split])
+    train_days_list = unique_days[:split]
+    train_days = set(train_days_list)
     train_mask = np.asarray([day in train_days for day in days])
     train_p, train_y = probs[train_mask], outcomes[train_mask]
+    train_day_values = [day for day in days if day in train_days]
     test_p, test_y = probs[~train_mask], outcomes[~train_mask]
+    # Innenliegende Trennung: Isotonic-Kurve und Conformal-Quantil dürfen
+    # **nicht** auf denselben Zeilen sitzen (sonst In-Sample-Overfit der
+    # Schwelle). Die Lernmenge wird daher zeitlich halbiert — die frühere
+    # Hälfte fittet die Kurve, die spätere liefert die Nichtkonformität.
+    inner = max(1, int(len(train_days_list) * 0.5))
+    isotonic_days = set(train_days_list[:inner])
+    isotonic_mask = np.asarray([day in isotonic_days for day in train_day_values])
+    iso_p, iso_y = train_p[isotonic_mask], train_y[isotonic_mask]
+    conf_p, conf_y = train_p[~isotonic_mask], train_y[~isotonic_mask]
     # Die Stichprobengrenze gilt der **Gesamt**evidenz (n ≥ 30). Für die
-    # zeitliche Abnahme muss jedes Drittel für sich tragen: mindestens zwei
-    # Drittel (20 bei 30) lernen, mindestens fünf Zeilen prüfen. Weniger wäre
-    # eine Kurve ohne Prüfmenge — die bleibt ausdrücklich abgelehnt.
+    # zeitliche Abnahme muss jede der drei Mengen für sich tragen: die
+    # Isotonic-Menge für eine Kurve, die Conformal-Menge für ein Quantil
+    # (mindestens fünf Zeilen), die Prüfmenge für eine Abdeckung. Weniger
+    # wäre eine Kurve ohne Prüfmenge — die bleibt ausdrücklich abgelehnt.
     train_min = max(10, int(math.ceil(early_min_n * 2 / 3)))
-    if len(train_p) < train_min or len(test_p) < 5:
+    if (
+        len(train_p) < train_min
+        or len(test_p) < 5
+        or len(iso_p) < 10
+        or len(conf_p) < 5
+    ):
         return {
             "status": "insufficient_evidence",
             "n": n_total,
             "n_train": int(len(train_p)),
             "n_test": int(len(test_p)),
+            "n_isotonic": int(len(iso_p)),
+            "n_conformal": int(len(conf_p)),
         }
-    curve = isotonic_map(train_p, train_y)
-    train_cal = apply_isotonic(curve, train_p)
-    q = conformal_quantile(nonconformity(train_cal, train_y), target_coverage)
+    curve = isotonic_map(iso_p, iso_y)
+    # Das Quantil kommt aus der **out-of-sample** angewandten Kurve auf der
+    # späteren Lernhälfte — nicht aus den Zeilen der Kurve selbst.
+    conf_cal = apply_isotonic(curve, conf_p)
+    q = conformal_quantile(nonconformity(conf_cal, conf_y), target_coverage)
     test_cal = apply_isotonic(curve, test_p)
     picp = coverage(test_cal, test_y, q)
     brier_raw = brier(test_p, test_y)
@@ -248,12 +284,19 @@ def assess_early(
         "n": n_total,
         "n_train": int(len(train_p)),
         "n_test": int(len(test_p)),
+        "n_isotonic": int(len(iso_p)),
+        "n_conformal": int(len(conf_p)),
         "n_days_train": int(len(train_days)),
         "n_days_test": int(len(unique_days) - len(train_days)),
+        "n_days_isotonic": int(len(isotonic_days)),
+        "n_days_conformal": int(len(train_days) - len(isotonic_days)),
         "split": {
-            "method": "earlier_two_thirds_train_later_one_third_holdout",
+            "method": "nested_temporal_isotonic_then_conformal",
             "by": "days",
+            "outer": "earlier_two_thirds_train_later_one_third_holdout",
+            "inner": "earlier_half_isotonic_later_half_conformal",
         },
+        "conformal_source": "out_of_sample_temporal",
         "isotonic": curve,
         "conformal_q": q,
         "conformal_threshold": (round(1.0 - q, 6) if q is not None else None),

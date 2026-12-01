@@ -1,0 +1,258 @@
+# Tagesform und Niveau — Phase 2: Entkopplung
+
+> Stand: 01.12.2026 · Phase 2 der Niveau-Korrektur · App-Version **0.85.0** ·
+> Beleg für die beabsichtigte Prognoseänderung (R5-Nachweis)
+
+## Inhaltsverzeichnis
+
+- [Defekt](#defekt)
+- [Zerlegung](#zerlegung)
+- [Adaptives Niveau](#adaptives-niveau)
+- [Mittagssprung-Schutz](#mittagssprung-schutz)
+- [AR(2) und Block-Bootstrap auf den Restresiduen](#ar2-und-block-bootstrap-auf-den-restresiduen)
+- [Startanker der 12-Uhr-Projektion](#startanker-der-12-uhr-projektion)
+- [PIT-sauberer Conformal-Split](#pit-sauberer-conformal-split)
+- [A/B-Backtest](#ab-backtest)
+- [Ergebnis](#ergebnis)
+- [Grenzen](#grenzen)
+- [Legacy-Modus und Rückwärtsvertrag](#legacy-modus-und-rückwärtsvertrag)
+- [Verifikation](#verifikation)
+
+## Defekt
+
+Die frühere `level_gap()` behandelte das Preisniveau als **Tagesgröße**: Median
+der In-Sample-Residuen des letzten *abgeschlossenen* Tages, wirksam erst ab
+`steps > 0` (also nie im laufenden Mittagssegment) und mit voller Rückkehr am
+nächsten Morgen. Ein Marktsprung braucht damit einen vollen Tag Verzug; im
+Segment `[12:00, 12:00)` veröffentlichte das Modell nach einem Mittagssprung
+bis zu 4–6 ct/L am Markt vorbei. Ein Teil davon kam über den AR(2)-Zustand
+zurück — der Zustand trug den Sprung als Residuum und wurde dann noch einmal
+auf den bereits niveau-korrigierten Pfad addiert (doppelte Zählung).
+
+## Zerlegung
+
+| Größe | Bedeutung | Quelle |
+|---|---|---|
+| `g(s)` | Tagesform je Slot (Wochentag/Stunde/Feiertag), 42-Tage-Profil | `features`, `_profile_level` (unverändert) |
+| `ΔL_t` | kausaler, robuster Niveau-Zustand aus `r_τ = y_τ − g(s_τ)` | `adaptive_level_detail` |
+| `e_τ = r_τ − ΔL_τ` | Restresiduum für AR(2) und Tagesblöcke | `fit` |
+
+Der Punktpfad ist `g(s) + ΔL_t + AR(2)(e) + Drift·steps`. Der Drift bleibt ein
+**Trend** (wirkt ab `steps > 0`), das Niveau ist eine **Messung** und wirkt
+sofort ab `steps >= 0` — auch im laufenden Segment, in dem ein Sprung sichtbar
+ist, der nächste erlaubte Erhöhungspunkt aber noch aussteht.
+
+## Adaptives Niveau
+
+Alles kausal, nur Vergangenheit (`engine/models.py`, Konstanten mit `ADAPTIVE_LEVEL_`):
+
+| Schritt | Regel | Konstante |
+|---|---|---|
+| Fenster | letzte 72 h, sonst alle Punkte | `ADAPTIVE_LEVEL_WINDOW_HOURS = 72` |
+| Seed | gewichteter Median der ersten 3 h | `ADAPTIVE_LEVEL_SEED_HOURS = 3` |
+| Update | EWMA mit Zeitlücken-Gewicht `α = 1 − exp(−Δt/τ)`, τ aus 45 min Halbwertszeit | `ADAPTIVE_LEVEL_HALF_LIFE_MINUTES = 45` |
+| Dämpfung | Innovation auf ±3σ getrimmt, dann Huber `min(1, 1,345·σ/\|d\|)` mit σ = 3 ct/L | `ADAPTIVE_LEVEL_TRIM_SIGMA`, `ADAPTIVE_LEVEL_HUBER_SCALE_EUR` |
+| Alter | Zustand am Cutoff × `0,5^(Alter / 180 min)` | `ADAPTIVE_LEVEL_AGE_HALF_LIFE_MINUTES = 180` |
+| Rauschen | unter 1 ct/L gilt das Niveau als Rauschen (0) | `MARKET_DRIFT_NOISE_FLOOR_EUR` |
+| Deckel | ±30 ct/L als Artefakt-Schutz | `ADAPTIVE_LEVEL_CAP_EUR = 0.30` |
+
+Der Deckel ist bewusst **nicht** die 10-ct-Grenze der früheren Tages-Lücke:
+Die Lücke maß den Abstand zum gestrigen Tagesmedian (ein Tag — 10 ct sind dort
+schon Extrem), der Zustand misst den Abstand zum **42-Tage-Mittelprofil**. Ein
+Markt kann sich über sechs Wochen um 20–30 ct bewegen; ein 10-ct-Deckel würde
+die Korrektur genau dann abschneiden, wenn sie am meisten leistet (im
+A/B-Backtest war das der einzige Grund für eine +12-h-Verschlechterung, siehe
+[Grenzen](#grenzen)). Die Skala der Dämpfung ist bewusst fest (3 ct/L) und
+nicht datengetrieben: Ein MAD der Residuen kollabiert genau dann, wenn das
+Niveau die Störung *ist* — die Dämpfung würde das Signal wegdefinieren.
+
+## Mittagssprung-Schutz
+
+`12:00–13:30` Uhr Ortszeit ist der volatile Peak. Beobachtungen aus diesem
+Fenster wiegen bei der Zustandsbildung nur `ADAPTIVE_LEVEL_NOON_WEIGHT = 0,35`.
+Eine einzelne 12-Uhr-Spitze wird damit nicht als dauerhafter Niveauwechsel in
+den Abend fortgeschrieben; eine anhaltende Anhebung lernt der Zustand in den
+Stunden danach trotzdem (Halbwertszeit 45 min). Der Test
+`test_noon_spike_is_damped_against_a_sustained_step` hält das fest: Ein
+einzelner +6-ct-Tick erzeugt höchstens 35 % des Niveaus, das derselbe Schritt
+dauerhaft erzeugt.
+
+## AR(2) und Block-Bootstrap auf den Restresiduen
+
+- **AR(2)** lernt auf dem kontinuierlichen Rest `e_τ = r_τ − ΔL_τ`; der
+  Zustand am Cutoff ist `e` der letzten beiden Punkte. Ein historischer
+  Niveau-Drift kommt damit nicht ein zweites Mal auf den korrigierten Pfad.
+- **Tagesblöcke** ziehen die tagesweise bereinigte Profilabweichung
+  `r − Median(ΔL_τ am selben Tag)`. Die *Unsicherheit über das künftige
+  Tagesniveau* bleibt real und wird als eigener Baustein `level_offsets_eur`
+  je gezogenem Tag mitgeführt (`method =
+  daily_level_offsets_centered_median_zero`).
+- **Zentrierung dieses Bausteins ist ziehungsgewichtet**, nicht ungewichtet:
+  Der Median der Tagesniveaus über alle Trainingstage ist bei einem
+  Regimewechsel *nicht* der Median der gezogenen Tage, weil die Ziehung die
+  jüngeren Tage exponentiell bevorzugt. Genau daran verschob sich der
+  Pfad-Median um den vollen Niveauunterschied, während der Punkt richtig
+  war (der Regressionsfall `test_probabilities.py::
+  test_upper_quantiles_after_noon_…` zeigte 30 ct). Es gilt deshalb dieselbe
+  Regel wie in `_sanitize_residual_blocks`: gewichtetes Zentrum, und wenn die
+  drei jüngsten Tage geschlossen um mehr als 5 ct abweichen, folgt das Zentrum
+  der Gegenwart. Der Baustein ist zusätzlich auf
+  `ADAPTIVE_LEVEL_OFFSET_FENCE_EUR = 0,09` begrenzt — derselbe untere Zaun
+  wie für die Tagesblöcke: Ein Sechs-Wochen-Regimeunterschied gehört in das
+  Niveau, nicht in die Tagesstreuung.
+
+## Startanker der 12-Uhr-Projektion
+
+`Config.anchor_projection = True` (Standard seit 0.85.0) hält den Startanker —
+den ersten veröffentlichten Punkt am Cutoff — fest, statt ihn beim Poolen
+einer späteren Anhebung mit anzuheben (`_start_anchor`, wirksam nur wenn
+`index[0] == origin`, also im produktiven Aufruf). Teilraster im Backtest
+bleiben bitgleich zum Ausschnitt des Vollrasters; dort gilt weiter die reine
+12-Uhr-Projektion.
+
+## PIT-sauberer Conformal-Split
+
+`engine/conformal.py → assess_early` trennt jetzt **dreifach** zeitlich:
+
+1. frühere zwei Drittel der Tage = Lernmenge, letztes Drittel = Prüfmenge;
+2. innerhalb der Lernmenge: Isotonic-Kurve (PAVA) auf der **früheren** Hälfte,
+   Conformal-Quantil auf der **späteren** Hälfte — dessen
+   Nichtkonformitätswerte stammen aus der *out-of-sample* angewandten Kurve;
+3. die Prüfmenge misst nur noch PICP gegen Zielabdeckung und Brier isotonisch
+   gegen roh.
+
+Vorher saß das Quantil auf denselben Zeilen wie die Kurve (In-Sample) — die
+Abdeckung der Prüfmenge war dadurch zu optimistisch. Reicht eine der drei
+Mengen nicht, lautet der Status `insufficient_evidence`; es gibt keinen
+Rückfall auf die In-Sample-Variante. Das Artefakt führt
+`conformal_source = out_of_sample_temporal` und
+`split = {method: nested_temporal_isotonic_then_conformal, outer, inner}`.
+
+## A/B-Backtest
+
+`data-tools/ab_backtest.py` vergleicht **gepaart** auf denselben Ursprüngen:
+
+| Variante | Konfiguration |
+|---|---|
+| A (Referenz) | `level_anchor="legacy"`, `anchor_projection=False` |
+| B (neu) | `level_anchor="adaptive"`, `anchor_projection=True` |
+
+```bash
+.venv/bin/python data-tools/ab_backtest.py \
+  --history-csv <export.csv>            # oder --synthetic-days 70 ohne CSV
+  --holdout-days 28 --bootstrap-samples 300 \
+  --markdown docs/referenz/AB-NIVEAU.md --json /tmp/ab.json
+```
+
+Je Punkt (Ursprung × Horizont × Variante) werden gemessen: `bias_ct`,
+`abs_bias_ct`, `mae_ct`, `delta_mae_ct` (Fehler der **Preisänderung** Δp̂ gegen
+Δp), `pinball50/75`, `wis_ct` (80-%- und 95-%-Intervall), `picp95_pct`,
+`sharpness95_ct`, `brier` („Warten lohnt sich“: Preis mindestens 1 ct/L unter
+dem Anker), `saving_ct` (40-L-Kaufregel, θ = 1 ct/L) und `regret_ct`.
+Paarweise Differenzen sind **B − A** je Ursprungstag, aggregiert über
+Tagesblöcke und per Block-Bootstrap (Perzentil, 95 %) beurteilt.
+
+**Niveauwechsel-Label ist point-in-time.** Nur Daten **vor** dem Ursprung
+entscheiden, ob ein Wechsel sichtbar war: Median der letzten 2 h gegen den
+Median des Fensters 8–10 h davor, Schwelle 3 ct/L (`pit_level_change`). Ein
+Tages-Flag allein wäre zu grob: Bei einem 08:30-Ursprung liegt der
+12-Uhr-Sprung *nach* dem Cutoff und ist für **beide** Modelle unvorhersehbar —
+ihn mitzubewerten misst die Sprungvorhersage, nicht die Niveaukorrektur. Beide
+Sichten stehen im Bericht (Kalendertag und point-in-time).
+
+**Abnahmeregel** (`verdict`): B wird nur dann Standard, wenn an
+Niveauwechsel-Ursprüngen MAE *und* |Bias| auf den **primären** Horizonten
+(+1 h, +3 h, +6 h) signifikant besser sind (95-%-KI ohne 0 in Richtung B, ab 5
+Tagesblöcken), auf dem **sekundären** Horizont (+12 h, das Fenster kreuzt die
+nächste 12-Uhr-Grenze) nicht signifikant schlechter, und PICP95 (±1 pp) sowie
+der Ereignis-Brier (+0,005) nicht schlechter werden. Ohne einen einzigen Block
+ist ein Horizont **ohne Aussage** — er zählt weder als bestanden noch als
+durchgefallen; ohne ausreichende Evidenz auf mindestens einem primären
+Horizont lautet das Ergebnis „nein“.
+
+## Ergebnis
+
+Lauf vom 01.12.2026, synthetischer Testmarkt (`synthetic`, Seed 7), 70 Tage,
+Holdout 28 Tage (2026-06-15 – 2026-07-12), Ursprünge 08:30/12:30/15:30
+Ortszeit, 42-Tage-Trainingsfenster, 300 Bootstrap-Ziehungen → 280 Punkte je
+Variante (43 davon an Niveauwechsel-Ursprüngen, 7 Tagesblöcke). Vollständiger
+Bericht: [AB-NIVEAU.md](AB-NIVEAU.md).
+
+| Horizont | MAE A (ct/L) | MAE B (ct/L) | Bias A | Bias B | WIS A | WIS B | PICP95 A/B (%) |
+|---|---|---|---|---|---|---|---|
+| +1 h | 2,46 | **1,18** | −2,03 | **−0,84** | 1,10 | **0,83** | 100,0 / 100,0 |
+| +3 h | 3,85 | **1,33** | −3,53 | **−0,98** | 1,49 | **0,86** | 95,2 / 100,0 |
+| +6 h | 3,92 | **1,77** | −2,09 | **−0,93** | 1,49 | **0,95** | 94,0 / 100,0 |
+| +12 h | 3,12 | **1,94** | +1,51 | **+0,17** | 1,23 | **0,98** | 100,0 / 100,0 |
+
+An Niveauwechsel-Ursprüngen (7 Tagesblöcke):
+
+| Horizont | Rolle | MAE-Differenz B − A [95 %-KI] | WIS-Differenz B − A | Kriterium |
+|---|---|---|---|---|
+| +1 h | primär | −3,03 [−4,22; −1,71] | −0,63 [−0,90; −0,34] | signifikant besser |
+| +3 h | primär | −4,43 [−6,14; −2,62] | −1,13 [−1,82; −0,59] | signifikant besser |
+| +6 h | primär | −1,96 [−3,12; −0,81] | −0,51 [−0,88; −0,19] | signifikant besser |
+| +12 h | sekundär | +0,17 [−0,05; +0,42] | +0,03 [−0,01; +0,08] | nicht schlechter |
+
+**Urteil: Modell B ist Standard** (`level_anchor="adaptive"`,
+`anchor_projection=True`, seit 0.85.0). Der abgenommene Brier („Warten lohnt
+sich“) fällt ebenfalls durchgehend zugunsten von B: 0,245/0,213/0,227/0,118
+gegen A 0,274/0,334/0,403/0,204. Das rein algebraische Ereignis „Preis über
+dem Anker“ steht im JSON als `brier_above_anchor`; es ist am Anker als
+lokalem Hoch systematisch schief (Basisrate 13–31 % statt 50 %) und deshalb
+nicht abnahmegeeignet.
+
+## Grenzen
+
+- **Synthetischer Markt.** Der Lauf oben ist ein Nachweis der Mechanik, kein
+  Echt-Daten-Nachweis: Der Testmarkt ist ein gedämpfter Niveau-Random-Walk
+  (±8 ct) mit 12-Uhr-Anhebungen und Preissenkungen. Ein Lauf mit
+  `--history-csv` auf einem zeitlich unangetasteten Export steht aus und wird
+  im Bericht nachgetragen; bis dahin trägt die Entscheidung „B ist Standard“
+  die Modelllogik und die Paarvergleiche, nicht die Marktrealität.
+- **Entscheidungskennzahlen.** Netto-Ersparnis und Regret folgen der
+  Punktprognose und verbessern sich mit B bei +1 h, +6 h und +12 h
+  (Ersparnis 0,43/1,58/4,45 ct/L gegen 0,40/1,40/3,84 bei A) sowie beim
+  Regret bei +1 h und +12 h; bei +3 h ist die Ersparnis minimal kleiner
+  (1,21 gegen 1,26 ct/L) und der Regret minimal größer (0,35 gegen 0,31).
+  Die Kaufregel ist kein Abnahmekriterium — die Abweichung steht im Bericht.
+- **Startanker vs. Kalibrierung.** Der gehaltene Startanker verändert die
+  Quantile am Cutoff (beabsichtigt). PICP95 und sharpness95 werden nach der
+  finalen Projektion gemessen — die Werte oben beziehen sich also auf die
+  veröffentlichte Verteilung, nicht auf die unprojizierte.
+- **Evidenzmenge.** 7 Tagesblöcke tragen ein Perzentil-KI, aber keinen
+  Nachweis über Marktphasen hinweg. Die Schwelle „5 Blöcke“ ist eine
+  Vorab-Festlegung, keine statistische Garantie.
+
+## Legacy-Modus und Rückwärtsvertrag
+
+`Config.level_anchor` kennt `"adaptive"` (Standard) und `"legacy"`;
+`Config.anchor_projection` schaltet den Startanker ab. `legacy` +
+`anchor_projection=False` fährt die Kette von vor 0.85.0 **bitgleich** — das
+ist der Regressionsanker in `tests/test_b0_invariance.py` (Goldwerte
+unverändert) und die A-Seite des A/B-Backtests. Die frühere Niveau-Lücke bleibt
+als Messgröße im Artefakt (`market_drift.level_gap_eur`), wirkt aber nur noch
+im Legacy-Modus; `predict` erkennt ein Altartefakt ohne
+`adaptive_level_eur` und fällt dann auf die Lücke zurück — nie auf ein stilles
+Niveau 0.
+
+## Verifikation
+
+| Prüfung | Datei |
+|---|---|
+| Niveau liest den sichtbaren Schritt, wirkt im laufenden Segment | `tests/test_level_decoupling.py` |
+| Mittagssprung wird gedämpft | `tests/test_level_decoupling.py` |
+| AR-Zustand und Blöcke laufen auf niveau-bereinigten Residuen, Offsets zentriert | `tests/test_level_decoupling.py` |
+| Startanker wird nie angehoben | `tests/test_level_decoupling.py` |
+| Tagesniveau-Baustein verschiebt den Pfad-Median nicht (Regimewechsel) | `tests/test_probabilities.py` |
+| PIT-Label ignoriert Sprünge nach dem Ursprung | `tests/test_level_decoupling.py` |
+| Abnahmeregel (Signifikanz, sekundärer Horizont, „ohne Aussage“) | `tests/test_level_decoupling.py` |
+| Bitgleichheit des Legacy-Modus (Goldwerte) | `tests/test_b0_invariance.py` |
+| Conformal-Split dreifach getrennt | `tests/test_b2_calibration.py`, `engine/conformal.py` |
+
+Reproduktion der Zahlen:
+
+```bash
+.venv/bin/python data-tools/ab_backtest.py --synthetic-days 70 --holdout-days 28 \
+  --bootstrap-samples 300 --markdown /tmp/ab.md --json /tmp/ab.json
+```

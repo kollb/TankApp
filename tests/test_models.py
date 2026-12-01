@@ -846,6 +846,8 @@ def test_level_stages_absent_without_diagnostics_request(series, cfg):
         "steps",
         "drift_eur_per_day",
         "level_gap_eur",
+        "level_anchor",
+        "adaptive_level_eur",
         "q50_raw",
         "q50_final",
     }

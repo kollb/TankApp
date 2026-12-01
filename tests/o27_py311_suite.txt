@@ -21,6 +21,7 @@ tests/test_diagnose_level_gap.py
 tests/test_engine_optimization_parity.py
 tests/test_gapfill.py
 tests/test_lifecycle_twins.py
+tests/test_level_decoupling.py
 tests/test_market_drift.py
 tests/test_model_jobs.py
 tests/test_models.py

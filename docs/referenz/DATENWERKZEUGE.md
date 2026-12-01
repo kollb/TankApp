@@ -13,6 +13,7 @@
 - [12-Uhr-Regel-Check](#12-uhr-regel-check)
 - [Niveaufehler-Diagnose in vier Stufen](#niveaufehler-diagnose-in-vier-stufen-phase-0-seit-0830)
 - [Regime-Check](#regime-check-durchgabe-einer-steuer--oder-deckel-änderung)
+- [Niveau-A/B (Phase 2)](#niveau-ab-phase-2-seit-0850)
 
 ## Interne Einzelprogramme
 
@@ -32,6 +33,7 @@
 | `run_replay.py` | Walk-forward-/Operational-Replay über mehrere Ursprünge (A21-B5.3); `--record` schreibt Replay-Tage als Kohorten-Evidenz in den Store — Hintergrund in [REPLAY.md](REPLAY.md). |
 | `ablation_missingness.py` | Reproduzierbare Missingness-Ablation der Engine (A21-B5.2, nur Engine-Imports) — [MISSINGNESS.md](MISSINGNESS.md). |
 | `ops_acceptance.py` | NAS/Pi-Betriebsabnahme: Messrezept und maschinenlesbares Protokoll (A21-B5.4) — [BETRIEBSABNAHME.md](../betrieb/BETRIEBSABNAHME.md). |
+| `ab_backtest.py` | Phase 2 (seit 0.85.0): gepaarter A/B-Backtest „Niveau-Lücke“ gegen „Niveau-entkoppelt“ auf denselben Ursprüngen — point-in-time-Label für sichtbare Niveauwechsel, Block-Bootstrap-KI, WIS/PICP95/sharpness/Brier sowie Ersparnis und Regret; Markdown- und JSON-Bericht, Abnahme in [LEVEL-ENTKOPPLUNG.md](LEVEL-ENTKOPPLUNG.md) → [Aufruf unten](#niveau-ab-phase-2-seit-0850). |
 | `diagnose_level_gap.py` | Phase 0 (seit 0.83.0): Walk-forward über einen Influx-Export, der den veröffentlichten Median in vier Stufen (Profil → Punkt nach AR(2)/Drift/Lücke → roher Bootstrap-Median → `q50`) gegen beobachtete Preise bewertet; Bias/MAE je Horizont, Niveauwechsel-Tage und Mittagssegment — [Aufruf unten](#niveaufehler-diagnose-in-vier-stufen-phase-0-seit-0830), Methodik in [ANALYSE.md](ANALYSE.md#niveaufehler-in-vier-stufen-phase-0-seit-0830). |
 
 Archiv und Polling kommen beide von Tankerkönig. Ein Modell kann die jüngsten
@@ -236,6 +238,35 @@ Historie werden übersprungen und im Bericht genannt, nicht geraten.
 Bisher nur gegen synthetische Reihen gefahren (`tests/test_diagnose_level_gap.py`);
 der Befund über den echten Bestand steht aus
 ([LUECKEN](../planung/LUECKEN.md#ausstehender-betriebsnachweis)).
+
+## Niveau-A/B (Phase 2, seit 0.85.0)
+
+`data-tools/ab_backtest.py` vergleicht die frühere Niveau-Lücke (A:
+`level_anchor="legacy"`, `anchor_projection=False`) mit dem entkoppelten
+Modell (B: `level_anchor="adaptive"`, `anchor_projection=True`) **gepaart** --
+gleiche Ursprünge, gleiches Trainingsfenster, gleiche Policy; einziger
+Unterschied ist der Niveau-Modus. Ohne `--history-csv` läuft ein
+deterministischer Testmarkt (kein Echt-Daten-Nachweis). Methodik und
+Abnahmeregel: [LEVEL-ENTKOPPLUNG.md](LEVEL-ENTKOPPLUNG.md).
+
+```bash
+# synthetischer Lauf (Standard für Tests und Regression)
+.venv/bin/python data-tools/ab_backtest.py --synthetic-days 70 \
+    --holdout-days 28 --bootstrap-samples 300 \
+    --markdown docs/referenz/AB-NIVEAU.md --json /tmp/ab.json
+
+# echter Lauf: Observations-Export, zeitlich unangetastetes Holdout
+.venv/bin/python data-tools/ab_backtest.py --history-csv data/engine/influx_e10.csv.gz \
+    --fuel e10 --station <uuid> --holdout-days 28 --bootstrap-samples 2000 \
+    --markdown results/ab_niveau.md --json results/ab_niveau.json
+```
+
+Der Rückgabewert beschreibt den **Lauf**, nicht das Urteil: 0, sobald
+mindestens ein Punkt bewertet wurde — auch wenn Modell B das Kriterium
+verfehlt (`model_b_adopted: false` im Bericht). Fehlende Datei, keine
+beobachteten Preise oder kein auswertbarer Punkt enden mit Exit-Code 1 und
+einer Meldung. `--help` listet alle Schalter (Ursprünge, Horizontzeiten,
+Niveauwechsel-Schwelle, Blockzahl des Bootstraps).
 
 ## Regime-Check: Durchgabe einer Steuer- oder Deckel-Änderung
 
