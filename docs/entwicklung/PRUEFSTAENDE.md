@@ -1,6 +1,6 @@
 # Prüfstände der technischen Referenzen
 
-> Stand: 30.11.2026 · App-Version 0.82.0
+> Stand: 01.12.2026 · App-Version 0.83.0
 
 ## Inhaltsverzeichnis
 
@@ -11,10 +11,14 @@
 
 Diese Dokumente behalten ihre ursprüngliche fachliche Stand-Zeile. Umzug,
 Linkreparatur oder redaktionelle Neuordnung sind keine Vollabnahme gegen
-0.82.0. Einzelne neuere Abschnitte können zusätzlich gekennzeichnet sein
+0.83.0. Einzelne neuere Abschnitte können zusätzlich gekennzeichnet sein
 (so die Legacy-Audit-Korrekturen vom 30.11.2026 in API, ANALYSE, MICROCOPY,
 ENGINE, QUALITAET, BETRIEB und DATENWERKZEUGE: punktuelle Fehler korrigiert,
-keine Vollabnahme).
+keine Vollabnahme; ebenso die mit „seit 0.83.0“ gekennzeichneten
+Phase-0-Abschnitte in ANALYSE, API, DATENWERKZEUGE und BETRIEB
+(Ledger-Schema 8)). Der Legacy-Audit-
+Bericht ist ein datierter Stichtagsbericht zu 0.82.0 und wird nicht gegen
+spätere Versionen nachgeführt.
 
 | Dokument | Letzter angegebener Prüfstand |
 |---|---|
@@ -29,6 +33,7 @@ keine Vollabnahme).
 | [ENGINE.md](../referenz/ENGINE.md) | 0.67.0 |
 | [INSTALL.md](../betrieb/INSTALL.md) | 0.78.0 |
 | [KONZEPT.md](../produkt/KONZEPT.md) | 0.68.0 |
+| [LEGACY-AUDIT-REPORT.md](../planung/LEGACY-AUDIT-REPORT.md) | 0.82.0 |
 | [MICROCOPY.md](../produkt/MICROCOPY.md) | 0.78.0 |
 | [QS-PRUEFUNG-A21-B5-4.md](QS-PRUEFUNG-A21-B5-4.md) | 0.81.0 |
 | [QUALITAET.md](QUALITAET.md) | 0.80.0 |

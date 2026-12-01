@@ -2214,6 +2214,45 @@ def predict(
     if (drift_rate or gap) and np.isfinite(drift_rate) and np.isfinite(gap):
         steps = drift_steps(index, origin, cfg)
         point = point + drift_rate * steps + gap * (steps > 0)
+    if diagnostics is not None:
+        # Phase 0 (``data-tools/diagnose_level_gap.py``): die Stufen des
+        # Punktpfads **vor** dem Bootstrap, aus derselben Rechnung wie die
+        # Veröffentlichung — keine Nachbildung außerhalb der Engine.
+        #   profile    Stufe 1: reines Slot-Median-Profil g(s) des Kerns
+        #              (``profile_ar2``; für ``harmonic_ar2`` die Struktur)
+        #   point_raw  Stufe 2: Punktpfad nach AR(2), Drift & Niveau-Lücke,
+        #              **unprojiziert** (vor 12-Uhr-Projektion/Bootstrap)
+        #   point      der produktive Punkt (projiziert + Drift/Lücke), auf
+        #              dem die Pfade aufsetzen
+        # Keine Prognosezahl ändert sich: Es sind Kopien bzw. Nebenrechnungen.
+        steps_diag = drift_steps(index, origin, cfg)
+        level_shift = (
+            drift_rate * steps_diag + gap * (steps_diag > 0)
+            if np.isfinite(drift_rate) and np.isfinite(gap)
+            else np.zeros(len(index))
+        )
+        if kind == "profile_ar2" and raw_profile_point is not None:
+            stage_profile = profile_level[slot]
+            stage_raw = raw_profile_point
+        elif kind == "ensemble" and raw_profile_point is not None:
+            total = w_harmonic + w_profile
+            share_h = w_harmonic / total if total > 0 else 1.0
+            share_p = w_profile / total if total > 0 else 0.0
+            stage_profile = share_h * structure + share_p * profile_level[slot]
+            stage_raw = share_h * raw_harmonic + share_p * raw_profile_point
+        else:
+            stage_profile = structure
+            stage_raw = raw_harmonic
+        diagnostics["level_stages"] = {
+            "kind": kind,
+            "profile": np.array(stage_profile, dtype=float, copy=True),
+            "point_raw": np.asarray(stage_raw, dtype=float) + level_shift,
+            "point": np.array(point, dtype=float, copy=True),
+            "level_shift": np.asarray(level_shift, dtype=float),
+            "steps": steps_diag,
+            "drift_eur_per_day": drift_rate,
+            "level_gap_eur": gap,
+        }
     supported = (counts[slot] >= cfg.min_slot_days) & ~rare_outlier[slot]
     paths = np.full((cfg.bootstrap_samples, len(index)), np.nan)
     # A21-B5.2 (#212): Wirkungsmessung der Residuen-Auffüllung je Zeitpunkt.
@@ -2299,6 +2338,12 @@ def predict(
     # projizieren — bitgleich, aber deutlich weniger Projektionsarbeit.
     # B0: Nur mit Diagnose-Wunsch wird eine Kopie der rohen Pfade gehalten.
     raw_paths = paths.copy() if diagnostics is not None else None
+    if diagnostics is not None and raw_paths is not None:
+        # Stufe 3: roher Bootstrap-Median — nach Residuen-Addition, vor
+        # 12-Uhr-Projektion der Pfade und vor der PIT-Kalibrierung.
+        diagnostics["level_stages"]["q50_raw"] = _fast_path_quantiles(
+            raw_paths, (0.5,)
+        )[:, 0]
     paths = project_paths(
         paths,
         index,
@@ -2335,6 +2380,14 @@ def predict(
         # zu wenigen effektiven Draws sind ehrlich nicht freigegeben.
         supported &= release_ok
     quantiles[~supported] = np.nan
+    if diagnostics is not None:
+        # Alle Stufen auf dieselbe Stützmenge wie die Veröffentlichung legen;
+        # Stufe 4 (``q50_final``) folgt unten nach Projektion und Ordnung.
+        stages = diagnostics["level_stages"]
+        for key in ("profile", "point_raw", "point", "q50_raw"):
+            values = np.array(stages[key], dtype=float, copy=True)
+            values[~supported] = np.nan
+            stages[key] = values
     # Fix 12-Uhr-Verstöße durch wechselnde NaN-Mengen: Selbst wenn jeder
     # Pfad einzeln nicht-steigend ist, kann das Quantil steigen, wenn die
     # Teilmenge der endlichen Pfade wechselt (z. B. Nachtlücke). Die finale
@@ -2404,6 +2457,11 @@ def predict(
     result["effective_draws"] = effective_draws
     result["null_fill_share"] = null_fill_share
     if diagnostics is not None:
+        # Stufe 4: der veröffentlichte Median (nach Projektion, Kalibrierung
+        # und Quantil-Ordnung) — identisch zur Spalte ``q50``.
+        diagnostics["level_stages"]["q50_final"] = np.array(
+            quantiles[:, q50_idx], dtype=float, copy=True
+        )
         diagnostics["missingness"] = {
             "policy": (missingness_policy or MISSINGNESS_POLICY_DEFAULT)
             .strip()

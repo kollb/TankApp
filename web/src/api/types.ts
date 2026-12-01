@@ -424,6 +424,8 @@ export interface AdviceDiaryEntry {
   p_besser?: number | null;
   p_source?: string | null;
   decline_reason?: string | null;
+  /** Phase 0 (Schema 8): stabiler Code zum Grund; `unknown` bei Altbestand, `null` bei echter Empfehlung. */
+  decline_code?: string | null;
   liters?: number | null;
   intent?: string | null;
   [key: string]: unknown;
@@ -528,6 +530,21 @@ export interface LiveAdviceStats {
   episodes_open?: number | null;
   reliability?: CalibrationBin[];
   gate_reliability_bins?: CalibrationBin[];
+  // Void-Gründe des Settlements (30 Tage / gesamt).
+  void_reason_counts?: Record<string, number>;
+  void_reason_counts_all?: Record<string, number>;
+  // Phase 0 (Ledger-Schema 8): `no_advice` nach Ursache (decline_code) und
+  // gebrochene Glieder der Freigabekette (blocking_reasons) je Vorkommen.
+  no_advice_reason_counts?: Record<string, number>;
+  no_advice_reason_counts_all?: Record<string, number>;
+  no_advice_n?: number | null;
+  no_advice_n_all?: number | null;
+  release_block_counts?: Record<string, number>;
+  release_block_counts_all?: Record<string, number>;
+  release_blocked_n?: number | null;
+  release_blocked_n_all?: number | null;
+  release_block_unknown_n?: number | null;
+  release_block_unknown_n_all?: number | null;
   [key: string]: unknown;
 }
 

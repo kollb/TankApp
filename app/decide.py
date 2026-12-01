@@ -1594,23 +1594,84 @@ def _calendar_subdiv(settings, city: str | None) -> str:
     return str(configured.get(city or "", "") or "HE")
 
 
-def _previous_recommendation_action(settings) -> str | None:
-    """Letzte gespeicherte Empfehlung (offene Episode) für die Hysterese.
+def _same_decision_context(
+    snapshot: dict[str, Any],
+    *,
+    station_id: str | None,
+    fuel: str | None,
+    profile_id: str | None,
+) -> bool:
+    """Trägt der Snapshot genau den Entscheidungskontext dieser Anfrage?
+
+    Kontext = ``(station_id, fuel, profile_id)``. Station und Sorte müssen
+    exakt übereinstimmen (Sorte unabhängig von Groß-/Kleinschreibung).
+    Das Profil zählt nur, wenn **beide** Seiten eines nennen — Altzeilen
+    ohne Profil und Anfragen ohne Profil bleiben vergleichbar; ein
+    benanntes Profil gegen ein anderes benanntes Profil trennt.
+    """
+    snap_station = snapshot.get("station_id")
+    if (
+        not station_id
+        or not isinstance(snap_station, str)
+        or snap_station != station_id
+    ):
+        return False
+    snap_fuel = snapshot.get("fuel")
+    if not fuel or not isinstance(snap_fuel, str) or snap_fuel.lower() != fuel.lower():
+        return False
+    snap_profile = snapshot.get("profile_id")
+    if profile_id and snap_profile and str(snap_profile) != str(profile_id):
+        return False
+    return True
+
+
+def _previous_recommendation_action(
+    settings,
+    *,
+    station_id: str | None = None,
+    fuel: str | None = None,
+    profile_id: str | None = None,
+) -> str | None:
+    """Letzte gespeicherte Empfehlung **desselben Kontexts** für die Hysterese.
 
     Die Hysterese braucht den Stand des Tagebuchs, nicht den der Anzeige:
     gespeichert wird genau das, was zuletzt angezeigt wurde. Fehlt der Store
     oder ist er defekt, gibt es keine Vorgeschichte — dann greift keine
     Hysterese (ehrlich, statt einen Zustand zu erfinden).
+
+    Phase 0 (Hysterese-Kontextfilter): Die Episode ist global (ein offenes
+    Tagebuchkapitel je Gerät), die Vorgeschichte aber nicht. Vorher wurde der
+    letzte Snapshot der ersten offenen Episode **ungefiltert** gelesen — ein
+    Stations- oder Sortenwechsel erbte damit den Haltebereich einer fremden
+    Entscheidung („bleibt bei warten“ für eine Station, die nie bewertet
+    wurde). Jetzt zählt nur ein letzter Snapshot, der dieselbe Station,
+    dieselbe Sorte und — sofern beide Seiten eines nennen — dasselbe Profil
+    trägt (``_same_decision_context``). Gesucht wird vom jüngsten Snapshot
+    der offenen Episode rückwärts: Eine zwischenzeitliche Abfrage für eine
+    andere Station löscht die eigene Vorgeschichte nicht, erbt sie aber auch
+    nicht. Ohne Treffer gibt es keine Vorgeschichte (``None`` →
+    ``hysteresis.applied = False``).
     """
     try:
         store = load_store(settings)
     except Exception:
         return None
     for episode in store.get("episodes", []) or []:
-        if episode.get("status") in ("open", "waiting", "due"):
-            snap = episode.get("last_snapshot") or {}
-            action = snap.get("action")
-            return action if isinstance(action, str) else None
+        if episode.get("status") not in ("open", "waiting", "due"):
+            continue
+        snapshots = [
+            snap for snap in (episode.get("snapshots") or []) if isinstance(snap, dict)
+        ]
+        last = episode.get("last_snapshot")
+        if isinstance(last, dict) and all(last is not snap for snap in snapshots):
+            snapshots.append(last)
+        for snap in reversed(snapshots):
+            if _same_decision_context(
+                snap, station_id=station_id, fuel=fuel, profile_id=profile_id
+            ):
+                action = snap.get("action")
+                return action if isinstance(action, str) else None
+        return None
     return None
 
 
@@ -1745,6 +1806,20 @@ def evaluate_decide(
 
     city = params.get("city")
     station_id = params.get("station_id")
+    # Phase 0: optionaler Profil-Bezug des Entscheidungskontexts. Die GUI
+    # schickt heute die Profilwerte (Liter, Verbrauch, …), keine Kennung —
+    # dann bleibt der Kontext ``(station_id, fuel)``. Nennt ein Client ein
+    # Profil, trennt es die Hysterese-Vorgeschichte zusätzlich.
+    profile_raw = params.get("profile_id")
+    if isinstance(profile_raw, (list, tuple)):
+        # Mehrfach übergeben (``?profile_id=a&profile_id=b``): der erste Wert
+        # zählt — kein zusammengeklebter Listen-String als Kennung.
+        profile_raw = profile_raw[0] if profile_raw else None
+    profile_id = (
+        str(profile_raw).strip()[:64]
+        if profile_raw is not None and str(profile_raw).strip()
+        else None
+    )
 
     metas, problem = metadata(live_data.settings)
     if problem:
@@ -2056,8 +2131,16 @@ def evaluate_decide(
     )
     # P2 Hysterese: gegen die zuletzt gespeicherte Empfehlung ein Deadband
     # von HYSTERESIS_EUR um die Warte-Schwelle. Die Tabelle bleibt Grundlage;
-    # gehalten wird nur bei einem €-getriebenen Wechsel.
-    policy_previous = _previous_recommendation_action(live_data.settings)
+    # gehalten wird nur bei einem €-getriebenen Wechsel. Phase 0: Die
+    # Vorgeschichte ist an den Entscheidungskontext gebunden — dieselbe
+    # Station, dieselbe Sorte, dasselbe Profil (sofern benannt). Ein Wechsel
+    # der Station oder Sorte startet ohne Haltebereich.
+    policy_previous = _previous_recommendation_action(
+        live_data.settings,
+        station_id=station_id,
+        fuel=fuel,
+        profile_id=profile_id,
+    )
     table_action, policy_hysteresis = hysteresis(
         table_action,
         policy_previous,
@@ -2257,6 +2340,14 @@ def evaluate_decide(
         # „keine Empfehlung“ zu wiederholen. Für Empfehlungen ist das Feld
         # leer (dort zählt das Settlement).
         "decline_reason": reason_short if action_base == "no_advice" else None,
+        # Phase 0: dieselbe Ablehnung maschinenlesbar (``quality_gate``,
+        # ``no_anchor``, ``no_forecast``, ``no_window``, ``gray_zone``) und
+        # die Sperrgründe der Freigabekette zum Emit-Zeitpunkt — damit die
+        # Ledger-Statistik die ``no_advice``-Summe je Ursache aufschlüsselt
+        # (``compute_advice_stats`` → ``no_advice_reason_counts``).
+        "decline_code": reason_code if action_base == "no_advice" else None,
+        "blocking_reasons": list(blocking_reasons),
+        "profile_id": profile_id,
         "p_besser": p_decision,
         # B2 A/B: Der Advice-Snapshot hält die beim Emit wirklich veröffentlichte
         # 24-h-Verteilung fest. Ohne Forecast bleibt die Messgruppe unbekannt,

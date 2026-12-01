@@ -2946,6 +2946,7 @@ class LiveData:
                 StoreCorrupted,
                 StoreTooLarge,
                 load_store,
+                snapshot_decline_code,
                 snapshot_p_source,
             )
 
@@ -2994,6 +2995,12 @@ class LiveData:
                         # wird — die Zeitspanne zeigt die GUI aus
                         # ``emitted_at`` (erste Bestätigung) und ``settled_at``.
                         "decline_reason": snap.get("decline_reason"),
+                        # Phase 0 (Schema 8): stabiler Code zum Grund —
+                        # ``unknown`` für einen Altbestand ohne eindeutigen
+                        # Textanker, ``null`` für jede echte Empfehlung.
+                        "decline_code": snapshot_decline_code(snap)
+                        if snap.get("action") == "no_advice"
+                        else None,
                         "liters": snap.get("liters_assumed"),
                         "intent": snap.get("intent"),
                     }

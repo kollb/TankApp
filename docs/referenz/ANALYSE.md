@@ -28,6 +28,7 @@
   - [Strukturmodell + AR2](#strukturmodell--ar2)
   - [12-Uhr-Regel](#12-uhr-regel)
   - [Backtest & Güte](#backtest--güte)
+  - [Niveaufehler in vier Stufen (Phase 0, seit 0.83.0)](#niveaufehler-in-vier-stufen-phase-0-seit-0830)
   - [Gate-Kohorte, Abrechnung und Void-Gründe (AP4)](#gate-kohorte-abrechnung-und-void-gründe-ap4)
 - [Wahrscheinlichkeiten aus der Prognoseverteilung (P-Seite)](#wahrscheinlichkeiten-aus-der-prognoseverteilung-p-seite)
 - [Umweg-Ökonomie B3.12](#umweg-ökonomie-b312)
@@ -380,6 +381,66 @@ Seit 2026-04-01 dürfen Tankstellen Preis nur um 12:00 Uhr erhöhen; Senkungen j
 | Rolling-PICP 7 d | Je Station im Backtest; Tagesmittel mit Hysterese (O4, seit 0.45.0): Badge grün ≥ 93 %, gelb ≥ 90 %, rot < 90 % (nominal 95 %, Wechsel erst 1,5 pp jenseits der Schwelle, < 3 Tage = keine Aussage). Publiziert als `rolling_picp_7d`, in `/v1/decide` als `quality` (inkl. Fallzahl `rolling_picp_7d_days`) |
 | Backtest-Fenster des NAS-Jobs | **21 Tage** statt 7 (`app/refresh.py`), damit das Gate `at_least_21_complete_test_days_per_station` aus dem automatischen Lauf erfüllbar ist |
 | Güte-Gate | Rolling-PICP **rot** → `no_advice` („Keine klare Empfehlung — Prognose derzeit unsicher …“) als Auswertungsschritt 1, *vor* F2/F1 (§4.5) |
+
+### Niveaufehler in vier Stufen (Phase 0, seit 0.83.0)
+
+Die Frage „**wo** entsteht der Niveaufehler?“ beantwortet kein
+Gesamt-MAE. `data-tools/diagnose_level_gap.py` zerlegt deshalb den
+veröffentlichten Median entlang der Prognosekette und bewertet jede Stufe
+gegen die später beobachteten Preise — aus **derselben** Rechnung der
+Engine (`engine.models.predict(..., diagnostics=…)` liefert
+`level_stages`), nicht aus einer Nachbildung. Stufe 4 ist bitgleich die
+Spalte `q50`; der Diagnosewunsch ändert keine Prognosezahl
+(`tests/test_models.py`, `tests/test_diagnose_level_gap.py`).
+
+| Stufe | Schlüssel | Inhalt | Was dazwischen wirkt |
+|---|---|---|---|
+| 1 | `profile` | reines 42-Tage-Profil g(s) (Slot-Median des Kerns; beim Ensemble die gewichtete Mischung aus Struktur und Profil) | — |
+| 2 | `point_raw` | Punktpfad nach AR(2)-Nachlauf, Feiertags-β, Mehr-Tages-Drift und Niveau-Lücke `level_gap()` — **unprojiziert** | AR(2), Drift, Niveau-Lücke |
+| 3 | `q50_raw` | roher Bootstrap-Median (Residuen-Tagesblöcke addiert, vor Projektion der Pfade und vor PIT-Kalibrierung) | Addition der Residuen (Median der Blöcke ≠ 0), 12-Uhr-Projektion des Punkts |
+| 4 | `q50_final` | veröffentlichter Median (Pfade projiziert, Kalibrierung, Quantil-Ordnung) | Projektion der Pfade, PIT-Kurve, Ordnung |
+
+Messgrößen je Stufe, Ziel und Schnitt: vorzeichenbehafteter **Bias**
+`mean(pred − ist)` und **MAE**, beide in ct/L, dazu `n` (Punkte) und die
+Zahl der Ursprünge. Ziele sind +1 h, +3 h, +6 h, +12 h (exakter
+Rasterpunkt) und das Abendfenster 18–20 Uhr Ortszeit am Tag des Ursprungs.
+Ursprünge je Tag: 08:30, 12:30, 15:30 Ortszeit (einstellbar); Fit und
+Prognose sind point-in-time (`truncate_series` strikt vor dem Ursprung).
+
+Schnitte: **alle Ursprünge**, **Tage mit Niveauwechsel** (ex post:
+|Tagesmittel heute − Mittel der 7 Vortage| ≥ 3 ct/L, Schwelle einstellbar;
+Tage mit weniger als drei Referenztagen bleiben „nicht einstufbar“ und
+fallen aus beiden Schnitten) gegen **stabile Tage**, und das **aktuelle
+Mittagssegment** (`steps == 0`) gegen das **Folgesegment** (`steps > 0`,
+hinter der nächsten 12-Uhr-Grenze — nur dort wirken Drift und
+Niveau-Lücke). Die Stützmenge ist gemeinsam: Ein Punkt zählt nur mit
+endlichem Ist **und** allen vier Stufen; sonst vergliche man Stufen auf
+verschiedenen Punktmengen (geschlossene Nachtstunden fallen so heraus).
+
+Lesart: Ist der Bias bereits in Stufe 1 groß und bleibt er bis Stufe 4,
+liegt das Profil selbst auf dem falschen Niveau (Trainingsfenster,
+Gewichtung). Verschwindet er von Stufe 1 zu 2, leisten AR(2)/Drift/Lücke
+die Korrektur; kommt er von 2 zu 3 zurück, verschiebt die
+Residuen-Addition das Niveau (der Median der gezogenen Tagesblöcke ist
+nicht null); entsteht er erst in Stufe 4, sind Projektion oder
+Kalibrierung die Ursache.
+
+Kalibrierung: Standard ist **ohne** PIT-Kurve — Stufe 4 misst dann
+Projektion und Ordnung. `--calibration-days 21` baut je Ursprungstag den
+Kandidaten wie der NAS-Lauf (Backtest bis zur lokalen Mitternacht,
+`assess_candidate` → `calibration_envelope`) und hängt ihn an den Fit; der
+Bericht weist den Status je Tag aus (`active`, `insufficient_pit`,
+`rejected_validation`, …). Das ist teuer (ein Backtest je Tag) und
+deshalb opt-in.
+
+Das Werkzeug liest einen Export (`data/engine/influx_<fuel>.csv.gz` aus
+`export_influx.py`, siehe [DATENWERKZEUGE](DATENWERKZEUGE.md)) und schreibt
+`results/diagnose_level_gap_<fuel>.json` (Zusammenfassung, Ursprungsliste
+mit `level_gap_eur`/`drift_eur_per_day`/`ar_state_reset`, Tagesflags) sowie
+optional alle Zeilen als CSV. **Bisher nur gegen synthetische Reihen
+gefahren** — ein Befund über den echten Bestand steht aus
+([LUECKEN](../planung/LUECKEN.md#ausstehender-betriebsnachweis)).
+
 ### Gate-Kohorte, Abrechnung und Void-Gründe (AP4)
 
 Das Kalibrierungs-Gate zählt **abgeschlossene, bewertbare** Empfehlungen einer
@@ -421,6 +482,43 @@ Gerade bevor das Gate öffnet, spielt der Entscheider `no_advice` aus; diese
 Snapshots werden regulär abgerechnet und als Void verbucht. Die Lab-Kachel
 „Gate-Status & Pipeline“ zeigt deshalb neben `n / 100` die Void-Gründe und den
 Zeitstempel der letzten Abrechnung.
+
+**`no_advice` aufgeschlüsselt (Phase 0, seit 0.83.0, Ledger-Schema 8):**
+`no_advice` ist eine Summe aus fünf verschiedenen Ursachen. Jeder Snapshot
+trägt seit Schema 8 den stabilen Code `decline_code` (nur bei
+`action = no_advice`, sonst `null`) und die zum Zeitpunkt der Entscheidung
+gebrochenen Glieder der Freigabekette `blocking_reasons` (`[]` = Kette
+frei, `null` = Altbestand/unbekannt) sowie die `profile_id` der Anfrage.
+`compute_advice_stats` zählt daraus über die **abgerechneten** Snapshots
+(dieselbe Grundgesamtheit und dasselbe `settled_at`-Fenster wie die
+Void-Liste; Schicht B zählt erst nach dem Settlement) `no_advice_reason_counts`
+(30 Tage) und `…_all` — die Summe ist exakt `void_reason_counts["no_advice"]`
+(`no_advice_n`) — sowie `release_block_counts` (Codes je Vorkommen über
+abgerechnete Snapshots **aller** Aktionen, `release_blocked_n` Zeilen,
+`release_block_unknown_n` ohne Information: Altbestand ohne Liste oder
+Snapshot nicht mehr im Store):
+
+| `decline_code` | Entscheidungsschritt |
+|---|---|
+| `quality_gate` | Rolling-PICP rot (Auswertungsschritt 1) |
+| `no_anchor` | kein aktueller Stationspreis als Anker |
+| `no_forecast` | keine Prognose für die Station |
+| `no_window` | kein Fenster mehr vor `latest_by` |
+| `gray_zone` | Grauzone der Tabelle (Warte-Signal zu unsicher / Preislage unentschieden) |
+| `unknown` | Altbestand ohne Code, dessen `decline_reason`-Text keinem Anker entspricht |
+
+Die Migration v7 → v8 rekonstruiert Codes aus dem gespeicherten
+`decline_reason`-Text nur bei eindeutigem Textanker; alles andere bleibt
+`unknown` — nichts wird geraten. Das Settlement bucht weiter
+`void_reason = no_advice`; die Aufschlüsselung steht daneben.
+
+Im selben Release trägt die **Hysterese** der Entscheidung
+(`app/decision_policy.py::hysteresis`, 0,50 €) ihren Kontext: Die
+„vorige Aktion“ wird nur noch aus Snapshots derselben Station, desselben
+Kraftstoffs und — wenn beide Seiten eines nennen — desselben Profils
+gelesen (`app/decide.py::_previous_recommendation_action`). Ein Stations-
+oder Kraftstoffwechsel erbt damit keinen Haltezustand mehr; ohne
+passenden Vorgänger bleibt `hysteresis.applied = false`.
 
 **PICP und `raw`:** PICP ist die Trefferquote des 95-%-Bandes (nominal 95 %,
 Gate-Ziel ≥ 90 %). Im Modus `raw` stammen die Intervalle ungeweitet aus der

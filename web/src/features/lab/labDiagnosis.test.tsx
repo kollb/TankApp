@@ -47,6 +47,8 @@ describe("AP4 — Gate-Status & Pipeline im Labor", () => {
         last_settled_at: "2026-11-28T06:10:00Z",
         void_reason_counts: { no_advice: 7, beyond_series_range: 2 },
         void_reason_counts_all: { no_advice: 11, legacy_no_window: 3 },
+        no_advice_reason_counts: { quality_gate: 5, no_forecast: 2 },
+        no_advice_reason_counts_all: { quality_gate: 8, no_forecast: 2, unknown: 1 },
         gate_context: {
           fuel: "e10",
           calibration_mode: "raw",
@@ -85,7 +87,30 @@ describe("AP4 — Gate-Status & Pipeline im Labor", () => {
     expect(text).toContain("kein Prognosefehler");
     expect(text).toContain("no_advice");
     expect(text).toContain("beyond_series_range");
+    // Phase 0: die 30-Tage-Aufschlüsselung hängt an der no_advice-Zeile,
+    // nicht die Allzeit-Zahlen (8/1) — dieselbe Fensterwahl wie die Liste.
+    expect(text).toContain("Ursachen: Güte-Gate rot 5 · keine Prognose 2");
+    expect(text).not.toContain("Altbestand ohne Ursache");
     expect(text).toContain("letzter Fehler: influx_read_failed");
+  });
+
+  it("lässt die no_advice-Zeile ohne Aufschlüsselung unverändert (Altbestand)", async () => {
+    vi.spyOn(api, "get").mockResolvedValue({ jobs_enabled: true, jobs: {} });
+    host = document.createElement("div");
+    document.body.append(host);
+    root = createRoot(host);
+    await act(async () =>
+      root?.render(
+        <LabDiagnosis
+          stats={stats({ no_advice_reason_counts: {}, no_advice_reason_counts_all: undefined })}
+        />,
+      ),
+    );
+    await settle();
+
+    const text = host.textContent ?? "";
+    expect(text).toContain("no_advice");
+    expect(text).not.toContain("Ursachen:");
   });
 
   it("beziffert ohne Tagesrate keinen Termin statt einen zu raten", async () => {

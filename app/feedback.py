@@ -107,9 +107,58 @@ MAX_SOURCE_CHARS = 40
 #       (``forecast_calibration_state``: ``raw``|``pit_24h``|``unknown``),
 #       damit der Ledger-Brier vor/nach PIT-Rekalibrierung vergleichbar bleibt.
 #       Altbestand ist ausdrücklich ``unknown``, nicht nachträglich „roh".
+#   8 = Phase 0: Ursache je „keine Empfehlung“ maschinenlesbar
+#       (``decline_code``: ``quality_gate``|``no_anchor``|``no_forecast``|
+#       ``no_window``|``gray_zone``), die Sperrgründe der Freigabekette zum
+#       Emit-Zeitpunkt (``blocking_reasons``, Liste der Codes aus
+#       ``app/decide.py::ACTION_BLOCKING_REASONS``) und der optionale
+#       Profil-Bezug des Entscheidungskontexts (``profile_id``). Altbestand:
+#       ``decline_code`` wird nur aus einem **bekannten** Tabellen-Klartext
+#       rekonstruiert (sonst None → zählt als ``unknown``),
+#       ``blocking_reasons`` bleibt None (unbekannt, nicht „leer“),
+#       ``profile_id`` None.
 # Jeder weitere Sprung: ``FEEDBACK_SCHEMA_VERSION`` anheben und eine
 # Schritt-Funktion in ``_STORE_MIGRATIONS`` ergänzen — nie wieder still.
-FEEDBACK_SCHEMA_VERSION = 7
+FEEDBACK_SCHEMA_VERSION = 8
+
+# Phase 0: Ablehnungscodes der €/P-Tabelle (``app/decide.py::_table_action``)
+# und ihre stabilen Text-Anker. Die Anker dienen ausschließlich der
+# Rekonstruktion von Altzeilen (Schema < 8), die nur den Klartext tragen —
+# neue Zeilen bringen den Code selbst mit. Unbekannter Text bleibt ``unknown``.
+DECLINE_CODES = ("quality_gate", "no_anchor", "no_forecast", "no_window", "gray_zone")
+_DECLINE_TEXT_ANCHORS: tuple[tuple[str, str], ...] = (
+    ("Keine klare Empfehlung — Prognose derzeit unsicher", "quality_gate"),
+    ("Kein aktueller Preis für diese Station", "no_anchor"),
+    ("Keine Prognose verfügbar", "no_forecast"),
+    ("Kein Fenster mehr vor deinem spätesten Tankzeitpunkt", "no_window"),
+    ("Warte-Signal zu unsicher", "gray_zone"),
+    ("Preislage unentschieden", "gray_zone"),
+)
+
+
+def decline_code_from_text(text: Any) -> str | None:
+    """Code einer Tabellen-Ablehnung aus ihrem gespeicherten Klartext.
+
+    Nur für Altzeilen ohne ``decline_code``: Der Anker muss am Anfang stehen
+    (die Texte der Tabelle sind feste Sätze, nur der Grauzonen-Satz trägt
+    eine Zahl hinter dem Anker). Kein Treffer → ``None`` — nie geraten.
+    """
+    if not isinstance(text, str):
+        return None
+    stripped = text.strip()
+    for anchor, code in _DECLINE_TEXT_ANCHORS:
+        if stripped.startswith(anchor):
+            return code
+    return None
+
+
+def snapshot_decline_code(snapshot: dict[str, Any]) -> str:
+    """Ursache einer ``no_advice``-Zeile: Code, sonst Text-Anker, sonst ``unknown``."""
+    code = snapshot.get("decline_code")
+    if isinstance(code, str) and code in DECLINE_CODES:
+        return code
+    return decline_code_from_text(snapshot.get("decline_reason")) or "unknown"
+
 
 SNAPSHOT_COLLAPSE_MINUTES = 30
 EPISODE_MAX_HOURS = 72
@@ -503,6 +552,37 @@ def _migrate_store_v6_to_v7(store: dict[str, Any]) -> dict[str, Any]:
     return store
 
 
+def _migrate_store_v7_to_v8(store: dict[str, Any]) -> dict[str, Any]:
+    """7 → 8 (Phase 0): Ursache je Ablehnung als Code, ohne Altwerte zu raten.
+
+    ``decline_code`` entsteht nur aus einem bekannten Tabellen-Klartext
+    (``decline_code_from_text``); ``blocking_reasons`` der Altzeilen ist
+    **unbekannt** (None) — eine leere Liste hieße „Freigabekette war frei“,
+    und das weiß der alte Store nicht. ``profile_id`` bleibt None.
+    """
+    for ep in store.get("episodes", []) or []:
+        if not isinstance(ep, dict):
+            continue
+        seen: list[dict[str, Any]] = []
+        for snap in ep.get("snapshots", []) or []:
+            if isinstance(snap, dict):
+                seen.append(snap)
+        for key in ("first_snapshot", "last_snapshot"):
+            snap = ep.get(key)
+            if isinstance(snap, dict) and all(snap is not prior for prior in seen):
+                seen.append(snap)
+        for snap in seen:
+            if snap.get("decline_code") not in DECLINE_CODES:
+                snap["decline_code"] = (
+                    decline_code_from_text(snap.get("decline_reason"))
+                    if snap.get("action") == "no_advice"
+                    else None
+                )
+            snap.setdefault("blocking_reasons", None)
+            snap.setdefault("profile_id", None)
+    return store
+
+
 # Jeder Versionssprung genau eine Funktion; ``migrate_store`` läuft sie der
 # Reihe nach ab. Schlüssel = Version, **von der** die Funktion hochführt.
 _STORE_MIGRATIONS = {
@@ -512,6 +592,7 @@ _STORE_MIGRATIONS = {
     4: _migrate_store_v4_to_v5,
     5: _migrate_store_v5_to_v6,
     6: _migrate_store_v6_to_v7,
+    7: _migrate_store_v7_to_v8,
 }
 
 
@@ -1284,6 +1365,15 @@ def _same_advice(a: dict, b: dict) -> bool:
     # sonst der falsche Grund.
     if a.get("decline_reason") != b.get("decline_reason"):
         return False
+    # Phase 0: Ein anderes **benanntes** Profil ist eine andere Aussage —
+    # dieselbe Regel wie der Hysterese-Kontext
+    # (``app.decide._same_decision_context``): Zeilen ohne Profil bleiben mit
+    # allem vergleichbar, zwei verschiedene benannte Profile trennen. Sonst
+    # schluckte die Zeile des ersten Profils die Bestätigung des zweiten, und
+    # das zweite fände nie eine eigene Vorgeschichte.
+    profile_a, profile_b = a.get("profile_id"), b.get("profile_id")
+    if profile_a and profile_b and str(profile_a) != str(profile_b):
+        return False
     # B4.2: the visible suffix start moves as the clock advances, but the
     # executable decision remains the same local block. Collapse on the
     # canonical block identity, not on a past/future sample label.
@@ -1530,6 +1620,53 @@ def advice_for_context(advice: dict[str, Any], context: Any) -> dict[str, Any]:
     return view
 
 
+def _decline_code_input(snapshot_data: dict[str, Any], action: Any) -> str | None:
+    """Schema 8: Ablehnungscode nur bei ``no_advice`` und nur aus dem Vokabular.
+
+    Fehlt der Code (Alt-Client), wird er — wie bei der Migration — aus dem
+    mitgelieferten Klartext rekonstruiert, sonst bleibt er None.
+    """
+    if action != "no_advice":
+        return None
+    code = snapshot_data.get("decline_code")
+    if isinstance(code, str) and code in DECLINE_CODES:
+        return code
+    return decline_code_from_text(snapshot_data.get("decline_reason"))
+
+
+def _blocking_reasons_input(raw: Any) -> list[str] | None:
+    """Schema 8: Sperrgründe der Freigabekette — Liste kurzer Codes oder None.
+
+    None heißt „nicht übermittelt“ (Alt-Client); eine leere Liste heißt
+    „Kette war frei“. Beides bleibt unterscheidbar. Fremde Typen und
+    überlange Einträge fallen heraus, die Liste ist dedupliziert und auf
+    32 Einträge begrenzt (Store-Hygiene).
+    """
+    if raw is None:
+        return None
+    if not isinstance(raw, (list, tuple)):
+        return None
+    out: list[str] = []
+    for item in raw:
+        if not isinstance(item, str):
+            continue
+        code = item.strip()
+        if not code or len(code) > 40 or code in out:
+            continue
+        out.append(code)
+        if len(out) >= 32:
+            break
+    return out
+
+
+def _profile_id_input(raw: Any) -> str | None:
+    """Schema 8: optionale Profil-Kennung des Entscheidungskontexts (≤ 64 Zeichen)."""
+    if raw is None:
+        return None
+    text = str(raw).strip()
+    return text[:64] if text else None
+
+
 def _peek_confirmation(
     settings,
     snapshot_data: dict[str, Any],
@@ -1712,6 +1849,15 @@ def record_snapshot(
             # Grund der Ablehnung in Klartext (nur bei ``no_advice``): Das
             # Tagebuch zeigt damit „warum“, nicht nur „keine Empfehlung“.
             "decline_reason": snapshot_data.get("decline_reason"),
+            # Phase 0 (Schema 8): dieselbe Ablehnung als Code, die Sperrgründe
+            # der Freigabekette zum Emit-Zeitpunkt und der optionale
+            # Profil-Bezug des Kontexts. Nur bekannte Codes werden
+            # übernommen; fehlt die Liste (Alt-Client), bleibt sie None.
+            "decline_code": _decline_code_input(snapshot_data, action),
+            "blocking_reasons": _blocking_reasons_input(
+                snapshot_data.get("blocking_reasons")
+            ),
+            "profile_id": _profile_id_input(snapshot_data.get("profile_id")),
             "p_besser": p_dist,
             "p_correct": p_besser,
             # O5: Herkunft der gespeicherten Schätzung — ``p_besser`` ist die
@@ -3404,6 +3550,71 @@ def compute_advice_stats(
         [row for row in all_settlements if in_window(row)]
     )
     void_reason_counts_all = _void_counts(all_settlements)
+    # Phase 0: Die ``no_advice``-Summe nach konkreter Ursache. Grundgesamtheit
+    # sind — wie bei ``void_reason_counts`` — die **abgerechneten** Snapshots
+    # (Schicht B zählt nach dem Settlement, ``n_pending`` ist die einzige
+    # vorausschauende Zahl). Das Settlement kennt nur ``void_reason =
+    # no_advice``; den Tabellen-Code trägt der Snapshot (seit Schema 8
+    # ``decline_code``, Altzeilen über den Text-Anker, sonst ``unknown``),
+    # ebenso die Sperrgründe der Freigabekette zum Emit-Zeitpunkt. Zwei
+    # getrennte Zählungen, weil es zwei Ebenen sind:
+    #   * ``no_advice_reason_counts`` — Void-Zeilen mit Grund ``no_advice``,
+    #     genau eine Ursache je Zeile; die Summe ist exakt
+    #     ``void_reason_counts["no_advice"]`` (Fenster) bzw. ``…_all``.
+    #   * ``release_block_counts`` — abgerechnete Snapshots **jeder** Aktion,
+    #     deren Freigabekette die Anzeige gesperrt hat (``m7_pending``,
+    #     ``price_stale``, ``data_stale``, ``regime_check_pending`` …), je
+    #     Code gezählt (Mehrfachnennung je Zeile möglich; ``release_blocked_n``
+    #     ist die Zeilenzahl). Zeilen ohne Liste (Altbestand, Snapshot nicht
+    #     mehr im Store) bleiben außen vor und stehen in
+    #     ``release_block_unknown_n``.
+    # Fenster: ``settled_at`` im 30-Tage-Fenster (``in_window``), ``_all`` ist
+    # die Allzeit-Zahl — dieselbe Fensterwahl wie die Void-Liste daneben.
+    no_advice_window: dict[str, int] = {}
+    no_advice_all: dict[str, int] = {}
+    block_window: dict[str, int] = {}
+    block_all: dict[str, int] = {}
+    blocked_rows_window = blocked_rows_all = 0
+    block_unknown_window = block_unknown_all = 0
+    for row in all_settlements:
+        if not isinstance(row, dict):
+            continue
+        fresh = in_window(row)
+        snap = snapshots_by_id.get(row.get("snapshot_id"))
+        if not isinstance(snap, dict):
+            snap = None
+        if (
+            row.get("outcome") not in ("win", "loss", "tie")
+            and str(row.get("void_reason") or "unknown") == "no_advice"
+        ):
+            code = snapshot_decline_code(snap) if snap is not None else "unknown"
+            no_advice_all[code] = no_advice_all.get(code, 0) + 1
+            if fresh:
+                no_advice_window[code] = no_advice_window.get(code, 0) + 1
+        reasons = snap.get("blocking_reasons") if snap is not None else None
+        if not isinstance(reasons, list):
+            block_unknown_all += 1
+            if fresh:
+                block_unknown_window += 1
+            continue
+        codes = [str(code) for code in reasons if isinstance(code, str) and code]
+        if not codes:
+            continue
+        blocked_rows_all += 1
+        if fresh:
+            blocked_rows_window += 1
+        for code in codes:
+            block_all[code] = block_all.get(code, 0) + 1
+            if fresh:
+                block_window[code] = block_window.get(code, 0) + 1
+
+    def _sorted_counts(counts: dict[str, int]) -> dict[str, int]:
+        return dict(sorted(counts.items(), key=lambda item: (-item[1], item[0])))
+
+    no_advice_reason_counts = _sorted_counts(no_advice_window)
+    no_advice_reason_counts_all = _sorted_counts(no_advice_all)
+    release_block_counts = _sorted_counts(block_window)
+    release_block_counts_all = _sorted_counts(block_all)
     last_settled_at = max(
         (
             str(row.get("settled_at"))
@@ -3790,6 +4001,18 @@ def compute_advice_stats(
         # Abrechnung — die Lab-Diagnose zeigt damit, *warum* n nicht steigt.
         "void_reason_counts": void_reason_counts,
         "void_reason_counts_all": void_reason_counts_all,
+        # Phase 0: die ``no_advice``-Summe nach konkreter Ursache (Tabellen-
+        # Code je Ablehnung) und die Sperrgründe der Freigabekette je Code.
+        "no_advice_reason_counts": no_advice_reason_counts,
+        "no_advice_reason_counts_all": no_advice_reason_counts_all,
+        "no_advice_n": sum(no_advice_reason_counts.values()),
+        "no_advice_n_all": sum(no_advice_reason_counts_all.values()),
+        "release_block_counts": release_block_counts,
+        "release_block_counts_all": release_block_counts_all,
+        "release_blocked_n": blocked_rows_window,
+        "release_blocked_n_all": blocked_rows_all,
+        "release_block_unknown_n": block_unknown_window,
+        "release_block_unknown_n_all": block_unknown_all,
         "last_settled_at": last_settled_at,
         "wins": wins,
         "losses": losses,

@@ -299,3 +299,176 @@ def test_low_tank_keeps_wait_but_adds_note(tank_settings):
     assert body["tank"]["state"] == "low"
     assert body["tank"]["blocks_wait"] is False
     assert body["tank"]["message"].startswith("Tankstand knapp")
+
+
+# --- Phase 0: Hysterese-Kontextfilter -----------------------------------------
+#
+# Die Episode ist global (ein offenes Tagebuchkapitel), die Hysterese-
+# Vorgeschichte aber nicht: Vorher las ``_previous_recommendation_action`` den
+# letzten Snapshot der ersten offenen Episode **ungefiltert** — ein Stations-
+# oder Sortenwechsel erbte damit den Haltebereich einer fremden Entscheidung.
+
+
+def _hysteresis(body):
+    return body["decision_policy"]["hysteresis"]
+
+
+def test_station_switch_does_not_inherit_hysteresis_state(tank_settings):
+    """Erst Alpha („warten“), dann Beta: Beta startet ohne Vorgeschichte."""
+    from app.decide import _previous_recommendation_action
+
+    live = _live_with_wait_forecast(tank_settings)
+    first = evaluate_decide(
+        live, {"city": "Frankfurt", "fuel": "e10", "liters": 40, "station_id": UID}
+    )
+    assert first["primary"]["station"]["id"] == UID
+    store = load_store(tank_settings)
+    open_episode = store["episodes"][0]
+    assert open_episode["status"] in ("open", "waiting", "due")
+    assert open_episode["last_snapshot"]["station_id"] == UID
+    assert open_episode["last_snapshot"]["action"] == "wait"
+
+    # Die offene Episode trägt „warten“ für Alpha — Beta darf das nicht erben.
+    assert (
+        _previous_recommendation_action(tank_settings, station_id=UID, fuel="e10")
+        == "wait"
+    )
+    assert (
+        _previous_recommendation_action(tank_settings, station_id=OTHER, fuel="e10")
+        is None
+    )
+
+    second = evaluate_decide(
+        _live_with_wait_forecast(tank_settings),
+        {"city": "Frankfurt", "fuel": "e10", "liters": 40, "station_id": OTHER},
+    )
+    assert second["primary"]["station"]["id"] == OTHER
+    info = _hysteresis(second)
+    assert info["previous_action"] is None
+    assert info["applied"] is False
+    assert info["held"] is False
+
+    # Zurück zu Alpha: Die eigene Vorgeschichte bleibt trotz der Beta-Abfrage
+    # dazwischen erhalten (Rückwärtssuche im offenen Kapitel).
+    third = evaluate_decide(
+        _live_with_wait_forecast(tank_settings),
+        {"city": "Frankfurt", "fuel": "e10", "liters": 40, "station_id": UID},
+    )
+    assert _hysteresis(third)["previous_action"] == "wait"
+
+
+def test_fuel_switch_does_not_inherit_hysteresis_state(tank_settings):
+    """Dieselbe Station, andere Sorte: kein geerbter Haltebereich."""
+    from app.decide import _previous_recommendation_action
+
+    live = _live_with_wait_forecast(tank_settings)
+    evaluate_decide(
+        live, {"city": "Frankfurt", "fuel": "e10", "liters": 40, "station_id": UID}
+    )
+    assert (
+        _previous_recommendation_action(tank_settings, station_id=UID, fuel="E10")
+        == "wait"
+    ), "Sorte vergleicht unabhängig von Groß-/Kleinschreibung"
+    assert (
+        _previous_recommendation_action(tank_settings, station_id=UID, fuel="e5")
+        is None
+    )
+    assert (
+        _previous_recommendation_action(tank_settings, station_id=UID, fuel="diesel")
+        is None
+    )
+    # Ohne Kontextangabe gibt es keine Vorgeschichte mehr (vorher: der
+    # ungefilterte letzte Snapshot).
+    assert _previous_recommendation_action(tank_settings) is None
+
+    body = evaluate_decide(
+        _live_with_wait_forecast(tank_settings),
+        {"city": "Frankfurt", "fuel": "e5", "liters": 40, "station_id": UID},
+    )
+    info = _hysteresis(body)
+    assert info["previous_action"] is None
+    assert info["applied"] is False
+
+
+def test_profile_context_separates_hysteresis_history(tank_settings):
+    """Profil-Kennung trennt nur, wenn beide Seiten eines nennen."""
+    from app.decide import _previous_recommendation_action
+
+    live = _live_with_wait_forecast(tank_settings)
+    evaluate_decide(
+        live,
+        {
+            "city": "Frankfurt",
+            "fuel": "e10",
+            "liters": 40,
+            "station_id": UID,
+            "profile_id": "pendler",
+        },
+    )
+    store = load_store(tank_settings)
+    assert store["episodes"][0]["last_snapshot"]["profile_id"] == "pendler"
+    # Gleiches Profil oder kein Profil auf einer Seite: vergleichbar.
+    assert (
+        _previous_recommendation_action(
+            tank_settings, station_id=UID, fuel="e10", profile_id="pendler"
+        )
+        == "wait"
+    )
+    assert (
+        _previous_recommendation_action(tank_settings, station_id=UID, fuel="e10")
+        == "wait"
+    )
+    # Anderes benanntes Profil: eigener Kontext, keine Vorgeschichte.
+    assert (
+        _previous_recommendation_action(
+            tank_settings, station_id=UID, fuel="e10", profile_id="familie"
+        )
+        is None
+    )
+
+
+def test_previous_action_ignores_foreign_context_in_crafted_store():
+    """Reine Kontextprüfung auf einem gebauten Store (ohne LiveData)."""
+    from app.decide import _same_decision_context
+
+    snap = {"station_id": UID, "fuel": "e10", "action": "wait", "profile_id": None}
+    assert _same_decision_context(snap, station_id=UID, fuel="e10", profile_id=None)
+    assert not _same_decision_context(
+        snap, station_id=OTHER, fuel="e10", profile_id=None
+    )
+    assert not _same_decision_context(snap, station_id=UID, fuel="e5", profile_id=None)
+    # Ohne Station oder Sorte in der Anfrage gibt es keinen Kontext.
+    assert not _same_decision_context(
+        snap, station_id=None, fuel="e10", profile_id=None
+    )
+    assert not _same_decision_context(snap, station_id=UID, fuel=None, profile_id=None)
+    # Altzeile ohne Felder: nie ein Treffer.
+    assert not _same_decision_context({}, station_id=UID, fuel="e10", profile_id=None)
+
+
+def test_snapshot_carries_decline_code_and_blocking_reasons(tank_settings):
+    """Phase 0: Ursache je „keine Empfehlung“ landet maschinenlesbar im Ledger."""
+    live = _live_with_wait_forecast(tank_settings)
+    evaluate_decide(
+        live, {"city": "Frankfurt", "fuel": "e10", "liters": 40, "station_id": UID}
+    )
+    evaluate_decide(
+        _live_with_wait_forecast(tank_settings),
+        {"city": "Frankfurt", "fuel": "e10", "liters": 40, "station_id": OTHER},
+    )
+    store = load_store(tank_settings)
+    by_station = {
+        snap["station_id"]: snap for ep in store["episodes"] for snap in ep["snapshots"]
+    }
+    alpha = by_station[UID]
+    # Tabelle: „warten“ — keine Ablehnung, aber die Anzeige ist vor dem
+    # M7-Gate gesperrt: die Kette steht als Liste am Snapshot.
+    assert alpha["action"] == "wait"
+    assert alpha["decline_code"] is None
+    assert "m7_pending" in alpha["blocking_reasons"]
+    beta = by_station[OTHER]
+    # Beta hat keine Prognose: Tabellen-Code und Kettengrund stimmen überein.
+    assert beta["action"] == "no_advice"
+    assert beta["decline_code"] == "no_forecast"
+    assert beta["blocking_reasons"][0] == "forecast_missing"
+    assert beta["profile_id"] is None
