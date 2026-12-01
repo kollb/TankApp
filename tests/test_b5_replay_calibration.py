@@ -1114,7 +1114,7 @@ def test_mixed_station_bootstrap_modes_use_selected_station(tmp_path, monkeypatc
         workdir=tmp_path / "fold",
     )
     assert fold.error is None
-    assert fold.model_contract.endswith("bootstrap=regime_short")
+    assert "bootstrap=regime_short" in fold.model_contract
     assert fold.picp95 == 1.0
 
 

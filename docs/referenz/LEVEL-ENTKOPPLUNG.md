@@ -1,6 +1,6 @@
 # Tagesform und Niveau — Phase 2: Entkopplung
 
-> Stand: 01.12.2026 · Phase 2 der Niveau-Korrektur · App-Version **0.85.0** ·
+> Stand: 01.12.2026 · Phase 2 der Niveau-Korrektur · App-Version **0.86.0** ·
 > Beleg für die beabsichtigte Prognoseänderung (R5-Nachweis)
 
 ## Inhaltsverzeichnis
@@ -106,7 +106,7 @@ dauerhaft erzeugt.
 
 ## Startanker der 12-Uhr-Projektion
 
-`Config.anchor_projection = True` (Standard seit 0.85.0) hält den Startanker —
+`Config.anchor_projection = True` (Standard seit 0.86.0) hält den Startanker —
 den ersten veröffentlichten Punkt am Cutoff — fest, statt ihn beim Poolen
 einer späteren Anhebung mit anzuheben (`_start_anchor`, wirksam nur wenn
 `index[0] == origin`, also im produktiven Aufruf). Teilraster im Backtest
@@ -268,7 +268,7 @@ Nicht über den A/B-Lauf, sondern aus der Veröffentlichung selbst:
   und `market_drift.adaptive_level_eur` (wirksames Niveau je Kern, mit
   `raw_eur`, `freshness`, `capped`, `reason`).
 - Die Modell-Parameter der Veröffentlichung (`model_parameter_fields`,
-  NAS-Lauf und Demo-Stack aus demselben Helfer) enthalten seit 0.85.0
+  NAS-Lauf und Demo-Stack aus demselben Helfer) enthalten seit 0.86.0
   `level_anchor` und `level_anchor_eur`; die Labor-Karten „Modell &
   Parameter“ zeigen damit, welcher Modus gerechnet wurde. **Fehlt** das Feld,
   stammt die Prognose aus einem Alt-Artefakt — dann gilt der Rückfall auf die
@@ -304,7 +304,7 @@ An Niveauwechsel-Ursprüngen (7 Tagesblöcke):
 | +12 h | sekundär | +0,17 [−0,05; +0,42] | +0,03 [−0,01; +0,08] | nicht schlechter |
 
 **Urteil: Modell B ist Standard** (`level_anchor="adaptive"`,
-`anchor_projection=True`, seit 0.85.0). Der abgenommene Brier („Warten lohnt
+`anchor_projection=True`, seit 0.86.0). Der abgenommene Brier („Warten lohnt
 sich“) fällt ebenfalls durchgehend zugunsten von B: 0,245/0,213/0,227/0,118
 gegen A 0,274/0,334/0,403/0,204. Das rein algebraische Ereignis „Preis über
 dem Anker“ steht im JSON als `brier_above_anchor`; es ist am Anker als
@@ -337,7 +337,7 @@ nicht abnahmegeeignet.
 
 `Config.level_anchor` kennt `"adaptive"` (Standard) und `"legacy"`;
 `Config.anchor_projection` schaltet den Startanker ab. `legacy` +
-`anchor_projection=False` fährt die Kette von vor 0.85.0 **bitgleich** — das
+`anchor_projection=False` fährt die Kette von vor 0.86.0 **bitgleich** — das
 ist der Regressionsanker in `tests/test_b0_invariance.py` (Goldwerte
 unverändert) und die A-Seite des A/B-Backtests. Die frühere Niveau-Lücke bleibt
 als Messgröße im Artefakt (`market_drift.level_gap_eur`), wirkt aber nur noch

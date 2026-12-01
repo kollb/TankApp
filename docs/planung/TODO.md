@@ -1,6 +1,6 @@
 # Notwendige nächste Schritte
 
-> Stand: 01.12.2026 · App-Version 0.85.0
+> Stand: 01.12.2026 · App-Version 0.86.0
 
 ## Inhaltsverzeichnis
 
