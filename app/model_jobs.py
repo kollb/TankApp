@@ -699,11 +699,19 @@ def _draws(
 
         for quant, storage in ((0.25, "q25"), (0.50, "q50")):
             starts_q, values_q = sliding_block_quantile(
-                index, paths[:n], cfg.timezone, quantile=quant, step_minutes=cfg.step_minutes
+                index,
+                paths[:n],
+                cfg.timezone,
+                quantile=quant,
+                step_minutes=cfg.step_minutes,
             )
             q_quantized = np.full(values_q.shape, -2147483648, dtype="<i4")
             q_rounded = np.rint(values_q * 10000)
-            q_valid = np.isfinite(q_rounded) & (q_rounded > -2147483648) & (q_rounded <= 2147483647)
+            q_valid = (
+                np.isfinite(q_rounded)
+                & (q_rounded > -2147483648)
+                & (q_rounded <= 2147483647)
+            )
             q_quantized[q_valid] = q_rounded[q_valid].astype("<i4")
             payload = {
                 "version": 1,
@@ -713,7 +721,9 @@ def _draws(
                 "starts": [s.isoformat() for s in starts_q],
                 "rows": n,
                 "encoding": "zlib-int32-1e4",
-                "minima_b64": base64.b64encode(_zlib2.compress(q_quantized.tobytes())).decode("ascii"),
+                "minima_b64": base64.b64encode(
+                    _zlib2.compress(q_quantized.tobytes())
+                ).decode("ascii"),
             }
             if storage == "q25":
                 sliding_q25 = payload

@@ -533,7 +533,9 @@ def _reachable_quantile_setting(settings) -> float | None:
     return None
 
 
-def _effective_draw_minima(draws: dict[str, Any] | None, quantile: float | None) -> list[list[Any]] | None:
+def _effective_draw_minima(
+    draws: dict[str, Any] | None, quantile: float | None
+) -> list[list[Any]] | None:
     """Wähle minima vs. erreichbares Quantil je Policy — fallback auf minima."""
     if not isinstance(draws, dict):
         return None
@@ -552,9 +554,13 @@ def _sliding_draws_for_quantile(
         return None
     if quantile == 0.25 and isinstance(draws.get("sliding_q25"), dict):
         # Temporär als „sliding“ umverpacken, damit _sliding_draws es versteht.
-        return _sliding_draws({"sliding": draws.get("sliding_q25"), "n": draws.get("n")})
+        return _sliding_draws(
+            {"sliding": draws.get("sliding_q25"), "n": draws.get("n")}
+        )
     if quantile == 0.50 and isinstance(draws.get("sliding_q50"), dict):
-        return _sliding_draws({"sliding": draws.get("sliding_q50"), "n": draws.get("n")})
+        return _sliding_draws(
+            {"sliding": draws.get("sliding_q50"), "n": draws.get("n")}
+        )
     return _sliding_draws(draws)
 
 
@@ -860,7 +866,9 @@ def _format_window_item(
     quantile: float | None = None,
 ) -> dict[str, Any]:
     """Formatiert ein Fenster aus genau seinem ausführbaren Restzeitraum."""
-    scoped_draws, block_idx, draw_scope = _draws_for_window(w, draws, latest_by, quantile=quantile)
+    scoped_draws, block_idx, draw_scope = _draws_for_window(
+        w, draws, latest_by, quantile=quantile
+    )
     minima, minima_idx = _scoped_minima(w, scoped_draws, block_idx, draw_scope)
     saving_draws = (
         expected_saving(minima, minima_idx, anchor, liters)
@@ -2019,9 +2027,13 @@ def evaluate_decide(
     if "reachable_quantile" in params:
         try:
             raw_q = params["reachable_quantile"]
-            reachable_quantile = float(raw_q) if raw_q is not None and str(raw_q).strip() != "" else None
+            reachable_quantile = (
+                float(raw_q) if raw_q is not None and str(raw_q).strip() != "" else None
+            )
             if reachable_quantile not in REACHABLE_QUANTILES:
-                reachable_quantile = None if reachable_quantile in (0.0, 1.0) else reachable_quantile
+                reachable_quantile = (
+                    None if reachable_quantile in (0.0, 1.0) else reachable_quantile
+                )
                 if reachable_quantile not in REACHABLE_QUANTILES:
                     reachable_quantile = None
         except (TypeError, ValueError):
@@ -2179,7 +2191,9 @@ def evaluate_decide(
     # Ohne Draws bleibt p None — dann entscheidet die €-Seite ohne Prozent-Gate.
     rec_start = recommended_window["start"] if recommended_window else None
     rec_draws, _rec_draw_idx, _rec_draw_scope = (
-        _draws_for_window(windows_today[0], draws_24h, latest_by, quantile=reachable_quantile)
+        _draws_for_window(
+            windows_today[0], draws_24h, latest_by, quantile=reachable_quantile
+        )
         if windows_today
         else (None, None, "unavailable")
     )
@@ -2198,7 +2212,9 @@ def evaluate_decide(
         if windows_today and windows_today[0].get("_sliding")
         else rec_start
     )
-    p_better_own = _p_besser_value(rec_draw_view, rec_block_key, anchor, quantile=reachable_quantile)
+    p_better_own = _p_besser_value(
+        rec_draw_view, rec_block_key, anchor, quantile=reachable_quantile
+    )
     alt_draws = (
         by_station.get(best_alt["station_id"], {}).get("draws_24h")
         if best_alt
@@ -2215,11 +2231,11 @@ def evaluate_decide(
                 windows_today[0], alt_scoped, alt_index, alt_scope
             )
             alt_draws = (
-                {**alt_scoped, "minima": alt_minima}
-                if alt_minima is not None
-                else None
+                {**alt_scoped, "minima": alt_minima} if alt_minima is not None else None
             )
-    p_better_alt = _p_besser_value(alt_draws, rec_block_key, anchor, quantile=reachable_quantile)
+    p_better_alt = _p_besser_value(
+        alt_draws, rec_block_key, anchor, quantile=reachable_quantile
+    )
 
     no_window_reason = (
         "Kein Fenster mehr vor deinem spätesten Tankzeitpunkt "
@@ -2573,11 +2589,15 @@ def evaluate_decide(
         },
         "alternatives_nearby": alternatives_nearby,
         "windows_today": [
-            _format_window_item(w, draws_24h, anchor, liters, latest_by, quantile=reachable_quantile)
+            _format_window_item(
+                w, draws_24h, anchor, liters, latest_by, quantile=reachable_quantile
+            )
             for w in windows_today
         ],
         "windows_week": [
-            _format_window_item(w, draws_7d, anchor, liters, latest_by, quantile=reachable_quantile)
+            _format_window_item(
+                w, draws_7d, anchor, liters, latest_by, quantile=reachable_quantile
+            )
             for w in windows_week
         ],
         "episode": {
