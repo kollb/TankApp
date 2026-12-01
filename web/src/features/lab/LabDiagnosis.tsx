@@ -15,6 +15,7 @@ import {
   jobRunLine,
   picpExplanation,
   voidReasonViews,
+  noAdviceCauseLine,
 } from "./logic";
 
 type Obj = Record<string, unknown>;
@@ -288,6 +289,14 @@ export function LabDiagnosis({
   const voidWindow = voidReasonViews(obj(live.void_reason_counts) as Record<string, unknown>);
   const voidAll = voidReasonViews(obj(live.void_reason_counts_all) as Record<string, unknown>);
   const allVoidRows = voidWindow.length > 0 ? voidWindow : voidAll;
+  // Phase 0: `no_advice` ist eine Summe aus fünf Ursachen (decline_code).
+  // Dieselbe Fensterwahl wie die Void-Liste; ohne Aufschlüsselung (Altbestand)
+  // bleibt die Zeile unverändert — kein zusätzlicher Block, kein Layout-Sprung.
+  const noAdviceCauses = noAdviceCauseLine(
+    (voidWindow.length > 0
+      ? obj(live.no_advice_reason_counts)
+      : obj(live.no_advice_reason_counts_all)) as Record<string, unknown>,
+  );
   // Nur die drei häufigsten Gründe: Der Rest wird gezählt, aber nicht als
   // Zeile gezeichnet — sonst wächst die Karte mit jedem Altcode und schiebt
   // das Chart-Grid (CLS-Budget 0,1, gemessen auf ?tab=labor).
@@ -470,6 +479,12 @@ export function LabDiagnosis({
                   <li key={row.reason}>
                     <code>{row.reason}</code>{" "}
                     <b className="numeric">{countLabel(row.count)}</b> — {row.text}
+                    {row.reason === "no_advice" && noAdviceCauses && (
+                      <>
+                        {" "}
+                        <span className="lab-void-causes">({noAdviceCauses})</span>
+                      </>
+                    )}
                   </li>
                 ))}
                 {voidRest > 0 && (

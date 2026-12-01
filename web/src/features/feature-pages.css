@@ -122,6 +122,8 @@
   font-size:11px; color:var(--text-secondary);
   background:var(--surface-2); border-radius:4px; padding:0 4px;
 }
+/* Phase 0: Ursachen hinter `no_advice` — Teil derselben Zeile, kein eigener Block. */
+.lab-void-causes { color:var(--text-secondary); }
 .kv-list dd .m3-chip { margin-left:8px; }
 
 /* CLS-Budget (0,1): Die Kalibrierungskarte wächst nach dem asynchronen Laden

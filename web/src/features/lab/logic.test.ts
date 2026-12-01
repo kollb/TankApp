@@ -11,6 +11,8 @@ import {
   picpExplanation,
   reliabilityBinView,
   voidReasonViews,
+  noAdviceCauseLine,
+  noAdviceCauseViews,
 } from "./logic";
 
 function tenBins(perBin: number[]): Array<Record<string, unknown>> {
@@ -191,6 +193,20 @@ describe("Labor: Gate-Countdown und Void-Diagnose (AP4)", () => {
     expect(rows[0].text).toContain("Keine Empfehlung");
     expect(rows[1].text).toContain("realisierter Preis");
     expect(voidReasonViews(undefined)).toEqual([]);
+  });
+
+  it("schlüsselt no_advice nach Ursache auf, ohne rohe Codes oder Nullen", () => {
+    const rows = noAdviceCauseViews({ no_forecast: 2, quality_gate: 5, gray_zone: 0, unknown: 1 });
+    expect(rows.map((row) => row.code)).toEqual(["quality_gate", "no_forecast", "unknown"]);
+    expect(rows[0].label).toBe("Güte-Gate rot");
+    expect(noAdviceCauseLine({ quality_gate: 5, no_forecast: 2 })).toBe(
+      "Ursachen: Güte-Gate rot 5 · keine Prognose 2",
+    );
+    // Ohne Aufschlüsselung (Altbestand vor Schema 8) bleibt die Zeile wie bisher.
+    expect(noAdviceCauseLine(undefined)).toBeNull();
+    expect(noAdviceCauseLine({})).toBeNull();
+    // Unbekannte Codes werden nicht erfunden, sondern roh gezeigt.
+    expect(noAdviceCauseLine({ later_code: 3 })).toBe("Ursachen: later_code 3");
   });
 
   it("formatiert den letzten Job-Lauf aus ISO-Zeitstempeln", () => {

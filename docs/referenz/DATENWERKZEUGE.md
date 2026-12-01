@@ -11,6 +11,7 @@
 - [Datenformate](#datenformate)
 - [Optionale vertiefte Stationsanalyse](#optionale-vertiefte-stationsanalyse)
 - [12-Uhr-Regel-Check](#12-uhr-regel-check)
+- [Niveaufehler-Diagnose in vier Stufen](#niveaufehler-diagnose-in-vier-stufen-phase-0-seit-0830)
 - [Regime-Check](#regime-check-durchgabe-einer-steuer--oder-deckel-änderung)
 
 ## Interne Einzelprogramme
@@ -31,6 +32,7 @@
 | `run_replay.py` | Walk-forward-/Operational-Replay über mehrere Ursprünge (A21-B5.3); `--record` schreibt Replay-Tage als Kohorten-Evidenz in den Store — Hintergrund in [REPLAY.md](REPLAY.md). |
 | `ablation_missingness.py` | Reproduzierbare Missingness-Ablation der Engine (A21-B5.2, nur Engine-Imports) — [MISSINGNESS.md](MISSINGNESS.md). |
 | `ops_acceptance.py` | NAS/Pi-Betriebsabnahme: Messrezept und maschinenlesbares Protokoll (A21-B5.4) — [BETRIEBSABNAHME.md](../betrieb/BETRIEBSABNAHME.md). |
+| `diagnose_level_gap.py` | Phase 0 (seit 0.83.0): Walk-forward über einen Influx-Export, der den veröffentlichten Median in vier Stufen (Profil → Punkt nach AR(2)/Drift/Lücke → roher Bootstrap-Median → `q50`) gegen beobachtete Preise bewertet; Bias/MAE je Horizont, Niveauwechsel-Tage und Mittagssegment — [Aufruf unten](#niveaufehler-diagnose-in-vier-stufen-phase-0-seit-0830), Methodik in [ANALYSE.md](ANALYSE.md#niveaufehler-in-vier-stufen-phase-0-seit-0830). |
 
 Archiv und Polling kommen beide von Tankerkönig. Ein Modell kann die jüngsten
 Polling-Daten allein verwenden, während das NAS trotzdem ein langes Archiv für
@@ -193,6 +195,47 @@ die Lektüre der App-Statistiken zu korrigieren, nicht das Panel.
 Kein Modell, kein Schätzen; Ausgabe Konsole +
 `data/analysis/report_noon_rule.md` (`--report`). Eingabe sind dieselben
 CSVs wie für die Selektion (export via `data-tools/export_influx.py`).
+
+## Niveaufehler-Diagnose in vier Stufen (Phase 0, seit 0.83.0)
+
+`data-tools/diagnose_level_gap.py` beantwortet die Frage, **an welcher
+Stelle** der Prognosekette der Niveaufehler entsteht — Methodik, Stufen und
+Lesart in [ANALYSE.md](ANALYSE.md#niveaufehler-in-vier-stufen-phase-0-seit-0830).
+Eingang ist ein Influx-Export im Observations-Schema (siehe
+[Datenformate](#datenformate)); gelesen wird nur. Der Lauf braucht die
+Engine-Abhängigkeiten (`requirements-dev.txt`, kein `analysis/`-venv).
+
+```bash
+cd /mnt/user/appdata/TankApp
+
+# 1) Export: 42 Tage Training + Prüfzeitraum, also mindestens ~60 Tage.
+python data-tools/export_influx.py --fuel e10 --env-file data/influx.env \
+    --since 2026-10-01 --out data/engine/influx_e10.csv.gz
+
+# 2) Diagnose: 14 Tage Walk-forward, drei Ursprünge je Tag, produktive
+#    Modellparameter (profile_ar2, gemeinsame Ziehung, Day-Pair, B = 2000).
+.venv/bin/python data-tools/diagnose_level_gap.py \
+    --history-csv data/engine/influx_e10.csv.gz --fuel e10 \
+    --station <uuid> --days 14 --origin-times 08:30,12:30,15:30 \
+    --json results/diagnose_level_gap_e10.json
+
+# optional: mit PIT-Kandidat je Tag wie der NAS-Lauf (teuer, ein Backtest je Tag)
+#   --calibration-days 21
+# optional: Rohzeilen (Ursprung × Ziel × Punkt × Stufen) als CSV
+#   --rows-csv results/diagnose_level_gap_e10_rows.csv
+```
+
+Ohne `--station` laufen alle Stationen der Datei; `--until YYYY-MM-DD`
+setzt das exklusive Ende (Default: letzter vollständiger Tag). Der
+Konsolenbericht zeigt je Schnitt (alle / Niveauwechsel / stabil /
+`steps == 0` / `steps > 0`) eine Tabelle Ziel × Stufe mit Bias und MAE in
+ct/L; das JSON trägt Zusammenfassung, Ursprungsliste (`level_gap_eur`,
+`drift_eur_per_day`, `ar_state_reset`, Dauer) und Tagesflags. Rückgabewert
+0, wenn mindestens ein Ursprung bewertet wurde; Ursprünge mit zu kurzer
+Historie werden übersprungen und im Bericht genannt, nicht geraten.
+Bisher nur gegen synthetische Reihen gefahren (`tests/test_diagnose_level_gap.py`);
+der Befund über den echten Bestand steht aus
+([LUECKEN](../planung/LUECKEN.md#ausstehender-betriebsnachweis)).
 
 ## Regime-Check: Durchgabe einer Steuer- oder Deckel-Änderung
 

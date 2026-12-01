@@ -786,3 +786,66 @@ def test_m4_holiday_effect_preserved_in_profile_kernel(cfg):
     p_no_1 = predict(model_no_mod, 24, kind="profile_ar2")
     diff_no = (p_no_1["q50"] - p_no_0["q50"]).dropna()
     np.testing.assert_allclose(diff_no, 0.0, atol=1e-9)
+
+
+# ---------------------------------------------------------------------------
+# Phase 0: 4-Stufen-Diagnose des Niveaufehlers (``level_stages``)
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("kind", ["profile_ar2", "harmonic_ar2", "ensemble"])
+def test_level_stages_mirror_publication_without_changing_it(series, cfg, kind):
+    """``diagnostics["level_stages"]`` liefert vier Stufen derselben Rechnung.
+
+    Abnahme: Stufe 4 (``q50_final``) ist bitgleich zur Spalte ``q50``; alle
+    Stufen liegen auf der Stützmenge der Veröffentlichung (NaN wo
+    ``~supported``); der Diagnosewunsch ändert keine Prognosezahl.
+    """
+    model = fit(series, "2026-08-01", cfg)
+    plain = predict(model, 24, kind=kind)
+    diag: dict = {}
+    with_diag = predict(model, 24, kind=kind, diagnostics=diag)
+    assert_frame_equal(plain, with_diag)
+
+    stages = diag["level_stages"]
+    assert stages["kind"] == kind
+    supported = with_diag["supported"].to_numpy(dtype=bool)
+    assert supported.any() and not supported.all()
+    for key in ("profile", "point_raw", "point", "q50_raw", "q50_final"):
+        values = np.asarray(stages[key], dtype=float)
+        assert values.shape == (len(with_diag),)
+        assert np.isfinite(values[supported]).all(), key
+        assert not np.isfinite(values[~supported]).any(), key
+    np.testing.assert_array_equal(stages["q50_final"], with_diag["q50"].to_numpy())
+    # Segmentzähler und Niveauverschiebung (Drift · Schritte + Lücke) liegen
+    # je Rasterpunkt vor; die Skalare sind endlich (0.0, wenn nichts wirkt).
+    steps = np.asarray(stages["steps"])
+    assert steps.shape == (len(with_diag),) and (steps >= 0).all()
+    assert np.isfinite(stages["level_shift"]).all()
+    assert np.isfinite(stages["drift_eur_per_day"])
+    assert np.isfinite(stages["level_gap_eur"])
+    # Stufe 2 = Stufe 1 + AR(2)-Korrektur (+ Feiertag) + Verschiebung: beide
+    # gehören zum selben Preisniveau, nicht zu verschiedenen Skalen.
+    first = int(np.flatnonzero(supported)[0])
+    assert abs(stages["point_raw"][first] - stages["profile"][first]) < 0.5
+
+
+def test_level_stages_absent_without_diagnostics_request(series, cfg):
+    model = fit(series, "2026-08-01", cfg)
+    forecast = predict(model, 24)
+    assert "q50" in forecast
+    diag: dict = {}
+    predict(model, 24, diagnostics=diag)
+    assert set(diag) >= {"level_stages", "missingness"}
+    assert set(diag["level_stages"]) == {
+        "kind",
+        "profile",
+        "point_raw",
+        "point",
+        "level_shift",
+        "steps",
+        "drift_eur_per_day",
+        "level_gap_eur",
+        "q50_raw",
+        "q50_final",
+    }

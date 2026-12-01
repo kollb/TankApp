@@ -4,6 +4,69 @@ Alle nennenswerten Änderungen ab jetzt. Format lose an
 [Keep a Changelog](https://keepachangelog.com/de/1.1.0/) angelehnt;
 Version folgt [Semantic Versioning](https://semver.org/lang/de/).
 
+## [0.83.0] – 2026-12-01
+
+**Phase 0: Messen statt raten — Niveaufehler-Diagnose, Hysterese-Kontext,
+`no_advice` nach Ursache**
+
+Drei Arbeitspakete, die der Fehlersuche an der Preisniveau-Prognose und der
+Entscheidungstabelle erst eine belastbare Grundlage geben. Keine Prognosezahl
+und keine Entscheidungsschwelle ändert sich.
+
+- **WP1 — Vier-Stufen-Diagnose des Niveaufehlers.**
+  `engine.models.predict(..., diagnostics=…)` liefert neu `level_stages`:
+  `profile` (reines Slot-Median-Profil), `point_raw` (Punkt nach AR(2),
+  Drift und Niveau-Lücke, unprojiziert), `q50_raw` (roher Bootstrap-Median
+  vor Projektion/Kalibrierung) und `q50_final` (bitgleich `q50`), dazu
+  `steps`, `level_shift`, `drift_eur_per_day`, `level_gap_eur` — Kopien
+  und Nebenrechnungen derselben Prognose, auf der Stützmenge der
+  Veröffentlichung maskiert. `data-tools/diagnose_level_gap.py` fährt
+  damit einen point-in-time Walk-forward über einen Influx-Export
+  (Ursprünge 08:30/12:30/15:30 Ortszeit, Horizonte +1/3/6/12 h und
+  Abendfenster 18–20 Uhr) und weist Bias/MAE je Stufe aus — getrennt nach
+  Tagen mit Niveauwechsel (≥ 3 ct/L gegen die 7 Vortage) und stabilen
+  Tagen sowie nach aktuellem Mittagssegment (`steps == 0`) und
+  Folgesegment; gemeinsame Stützmenge, Konsolentabelle + JSON, optional
+  PIT-Kandidat je Tag wie der NAS-Lauf (`--calibration-days 21`).
+  Methodik in [ANALYSE](../referenz/ANALYSE.md#niveaufehler-in-vier-stufen-phase-0-seit-0830),
+  Aufruf in [DATENWERKZEUGE](../referenz/DATENWERKZEUGE.md#niveaufehler-diagnose-in-vier-stufen-phase-0-seit-0830).
+  **Bisher nur gegen synthetische Reihen gefahren**
+  ([LUECKEN](../planung/LUECKEN.md#ausstehender-betriebsnachweis)).
+- **WP2 — Hysterese mit Kontext.** Die „vorige Aktion“ des Haltebereichs
+  (`app/decision_policy.py::hysteresis`, 0,50 €) kam aus dem letzten
+  Snapshot der Episode — unabhängig von Station und Sorte. Ein Wechsel
+  Alpha → Beta erbte so den Haltezustand der anderen Station.
+  `app/decide.py::_previous_recommendation_action` liest jetzt nur
+  Snapshots derselben Station, desselben Kraftstoffs und — wenn beide
+  Seiten eines nennen — desselben Profils (`profile_id`, optionaler
+  Anfrageparameter); ohne passenden Vorgänger ist `hysteresis.applied =
+  false`. Vier Tests decken Stations-, Sorten- und Profilwechsel sowie
+  einen gemischten Store ab ([API](../referenz/API.md#decide-b4-primär)).
+- **WP3 — `no_advice` ist eine Summe, keine Ursache.** Ledger-Schema
+  **8**: Snapshots tragen `decline_code` (`quality_gate`, `no_anchor`,
+  `no_forecast`, `no_window`, `gray_zone`; nur bei `action = no_advice`),
+  `blocking_reasons` (gebrochene Glieder der Freigabekette zum
+  Entscheidungszeitpunkt; `[]` = frei, `null` = Altbestand) und
+  `profile_id`. Die Migration v7 → v8 ordnet Altbestand nur bei
+  eindeutigem `decline_reason`-Textanker zu, sonst `unknown` — nichts
+  wird geraten; sie ist idempotent. `compute_advice_stats` liefert über
+  die abgerechneten Snapshots (dieselbe Grundgesamtheit und dasselbe
+  Fenster wie die Void-Liste) `no_advice_reason_counts`/`_all` — die
+  Summe `no_advice_n` ist exakt `void_reason_counts.no_advice` — sowie
+  `release_block_counts`/`_all`, `release_blocked_n`,
+  `release_block_unknown_n`; das Settlement bucht unverändert
+  `void_reason = no_advice`. Labor-Kachel „Gate-Status & Pipeline“: die
+  Zeile `no_advice` nennt die Ursachen in Kurzform
+  ([ANALYSE](../referenz/ANALYSE.md#gate-kohorte-abrechnung-und-void-gründe-ap4),
+  [API](../referenz/API.md#stats-summary-b4-3-schichten)).
+- **Tests/Doku:** `tests/test_diagnose_level_gap.py` (Stufe 4 bitgleich
+  `q50`, point-in-time, Flags, gemeinsame Stützmenge, CLI), zwei
+  Engine-Tests in `tests/test_models.py` (Diagnose ändert die Prognose
+  nicht, alle drei Kerne), fünf Tests in `tests/test_decide_tank.py`
+  und vier in `tests/test_advice_void_diagnosis.py` (Schema 8,
+  Migration); Schema-Pins auf 8. [PRUEFSTAENDE](../entwicklung/PRUEFSTAENDE.md)
+  führt den Legacy-Audit-Bericht als Stichtagsbericht zu 0.82.0.
+
 ## [0.82.0] – 2026-11-30
 
 **Legacy-Audit Phase 2: Altlasten entfernt, Altdokumentation begradigt**

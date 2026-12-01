@@ -215,6 +215,46 @@ export function voidReasonViews(counts: Record<string, unknown> | undefined): Vo
     .sort((a, b) => b.count - a.count || a.reason.localeCompare(b.reason));
 }
 
+/** Kurzlabel je `decline_code` (Phase 0, Ledger-Schema 8) — keine rohen Codes in der Kachel. */
+const NO_ADVICE_CAUSE_LABEL: Record<string, string> = {
+  quality_gate: "Güte-Gate rot",
+  no_anchor: "kein Ankerpreis",
+  no_forecast: "keine Prognose",
+  no_window: "kein Fenster vor Tankschluss",
+  gray_zone: "Grauzone",
+  unknown: "Altbestand ohne Ursache",
+};
+
+export interface NoAdviceCauseView {
+  code: string;
+  count: number;
+  label: string;
+}
+
+/** `no_advice` nach Ursache, absteigend nach Häufigkeit; Nullen fallen weg. */
+export function noAdviceCauseViews(counts: Record<string, unknown> | undefined): NoAdviceCauseView[] {
+  if (!counts || typeof counts !== "object") return [];
+  const rows: NoAdviceCauseView[] = [];
+  for (const [code, raw] of Object.entries(counts)) {
+    const count = typeof raw === "number" && Number.isFinite(raw) ? raw : 0;
+    rows.push({ code, count, label: NO_ADVICE_CAUSE_LABEL[code] ?? code });
+  }
+  return rows
+    .filter((row) => row.count > 0)
+    .sort((a, b) => b.count - a.count || a.code.localeCompare(b.code));
+}
+
+/**
+ * Eine Zeile „Ursachen: Güte-Gate rot 5 · keine Prognose 2“ für die
+ * `no_advice`-Zeile der Void-Liste; `null`, wenn der Ledger (noch) keine
+ * Aufschlüsselung trägt — dann bleibt die Zeile wie vor Schema 8.
+ */
+export function noAdviceCauseLine(counts: Record<string, unknown> | undefined): string | null {
+  const rows = noAdviceCauseViews(counts);
+  if (rows.length === 0) return null;
+  return `Ursachen: ${rows.map((row) => `${row.label} ${row.count}`).join(" · ")}`;
+}
+
 export interface GateCountdown {
   /** Bereits gezählte Empfehlungen der aktiven Kohorte. */
   n: number;
