@@ -508,12 +508,13 @@ def _calendar_block_key(stamp: dt.datetime) -> dt.datetime:
 def _reachable_quantile_setting(settings) -> float | None:
     """Welches Fenster-Quantil die Policy nutzt — None = ex-post-Minimum."""
     raw = getattr(settings, "reachable_quantile", None)
+    # Settings trägt den Wert bereits via TANKAPP_REACHABLE_QUANTILE — Env-
+    # Fallback nur für Ad-hoc-A/B ohne Settings-Neustart.
     if raw is None:
-        # Env-Weg für A/B-Vergleiche ohne Config-Abschnitt neu zu bauen.
         import os
 
         env = os.environ.get("TANKAPP_REACHABLE_QUANTILE", "").strip().lower()
-        if not env or env in ("none", "min", "minimum", "off"):
+        if not env or env in ("none", "null", "min", "minimum", "off"):
             return None
         try:
             raw = float(env.replace(",", "."))
@@ -527,7 +528,6 @@ def _reachable_quantile_setting(settings) -> float | None:
         return None
     if value in REACHABLE_QUANTILES:
         return value
-    # 0.0 oder 1.0 = ex-post-Minimum (Minimum ist 0-%-Quantil) — als None führen.
     if value in (0.0, 1.0):
         return None
     return None
@@ -2474,6 +2474,7 @@ def evaluate_decide(
         "expected_saving_eur": expected_saving_eur,
         "expected_saving_median_eur": expected_saving_median_eur,
         "expected_net_saving_eur": expected_net_saving_eur,
+        "reachable_quantile": reachable_quantile,
         # Der Grund einer Ablehnung wandert mit ins Ledger: Das Tagebuch
         # zeigt damit je Zeile, **warum** nichts empfohlen wurde, statt nur
         # „keine Empfehlung“ zu wiederholen. Für Empfehlungen ist das Feld
