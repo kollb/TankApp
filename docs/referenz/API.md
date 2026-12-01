@@ -71,8 +71,8 @@
 > Station (`station_name`). Seit **0.44.0** (Batch 1 des
 > Optimierungs-Befunds)
 > trägt jeder Beleg die Herkunft seiner Tankuhrzeit (`clock_hour_source`, O1),
-> der Feedback-Store hat `schema_version` **4** (Altbestände werden beim Laden
-> migriert, siehe [BETRIEB.md](../betrieb/BETRIEB.md)), und `/health` nennt Größe und
+> der Feedback-Store trägt `schema_version` (damals 4, seit 0.83.0 **8**; Alt-
+> bestände werden beim Laden migriert, [BETRIEB.md](../betrieb/BETRIEB.md)), und `/health` nennt Größe und
 > Lesbarkeit der Prognose-Veröffentlichung (`publication`, O22) samt der Alarme
 > `publication_large`/`publication_unreadable`.
 > Alles serverseitig, keine Demo-Fallbacks (Ehrlichkeits-Regel, Konzept §0.4).
@@ -291,6 +291,7 @@ Parameter (Ergänzung zu B4, Konzept §11.1):
 | `tank_capacity_l` | **A2**: Tankgröße 20–120 l (Default 50), nur zusammen mit `tank_percent` wirksam. Außerhalb → `400 invalid_tank`. |
 | `range_km` | **A2**: Restreichweite direkt (z. B. Bordcomputer), 0–1500 km; schlägt `tank_percent` vor. Außerhalb → `400 invalid_tank`. |
 | `quantity_mode` | **A21-B4.3**: `physical` (Default) begrenzt die verwendete Menge auf die freie Tankkapazität; `what_if` hält die angefragten Liter als ausdrücklich hypothetisches Szenario fest und sperrt jede reale Aktionsfreigabe. Ungültig → `400 invalid_quantity_mode`. |
+| `profile_id` | **Phase 0 (seit 0.83.0)**: optionale Profil-Kennung (≤ 64 Zeichen, nur als Kontext). Trennt die Hysterese-Vorgeschichte zusätzlich zu Station und Kraftstoff und wird im Advice-Snapshot gespeichert; sie ändert keine Schwelle und lädt kein Profil (Profilwerte wie `liters`/`consumption` kommen weiter als eigene Parameter). Die eigene GUI sendet sie nicht. |
 
 **Bezugsstation und Alternativen (Atlas):** `primary.station.id` ist die Bezugs-ID,
 gegen die jede Zeile in `alternatives_nearby` gerechnet wurde. Der Server liefert
@@ -506,7 +507,12 @@ Profils** (`profile_id`, optionaler Anfrageparameter, höchstens 64 Zeichen;
 die eigene GUI sendet ihn nicht). Ein Stations- oder Kraftstoffwechsel erbt
 keinen Haltezustand; ohne passenden Vorgänger ist `applied = false` und
 `previous_action = null`. Vorher galt die letzte Empfehlung der Episode
-unabhängig von Station und Sorte.
+unabhängig von Station und Sorte. Dieselbe Profilregel gilt beim
+Kollabieren im Tagebuch (`_same_advice`): zwei verschiedene **benannte**
+Profile sind zwei Aussagen, Anfragen ohne Profil bleiben mit allem
+vergleichbar. Maßgeblich ist die **aufgelöste** Station: Ohne `station_id`
+wählt `decide` die günstigste frische Station der Stadt, und genau deren
+Vorgeschichte zählt.
 
 **Ehrlichkeits-Regeln:** Ohne frischen/letzten Preis ist `station.price_now` null (kein erfundener Anker, keine Ersparnis-Rechnung). Ohne Prognose sind `windows_today` leer und `recommended_window` null (kein erfundenes Fenster). Fenstergrenzen sind echte Prognose-Zeitstempel (ISO). Neue Veröffentlichungen liefern überlappende 2-h-Fenster mit stündlichen Starts; Altveröffentlichungen behalten ihre disjunkten 2-h-Blöcke. Bei angeschnittenen neuen Fenstern fehlt die Verteilungs-P, solange keine exakten Draws für den Rest vorliegen; `windows_today` und `windows_week` liefern je Fenster `expected_price`, `expected_saving_eur` (vs. jetzt tanken), `p` sowie die auditierbaren F3-Felder `p_raw`/`p_competitors`/`p_baseline`. Alternativen tragen `detour_km_source`: nur `road` bezeichnet eine Straßenstrecke; `estimated_air_circuity` bzw. `estimated_anchor_*` sind klar benannte Schätzungen (O14). Ihre ungerundete Formel für Brutto-, Sprit-, Zeit- und Netto-€ wird identisch bei Entscheidung, Draw-Wahrscheinlichkeit und Beleg-Abrechnung verwendet (O9).
 
@@ -625,6 +631,7 @@ Parameter:
       "p_besser": 0.62,
       "p_source": "verteilung",
       "decline_reason": null,
+      "decline_code": null,
       "liters": 40,
       "intent": "wait"
     }
@@ -657,7 +664,11 @@ Ehrlichkeits-Regeln:
   (Altbestände ohne Namen fallen auf die ID zurück).
 - `decline_reason` ist der Grund der Entscheidungstabelle, wenn die Empfehlung
   „keine“ war (Güte-Gate, fehlender Anker, kein Fenster, Grauzone) — sonst
-  `null`.
+  `null`. Seit 0.83.0 (Phase 0, Ledger-Schema 8) steht daneben der stabile
+  Code `decline_code` (`quality_gate`, `no_anchor`, `no_forecast`,
+  `no_window`, `gray_zone`; `unknown` für einen Altbestand ohne eindeutigen
+  Textanker, `null` bei jeder echten Empfehlung) — derselbe Code, nach dem
+  `stats/summary` die `no_advice`-Voids aufschlüsselt.
 - Eine erneut bestätigte Entscheidung ist **keine neue Zeile** und schreibt
   auch nichts in den Store (`_same_advice` in `app/feedback.py`): Ablehnungen
   kollabieren ohne Zeitfenster, Handlungsempfehlungen innerhalb von 30

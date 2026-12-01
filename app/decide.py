@@ -1811,6 +1811,10 @@ def evaluate_decide(
     # dann bleibt der Kontext ``(station_id, fuel)``. Nennt ein Client ein
     # Profil, trennt es die Hysterese-Vorgeschichte zusätzlich.
     profile_raw = params.get("profile_id")
+    if isinstance(profile_raw, (list, tuple)):
+        # Mehrfach übergeben (``?profile_id=a&profile_id=b``): der erste Wert
+        # zählt — kein zusammengeklebter Listen-String als Kennung.
+        profile_raw = profile_raw[0] if profile_raw else None
     profile_id = (
         str(profile_raw).strip()[:64]
         if profile_raw is not None and str(profile_raw).strip()

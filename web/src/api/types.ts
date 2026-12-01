@@ -424,6 +424,8 @@ export interface AdviceDiaryEntry {
   p_besser?: number | null;
   p_source?: string | null;
   decline_reason?: string | null;
+  /** Phase 0 (Schema 8): stabiler Code zum Grund; `unknown` bei Altbestand, `null` bei echter Empfehlung. */
+  decline_code?: string | null;
   liters?: number | null;
   intent?: string | null;
   [key: string]: unknown;

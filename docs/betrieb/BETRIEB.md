@@ -1230,11 +1230,14 @@ nie still als leer behandelt: Erst das App-Update, kein Überschreiben. Beim
 Restore alter Backups ist deshalb kein Handanlegen nötig — einbinden und die
 App migrieren lassen.
 
-Aktuelle Version: **7**. Jeder Sprung ergänzt Felder, ohne Altbestände
+Aktuelle Version: **8** (`app.feedback.FEEDBACK_SCHEMA_VERSION`; seit 0.83.0,
+Phase 0: je Snapshot `decline_code`, `blocking_reasons`, `profile_id` —
+Altzeilen erhalten den Code nur bei eindeutigem Textanker, sonst bleibt
+die Ursache `unknown`). Jeder Sprung ergänzt Felder, ohne Altbestände
 umzuschreiben; die Migrationen laufen auch über die ins Archiv ausgelagerten
 Belege (siehe unten). Die Herkunfts-Felder je Beleg (`clock_hour_source` ∈
 `beleg`/`server`/`abgeleitet`/`default`, `p_source`, `price_source`,
-`forecast_calibration_state`) sind Auszeichnungen, keine Umschriften — alte
+`forecast_calibration_state`, `decline_code`) sind Auszeichnungen, keine Umschriften — alte
 Belege behalten ihre Werte und werden nur gekennzeichnet; die Statistik zählt
 die Herkünfte (`wh_clock_sources`, `wh_default_n` in
 `GET /api/v1/stats/summary`). Wer sein Tankzeit-Profil neu auf echte Uhrzeiten

@@ -15,7 +15,8 @@ Linkreparatur oder redaktionelle Neuordnung sind keine Vollabnahme gegen
 (so die Legacy-Audit-Korrekturen vom 30.11.2026 in API, ANALYSE, MICROCOPY,
 ENGINE, QUALITAET, BETRIEB und DATENWERKZEUGE: punktuelle Fehler korrigiert,
 keine Vollabnahme; ebenso die mit „seit 0.83.0“ gekennzeichneten
-Phase-0-Abschnitte in ANALYSE, API und DATENWERKZEUGE). Der Legacy-Audit-
+Phase-0-Abschnitte in ANALYSE, API, DATENWERKZEUGE und BETRIEB
+(Ledger-Schema 8)). Der Legacy-Audit-
 Bericht ist ein datierter Stichtagsbericht zu 0.82.0 und wird nicht gegen
 spätere Versionen nachgeführt.
 

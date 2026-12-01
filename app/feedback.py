@@ -1365,6 +1365,15 @@ def _same_advice(a: dict, b: dict) -> bool:
     # sonst der falsche Grund.
     if a.get("decline_reason") != b.get("decline_reason"):
         return False
+    # Phase 0: Ein anderes **benanntes** Profil ist eine andere Aussage —
+    # dieselbe Regel wie der Hysterese-Kontext
+    # (``app.decide._same_decision_context``): Zeilen ohne Profil bleiben mit
+    # allem vergleichbar, zwei verschiedene benannte Profile trennen. Sonst
+    # schluckte die Zeile des ersten Profils die Bestätigung des zweiten, und
+    # das zweite fände nie eine eigene Vorgeschichte.
+    profile_a, profile_b = a.get("profile_id"), b.get("profile_id")
+    if profile_a and profile_b and str(profile_a) != str(profile_b):
+        return False
     # B4.2: the visible suffix start moves as the clock advances, but the
     # executable decision remains the same local block. Collapse on the
     # canonical block identity, not on a past/future sample label.

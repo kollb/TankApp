@@ -27,7 +27,9 @@ und keine Entscheidungsschwelle ändert sich.
   Tagen mit Niveauwechsel (≥ 3 ct/L gegen die 7 Vortage) und stabilen
   Tagen sowie nach aktuellem Mittagssegment (`steps == 0`) und
   Folgesegment; gemeinsame Stützmenge, Konsolentabelle + JSON, optional
-  PIT-Kandidat je Tag wie der NAS-Lauf (`--calibration-days 21`).
+  PIT-Kandidat je Tag wie der NAS-Lauf (`--calibration-days 21`). Wahrheit
+  ist wie im Backtest nur ein **beobachteter** offener Preis
+  (`observed`), nie der Forward-Fill der Engine.
   Methodik in [ANALYSE](../referenz/ANALYSE.md#niveaufehler-in-vier-stufen-phase-0-seit-0830),
   Aufruf in [DATENWERKZEUGE](../referenz/DATENWERKZEUGE.md#niveaufehler-diagnose-in-vier-stufen-phase-0-seit-0830).
   **Bisher nur gegen synthetische Reihen gefahren**
@@ -40,7 +42,9 @@ und keine Entscheidungsschwelle ändert sich.
   Snapshots derselben Station, desselben Kraftstoffs und — wenn beide
   Seiten eines nennen — desselben Profils (`profile_id`, optionaler
   Anfrageparameter); ohne passenden Vorgänger ist `hysteresis.applied =
-  false`. Vier Tests decken Stations-, Sorten- und Profilwechsel sowie
+  false`. Dieselbe Profilregel gilt beim Kollabieren im Tagebuch
+  (`_same_advice`): zwei verschiedene benannte Profile sind zwei Aussagen.
+  Vier Tests decken Stations-, Sorten- und Profilwechsel sowie
   einen gemischten Store ab ([API](../referenz/API.md#decide-b4-primär)).
 - **WP3 — `no_advice` ist eine Summe, keine Ursache.** Ledger-Schema
   **8**: Snapshots tragen `decline_code` (`quality_gate`, `no_anchor`,
@@ -55,12 +59,14 @@ und keine Entscheidungsschwelle ändert sich.
   Summe `no_advice_n` ist exakt `void_reason_counts.no_advice` — sowie
   `release_block_counts`/`_all`, `release_blocked_n`,
   `release_block_unknown_n`; das Settlement bucht unverändert
-  `void_reason = no_advice`. Labor-Kachel „Gate-Status & Pipeline“: die
-  Zeile `no_advice` nennt die Ursachen in Kurzform
+  `void_reason = no_advice`. Das Advice-Tagebuch (`/api/v1/advice/diary`)
+  nennt den Code je Zeile als `decline_code`. Labor-Kachel „Gate-Status &
+  Pipeline“: die Zeile `no_advice` nennt die Ursachen in Kurzform
   ([ANALYSE](../referenz/ANALYSE.md#gate-kohorte-abrechnung-und-void-gründe-ap4),
   [API](../referenz/API.md#stats-summary-b4-3-schichten)).
 - **Tests/Doku:** `tests/test_diagnose_level_gap.py` (Stufe 4 bitgleich
-  `q50`, point-in-time, Flags, gemeinsame Stützmenge, CLI), zwei
+  `q50`, point-in-time, Forward-Fill nie Wahrheit, PIT-Kurve wirkt nur in
+  Stufe 4, Flags, gemeinsame Stützmenge, CLI), zwei
   Engine-Tests in `tests/test_models.py` (Diagnose ändert die Prognose
   nicht, alle drei Kerne), fünf Tests in `tests/test_decide_tank.py`
   und vier in `tests/test_advice_void_diagnosis.py` (Schema 8,

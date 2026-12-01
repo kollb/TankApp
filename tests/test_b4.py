@@ -589,6 +589,14 @@ def test_snapshot_collapse_rule(b4_settings):
         {"action": "no_advice", "station_id": UID, "decline_reason": "keine Prognose"},
         {"action": "no_advice", "station_id": UID, "decline_reason": "keine Prognose"},
     )
+    # Phase 0: Zwei verschiedene benannte Profile sind zwei Aussagen; ohne
+    # Profil (Altbestand, GUI) bleibt alles vergleichbar — spiegelbildlich
+    # zum Hysterese-Kontext in ``app.decide``.
+    base = {"action": "no_advice", "station_id": UID, "decline_reason": "Grauzone"}
+    assert not _same_advice({**base, "profile_id": "a"}, {**base, "profile_id": "b"})
+    assert _same_advice({**base, "profile_id": "a"}, {**base, "profile_id": "a"})
+    assert _same_advice({**base, "profile_id": "a"}, base)
+    assert _same_advice(base, {**base, "profile_id": "b"})
 
     # ---- 2. Empfehlung: nach 30 Minuten ein eigener Snapshot
     (b4_settings.runtime / "engine").mkdir(parents=True, exist_ok=True)
@@ -1811,6 +1819,10 @@ def test_advice_diary_lists_real_settlements(b4_settings):
         assert decline["outcome"] == "void"
         assert decline["void_reason"] == "no_advice"
         assert decline["decline_reason"] == decline_reason
+        # Phase 0: Der stabile Code steht neben dem Text — hier aus dem
+        # Textanker „Preislage unentschieden“ (Migration v7→v8 beim Laden).
+        assert decline["decline_code"] == "gray_zone"
+        assert entry["decline_code"] is None
         assert decline["emitted_at"] == "2026-09-10T10:00:00+00:00"
         assert decline["settled_at"] == "2026-09-10T10:05:00+00:00"
         assert decline["station_name"] == "Station Alpha"

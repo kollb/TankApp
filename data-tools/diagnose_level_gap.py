@@ -30,7 +30,9 @@ getrennt: Tage **mit Niveauwechsel** (|Tagesmittel heute − Tagesmittel der
 
 Gemeinsame Stützmenge: Ein Punkt zählt nur, wenn der beobachtete Preis und
 alle vier Stufen endlich sind — sonst vergliche man Stufen auf verschiedenen
-Punktmengen. Geschlossene Stationen (Nacht) fallen damit heraus.
+Punktmengen. Wahrheit ist wie im Backtest nur ein **beobachteter** offener
+Preis (``observed``), nie der Forward-Fill der Engine; geschlossene
+Stationen (Nacht) und Poll-Lücken fallen damit heraus.
 
 Kalibrierung (Stufe 4): Standardmäßig läuft der Walk-forward **ohne**
 PIT-Kurve (``calibration: none``) — Stufe 4 misst dann nur Projektion und
@@ -298,7 +300,8 @@ def evaluate_origin(
     """Fit + Prognose an einem Ursprung; je Zielpunkt eine Zeile mit vier Stufen.
 
     Die Reihe wird strikt vor ``origin`` abgeschnitten (point-in-time), die
-    Wahrheit kommt aus der vollen Reihe (``price`` auf dem Raster).
+    Wahrheit kommt aus der vollen Reihe — nur beobachtete offene Preise
+    (``observed``), kein Forward-Fill.
     """
     cut = truncate_series(item, origin)
     model = fit(cut, origin, cfg)
@@ -317,7 +320,12 @@ def evaluate_origin(
     )
     stages = diagnostics["level_stages"]
     index = frame.index
-    truth = item.frame["price"].reindex(index).to_numpy(dtype=float)
+    # Wahrheit wie im Backtest (engine/backtest.py): nur **beobachtete**
+    # offene Preise (``observed``) — der Forward-Fill der Engine ist kein
+    # Messwert und wird nie als Ist gewertet.
+    truth_frame = item.frame.reindex(index)
+    observed = truth_frame["observed"].fillna(False).to_numpy(dtype=bool)
+    truth = np.where(observed, truth_frame["price"].to_numpy(dtype=float), np.nan)
     steps = np.asarray(stages["steps"], dtype=float)
     positions = _target_positions(index, origin, cfg.timezone)
     rows: list[dict[str, Any]] = []
@@ -810,7 +818,13 @@ def main(argv: list[str] | None = None) -> int:
         return 2
     if args.subdiv:
         cities = {item.city for item in series}
-        cfg = Config(**cfg_kwargs, city_subdivs={city: args.subdiv for city in cities})
+        try:
+            cfg = Config(
+                **cfg_kwargs, city_subdivs={city: args.subdiv for city in cities}
+            )
+        except ValueError as exc:
+            print(f"FEHLER: --subdiv {args.subdiv!r}: {exc}", file=sys.stderr)
+            return 2
     until = None
     if args.until:
         try:

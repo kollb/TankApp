@@ -178,6 +178,70 @@ def test_evaluate_origin_stage4_equals_published_q50_and_is_point_in_time(
         assert b["actual"] == 2.5
 
 
+def test_forward_filled_points_are_never_truth(small_cfg):
+    """Wie im Backtest: Nur ein beobachteter Preis ist ein Ist, kein FFill."""
+    raw = _observations()
+    stamps = pd.to_datetime(raw["timestamp"])
+    # Poll-Lücke 09:25–09:45 am Zieltag: 09:30 (= 08:30 + 1 h) hat keine
+    # Beobachtung, die Engine füllt bis 30 min vorwärts — als Wahrheit tabu.
+    gap = (stamps >= "2026-08-03T09:25+02:00") & (stamps <= "2026-08-03T09:45+02:00")
+    assert gap.sum() == 5
+    normalized, _ = normalize_observations(raw.loc[~gap], small_cfg)
+    gapped = prepare_series(normalized, small_cfg)[0]
+    stamp = pd.Timestamp("2026-08-03T09:30", tz="Europe/Berlin")
+    assert np.isfinite(gapped.frame.loc[stamp, "price"])  # gefüllt …
+    assert not bool(gapped.frame.loc[stamp, "observed"])  # … aber nicht beobachtet
+
+    origin = pd.Timestamp("2026-08-03T08:30", tz="Europe/Berlin").tz_convert("UTC")
+    rows, _ = dlg.evaluate_origin(
+        gapped, origin, small_cfg, kind="profile_ar2", shared_draws=True, day_pair=True
+    )
+    h1 = next(row for row in rows if row["target"] == "h1")
+    assert np.isnan(h1["actual"]) and np.isfinite(h1["stage4_q50_final"])
+    assert dlg.summarize(rows)["slices"]["all"]["targets"]["h1"]["n"] == 0
+
+
+def test_active_calibration_changes_only_stage_four(item, small_cfg):
+    """Eine aktive PIT-Kurve wirkt in Stufe 4 (nach Projektion), nie in 1–3."""
+    from engine.calibration import fit_pit_calibration
+
+    uniform = (np.arange(1800, dtype=float) + 0.5) / 1800
+    curve = fit_pit_calibration(uniform**2, min_samples=100)
+    envelope = {
+        "schema_version": 1,
+        "method": "isotonic_pit_quantile_recalibration",
+        "enabled": True,
+        "status": "active",
+        "by_horizon": {"24h": curve},
+    }
+    origin = pd.Timestamp("2026-08-03T12:30", tz="Europe/Berlin").tz_convert("UTC")
+    common = dict(kind="profile_ar2", shared_draws=True, day_pair=True)
+    plain, meta_plain = dlg.evaluate_origin(item, origin, small_cfg, **common)
+    cal, meta_cal = dlg.evaluate_origin(
+        item, origin, small_cfg, calibration=envelope, **common
+    )
+    assert meta_plain["calibration_applied"] is False
+    assert meta_cal["calibration_applied"] is True
+    assert [a["timestamp"] for a in plain] == [b["timestamp"] for b in cal]
+    for key in ("stage1_profile", "stage2_point", "stage3_q50_raw"):
+        np.testing.assert_array_equal([a[key] for a in plain], [b[key] for b in cal])
+    finite = [
+        (a["stage4_q50_final"], b["stage4_q50_final"])
+        for a, b in zip(plain, cal, strict=True)
+        if np.isfinite(a["stage4_q50_final"]) and np.isfinite(b["stage4_q50_final"])
+    ]
+    assert finite and any(abs(x - y) > 1e-9 for x, y in finite)
+    # Ein nicht aktiver Umschlag (z. B. ``insufficient_pit``) bleibt wirkungslos.
+    rejected, meta_rej = dlg.evaluate_origin(
+        item, origin, small_cfg, calibration={"status": "insufficient_pit"}, **common
+    )
+    assert meta_rej["calibration_applied"] is False
+    np.testing.assert_array_equal(
+        [r["stage4_q50_final"] for r in rejected],
+        [r["stage4_q50_final"] for r in plain],
+    )
+
+
 def test_evaluate_origin_rejects_too_short_history(item, small_cfg):
     early = pd.Timestamp("2026-07-04T08:30", tz="Europe/Berlin").tz_convert("UTC")
     with pytest.raises(ValueError):
