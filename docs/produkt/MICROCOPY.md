@@ -92,7 +92,7 @@ eine erfundene 12-Uhr-Projektion eines Belegs ohne Zeitstempel wird benannt:
 
 | Gemeint | Wort in der App |
 |---|---|
-| Bereiche | **Übersicht** · **Stationen** · **Einstellungen** · **Labor** · **System** · **Glossar** |
+| Bereiche | **Übersicht** · **Stationen** · **Belege & Bilanz** · **Einstellungen** · **Labor** · **System** · **Glossar** |
 | Tankstelle · Tankvorgang | **Station** · **Beleg** (nicht „Fill“, „Buchung“, „Füllung“) |
 | Rechengröße · gebuchte Menge | **Tankmenge** (10–100 L) · **Liter** (5–100 L) |
 | Preis-Vorteil | **Ersparnis**, Betrag ohne Vorzeichen: „1,60 € günstiger“ |
@@ -104,7 +104,11 @@ eine erfundene 12-Uhr-Projektion eines Belegs ohne Zeitstempel wird benannt:
 
 Fachbegriffe (δ̂, MASE, PICP, Brier, ε, Regret) stehen nur in „Details für
 Neugierige“ und im Tooltip hinter einem deutschen Label; der Alltag kommt
-ohne sie aus. Der Tankstand wird nur in „Einstellungen“ → Fahrzeug gepflegt.
+ohne sie aus. Der Tankstand wird nur in „Einstellungen“ → Fahrzeug gepflegt;
+ohne gespeicherten Wert steht er ausdrücklich als **„Unbekannt“** — die
+Eingabe ist optional, ein 50-%-Scheinwert wird nie vorgelegt. Belege und
+Tankbilanz sind ein eigener Bereich (**Belege & Bilanz**), kein
+Einstellungen-Unterbereich.
 
 ### 4a. Fallback-GUI: feste Muster
 
@@ -112,11 +116,11 @@ Diese Sätze stehen so in `rp2/fallback_gui.py` — wiederverwenden, nicht neu f
 
 ### 4b. Bereich „Übersicht“: feste Muster
 
-Genau fünf Chips, immer gleich benannt: `Jetzt tanken` (grün; rot, wenn der Tankrest das Warten blockiert) · `Warten` (blau, Überschrift `Warten bis ~18 Uhr`) · `Kaum Unterschied` (grau, `Tanken, wann’s passt`) · `Preisvergleich` (grau, `Günstigste gerade: <Station>`) · `Offline` (grau, `Letzter Stand: <Station>` + `Der Preis an der Säule zählt.`). Die Überschrift trägt höchstens 25 Wörter, die Karte genau **eine** Zahl in Euro (`spart ca. <1,60> €`, sonst `1,709 €/L`) und genau **eine** Handlung (`Route`); „Warum?“ erklärt in höchstens fünf Zeilen. Sicherheit ist **ein Wort** (`sehr sicher` · `ziemlich sicher` · `kaum einschätzbar`); solange das Kalibrierungs-Gate sammelt (`calibrated !== true`), lautet es **`Lernphase · Roh-Prognose`** statt eines isolierten `kaum einschätzbar` — nie eine Prozentzahl. Unter dem Wort stehen höchstens zwei Zeilen: der Vorteil gegenüber jetzt als Satz mit Zahl (`Im Fenster 17:00–19:00 Uhr voraussichtlich ~3,2 ct/L günstiger.` · `Aktuell bereits nahe am Tagestief; bis 18:00 Uhr kaum Ersparnis erwartet.`) und der Lernstand (`Kalibrierung sammelt Daten (13 / 100 Tage)`). Die Antwort bleibt **eine** Handlung: `Route`, `Warum?` und der Sprung `Details & Modell-Status im Labor` sind Navigation, keine zweite Empfehlung. Gültigkeit: `bis <17:45>`, in den letzten 30 Minuten `· noch <12> min`; eine abgelaufene Freigabe fällt auf die graue Tatsachenvariante. Einen eigenen Woche-Tab gibt es nicht mehr; alte Woche-Links führen zur Übersicht. Der Zeitraum-Umschalter zeigt `3 Tage zurück`, `Heute` und `Woche`; in der Wochenliste stehen die besten Zeitfenster mit `windowTimeRangeLabel(..., true)` als `HH:MM–HH:MM Uhr`. Ersparnisse beziehen sich auf den aktuellen Bestpreis, fehlen ohne belastbare Referenz und hinter einer Regime-Kante.
+Genau fünf Chips, immer gleich benannt: `Jetzt tanken` (grün; rot, wenn der Tankrest das Warten blockiert) · `Warten` (blau, Überschrift `Warten bis ~18 Uhr`) · `Kaum Unterschied` (grau, `Tanken, wann’s passt`) · `Preisvergleich` (grau, `Günstigste gerade: <Station>`) · `Offline` (grau, `Letzter Stand: <Station>` + `Der Preis an der Säule zählt.`). Die Überschrift trägt höchstens 25 Wörter, die Karte trägt den erreichbaren Vorteil in beiden Einheiten (`spart ca. <1,60> €`, darunter `<3,2> ct/L`; sonst `1,709 €/L`) und genau **eine** Handlung (`Route`); „Warum?“ erklärt in höchstens fünf Zeilen. Die Kernzeile nennt Station, **Alter des letzten Preises** (`Preis vor 12 Minuten`), Zielzeitfenster und Entfernung. Sicherheit ist **ein Wort** (`sehr sicher` · `ziemlich sicher` · `kaum einschätzbar`); solange das Kalibrierungs-Gate sammelt (`calibrated !== true`), lautet es **`Lernphase · Roh-Prognose`** statt eines isolierten `kaum einschätzbar` — nie eine Prozentzahl. Unter dem Wort stehen höchstens zwei Zeilen: der Vorteil gegenüber jetzt als Satz mit Zahl (`Im Fenster 17:00–19:00 Uhr voraussichtlich ~3,2 ct/L günstiger.` · `Aktuell bereits nahe am Tagestief; bis 18:00 Uhr kaum Ersparnis erwartet.`) und der Lernstand (`Kalibrierung sammelt Daten (13 / 100 Tage)`). Die Antwort bleibt **eine** Handlung: `Route`, `Warum?` und der Sprung `Details & Modell-Status im Labor` sind Navigation, keine zweite Empfehlung; interne Labor-Anker (`#lab-…`) stehen nicht in der Hauptkarte. Gültigkeit: `bis <17:45>`, in den letzten 30 Minuten `· noch <12> min`; eine abgelaufene Freigabe fällt auf die graue Tatsachenvariante. Einen eigenen Woche-Tab gibt es nicht mehr; alte Woche-Links führen zur Übersicht. Der Zeitraum-Umschalter zeigt `3 Tage zurück`, `Heute` und `Woche`; in der Wochenliste stehen die besten Zeitfenster mit `windowTimeRangeLabel(..., true)` als `HH:MM–HH:MM Uhr`. Ersparnisse beziehen sich auf den aktuellen Bestpreis, fehlen ohne belastbare Referenz und hinter einer Regime-Kante. Der Preisverlauf zeichnet (seit 0.84.0) den Ist-Preis als **Stufenlinie** (Preise ändern sich diskret). Lange unveränderte Preise heißen **„Preis unverändert“**, lange Meldungspausen **„Datenlücke — keine Meldungen“** — nie mehr „Nachtruhe / keine Änderung“ für beides. Das Fenster ist nur bei freigegebener Handlung grün **`Empf. …`**; gesperrt oder bei `no_advice` heißt es dezent **„Modelliertes Preisfenster — keine Empfehlung“**, ohne gültiges Fenster entfällt es. Regelgrenzen (12:00), Median-Hilfslinie und Tiefpunkt-Pins stehen hinter **`Details`** — die Standardansicht zeigt nur Ist-Preis, Prognose, 95-%-Band, Jetzt und ggf. das Empfehlungsfenster.
 
 ### 4c. Preis-Atlas: feste Muster
 
-Server-Netto darf nur erscheinen, wenn die `station_id` der lokalen Referenz mit `primary.station.id` übereinstimmt und `ref_price_fresh` wahr ist. Fehlt dieser bestätigte frische Anker, bleibt es beim Preisvergleich „ohne Umweg“. Eine Alternative mit `price_fresh: false` wird neben ihrem Server-Netto sichtbar mit **„Serverpreis nicht frisch“** markiert; nie als aktueller Live-Preis bezeichnen.
+Der **Vorteil nach Fahrtkosten** (seit 0.84.0; frühere Fassungen sagen „Server-Netto“) darf nur erscheinen, wenn die `station_id` der lokalen Referenz mit `primary.station.id` übereinstimmt und `ref_price_fresh` wahr ist. Fehlt dieser bestätigte frische Anker, bleibt es beim Preisvergleich „ohne Umweg“. Eine Alternative mit `price_fresh: false` wird neben ihrem Vorteil sichtbar mit **„Serverpreis nicht frisch“** markiert; nie als aktueller Live-Preis bezeichnen. Oben stehen die frischen, geöffneten Stationen; veraltete oder geschlossene folgen in einer eigenen Gruppe. Der A-gegen-B-Vergleich ist aufklappbar und trägt keine Daueraussage.
 
 ### 4d. Bereich „Labor“: feste Muster
 

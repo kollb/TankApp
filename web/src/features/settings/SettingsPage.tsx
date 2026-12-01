@@ -1,25 +1,20 @@
 import { useEffect, useState, type FormEvent } from "react";
-import { api, ApiError } from "../../api/client";
-import { enqueueFill, listOutbox } from "../../api/outbox";
+import { api } from "../../api/client";
 import type {
-  FillsResponse,
-  FillsSummaryResponse,
   Fuel,
   ProfilesResponse,
-  StationsResponse,
   VehicleProfile,
 } from "../../api/types";
 import { useAppContext } from "../../state/AppContext";
-import { M3Card, SegmentedButton, StatTile } from "../../components/ui/index";
-import { countLabel, dateLabel, euroPerLiter, euros, litersLabel } from "../../utils/format";
+import { M3Card, SegmentedButton } from "../../components/ui/index";
+import { litersLabel } from "../../utils/format";
 import "../feature-pages.css";
 
-type SettingsTab = "tank" | "profile" | "fills";
+type SettingsTab = "tank" | "profile";
 
 const SETTINGS_TABS: Array<{ value: SettingsTab; label: string }> = [
   { value: "tank", label: "Fahrzeug & Tank" },
   { value: "profile", label: "Profile" },
-  { value: "fills", label: "Belege & Bilanz" },
 ];
 
 const PROFILE_FIELDS: Array<{
@@ -41,15 +36,22 @@ const DETOUR_MODE_LABELS: Record<string, string> = {
   dedicated: "Eigene Fahrt zur Station",
 };
 
-function readInitialTankPercent(contextPercent: number | null): number {
+/**
+ * Tankstand nur als echter Wert: `null` heißt ausdrücklich „Unbekannt“.
+ * Ohne gespeicherten Messwert wird kein 50-%-Slider als Schein-Messwert
+ * vorgelegt — die Eingabe bleibt optional.
+ */
+function readInitialTankPercent(contextPercent: number | null): number | null {
   if (contextPercent != null && Number.isFinite(contextPercent)) {
     return Math.max(0, Math.min(100, contextPercent));
   }
   try {
-    const value = Number(localStorage.getItem("tankapp.tank.percent") ?? 50);
-    return Number.isFinite(value) ? Math.max(0, Math.min(100, value)) : 50;
+    const raw = localStorage.getItem("tankapp.tank.percent");
+    if (raw === null) return null;
+    const value = Number(raw);
+    return Number.isFinite(value) ? Math.max(0, Math.min(100, value)) : null;
   } catch {
-    return 50;
+    return null;
   }
 }
 
@@ -66,15 +68,10 @@ export function SettingsPage() {
   } = useAppContext();
   const [tab, setTab] = useState<SettingsTab>("tank");
   const [profiles, setProfiles] = useState<VehicleProfile[]>([]);
-  const [fills, setFills] = useState<FillsResponse | null>(null);
-  const [summary, setSummary] = useState<FillsSummaryResponse | null>(null);
-  const [stations, setStations] = useState<StationsResponse["stations"]>([]);
   const [newProfile, setNewProfile] = useState(false);
   const [draft, setDraft] = useState<Partial<VehicleProfile>>({});
   const [tank, setTank] = useState(() => readInitialTankPercent(tankPercent));
-  const [station, setStation] = useState("");
-  const [liters, setLiters] = useState(40);
-  const [price, setPrice] = useState("");
+  const [tankInput, setTankInput] = useState("");
   const [message, setMessage] = useState("");
   const [loadError, setLoadError] = useState<string | null>(null);
 
@@ -89,26 +86,15 @@ export function SettingsPage() {
     const load = async () => {
       const results = await Promise.allSettled([
         api.get<ProfilesResponse>("profiles", controller.signal),
-        api.get<FillsResponse>("fills", controller.signal),
-        api.get<FillsSummaryResponse>("fills/summary", controller.signal),
-        api.get<StationsResponse>(`stations?fuel=${fuel}`, controller.signal),
       ]);
       if (controller.signal.aborted) return;
-      const problems: string[] = [];
-      const [profileResult, fillsResult, summaryResult, stationsResult] = results;
+      const [profileResult] = results;
       if (profileResult.status === "fulfilled") {
         setProfiles(profileResult.value.profiles ?? []);
-      } else problems.push("Profile");
-      if (fillsResult.status === "fulfilled") {
-        setFills(fillsResult.value);
-      } else problems.push("Belege");
-      if (summaryResult.status === "fulfilled") {
-        setSummary(summaryResult.value);
-      } else problems.push("Bilanz");
-      if (stationsResult.status === "fulfilled") {
-        setStations(stationsResult.value.stations ?? []);
-      } else problems.push("Stationen");
-      setLoadError(problems.length ? `${problems.join(", ")} konnten nicht geladen werden.` : null);
+        setLoadError(null);
+      } else {
+        setLoadError("Profile konnten nicht geladen werden.");
+      }
     };
     void load();
     return () => controller.abort();
@@ -116,7 +102,7 @@ export function SettingsPage() {
 
   const selected = profiles.find((profile) => profile.id === activeProfile);
   const estimatedTankLiters =
-    selected?.tank_capacity_l != null && Number.isFinite(selected.tank_capacity_l)
+    tank != null && selected?.tank_capacity_l != null && Number.isFinite(selected.tank_capacity_l)
       ? (selected.tank_capacity_l * tank) / 100
       : null;
 
@@ -146,30 +132,15 @@ export function SettingsPage() {
     });
   };
 
-  const saveFill = (event: FormEvent) => {
+  const saveTankLevel = (event: FormEvent) => {
     event.preventDefault();
-    const payload = {
-      station_id: station,
-      station_name: stations.find((item) => item.station_id === station)?.name,
-      liters,
-      price_paid: price ? Number(price) : undefined,
-      fuel,
-      source: "manual",
-      tanked_at: new Date().toISOString(),
-    };
-    void notify(async () => {
-      try {
-        await api.post("fills", payload);
-        return "Beleg gespeichert.";
-      } catch (error) {
-        const retryableStatus = error instanceof ApiError && [0, 429, 502, 503, 504].includes(error.status);
-        if (!navigator.onLine || retryableStatus) {
-          await enqueueFill(payload);
-          return "Beleg offline vorgemerkt — wird bei Verbindung nachgereicht.";
-        }
-        throw error;
-      }
-    }, "Beleg gespeichert.");
+    const value = Number(tankInput.replace(",", "."));
+    if (!Number.isFinite(value) || tankInput.trim() === "") return;
+    const clamped = Math.max(0, Math.min(100, value));
+    setTank(clamped);
+    setTankPercent(clamped);
+    setTankInput("");
+    setMessage("Tankstand gespeichert.");
   };
 
   return (
@@ -190,31 +161,61 @@ export function SettingsPage() {
           title="Fahrzeug & Tank"
           subtitle="Tankstand wird nur auf diesem Gerät gespeichert."
         >
-          <div className="tank-slider-block">
-            <label>
-              <span>
-                Tankstand · <span className="numeric">{tank}%</span>
-                {estimatedTankLiters != null ? ` (${litersLabel(estimatedTankLiters)})` : ""}
-              </span>
-              <input
-                type="range"
-                min="0"
-                max="100"
-                value={tank}
-                onChange={(event) => {
-                  const value = Number(event.target.value);
-                  setTank(value);
-                  setTankPercent(value);
-                }}
-              />
-            </label>
-            <div className="m3-progress-track" aria-hidden="true">
-              <span
-                className={`m3-progress-bar ${tank <= 20 ? "m3-progress-risk" : "m3-progress-go"}`}
-                style={{ width: `${tank}%` }}
-              />
+          {tank != null ? (
+            <div className="tank-slider-block">
+              <label>
+                <span>
+                  Tankstand · <span className="numeric">{tank}%</span>
+                  {estimatedTankLiters != null ? ` (${litersLabel(estimatedTankLiters)})` : ""}
+                </span>
+                <input
+                  type="range"
+                  min="0"
+                  max="100"
+                  value={tank}
+                  onChange={(event) => {
+                    const value = Number(event.target.value);
+                    setTank(value);
+                    setTankPercent(value);
+                  }}
+                />
+              </label>
+              <div className="m3-progress-track" aria-hidden="true">
+                <span
+                  className={`m3-progress-bar ${tank <= 20 ? "m3-progress-risk" : "m3-progress-go"}`}
+                  style={{ width: `${tank}%` }}
+                />
+              </div>
             </div>
-          </div>
+          ) : (
+            <div className="tank-slider-block">
+              <p className="tank-unknown">
+                Tankstand · <strong>Unbekannt</strong>
+              </p>
+              <p className="muted-line">
+                Kein Tankstand auf diesem Gerät gespeichert — die Eingabe ist optional.
+              </p>
+              <form className="form-grid" onSubmit={saveTankLevel}>
+                <label>
+                  Tankstand (%)
+                  <input
+                    type="number"
+                    min="0"
+                    max="100"
+                    step="1"
+                    value={tankInput}
+                    onChange={(event) => setTankInput(event.target.value)}
+                    placeholder="z. B. 64"
+                  />
+                </label>
+                <div className="form-actions">
+                  <button type="submit" className="secondary-action">
+                    Tankstand speichern
+                  </button>
+                </div>
+              </form>
+            </div>
+          )}
 
           <dl className="kv-list">
             <div><dt>Tankvolumen</dt><dd className="numeric">{selected?.tank_capacity_l ?? "—"} L</dd></div>
@@ -355,116 +356,6 @@ export function SettingsPage() {
             </div>
           </form>
         </M3Card>
-      )}
-
-      {tab === "fills" && (
-        <div className="feature-grid">
-          <M3Card eyebrow="Rückblick" title="Bilanz">
-            <div className="stat-row-inline">
-              <StatTile
-                label="Verifizierte Ersparnis"
-                value={euros(summary?.overall?.saved_verified_eur ?? null)}
-                detail={`${countLabel(summary?.n_fills_total)} Belege`}
-              />
-              <StatTile
-                label="Getankte Menge"
-                value={litersLabel(summary?.overall?.liters ?? null)}
-                detail={
-                  summary?.overall?.total_eur != null
-                    ? `Ausgaben ${euros(summary.overall.total_eur)}`
-                    : undefined
-                }
-              />
-            </div>
-
-            {fills?.fills?.length ? (
-              <div className="table-scroll">
-                <table>
-                  <thead>
-                    <tr>
-                      <th>Datum</th>
-                      <th>Station</th>
-                      <th>Liter</th>
-                      <th>Preis</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {fills.fills.map((fill) => (
-                      <tr key={fill.id}>
-                        <td>{fill.tanked_at ? dateLabel(fill.tanked_at) : "—"}</td>
-                        <td>{fill.station_name ?? fill.station_id}</td>
-                        <td className="numeric">{litersLabel(fill.liters)}</td>
-                        <td className="numeric">{euroPerLiter(fill.price_paid)}</td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-              </div>
-            ) : (
-              <p className="muted-line">Noch keine Tankbelege erfasst.</p>
-            )}
-          </M3Card>
-
-          <M3Card eyebrow="Erfassung" title="Beleg erfassen">
-            <form className="form-grid" onSubmit={saveFill}>
-              <label>
-                Station
-                <select
-                  required
-                  value={station}
-                  onChange={(event) => setStation(event.target.value)}
-                >
-                  <option value="">Station wählen</option>
-                  {stations.map((item) => (
-                    <option key={item.station_id} value={item.station_id}>
-                      {item.name}
-                    </option>
-                  ))}
-                </select>
-              </label>
-              <label>
-                Liter
-                <input
-                  required
-                  type="number"
-                  min="5"
-                  max="100"
-                  step="0.1"
-                  value={liters}
-                  onChange={(event) => setLiters(Number(event.target.value))}
-                />
-              </label>
-              <label>
-                Gezahlter Preis (€/L)
-                <input
-                  type="number"
-                  min="0.4"
-                  max="5"
-                  step="0.001"
-                  value={price}
-                  onChange={(event) => setPrice(event.target.value)}
-                  placeholder="Live-Preis verwenden"
-                />
-              </label>
-              <div className="form-actions">
-                <button type="submit" className="primary-action">
-                  Beleg speichern
-                </button>
-                <button
-                  type="button"
-                  className="secondary-action"
-                  onClick={() =>
-                    void listOutbox()
-                      .then((entries) => setMessage(`${entries.length} Belege in der Outbox`))
-                      .catch(() => setMessage("Outbox konnte nicht gelesen werden"))
-                  }
-                >
-                  Offline-Belege prüfen
-                </button>
-              </div>
-            </form>
-          </M3Card>
-        </div>
       )}
     </div>
   );

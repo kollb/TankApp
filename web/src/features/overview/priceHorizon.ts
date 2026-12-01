@@ -144,6 +144,80 @@ export function actualPointsFor(
  * X-Bereich, der gezeichnet wird: Ist-Bestand und Prognose zusammen, ohne
  * eingebaute Leerjahre. Gibt `null` zurück, wenn beide Teile leer sind.
  */
+/**
+ * Phasen des Ist-Verlaufs: Preisplateaus vs. echte Datenlücken.
+ *
+ * Tankstellenpreise ändern sich diskret; ein lange unveränderter Preis ist
+ * eine Aussage (Plateau), lange ohne Meldung eine Datenlücke. Beides war
+ * vorher pauschal als „Nachtruhe / keine Änderung“ beschriftet. Regeln:
+ *
+ * 1. Mehr als `reportGapHours` ohne Messpunkt zwischen zwei Punkten ist eine
+ *    **Datenlücke** (`gap`) — unabhängig vom Preis davor und danach.
+ * 2. Lücken aus ausgebliebenen Preisen (Punkte mit `y = null`, z. B.
+ *    geschlossene Station) zählen ebenfalls als `gap`.
+ * 3. Zusammenhängende Punkte mit unverändertem Preis sind ein
+ *    **Preisplateau** (`plateau`).
+ *
+ * Nur Phasen ab `minRunHours` erscheinen; kürzere Stille ist Rauschen.
+ */
+export interface PhaseRun {
+  kind: "plateau" | "gap";
+  start: number;
+  end: number;
+  hours: number;
+}
+
+export interface PhaseRunOptions {
+  /** Mindestdauer (Stunden), ab der eine Phase benannt wird. */
+  minRunHours?: number;
+  /** Ab dieser Zeit ohne Messpunkt gilt es als Datenlücke (Stunden). */
+  reportGapHours?: number;
+}
+
+function samePhase(a: MappedHistoryPoint, b: MappedHistoryPoint): boolean {
+  return (
+    (a.y == null && b.y == null) ||
+    (a.y != null && b.y != null && Math.abs(a.y - b.y) < 0.0001)
+  );
+}
+
+export function phaseRuns(
+  points: MappedHistoryPoint[],
+  options: PhaseRunOptions = {},
+): PhaseRun[] {
+  const minRunHours = options.minRunHours ?? 3;
+  const reportGapHours = options.reportGapHours ?? 3;
+  const runs: PhaseRun[] = [];
+  const push = (kind: PhaseRun["kind"], start: number, end: number) => {
+    const hours = (end - start) / 3600_000;
+    if (Number.isFinite(hours) && hours >= minRunHours) {
+      runs.push({ kind, start, end, hours: Math.round(hours * 10) / 10 });
+    }
+  };
+  if (points.length < 2) return runs;
+
+  let runStart = points[0];
+  for (let index = 1; index < points.length; index += 1) {
+    const prev = points[index - 1];
+    const curr = points[index];
+    const distanceH = (curr.x - prev.x) / 3600_000;
+    if (distanceH > reportGapHours) {
+      // Lauf bis zur letzten Meldung beenden, dann die stille Strecke melden.
+      push(prev.y == null ? "gap" : "plateau", runStart.x, prev.x);
+      push("gap", prev.x, curr.x);
+      runStart = curr;
+      continue;
+    }
+    if (!samePhase(prev, curr)) {
+      push(prev.y == null ? "gap" : "plateau", runStart.x, prev.x);
+      runStart = curr;
+    }
+  }
+  const last = points[points.length - 1];
+  push(last.y == null ? "gap" : "plateau", runStart.x, last.x);
+  return runs;
+}
+
 export function chartWindow(
   actual: MappedHistoryPoint[],
   forecast: HorizonForecast,

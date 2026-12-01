@@ -4,13 +4,14 @@ import type { Station, StationsResponse } from "../../api/types";
 import { useAppContext } from "../../state/AppContext";
 import { OverviewPage } from "../../features/overview/OverviewPage";
 import { LabPage } from "../../features/lab/LabPage";
+import { FillsPage } from "../../features/fills/FillsPage";
 import { SettingsPage } from "../../features/settings/SettingsPage";
 import { SystemPage } from "../../features/system/SystemPage";
 
 const GlossaryPage = lazy(() => import("../../features/glossary/GlossaryPage").then((m) => ({ default: m.GlossaryPage })));
 const StationsPage = lazy(() => import("../../features/stations/StationsPage").then((m) => ({ default: m.StationsPage })));
 import "../../features/overview/overview.css";
-import { BookOpen, FlaskConical, Home, MapPin, Menu, Server, Settings } from "lucide-react";
+import { BookOpen, FlaskConical, Home, MapPin, Menu, Receipt, Server, Settings } from "lucide-react";
 import { Sheet } from "../ui/Sheet";
 import { TopBar } from "./TopBar";
 import { useOverview } from "../../state/useOverview";
@@ -21,6 +22,7 @@ import { ageLabel, clockLabel } from "../../utils/format";
 const tabs: Array<{ id: TabId; label: string; Icon: typeof Home }> = [
   { id: "overview", label: "Übersicht", Icon: Home },
   { id: "stationen", label: "Stationen", Icon: MapPin },
+  { id: "belege", label: "Belege & Bilanz", Icon: Receipt },
   { id: "labor", label: "Labor", Icon: FlaskConical },
   { id: "einstellungen", label: "Einstellungen", Icon: Settings },
   { id: "system", label: "System", Icon: Server },
@@ -174,6 +176,8 @@ export function AppShell() {
               <OverviewPage data={overview} stations={stations} stationsLoading={stationsLoading} navigate={(next, anchor) => go(next, anchor)} />
             ) : tab === "stationen" ? (
               <StationsPage />
+            ) : tab === "belege" ? (
+              <FillsPage />
             ) : tab === "labor" ? (
               <LabPage />
             ) : tab === "system" ? (

@@ -27,10 +27,12 @@ import {
   HISTORY_HORIZON_HOURS,
   HORIZON_EMPTY_HINT,
   largestGap,
+  phaseRuns,
   sliceForecastPoints,
   windowForecast,
   type Horizon,
 } from "./priceHorizon";
+import { recommendationWindowMode } from "./decision";
 
 const HORIZON_OPTIONS: Array<{ value: Horizon; label: string }> = [
   { value: "today", label: "Heute" },
@@ -50,6 +52,7 @@ export function PriceHistoryChart({ overview, stations = [], loading = false }: 
   const { city, fuel, refreshKey } = useAppContext();
   const [horizon, setHorizon] = useState<Horizon>("today");
   const [todayFull24h, setTodayFull24h] = useState(false);
+  const [showDetails, setShowDetails] = useState(false);
   const [extendedSeries, setExtendedSeries] = useState<SeriesResponse | null>(null);
   const [seriesState, setSeriesState] = useState<LoadState>("idle");
   const [seriesError, setSeriesError] = useState<string | null>(null);
@@ -290,11 +293,15 @@ export function PriceHistoryChart({ overview, stations = [], loading = false }: 
     const recWindow = overview?.decide?.primary?.recommended_window;
     const recStart = recWindow?.start ? Date.parse(recWindow.start) : NaN;
     const recEnd = recWindow?.end ? Date.parse(recWindow.end) : NaN;
+    // Grün ist eine Empfehlung und darf nur die Freigabe tragen
+    // (decision_ready + aktive Handlung); sonst bleibt das Fenster eine
+    // neutrale Modellannahme ohne Empfehlungs-Charakter.
+    const recMode = recommendationWindowMode(overview?.decide);
 
     const xaxisAnnotations: NonNullable<ApexOptions["annotations"]>["xaxis"] = [];
-    if (window) {
-      // 12-Uhr-Marke je sichtbarem Tag aus dem Berliner Kalender — im 7d-Modus
-      // also eine Marke pro Tag statt nur „heute“ (das lag rechts außerhalb).
+    if (showDetails && window) {
+      // Detailzustand: 12-Uhr-Marke je sichtbarem Tag aus dem Berliner
+      // Kalender — im 7d-Modus also eine Marke pro Tag statt nur „heute“.
       const noons = berlinNoonsBetween(window.min, window.max);
       const labelled = noons.length <= 2 ? noons : noons.slice(1, -1);
       for (const noonMs of noons) {
@@ -319,19 +326,22 @@ export function PriceHistoryChart({ overview, stations = [], loading = false }: 
       }
     }
     if (
+      recMode !== "hidden" &&
       Number.isFinite(recStart) &&
       Number.isFinite(recEnd) &&
       recEnd > recStart &&
       (!window || (recStart <= window.max && recEnd >= window.min))
     ) {
+      const advice = recMode === "advice";
       xaxisAnnotations.push({
         x: recStart,
         x2: recEnd,
-        fillColor: M3_CHART_COLORS.go,
-        opacity: 0.14,
-        borderColor: M3_CHART_COLORS.go,
+        fillColor: advice ? M3_CHART_COLORS.go : M3_CHART_COLORS.neutral,
+        opacity: advice ? 0.14 : 0.07,
+        borderColor: advice ? M3_CHART_COLORS.go : M3_CHART_COLORS.neutral,
         label: {
           text: (() => {
+            if (!advice) return "Modelliertes Preisfenster — keine Empfehlung";
             const price = recWindow?.expected_price;
             const anchor = overview?.decide?.primary?.station?.price_now;
             const delta = typeof price === "number" && Number.isFinite(price) && typeof anchor === "number" && Number.isFinite(anchor)
@@ -342,12 +352,18 @@ export function PriceHistoryChart({ overview, stations = [], loading = false }: 
           orientation: "horizontal",
           position: "top",
           offsetY: 4,
-          borderColor: M3_CHART_COLORS.go,
-          style: {
-            color: M3_CHART_COLORS.go,
-            background: M3_CHART_COLORS.goContainer,
-            fontSize: "10px",
-          },
+          borderColor: advice ? M3_CHART_COLORS.go : "transparent",
+          style: advice
+            ? {
+                color: M3_CHART_COLORS.go,
+                background: M3_CHART_COLORS.goContainer,
+                fontSize: "10px",
+              }
+            : {
+                color: M3_CHART_COLORS.textMuted,
+                background: "transparent",
+                fontSize: "9px",
+              },
         },
       });
     }
@@ -370,7 +386,7 @@ export function PriceHistoryChart({ overview, stations = [], loading = false }: 
     }
 
     const yaxisAnnotations: NonNullable<ApexOptions["annotations"]>["yaxis"] = [];
-    if (stats.median != null) {
+    if (showDetails && stats.median != null) {
       yaxisAnnotations.push({
         y: stats.median,
         borderColor: M3_CHART_COLORS.neutral,
@@ -392,7 +408,7 @@ export function PriceHistoryChart({ overview, stations = [], loading = false }: 
     }
 
     const pointAnnotations: NonNullable<ApexOptions["annotations"]>["points"] = [];
-    if (stats.minPt) {
+    if (showDetails && stats.minPt) {
       pointAnnotations.push({
         x: stats.minPt.x,
         y: stats.minPt.y,
@@ -415,65 +431,31 @@ export function PriceHistoryChart({ overview, stations = [], loading = false }: 
       });
     }
 
-    // Nächtliche Bestandslücken / Ruhephasen (> 3 h ohne Preisänderung) dezent kennzeichnen
-    if (activeActualPoints.length >= 2) {
-      let runStart = activeActualPoints[0];
-      for (let i = 1; i < activeActualPoints.length; i++) {
-        const prev = activeActualPoints[i - 1];
-        const curr = activeActualPoints[i];
-        const flatOrNull =
-          (prev.y == null && curr.y == null) ||
-          (prev.y != null && curr.y != null && Math.abs(prev.y - curr.y) < 0.0001);
-        if (!flatOrNull) {
-          const durationH = (prev.x - runStart.x) / 3600_000;
-          if (durationH >= 3) {
-            xaxisAnnotations.push({
-              x: runStart.x,
-              x2: prev.x,
-              fillColor: M3_CHART_COLORS.neutral,
-              opacity: 0.08,
-              borderColor: M3_CHART_COLORS.neutral,
-              strokeDashArray: 4,
-              label: {
-                text: "Nachtruhe / keine Änderung",
-                orientation: "horizontal",
-                position: "top",
-                offsetY: 20,
-                borderColor: "transparent",
-                style: {
-                  color: M3_CHART_COLORS.textMuted,
-                  background: "transparent",
-                  fontSize: "9px",
-                },
-              },
-            });
-          }
-          runStart = curr;
-        }
-      }
-      const last = activeActualPoints[activeActualPoints.length - 1];
-      if ((last.x - runStart.x) / 3600_000 >= 3) {
-        xaxisAnnotations.push({
-          x: runStart.x,
-          x2: last.x,
-          fillColor: M3_CHART_COLORS.neutral,
-          opacity: 0.08,
-          borderColor: M3_CHART_COLORS.neutral,
-          strokeDashArray: 4,
-          label: {
-            text: "Nachtruhe / keine Änderung",
-            orientation: "horizontal",
-            position: "top",
-            offsetY: 20,
-            borderColor: "transparent",
-            style: {
-              color: M3_CHART_COLORS.textMuted,
-              background: "transparent",
-              fontSize: "9px",
-            },
+    // Preisplateaus und echte Datenlücken getrennt kennzeichnen: ein lange
+    // unveränderter Preis ist eine Aussage, lange ohne Meldung eine Lücke —
+    // vorher pauschal „Nachtruhe / keine Änderung“.
+    for (const run of phaseRuns(activeActualPoints)) {
+      const isGap = run.kind === "gap";
+      xaxisAnnotations.push({
+        x: run.start,
+        x2: run.end,
+        fillColor: isGap ? M3_CHART_COLORS.amber : M3_CHART_COLORS.neutral,
+        opacity: isGap ? 0.1 : 0.08,
+        borderColor: isGap ? M3_CHART_COLORS.amber : M3_CHART_COLORS.neutral,
+        strokeDashArray: 4,
+        label: {
+          text: isGap ? "Datenlücke — keine Meldungen" : "Preis unverändert",
+          orientation: "horizontal",
+          position: "top",
+          offsetY: 20,
+          borderColor: "transparent",
+          style: {
+            color: isGap ? M3_CHART_COLORS.amber : M3_CHART_COLORS.textMuted,
+            background: "transparent",
+            fontSize: "9px",
           },
-        });
-      }
+        },
+      });
     }
 
     const hasBand = forecastData.band.length > 0;
@@ -487,8 +469,9 @@ export function PriceHistoryChart({ overview, stations = [], loading = false }: 
       ? (["solid", "gradient", "solid"] as const)
       : (["gradient", "solid"] as const);
 
-    // 3d/7d nutzt für Tankstellenpreise eine saubere Step-Line statt smooth Kurven
-    const istCurve = horizon === "today" ? "smooth" : "stepline";
+    // Tankstellenpreise ändern sich diskret zu Meldezeitpunkten — der
+    // Ist-Verlauf ist deshalb in allen Horizonten eine Stufenlinie.
+    const istCurve = "stepline";
     const strokeCurves = hasBand
       ? (["straight", istCurve, "smooth"] as const)
       : ([istCurve, "smooth"] as const);
@@ -566,7 +549,7 @@ export function PriceHistoryChart({ overview, stations = [], loading = false }: 
       },
     };
   }, [
-    overview?.decide?.primary?.recommended_window,
+    overview?.decide,
     forecast?.origin,
     forecast?.published_at,
     forecast?.generated_at,
@@ -582,6 +565,7 @@ export function PriceHistoryChart({ overview, stations = [], loading = false }: 
     currentBerlinHour,
     berlin6amToday,
     todayFull24h,
+    showDetails,
   ]);
 
   const count = activeActualPoints.length;
@@ -621,6 +605,16 @@ export function PriceHistoryChart({ overview, stations = [], loading = false }: 
       subtitle={subtitleNode}
       actions={
         <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
+          <button
+            type="button"
+            className="inline-link"
+            aria-pressed={showDetails}
+            onClick={() => setShowDetails((prev) => !prev)}
+            title="Regelgrenzen, Median und Tiefpunkt einblenden"
+            style={{ fontSize: "11px" }}
+          >
+            {showDetails ? "Details verbergen" : "Details"}
+          </button>
           {horizon === "today" && currentBerlinHour >= 10 && (
             <button
               type="button"

@@ -157,10 +157,15 @@ export function LabPage() {
     heat?.law_floor ||
     null;
   const picp95 = num(stats?.quality_metrics?.picp_95 ?? forecast?.metrics?.picp95_pct);
+  // Hochrechnung nur mit belastbarer, positiver Fallrate aus abgeschlossenen
+  // Tagen (Schätzung des Servers). Ohne Rate bleibt der Status neutral —
+  // „100 − n“ als Tageszahl zu lesen wäre eine erfundene Laufzeit.
   const remainingDays =
-    estimatedDaysRemaining != null && estimatedDaysRemaining > 0
-      ? estimatedDaysRemaining
-      : Math.max(0, gateTarget - sampleN);
+    estimatedDaysRemaining != null &&
+    Number.isFinite(estimatedDaysRemaining) &&
+    estimatedDaysRemaining > 0
+      ? Math.round(estimatedDaysRemaining)
+      : null;
   const calibrationMode =
     typeof gateContext.calibration_mode === "string" && gateContext.calibration_mode
       ? gateContext.calibration_mode
@@ -229,7 +234,11 @@ export function LabPage() {
           detail={
             sampleN >= gateTarget
               ? "Mindeststichprobe für verlässliche Empfehlungen erreicht"
-              : `Aktuelle Serie: ${countLabel(sampleN)} von ${countLabel(gateTarget)} Tagen · Freigabe in ~${countLabel(remainingDays)} Tagen`
+              : `Aktuelle Serie: ${countLabel(sampleN)} von ${countLabel(gateTarget)} Tagen${
+                  remainingDays != null
+                    ? ` · Freigabe in ~${countLabel(remainingDays)} Tagen`
+                    : " · Zeitliche Hochrechnung erst mit belastbarer Tagesrate"
+                }`
           }
           progress={{
             value: sampleN,

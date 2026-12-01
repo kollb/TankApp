@@ -384,6 +384,48 @@ describe("Paket 1–5 M3 UI & Payload-Verträge", () => {
     expect(host.querySelector('select[aria-label="Station für Prognose wählen"]')).not.toBeNull();
   });
 
+  it("hochrechnung ohne belastbare Tagesrate bleibt neutral ohne irreführende Tageszahl (Phase 1)", async () => {
+    vi.spyOn(api, "get").mockImplementation(async <T,>(path: string) => {
+      if (path === "profiles") return { profiles: [], active: "" } as T;
+      if (path.startsWith("stats/summary")) {
+        return {
+          backtest: { totals: { mae_ct: 1.85, n: 8, provisional: true } },
+          quality_metrics: { picp_95: 92.0, brier_score: 0.162, mae_ct: 1.85, provisional: true },
+          live_advice: {
+            wins: 6,
+            losses: 2,
+            ties: 0,
+            n: 8,
+            n_void: 1,
+            min_recommendations: 100,
+            gate_n: 8,
+            brier_score: 0.162,
+            provisional: true,
+            gate_status: "provisional",
+            reliability: [],
+          },
+        } as T;
+      }
+      if (path.startsWith("advice/diary")) return { entries: [] } as T;
+      if (path.startsWith("selection")) return { stations: [] } as T;
+      if (path.startsWith("stations")) return { cities: ["Demostadt"], stations } as T;
+      if (path.startsWith("forecast")) return { model_kind: "profile_ar2", points: [] } as T;
+      if (path.startsWith("heatmap")) return { kind: "level", days: [], hours: [], matrix: [] } as T;
+      return {} as T;
+    });
+
+    host = document.createElement("div");
+    document.body.append(host);
+    root = createRoot(host);
+    await act(async () => root?.render(<AppProvider><LabPage /></AppProvider>));
+    await settle();
+
+    expect(host.textContent).toContain("8 / 100");
+    expect(host.textContent).toContain("Aktuelle Serie: 8 von 100 Tagen");
+    expect(host.textContent).not.toContain("Freigabe in");
+    expect(host.textContent).toContain("Resttage erst ab zwei Tagesblöcken schätzbar");
+  });
+
   it("lädt /api/v1/jobs im System-Tab, zeigt Fortschritt/Logs und startet Jobs via POST (Paket 4)", async () => {
     const getSpy = vi.spyOn(api, "get").mockImplementation(async <T,>(path: string) => {
       if (path === "profiles") return { profiles: [], active: "" } as T;

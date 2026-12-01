@@ -12,6 +12,7 @@ describe("App-Bereichs-Routing", () => {
   it("führt den alten Ich-Link zu Einstellungen und akzeptiert aktuelle Bereiche", () => {
     expect(routeFromSearch("?tab=ich")).toBe("einstellungen");
     expect(routeFromSearch("?tab=stationen")).toBe("stationen");
+    expect(routeFromSearch("?tab=belege")).toBe("belege");
     expect(routeFromSearch("?tab=LABOR")).toBe("labor");
     expect(routeFromSearch("?tab=system")).toBe("system");
     expect(routeFromSearch("?tab=glossar")).toBe("glossar");
