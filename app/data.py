@@ -142,7 +142,7 @@ META_TTL_S = 30.0  # Backstop für das Metadata-Memo (grobes mtime, z. B. NAS)
 # Das Budget liegt bewusst unter der Hälfte des Leselimits: Eine weitere
 # Station im Polling-Set oder ein zusätzlicher Kraftstoff soll angekündigt
 # sein, bevor die Klippe erreicht ist (docs/archiv/README.md — Optimierungs-Befund 18.09.2026 O22, nicht im Bestand).
-READ_JSON_MAX_BYTES = 10_000_000
+READ_JSON_MAX_BYTES = 15_000_000
 PUBLICATION_BUDGET_BYTES = 6_000_000
 
 # O22 Maßnahme (d): Die Veröffentlichung ist **aufgeteilt** — ein kleiner

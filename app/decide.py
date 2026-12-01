@@ -533,16 +533,67 @@ def _reachable_quantile_setting(settings) -> float | None:
     return None
 
 
+def _decode_quantile_payload(payload: dict[str, Any] | None) -> list[list[Any]] | None:
+    """Dekodiere komprimierte Block-Quantil-Payload (O22-kompakt)."""
+    if not isinstance(payload, dict):
+        return None
+    try:
+        if payload.get("version") != 1 or payload.get("encoding") != "zlib-int32-1e4":
+            return None
+        rows = payload.get("rows")
+        cols = payload.get("columns")
+        b64 = payload.get("minima_b64")
+        if (
+            not isinstance(rows, int)
+            or not isinstance(cols, int)
+            or not isinstance(b64, str)
+        ):
+            return None
+        if not 0 <= rows <= 500 or not 0 <= cols <= 200 or len(b64) > 500_000:
+            return None
+        import base64
+        import struct
+        import zlib
+
+        packed = base64.b64decode(b64, validate=True)
+        expected = rows * cols * 4
+        inflater = zlib.decompressobj()
+        raw = inflater.decompress(packed, expected + 1)
+        if len(raw) != expected or not inflater.eof or inflater.unused_data:
+            return None
+        flat = struct.unpack(f"<{rows * cols}i", raw)
+        matrix: list[list[Any]] = []
+        for r in range(rows):
+            row = []
+            for c in range(cols):
+                val = flat[r * cols + c]
+                row.append(None if val == -2147483648 else val / 10000)
+            matrix.append(row)
+        return matrix
+    except Exception:
+        return None
+
+
 def _effective_draw_minima(
     draws: dict[str, Any] | None, quantile: float | None
 ) -> list[list[Any]] | None:
     """Wähle minima vs. erreichbares Quantil je Policy — fallback auf minima."""
     if not isinstance(draws, dict):
         return None
-    if quantile == 0.25 and isinstance(draws.get("quantile_25"), list):
-        return draws.get("quantile_25")
-    if quantile == 0.50 and isinstance(draws.get("quantile_50"), list):
-        return draws.get("quantile_50")
+    if quantile == 0.25:
+        val = draws.get("quantile_25")
+        if isinstance(val, list):
+            return val
+        decoded = _decode_quantile_payload(val) if isinstance(val, dict) else None
+        if decoded is not None:
+            return decoded
+    if quantile == 0.50:
+        val = draws.get("quantile_50")
+        if isinstance(val, list):
+            return val
+        decoded = _decode_quantile_payload(val) if isinstance(val, dict) else None
+        if decoded is not None:
+            return decoded
     return draws.get("minima")
 
 

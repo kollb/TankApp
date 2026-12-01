@@ -630,15 +630,15 @@ Aufteilung entfernt sie. Der Index ist der Commit-Zeiger: Der Lauf schreibt
 erst die Stations-Dateien, dann den Index; verwaiste Stations-Dateien werden
 best-effort abgeräumt. Die Größe meldet der Lauf im Job-Log
 (`models: Veröffentlichung 13,5 MB gesamt: 20 Stations-Dateien plus Index,
-größte Datei 0,7 MB (Leselimit 10,0 MB je Datei).`).
+größte Datei 0,7 MB (Leselimit 15,0 MB je Datei).`).
 
 Zwei Grenzen, beide in `app/data.py` — sie gelten seit der Aufteilung der
 **einzelnen Datei**, nicht der Summe:
 
 | Grenze | Wert | Wirkung |
 |---|---|---|
-| `PUBLICATION_BUDGET_BYTES` | 6 MB | Warnung `publication_large`, wenn eine Datei darüber liegt (heute praktisch unerreichbar: eine Stations-Datei ist ~0,7 MB) |
-| `READ_JSON_MAX_BYTES` | 10 MB | `read_json` **verweigert** das Lesen (Speicherschutz): Fehler `publication_unreadable` mit `reason: "too_large"`; eine fehlende Stations-Datei meldet `reason: "incomplete"` (die übrigen Prognosen bleiben verfügbar) |
+| `PUBLICATION_BUDGET_BYTES` | 6 MB | Warnung `publication_large`, wenn eine Datei darüber liegt (heute praktisch unerreichbar: eine Stations-Datei ist ~0,9 MB) |
+| `READ_JSON_MAX_BYTES` | 15 MB | `read_json` **verweigert** das Lesen (Speicherschutz): Fehler `publication_unreadable` mit `reason: "too_large"`; eine fehlende Stations-Datei meldet `reason: "incomplete"` (die übrigen Prognosen bleiben verfügbar) |
 
 ```bash
 # Größe der Veröffentlichung gesamt und je Datei (ohne Parse)

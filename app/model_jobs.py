@@ -621,8 +621,26 @@ def _draws(
     # wie die Quantile. Die Fenster-Minima sind die größte einzelne Zahlengruppe
     # der Veröffentlichung (500 Draws × 84 Blöcke je Station).
     minima_rows = [[_published(v) for v in row] for row in minima.tolist()]
-    q25_rows = [[_published(v) for v in row] for row in q25.tolist()]
-    q50_rows = [[_published(v) for v in row] for row in q50.tolist()]
+
+    def _encode_matrix(mat) -> dict[str, Any]:
+        import zlib
+
+        quantized = np.full(mat.shape, -2147483648, dtype="<i4")
+        rounded = np.rint(mat * 10000)
+        valid = np.isfinite(rounded) & (rounded > -2147483648) & (rounded <= 2147483647)
+        quantized[valid] = rounded[valid].astype("<i4")
+        return {
+            "version": 1,
+            "encoding": "zlib-int32-1e4",
+            "rows": int(mat.shape[0]),
+            "columns": int(mat.shape[1]) if mat.ndim == 2 else 0,
+            "minima_b64": base64.b64encode(zlib.compress(quantized.tobytes())).decode(
+                "ascii"
+            ),
+        }
+
+    q25_payload = _encode_matrix(q25)
+    q50_payload = _encode_matrix(q50)
     nowcast_row = [_published(v) for v in nowcast_draws(paths[:n]).tolist()]
     # A21-B4.2: the first forecast block is the only block that can be
     # partially consumed by the next API request. Publish exact suffix minima
@@ -734,8 +752,8 @@ def _draws(
         "block_minutes": BLOCK_MINUTES,
         "blocks": blocks,
         "minima": minima_rows,
-        "quantile_25": q25_rows,
-        "quantile_50": q50_rows,
+        "quantile_25": q25_payload,
+        "quantile_50": q50_payload,
         **({"sliding": sliding_payload} if sliding else {}),
         **({"sliding_q25": sliding_q25} if sliding_q25 else {}),
         **({"sliding_q50": sliding_q50} if sliding_q50 else {}),
