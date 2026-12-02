@@ -176,6 +176,7 @@ def policy_summary(
     worst_eur: float | None,
     adjusted_eur: float | None,
     expected_net_eur: float | None = None,
+    worst_ct_per_liter: float | None = None,
 ) -> dict[str, Any]:
     """Der transparente Block im Entscheidungsobjekt (Ledger- und UI-Quelle)."""
     return {
@@ -187,6 +188,7 @@ def policy_summary(
             "expected_saving_eur": expected_eur,
             "expected_net_saving_eur": expected_net_eur,
             "worst_case_saving_eur": worst_eur,
+            "worst_case_saving_ct_per_liter": worst_ct_per_liter,
             "risk_adjusted_saving_eur": adjusted_eur,
         },
     }

@@ -29,6 +29,7 @@ from pathlib import Path
 
 import numpy as np
 import pandas as pd
+import pytest
 
 from engine.selection import SelectionConfig, analyse_city_light
 
@@ -137,6 +138,15 @@ def _strict_loads(text: str):
     return json.loads(text, parse_constant=reject)
 
 
+def test_strict_loads_rejects_nonfinite_tokens_not_strings():
+    assert _strict_loads('{"payload":"dNaNr/Infinity"}') == {
+        "payload": "dNaNr/Infinity"
+    }
+    for token in ("NaN", "Infinity", "-Infinity"):
+        with pytest.raises(ValueError, match="kein gültiges JSON-Token"):
+            _strict_loads('{"value":' + token + "}")
+
+
 def test_demo_stapel_ist_strenges_json_wie_die_produktion(tmp_path):
     """O28c: Demo-Veröffentlichung über denselben Schreiber wie der NAS-Lauf.
 
@@ -156,7 +166,6 @@ def test_demo_stapel_ist_strenges_json_wie_die_produktion(tmp_path):
 
     engine_dir = tmp_path / "runtime" / "engine"
     index_text = (engine_dir / "current.json").read_text(encoding="utf-8")
-    assert "NaN" not in index_text and "Infinity" not in index_text
     index = _strict_loads(index_text)
     assert index["layout"] == "split-forecast-files"
     # Genau der Aufruf aus STATIONEN-TAUSCH.md, nur hier streng geprüft:
@@ -172,7 +181,8 @@ def test_demo_stapel_ist_strenges_json_wie_die_produktion(tmp_path):
     for path in files:
         assert path.parent.name == generation, path
         text = path.read_text(encoding="utf-8")
-        assert "NaN" not in text and "Infinity" not in text, path.name
+        # Komprimierte Base64-Payloads können "NaN" als String enthalten;
+        # nur unzulässige JSON-Zahlentoken müssen abgelehnt werden.
         part = _strict_loads(text)
         assert part["generation"] == generation
         assert part["forecast"]["draws_24h"]["n"] > 0

@@ -162,6 +162,16 @@ def test_decide_endpoint_and_gate(b4_settings):
         status2, body2 = _get_json(base + "/v1/decide?city=Frankfurt&fuel=e10")
         assert status2 == 200
         assert "primary" in body2
+
+        # Ein nicht freigegebenes Quantil darf keine Live-Evidenz erzeugen.
+        with pytest.raises(urllib.error.HTTPError) as rejected:
+            _get_json(
+                base + "/api/v1/decide?city=Frankfurt&fuel=e10&reachable_quantile=0.25"
+            )
+        assert rejected.value.code == 400
+        assert (
+            json.load(rejected.value)["error_code"] == "reachable_quantile_not_released"
+        )
     finally:
         server.shutdown()
         server.server_close()

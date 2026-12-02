@@ -35,6 +35,26 @@ eine neue Güteabnahme behauptet wird; sie ist kein unabhängiger Ausbauauftrag.
 
 ## Offene Arbeit
 
+**Phase 3, Vorher-/Nachher-Vergleich:** Der isolierte Replay vergleicht die
+alte Risikokappung mit der signierten Regel auf derselben Veröffentlichung;
+ein kontrollierter Regressionstest enthält unterschiedliche Empfehlungen und
+simulierte Kaufpreise. Ein Vergleich auf echten Daten steht aus. Die
+Rekonstruktion ändert nur die Risikokappung und vergleicht nicht zwei gesamte
+Softwarestände; ohne Tankstand unter 50 % ist der Risikoabschlag null. Ein
+synthetischer Lauf ist kein Ersatz für den echten Vergleich.
+
+**Phase 3, erreichbares Fenster-Quantil:** Ein gepaarter Backtest auf echten
+beobachteten Preisen steht aus. `data-tools/paired_policy_replay.py` rechnet
+Prognosen point-in-time neu und vergleicht die Policies auf denselben Pfaden
+mit einer kausalen, simulierten Kaufregel. Der isolierte Evaluator schreibt
+kein Gate; seine Annahmen und Grenzen stehen in der Engine-Referenz. Ein
+synthetischer Lauf und der reine Prognosevergleich
+`data-tools/ab_policy_backtest.py` ersetzen keinen echten Holdout-Nachweis;
+das Minimum bleibt produktiver Default. Auch Shadow-Prüfung, Aktivierung und Replay auf
+dem Unraid-NAS sind ohne Zugriff auf dessen Daten noch nicht nachgewiesen.
+Siehe [Engine](../referenz/ENGINE.md#erreichbares-fenster-quantil-phase-3-wp2-seit-0860)
+und [Betrieb](../betrieb/BETRIEB.md#modellvertrag-rollout-phase-3-wp3-seit-0860).
+
 **Überlappende Zeitfenster:** Neue Modellläufe veröffentlichen zusätzlich zum
 unveränderten Altformat vollständige 2-Stunden-Minima im 60-Minuten-Raster.
 Die Entscheidung verwendet diese Fenster und eine getrennte M7-Kohorte;

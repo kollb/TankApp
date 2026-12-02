@@ -72,6 +72,7 @@
   - [Modell-Lauf beobachten](#modell-lauf-beobachten)
   - [12-Uhr-Bodenkante beobachten (B30, seit 0.51.0)](#12-uhr-bodenkante-beobachten-b30-seit-0510)
   - [Regime-Kalender (B0, seit 0.56.0)](#regime-kalender-b0-seit-0560)
+  - [Modellvertrag-Rollout (Phase 3, WP3)](#modellvertrag-rollout-phase-3-wp3-seit-0860)
   - [Größe der Veröffentlichung (O22, seit 0.44.0)](#größe-der-veröffentlichung-o22-seit-0440)
   - [Wann erscheinen die Anker-Zeilen im Scoreboard?](#wann-erscheinen-die-anker-zeilen-im-scoreboard)
   - [Lauf manuell anstoßen](#lauf-manuell-anstoßen)
@@ -612,6 +613,105 @@ dazu `ar_shrink_events`, `pit` und `pava_pool_stats`.
 4. **Nicht tun:** den Spritpreisdeckel als `price_cap` eintragen, bevor
    Referenz und Formel bekannt sind (A15) — der Eintrag allein bewirkt in
    0.56.0 nichts, würde aber später eine geratene Schranke scharf stellen.
+
+### Modellvertrag-Rollout (Phase 3, WP3, seit 0.86.0)
+
+Das niveau-entkoppelte Modell (`level_anchor=adaptive`, seit 0.85.0) trägt
+eine neue `model_contract`-Version: Die Vertrags-ID lautet
+`profile_ar2+day_pair=1+shared=1+bootstrap=default+level_anchor=adaptive`
+(`app/gate_context.py::model_contract_id`, normativ
+`app/model_contracts.py`). Alt-Artefakte ohne `level_anchor`-Feld ergeben
+`model_contract = unknown` — sie bilden eine eigene Kohorte, die die neue
+Freigabe **nie** rückwirkend öffnet (kohortenrein). Historische
+Kalibrierungsdaten werden nicht in den NAS-Betrieb vermischt: Das M7-Gate
+zählt nur Settlements **derselben** Kohorte (Kraftstoff, Modellvertrag,
+Kalibrierungsmodus, Entscheidungsvertrag, bestätigter Regime-Bezug —
+`app/feedback.py::select_gate_cohort` vergleicht exakt). Der Regime-Kalender
+(`app/regimes.py`, `TANKAPP_REGIMES`) bleibt davon unberührt: Er liefert
+weiterhin `regime_ref`/`regime_notice`, ändert aber keinen Vertrag.
+
+**Ablauf auf dem Unraid-NAS (Shadow → Aktivierung → Replay):**
+
+1. **Shadow-Prüfung.** Vor dem Produktiv-Update Runtime/Feedback sichern
+   ([Backup](#nas-laufzeitdaten-runtime-backup)). Neue Version und Historie
+   in einer getrennten Testumgebung mit eigener Runtime prüfen; keinen
+   Shadow-Job auf die produktive Runtime schreiben lassen. Den Modelllauf und
+   Replay-Bericht auf Herkunft, Datenqualität und Kohorten-ID kontrollieren.
+   Eine separate automatische Shadow-Umschaltung ist nicht implementiert.
+   `TANKAPP_REACHABLE_QUANTILE` bleibt ungesetzt (ex-post-Minimum).
+2. **Aktivierung.** Nach erfolgreicher Prüfung `python3 tankapp.py nas-up`
+   gemäß [Unraid Ablauf](#unraid-ablauf). Mit `/api/v1/decide` das
+   `gate_context.model_contract`, `decision_ready` und `blocking_reasons`
+   prüfen. Der Modellvertrag muss `+level_anchor=adaptive` enthalten; die
+   übrigen Komponenten hängen von der Veröffentlichung ab. Eine noch nicht
+   belegte Kohorte bleibt gesperrt. Die Freigabe erfolgt nicht allein durch
+   eine bestimmte Anzahl: Früh- bzw. Vollkalibrierung, Herkunft und weitere
+   Gates müssen bestanden sein ([ENGINE](../referenz/ENGINE.md#entscheidungsfreigabe-als-produkt-blocker-a5m7-seit-0700)).
+3. **Einmaliges Replay.** Bestehende echte Historie nach Aktivierung über
+   den Labor-Knopf „Historie nachrechnen“ (`POST /api/lab/replay`) unter
+   dem aktiven Vertrag zurückrechnen. Voraussetzungen, Zeitraum ab aktiver
+   Regime-Kante, Fortschritt und Kapazitätsgrenzen stehen in
+   [REPLAY.md](../referenz/REPLAY.md#replay-als-kohorten-evidenz-a21-b54-seit-0810).
+   Danach unter `/api/v1/stats/summary` Kohorte, `gate_n_live`,
+   `gate_n_replay` und `gate_stage` prüfen und Lauf/Zeitraum protokollieren.
+   Replay- und Live-Evidenz werden für das Gate gemeinsam gezählt, aber
+   getrennt ausgewiesen. Ein wiederholter Lauf derselben Schlüssel wird
+   dedupliziert; er ersetzt keine Prüfung der Herkunft. Synthetische Daten
+   sind kein Betriebsnachweis. Frühkalibrierungsartefakte ohne
+   `evidence_contract: minimum-event-only-v3` öffnen nicht: Sie müssen aus
+   bereinigter Evidenz neu erzeugt werden. Alte Replay-Abrechnungen ohne
+   `settlement_contract: minimum-open-slack-complete-v3` und Quantil-Snapshots bleiben
+   im Ledger, zählen aber weder für das Gate noch die Frühkalibrierung.
+   Ein neuer Replay derselben Tage unter dem neuen Vertrag wird getrennt
+   erfasst; erneute Läufe desselben Vertrags bleiben idempotent.
+
+**Rückweg:** Vor einem Rückgriff auf die alte Version Sicherung und
+Kohortentrennung prüfen. `legacy` und `adaptive` haben unterschiedliche
+Verträge; alte Evidenz darf nicht der neuen Kohorte zugeschrieben werden.
+
+**WP2 später isoliert messen (nicht produktiv freischalten):** Eine getrennte
+Checkout-/Python-Umgebung und ein privates Arbeitsverzeichnis mit genügend
+Platz benutzen; Produktions-Container, Runtime und Ledger nicht als Scratch
+mounten. Datenexport und Zeitraum vorab festlegen; ein echter Acceptance-Satz
+muss zeitlich unangetastet und eingefroren sein. Folgendes Beispiel muss an
+Zeitraum, Pfade und Stations-UUID angepasst werden; `--last-day` ist exklusiv.
+Der Export braucht Vorlauf für das Modell (hier deutlich mehr als 42 Tage) und
+Nachlauf über das letzte Fenster. `--uuid-only` lässt namenlose Legacy-Punkte
+bewusst aus. Die Konfigurationsdatei enthält Zugangsdaten und bleibt lokal:
+
+```bash
+mkdir -p /privat/tankapp-ab
+python3 data-tools/export_influx.py --env-file /privat/influx.env \
+  --polling /privat/polling.json --uuid-only --fuel e10 \
+  --since 2026-07-01 --until 2026-11-03 \
+  --out /privat/tankapp-ab/holdout.csv.gz
+# Nach Datenqualitätsprüfung einfrieren; die UUID aus polling.json wählen.
+python3 data-tools/paired_policy_replay.py \
+  --holdout /privat/tankapp-ab/holdout.csv.gz --station-id STATIONS_UUID \
+  --fuel e10 --first-day 2026-10-01 --last-day 2026-11-01 \
+  --origin-hours 12 --tank-percent 20 --role acceptance --confirm-frozen-holdout \
+  --model-config-from-env --out /privat/tankapp-ab/bericht
+```
+
+`--model-config-from-env` übernimmt nur Modellparameter aus der Umgebung des
+Aufrufers, nicht automatisch die Compose-Umgebung des laufenden Containers;
+Abgleich ist nötig. `--tank-percent 20` ist ein festes Testszenario, kein
+gemessener Tankstand; ohne Tankstand unter 50 % bleibt das Risikogewicht null
+und der Alt-Neu-Risikovergleich kann keine Differenz der Risikoregel zeigen.
+Weitere Szenarien separat und vorab festlegen. Auch die vorgegebenen
+Entscheidungseingaben und der leere
+Scratch-Ledger entsprechen nicht automatisch dem Betriebszustand. Der Export
+ordnet historische Preise anhand der beim Export verwendeten `polling.json`
+zu; Namen, Stadt und Koordinaten sind damit nicht automatisch historisch
+belegt. Ihre zeitliche Gültigkeit muss geprüft werden. Fehlen die Koordinaten
+bei mehreren Stationen, bricht der Fold ab; `--single-station` erlaubt eine
+grennte Einzelstationsmessung, ist aber kein Mehrstationsnachweis. Scratch entsteht in einem temporären Ordner,
+der neue Berichtordner darf nicht existieren; nur `report.json` bleibt dort.
+Er enthält Quell-Hash, Einstellungen, Ausschlüsse und gepaarte Kennzahlen,
+aber keine Tokens. Die Ergebnisse und den Bericht vertraulich behandeln.
+Auch `positive_evidence` schaltet nichts frei; abweichende oder unvollständige
+Daten und der noch fehlende Quantil-Ereignisvertrag sind vor einer möglichen
+Übernahme separat zu prüfen. Der Lauf verändert das Produktions-Gate nicht.
 
 ### Größe der Veröffentlichung (O22, seit 0.44.0)
 

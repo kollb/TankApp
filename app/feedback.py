@@ -1245,6 +1245,10 @@ def ledger_from_store(hot: dict[str, Any], settings) -> dict[str, Any]:
             hot.get("settlements") or [], archived["settlements"], "snapshot_id"
         ),
         "audit": hot.get("audit") or [],
+        # Replay-Evidenz und Frühkalibrierung leben nur im Hot-Store; ohne
+        # Weitergabe bliebe der reale Lese-/Entscheidungspfad dauerhaft blind.
+        "replay": hot.get("replay") or {},
+        "calibration": hot.get("calibration") or {},
     }
 
 
@@ -2993,6 +2997,13 @@ def _empty_gate_block(
     )
 
 
+# Artefakte vor diesem Marker könnten experimentelle Quantil-Paare enthalten,
+# die gegen das Minimum-Ereignis abgerechnet wurden. Neu kalibrieren statt
+# möglicherweise fremde Evidenz rückwirkend freizugeben.
+EARLY_CALIBRATION_EVIDENCE_CONTRACT = "minimum-event-only-v3"
+REPLAY_SETTLEMENT_CONTRACT = "minimum-open-slack-complete-v3"
+
+
 def store_early_calibration(
     store: dict[str, Any], context_key: str | None
 ) -> dict[str, Any] | None:
@@ -3006,7 +3017,11 @@ def store_early_calibration(
     if not isinstance(entries, dict) or not context_key:
         return None
     entry = entries.get(context_key)
-    return dict(entry) if isinstance(entry, dict) else None
+    if not isinstance(entry, dict):
+        return None
+    if entry.get("evidence_contract") != EARLY_CALIBRATION_EVIDENCE_CONTRACT:
+        return None
+    return dict(entry)
 
 
 def _gate_stats_for_rows(
@@ -3341,6 +3356,18 @@ def gate_row_from(
     """
     if not isinstance(snap, dict) or not isinstance(settlement, dict):
         return None
+    # Ältere experimentelle Quantil-Snapshots wurden mit dem Minimum-Event
+    # abgerechnet. Ihre Wahrscheinlichkeit beschreibt ein anderes Ereignis;
+    # sie dürfen weder Gate noch Kalibrierung kontaminieren (Live und Replay).
+    if snap.get("reachable_quantile") is not None:
+        return None
+    # Ältere Replay-Zeilen nutzten andere Fenstergrenzen bzw. bei
+    # Alternativen die falsche Station. Sie bleiben sichtbar, sind aber
+    # keine vergleichbare M7-Evidenz und müssen neu berechnet werden.
+    if (
+        snapshot_source(snap) == "replay" or settlement.get("source") == "replay"
+    ) and settlement.get("settlement_contract") != REPLAY_SETTLEMENT_CONTRACT:
+        return None
     if settlement.get("outcome") not in ("win", "loss", "tie"):
         return None
     if snapshot_p_source(snap) != "verteilung":
@@ -3402,6 +3429,8 @@ def advice_gate_rows(store: dict[str, Any]) -> list[dict[str, Any]]:
         if row is not None:
             rows.append(row)
     for entry in (store.get("replay") or {}).get("settlements") or []:
+        if entry.get("settlement_contract") != REPLAY_SETTLEMENT_CONTRACT:
+            continue
         row = gate_row_from(entry.get("snapshot") or {}, entry)
         if row is not None:
             rows.append(row)
@@ -3763,6 +3792,8 @@ def compute_advice_stats(
     replay_entries = (store.get("replay") or {}).get("settlements") or []
     replay_gate_rows: list[dict[str, Any]] = []
     for entry in replay_entries:
+        if entry.get("settlement_contract") != REPLAY_SETTLEMENT_CONTRACT:
+            continue
         row = gate_row_from(entry.get("snapshot") or {}, entry)
         if row is not None:
             replay_gate_rows.append(row)
