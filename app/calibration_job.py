@@ -25,6 +25,7 @@ from typing import Any
 from engine.conformal import CONFORMAL_TARGET_COVERAGE, assess_early
 
 from .feedback import (
+    EARLY_CALIBRATION_EVIDENCE_CONTRACT,
     advice_gate_rows,
     locked_store,
     store_early_calibration,
@@ -120,6 +121,7 @@ def run_calibration(
     artifact.update(
         {
             "context_key": key,
+            "evidence_contract": EARLY_CALIBRATION_EVIDENCE_CONTRACT,
             "source": "replay"
             if any(row.get("source") == "replay" for row in cohort)
             else "live",

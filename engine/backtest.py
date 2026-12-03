@@ -1197,7 +1197,7 @@ def markdown_report(report: dict) -> str:
         "Asymmetrie: Pinball τ=0,75 bestraft Unterschätzung des Preises (Warten in eine "
         "Erhöhung) 3× stärker als Überschätzung; Gate `pinball_asym_better_than_naive` "
         "ergänzt MASE/PICP95, ersetzt sie nicht.",
-        f"12-Uhr-Regel: {report['law_rise_outside_noon']} beobachtete Erhöhung(en) ≥ 1 ct "
+        f"12-Uhr-Regel: {report['law_rise_outside_noon']} beobachtete Erhöhung(en) > 1 ct "
         "außerhalb des erlaubten 12-Uhr-Zeitpunkts im Training der bewerteten Folds "
         "(seit 2026-04-01) — mögliche Datenartefakte, im Fit verbleibend; Median und "
         "Bänder werden auf nicht-steigende [12:00, nächste 12:00)-Segmente projiziert.",

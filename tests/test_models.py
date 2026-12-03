@@ -851,3 +851,96 @@ def test_level_stages_absent_without_diagnostics_request(series, cfg):
         "q50_raw",
         "q50_final",
     }
+
+
+@pytest.mark.parametrize("offset_seconds", [0, 2, 299])
+def test_noon_rise_uses_poll_instant_not_ceil_grid(cfg, offset_seconds):
+    """12:00:02 ist erst 12:05 verfügbar, sein Poll-Intervall enthält Mittag."""
+    raw = _noon_step_observations()
+    raw["timestamp"] = (
+        pd.to_datetime(raw["timestamp"], utc=True)
+        + pd.Timedelta(seconds=offset_seconds)
+    ).astype(str)
+    rows, _ = normalize_observations(raw, cfg)
+    result = fit(prepare_series(rows, cfg)[0], "2026-08-01", cfg)
+    assert result["law_rise_outside_noon"] == 0
+
+
+def test_offset_poll_afternoon_rise_is_still_flagged(cfg):
+    raw = _noon_step_observations(violate_day=pd.Timestamp("2026-07-20").date())
+    raw["timestamp"] = (
+        pd.to_datetime(raw["timestamp"], utc=True) + pd.Timedelta(seconds=2)
+    ).astype(str)
+    rows, _ = normalize_observations(raw, cfg)
+    result = fit(prepare_series(rows, cfg)[0], "2026-08-01", cfg)
+    assert result["law_rise_outside_noon"] == 1
+
+
+def test_midday_gap_cannot_assign_a_rise_to_after_noon(cfg):
+    raw = _noon_step_observations()
+    local = pd.to_datetime(raw["timestamp"], utc=True).dt.tz_convert("Europe/Berlin")
+    missing = (
+        (local.dt.date == pd.Timestamp("2026-07-20").date())
+        & (local.dt.hour == 11)
+        & (local.dt.minute == 55)
+    )
+    raw = raw.loc[~missing].copy()
+    raw["timestamp"] = (
+        pd.to_datetime(raw["timestamp"], utc=True) + pd.Timedelta(seconds=2)
+    ).astype(str)
+    rows, _ = normalize_observations(raw, cfg)
+    assert (
+        fit(prepare_series(rows, cfg)[0], "2026-08-01", cfg)["law_rise_outside_noon"]
+        == 0
+    )
+
+
+def test_noon_poll_on_dst_transition_day_is_not_a_violation(cfg):
+    idx = pd.date_range(
+        "2026-10-12", "2026-10-28", freq="5min", tz="Europe/Berlin", inclusive="left"
+    )
+    values = np.where(idx.hour >= 12, 1.73, 1.70)
+    raw = pd.DataFrame(
+        {
+            "timestamp": (idx + pd.Timedelta(seconds=2)).astype(str),
+            "city": "Testmarkt",
+            "station_id": "station-1",
+            "station_name": "Teststation",
+            "fuel": "E10",
+            "price": values,
+            "status": "open",
+            "source": "influxdb",
+        }
+    )
+    rows, _ = normalize_observations(raw, cfg)
+    assert (
+        fit(prepare_series(rows, cfg)[0], "2026-10-28", cfg)["law_rise_outside_noon"]
+        == 0
+    )
+
+
+def test_missing_poll_time_for_rise_fails_closed(cfg):
+    raw = _noon_step_observations(violate_day=pd.Timestamp("2026-07-20").date())
+    rows, _ = normalize_observations(raw, cfg)
+    series = prepare_series(rows, cfg)[0]
+    series.frame.loc[pd.Timestamp("2026-07-20T13:00:00Z"), "observed_at"] = pd.NaT
+    with pytest.raises(ValueError, match="ungültige Beobachtungszeit"):
+        fit(series, "2026-08-01", cfg)
+
+
+def test_offset_noon_events_do_not_create_false_station_gate(cfg):
+    from app.regime_monitor import station_blocked
+
+    raw = _noon_step_observations()
+    local = pd.to_datetime(raw["timestamp"], utc=True).dt.tz_convert("Europe/Berlin")
+    raw["timestamp"] = (local + pd.Timedelta(seconds=2)).astype(str)
+    rows, _ = normalize_observations(raw, cfg)
+    baseline = fit(prepare_series(rows, cfg)[0], "2026-08-01", cfg)
+    assert not station_blocked(baseline)
+
+    # Many actual afternoon rises still trigger the unchanged safety gate.
+    raw.loc[local.dt.hour >= 15, "price"] += 0.02
+    rows, _ = normalize_observations(raw, cfg)
+    afternoon = fit(prepare_series(rows, cfg)[0], "2026-08-01", cfg)
+    assert afternoon["law_rise_outside_noon"] >= 10
+    assert station_blocked(afternoon)

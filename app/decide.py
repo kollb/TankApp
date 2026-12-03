@@ -704,20 +704,11 @@ def _p_besser_value(
     draws: dict[str, Any] | None,
     window_start: str | None,
     anchor: float | None,
-    *,
-    quantile: float | None = None,
 ) -> float | None:
-    """F1: ``P(min über Fenster ≤ p_jetzt − θ)`` aus den veröffentlichten Draws."""
+    """F1: Wahrscheinlichkeit aus der bereits auf das Fenster begrenzten Matrix."""
     if not draws or not window_start or anchor is None:
         return None
-    # Phase 3 (WP2): erreichbares Quantil bereits in die Draws eingerechnet
-    # (über _policy_draws/_draws_for_window); hier nur noch lesen. Direktes
-    # Aufrufen mit quantile wählt die passende Matrix je Policy.
-    if quantile is not None:
-        eff = _effective_draw_minima(draws, quantile)
-        minima = eff if eff is not None else draws.get("minima")
-    else:
-        minima = draws.get("minima")
+    minima = draws.get("minima")
     if not minima:
         return None
     return p_better(minima, _block_for_window(draws, window_start), anchor, THETA_CT)
@@ -817,6 +808,10 @@ def _draws_for_window(
         if window_end != block_end - dt.timedelta(minutes=draws["step_minutes"]):
             return None, None, "partial_without_prefix_artifact"
     if window_start != block_start:
+        # Das Suffix-Artefakt speichert nur Minima, keine Zeitquantile.
+        # Es darf nie auf eine Quantilmatrix aufaddiert werden.
+        if quantile is not None:
+            return None, None, "partial_without_suffix_artifact"
         suffix = draws.get("suffix_minima")
         if isinstance(suffix, dict) and suffix.get("block") == block_idx:
             return draws, block_idx, "suffix_artifact"
@@ -1849,6 +1844,18 @@ def evaluate_decide(
     read: ReadBundle | None = None,
     on_snapshot: Callable[[dict[str, Any], dict[str, Any]], None] | None = None,
 ) -> dict[str, Any]:
+    """Produktiver Entscheidungspfad; experimentelle Policys bleiben gesperrt."""
+    return _evaluate_decide(live_data, params, read=read, on_snapshot=on_snapshot)
+
+
+def _evaluate_decide(
+    live_data,
+    params: dict[str, Any],
+    read: ReadBundle | None = None,
+    on_snapshot: Callable[[dict[str, Any], dict[str, Any]], None] | None = None,
+    *,
+    research_policy: str | None = None,
+) -> dict[str, Any]:
     """Entscheidung rechnen.
 
     ``read`` ist der gemeinsame Lesezustand dieser Revision (A21-B2.2, #203).
@@ -1865,6 +1872,22 @@ def evaluate_decide(
     ihm darf die Antwort nicht kippen (dieselbe Regel wie bei der
     Verfügbarkeitsmetrik).
     """
+    # Der private Forschungspfad schreibt grundsätzlich keine Snapshots oder
+    # Verfügbarkeitsmetriken. Er ist über die öffentliche API nicht aufrufbar.
+    if research_policy not in (None, "minimum", "legacy_risk", "q25", "q50"):
+        raise ValueError("invalid_research_policy")
+    if research_policy is not None and on_snapshot is not None:
+        raise ValueError("research_snapshot_callback_forbidden")
+    # Ein Quantil-Experiment darf kein Live-/Replay-Ledger schreiben: Das
+    # Settlement bewertet derzeit das Fensterminimum, nicht dieses Quantil.
+    requested_quantile = params.get("reachable_quantile")
+    if _reachable_quantile_setting(live_data.settings) is not None or (
+        requested_quantile is not None
+        and str(requested_quantile).strip().lower()
+        not in ("", "none", "null", "min", "minimum", "off", "0", "0.0", "1", "1.0")
+    ):
+        raise ValueError("reachable_quantile_not_released")
+
     fuel = (params.get("fuel") or "e10").lower()
     if fuel not in FUELS:
         raise ValueError("invalid_fuel")
@@ -2070,25 +2093,8 @@ def evaluate_decide(
     wh_default_n = int(wallet_stats.get("wh_default_n") or 0)
     wh_profile = wh_weekday if wh_personalized else None
 
-    # Phase 3 (WP2): erreichbares Fenster-Quantil — ex-post-Minimum (None)
-    # oder 25-%-/Median-Zeit-Quantil innerhalb des Fensters. Nur Policy-
-    # Variation auf identischen Prognosepfaden (A/B-Vergleich); die
-    # Einstellung kommt aus Settings oder explizit aus params (für Replay/A/B).
-    reachable_quantile = _reachable_quantile_setting(live_data.settings)
-    if "reachable_quantile" in params:
-        try:
-            raw_q = params["reachable_quantile"]
-            reachable_quantile = (
-                float(raw_q) if raw_q is not None and str(raw_q).strip() != "" else None
-            )
-            if reachable_quantile not in REACHABLE_QUANTILES:
-                reachable_quantile = (
-                    None if reachable_quantile in (0.0, 1.0) else reachable_quantile
-                )
-                if reachable_quantile not in REACHABLE_QUANTILES:
-                    reachable_quantile = None
-        except (TypeError, ValueError):
-            reachable_quantile = None
+    # Nur der private, nicht schreibende Forschungspfad variiert die Policy.
+    reachable_quantile = {"q25": 0.25, "q50": 0.50}.get(research_policy)
     sliding_24h = _sliding_draws_for_quantile(draws_24h, reachable_quantile)
     if sliding_24h is None and "sliding" in draws_24h:
         sliding_24h = _sliding_draws(draws_24h)
@@ -2263,9 +2269,7 @@ def evaluate_decide(
         if windows_today and windows_today[0].get("_sliding")
         else rec_start
     )
-    p_better_own = _p_besser_value(
-        rec_draw_view, rec_block_key, anchor, quantile=reachable_quantile
-    )
+    p_better_own = _p_besser_value(rec_draw_view, rec_block_key, anchor)
     alt_draws = (
         by_station.get(best_alt["station_id"], {}).get("draws_24h")
         if best_alt
@@ -2284,9 +2288,7 @@ def evaluate_decide(
             alt_draws = (
                 {**alt_scoped, "minima": alt_minima} if alt_minima is not None else None
             )
-    p_better_alt = _p_besser_value(
-        alt_draws, rec_block_key, anchor, quantile=reachable_quantile
-    )
+    p_better_alt = _p_besser_value(alt_draws, rec_block_key, anchor)
 
     no_window_reason = (
         "Kein Fenster mehr vor deinem spätesten Tankzeitpunkt "
@@ -2318,11 +2320,31 @@ def evaluate_decide(
         if rec_draw_view is not None and rec_block_key and anchor is not None
         else None
     )
+    policy_worst_ct_per_liter = (
+        worst_case_saving(
+            rec_minima,
+            _block_for_window(rec_draw_view, rec_block_key),
+            anchor,
+            100.0,
+        )
+        if rec_draw_view is not None and rec_block_key and anchor is not None
+        else None
+    )
+    # Research-only reconstruction of the pre-Phase-3 clipping rule from
+    # aa26d1389f2b35948b13d5f166af99d1e2f66d9e. Everything else (draws,
+    # gates, quantity and thresholds) remains identical. Never public API.
+    if research_policy == "legacy_risk":
+        if policy_worst is not None:
+            policy_worst = max(0.0, policy_worst)
+        if policy_worst_ct_per_liter is not None:
+            policy_worst_ct_per_liter = max(0.0, policy_worst_ct_per_liter)
     policy_adjusted = (
         risk_adjusted_saving(expected_saving_eur, policy_worst, policy_weight)
         if policy_worst is not None and policy_weight > 0
         else expected_saving_eur
     )
+    if research_policy == "legacy_risk":
+        policy_adjusted = max(0.0, policy_adjusted)
     table_action, badge, reason, reason_code = _table_action(
         anchor,
         expected_price_later,
@@ -2589,37 +2611,45 @@ def evaluate_decide(
     # M5: Verfügbarkeit der Entscheidung zählen (rollierendes Fenster) —
     # Anteil ready, Sperrgründe, M7- vs. Technik-Anteil. Nie ein Fehlerpfad:
     # Die Messung darf die Antwort nicht kippen.
-    try:
-        from .decision_metrics import observe_decision
+    if research_policy is None:
+        try:
+            from .decision_metrics import observe_decision
 
-        observe_decision(
-            decision_ready=decision_ready,
-            blocking_reasons=blocking_reasons,
-            station_id=station_id,
-            fuel=fuel,
-            at=clock_now,
-        )
-    except Exception:
-        pass
+            observe_decision(
+                decision_ready=decision_ready,
+                blocking_reasons=blocking_reasons,
+                station_id=station_id,
+                fuel=fuel,
+                at=clock_now,
+            )
+        except Exception:
+            pass
 
-    # A21-B2.1: Snapshot-Log/Sperre als eigener Span — er wartet auf die
-    # Store-Sperre und darf nicht als Rechenzeit der Entscheidung gelesen
-    # werden.
-    with metrics.measure("snapshot"):
-        _, ep = record_snapshot(
-            live_data.settings,
-            snapshot_input,
-            clock=live_data.clock,
-            store=store,
-        )
-        if on_snapshot is not None:
-            try:
-                on_snapshot(_, ep)
-            except Exception:
-                # Der Messhaken ist Beobachtung, kein Entscheidungsbestandteil.
-                pass
+        # Nur der produktive Pfad darf das Ledger verändern.
+        with metrics.measure("snapshot"):
+            _, ep = record_snapshot(
+                live_data.settings,
+                snapshot_input,
+                clock=live_data.clock,
+                store=store,
+            )
+            if on_snapshot is not None:
+                try:
+                    on_snapshot(_, ep)
+                except Exception:
+                    pass
+    else:
+        ep = {}
 
     return {
+        **(
+            {
+                "_research_snapshot": snapshot_input,
+                "_research_draw_scope": _rec_draw_scope,
+            }
+            if research_policy is not None
+            else {}
+        ),
         "primary": {
             "action": action,
             "station": {
@@ -2671,6 +2701,7 @@ def evaluate_decide(
             worst_eur=policy_worst,
             adjusted_eur=policy_adjusted,
             expected_net_eur=expected_net_saving_eur,
+            worst_ct_per_liter=policy_worst_ct_per_liter,
         ),
         # A21-B4.3: requested, usable and hypothetical amounts are never
         # collapsed into one unlabeled ``liters`` value.

@@ -446,14 +446,23 @@ und baut bei Ablauf neu auf. PIT-Kalibrierung ist kein Universal-Kriterium —
 rohe und `pit_24h`-Pfade können freigegeben werden; eine kaputte PIT-Hülle
 lässt `raw` zu, eine unbekannte Herkunft sperrt (`origin_unknown`).
 
-**Semantik der Ersparnisfelder (F2):** `expected_saving_eur` ist aus
+**Semantik der Ersparnisfelder (F2, Phase 3 WP1):** `expected_saving_eur` ist aus
 Fensterminimum-Draws `max(0, (Preisanker − Median(Fensterminima)) × Liter)`.
 Der historische Feld-/Funktionsname bleibt kompatibel; er bezeichnet **keinen
 arithmetischen Erwartungswert** und keine gesicherte Nettoersparnis. Ohne
 Draws wird auf die ebenfalls bei null abgeschnittene Median-Preis-Differenz
-(`expected_saving_median_eur`) zurückgegriffen. Verluste werden abgeschnitten;
-diese Kennzahlen sind daher weder eine Gewinn-/Verlustbilanz noch ein
-Ersatz für `p_better`. Der Pi erzeugt keine solche Kennzahl aus Randquantilen.
+(`expected_saving_median_eur`) zurückgegriffen. Diese beiden Kennzahlen
+schneiden Verluste ab und sind daher weder eine Gewinn-/Verlustbilanz noch
+ein Ersatz für `p_better`. Daneben steht seit Phase 3 der **signierte
+Erwartungswert** `expected_net_saving_eur` (arithmetisches Mittel über alle
+Pfade, ohne Kappung — ein Preisanstieg zählt negativ) sowie
+`decision_policy.risk.worst_case_saving_eur` und
+`worst_case_saving_ct_per_liter` (90-%-Quantil der Fensterminima,
+beide signiert) sowie `risk_adjusted_saving_eur` (kann negativ werden). Der Pi erzeugt keine solche Kennzahl aus Randquantilen.
+`reachable_quantile` im Advice-Snapshot ist `null` (ex-post-Minimum).
+Quantil-Anfragen (`0.25`/`0.50`) sind nicht freigegeben und werden mit
+`reachable_quantile_not_released` abgelehnt, bevor ein Snapshot entsteht.
+Siehe [ENGINE.md](ENGINE.md#erreichbares-fenster-quantil-phase-3-wp2-seit-0860).
 
 **Nutzenvertrag (A21-B4.4):** `benefit_contract.potential` benennt diese
 abgeschnittene Mediangröße als Potenzial (`arithmetic_expectation: false`,

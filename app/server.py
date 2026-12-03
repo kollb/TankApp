@@ -1220,6 +1220,7 @@ class Handler(SimpleHTTPRequestHandler):
                     "invalid_basis",
                     "invalid_tank",
                     "invalid_quantity_mode",
+                    "reachable_quantile_not_released",
                     "invalid_profile_name",
                     "invalid_time_value_eur_h",
                     "invalid_speed_kmh",

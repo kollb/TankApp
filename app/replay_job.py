@@ -180,11 +180,17 @@ def load_dataset(settings, from_date: str, to_date: str, *, fuel: str = "e10"):
     export_start = dt.datetime.fromisoformat(start).replace(tzinfo=UTC) - dt.timedelta(
         days=max(0, int(settings.model_days)) + 1
     )
+    # Auch der letzte Ursprung kann ein Fenster jenseits der Tagesgrenze
+    # empfehlen. Zusätzliche Realisierungstage nur zur späteren Abrechnung,
+    # niemals als Fold-Ursprünge oder Training nach dem jeweiligen Ursprung.
+    export_stop = dt.datetime.fromisoformat(stop).replace(tzinfo=UTC) + dt.timedelta(
+        days=2
+    )
     summary = (
         export_influx.export_prices(
             env,
             export_start,
-            dt.datetime.fromisoformat(stop).replace(tzinfo=UTC),
+            export_stop,
             lookup,
             fuel,
             target,
@@ -208,20 +214,30 @@ def load_dataset(settings, from_date: str, to_date: str, *, fuel: str = "e10"):
     summary["checked_station_ids"] = [str(value) for value in lookup]
     summary["history_file"] = target.name
     summary["history_from"] = export_start.isoformat()
+    summary["history_until_exclusive"] = export_stop.isoformat()
     return frame, summary
 
 
 def evidence_entry(fold, *, fuel: str = "e10") -> dict[str, Any] | None:
     """Store-Eintrag eines Folds — oder ``None`` (mit Grund im Laufbericht)."""
+    from .feedback import REPLAY_SETTLEMENT_CONTRACT
+    from .gate_context import gate_context_key
+
     evidence = fold.evidence or {}
     snapshot = evidence.get("snapshot")
     if not isinstance(snapshot, dict):
         return None
     snap = {**snapshot, "source": REPLAY_SOURCE}
-    key = f"{snap.get('emitted_at')}|{snap.get('station_id')}|{fuel}"
+    # Identischer Ursprung je neuer Kohorte ist neue Evidenz, kein Duplikat
+    # der Alt-Kohorte; Wiederholung desselben Vertrags bleibt idempotent.
+    key = (
+        f"{snap.get('emitted_at')}|{snap.get('station_id')}|{fuel}|"
+        f"{gate_context_key(snap.get('gate_context'))}|{REPLAY_SETTLEMENT_CONTRACT}"
+    )
     return {
         "id": "replay-" + hashlib.sha1(key.encode("utf-8")).hexdigest()[:16],
         "source": REPLAY_SOURCE,
+        "settlement_contract": REPLAY_SETTLEMENT_CONTRACT,
         "replay_day": fold.day,
         "replay_origin": fold.origin,
         "fuel": fuel,
@@ -258,9 +274,10 @@ def record_evidence(
 ) -> dict[str, Any]:
     """Replay-Evidenz idempotent in ``store["replay"]`` schreiben.
 
-    Schlüssel ist ``id`` (Emit-Zeitpunkt + Station + Kraftstoff): Ein zweiter
-    Lauf über dieselben Tage fügt nichts doppelt hinzu und überschreibt keine
-    bestehende Zeile — Wiederholbarkeit ist Teil des Nachweises.
+    Schlüssel ist ``id`` (Emit-Zeitpunkt + Station + Kraftstoff + Kohorte +
+    Settlement-Vertrag): Ein zweiter Lauf derselben Kohorte fügt nichts
+    doppelt hinzu und überschreibt keine bestehende Zeile. Ein neuer Vertrag
+    kann dieselbe Historie kohortenrein erneut abrechnen.
 
     ``run`` schreibt einen knappen Laufbericht nach ``replay["runs"]``
     (Zeitraum, Tage, geschriebene/übersprungene Zeilen). Beide Bereiche sind

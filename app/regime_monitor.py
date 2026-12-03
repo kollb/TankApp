@@ -1,7 +1,8 @@
 """Regimeüberwachung operationalisieren (Priorität 6.4).
 
 Die 12-Uhr-Regel erlaubt Preiserhöhungen nur um 12:00 Uhr; der Fit
-zählt beobachtete Anstiege ≥ 1 ct außerhalb dieses Fensters als
+zählt beobachtete Anstiege > 1 ct, deren Beobachtungsintervall nicht über
+12:00 Uhr reicht, als
 ``law_rise_outside_noon`` (``engine/models.py::fit``). Einzelne
 Verletzungen sind Datenrauschen — **gehäufte** Verletzungen deuten auf
 einen Regime-Bruch (Steuer, Deckel, geänderte Regel) oder einen

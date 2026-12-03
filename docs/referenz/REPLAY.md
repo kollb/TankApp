@@ -55,10 +55,16 @@ Kette bleibt vollständig.
 ## Kennzahlen und Slices
 
 Getrennt ausgewiesen (nie vermischt): Quantilgüte (q50-MAE, PIT),
-Deckung (PICP 50/95), Schärfe (PI95-Breite), Ereignis-Brier (p_correct
-gegen „Warten lohnt“), Reliability (Bins + ECE), Nettonutzen und Regret der
-Tagesentscheidung (ct, Orakel-Vergleich). Unsicherheit als Block-Bootstrap-
-KI über Tagesblöcke. Slices: Fuel, Pooling, Modellvertrag
+Deckung (PICP 50/95), Schärfe (PI95-Breite), Ereignis-Brier (`p_correct`
+gegen das abgerechnete Ereignis der jeweiligen Snapshot-Aktion; Gleichstand
+zählt halb, nicht abrechenbare Fälle fehlen), Reliability (Bins + ECE), sowie die historischen
+Felder `net_benefit_ct` und `regret_ct`. **Diese letzten beiden sind
+Orakel-Kennzahlen, keine ausführbare Kaufstrategie:** Der Wartepreis ist
+rückblickend das Minimum im Fenster und das Vergleichsminimum wird ebenfalls
+mit Zukunftswissen bestimmt, derzeit über den gesamten nach dem Ursprung
+übergebenen Bestand statt nur einen Kalendertag. Sie belegen weder einen
+erzielbaren Nutzen noch sind sie ein gepaarter Policy-A/B-Freigabetest. Unsicherheit als
+Block-Bootstrap-KI über Tagesblöcke. Slices: Fuel, Pooling, Modellvertrag
 (`profile_ar2+day_pair=1+shared=1`), Horizont (24/72/168 h), Datenqualität
 (voll/lueckig/duenn am Trainingsfenster).
 
@@ -66,9 +72,11 @@ KI über Tagesblöcke. Slices: Fuel, Pooling, Modellvertrag
 
 `REPLAY_ACCEPTANCE` in `app/replay.py` — **vor** jedem Lauf festgelegt
 (Engineering-Defaults): PICP50 0,50 ± 0,15; PICP95 0,95 ± 0,10; PI95-Breite
-≤ 30 ct; Ereignis-Brier ≤ 0,25; ECE ≤ 0,15; Regret-Median ≤ 8 ct. Gültig je
-Slice mit n ≥ 3 Folds; Gesamturteil = Konjunktion. Fehlschläge bleiben im
-Report sichtbar („NICHT erfüllt“), ohne automatische Gegenmaßnahme.
+≤ 30 ct; Ereignis-Brier ≤ 0,25; ECE ≤ 0,15; Regret-Median ≤ 8 ct. Der
+aktuelle Bericht prüft die Margen ausschließlich auf den Gesamtkennzahlen;
+eine Prüfung je Slice und eine Mindestzahl von Folds sind nicht implementiert.
+Das Gesamturteil ist deshalb kein belastbarer Policy- oder Slice-Freigabenachweis.
+Fehlschläge bleiben sichtbar („NICHT erfüllt“), ohne automatische Gegenmaßnahme.
 
 ## Gate-Vergleich
 
@@ -93,7 +101,8 @@ kann dadurch aufgehen, das Kohorten-Gate bleibt ehrlich gesperrt
 
 # Echtes äußeres Abnahmeset (Freigabelauf; Rolle acceptance)
 .venv/bin/python data-tools/run_replay.py \
-    --holdout data/acceptance/holdout.csv --role acceptance
+    --holdout data/acceptance/holdout.csv --role acceptance \
+    --first-day 2026-10-01 --last-day 2026-10-04
 ```
 
 Report: `results/replay/report.json` (maschinenlesbar) und `report.md`.
@@ -117,8 +126,9 @@ und tragen in der App nie die Kalibrierungs-Sprache (UI.md, Woche).
 - Bis zum ersten `acceptance`-Lauf mit echtem Holdout sind alle gezeigten
   Zahlen Ersatz-/Entwicklungsstand — offene Grenzen:
   [docs/planung/LUECKEN.md](../planung/LUECKEN.md).
-- Das Ereignis-„Warten lohnt“ bewertet den Tagesverlauf nach Anker; die
-  VOT-/Fahrtkostenlogik steht im Ledger-Settlement, nicht im Replay.
+- Das Ereignis bewertet die Tabellenaktion anhand des beobachteten
+  Fensterminimums und des Ankers; es ist kein ausgeführter Kauf. Fahrtkosten
+  verändern die Empfehlung, aber nicht das hier abgerechnete Bruttoereignis.
 
 ## Replay als Kohorten-Evidenz (A21-B5.4, seit 0.81.0)
 
@@ -135,9 +145,11 @@ kann derselbe Lauf zusätzlich **Evidenz** liefern:
   Fold schneidet Historie und Live-Eingänge vor dem Ursprung; Preise danach
   dienen nur der Abrechnung — kein Blick in die Zukunft.
 - **Abrechnung wie im Betrieb:** `app/replay.py::fold_evidence` liest den
-  Ledger-Snapshot in-memory (die 90-Tage-Retention lagert historische Tage
-  beim Speichern aus) und rechnet mit derselben θ = 1 ct/L-Regel und
-  derselben Gleichstandsregel ab wie `_settle_one_snapshot`.
+  Ledger-Snapshot in-memory und verwendet dieselbe Station (bei Alternativen
+  die Alternativstation), dieselben Grenzen (Start − 30 min bis Ende + 60 min),
+  nur offene beobachtete Preise sowie dieselbe θ- und Gleichstandsregel wie
+  `_settle_one_snapshot`. Ohne Beobachtung innerhalb dieser Grenzen gibt es
+  keine Evidenz; ein beliebiger späterer Preis ersetzt sie nicht.
 - **Gemessen wird die Tabellenaktion** (`action` im Snapshot, Shadow-Betrieb),
   nicht die durch M7 gesperrte Anzeige. Tage ohne Tabellenaktion bleiben
   `no_advice`; der Laufbericht zählt sie unter `skip_reasons` **und** nennt in
@@ -145,8 +157,16 @@ kann derselbe Lauf zusätzlich **Evidenz** liefern:
   `no_anchor`, `no_window`, `gray_zone` …). Ohne diese zweite Zählung bliebe
   „viele Tage `no_advice`“ eine Antwort ohne Ursache.
 - **Ablage:** `store["replay"]["settlements"]`, jede Zeile mit
-  `source="replay"`. Schlüssel ist Emit-Zeitpunkt + Station + Kraftstoff →
-  ein zweiter Lauf über dieselben Tage fügt nichts doppelt hinzu.
+  `source="replay"` und `settlement_contract="minimum-open-slack-complete-v3"`.
+  Das Ende des Fensters einschließlich 60 Minuten Nachlauf muss vor dem letzten
+  Zeitstempel des übergebenen Bestands liegen; sonst wird der Fold mit
+  `incomplete_settlement_window` ausgelassen. Dieser Zeitstempel ist keine
+  Garantie für lückenlose Daten einzelner Stationen.
+  Der Schlüssel umfasst Emit-Zeitpunkt, Station, Kraftstoff, Kohorte und
+  Settlement-Vertrag. Ein zweiter Lauf desselben Vertrags fügt nichts doppelt
+  hinzu; ein neuer Modellvertrag kann dieselben Tage neu abrechnen. Ältere
+  Replay-Zeilen ohne diesen Settlement-Vertrag bleiben erhalten, zählen aber
+  nicht zum Gate und müssen bei Bedarf neu berechnet werden.
   `store["replay"]["runs"]` führt je Lauf einen knappen Bericht (Zeitraum,
   Tage, geschrieben/übersprungen, Aktionen, `skip_reasons`,
   `decline_reasons`). Beide Bereiche sind gedeckelt (500 Zeilen, 50 Läufe):
@@ -171,7 +191,8 @@ Deshalb läuft der Job im Hintergrund und der Knopf ist währenddessen gesperrt.
 Jeder Fold braucht ~8 MB Arbeitsverzeichnis; **erfolgreiche** Folds räumen
 ihr Verzeichnis nach dem Schreiben der Evidenz auf, gescheiterte bleiben unter
 `runtime/replay/folds/fold-XXXX/` zum Nachsehen. Ein zweiter Lauf über dieselben
-Tage schreibt nichts doppelt (`ids` aus Emit-Zeitpunkt, Station und Kraftstoff).
+Tage und denselben Vertrag schreibt nichts doppelt (`ids` aus Emit-Zeitpunkt,
+Station, Kraftstoff, Kohorte und Settlement-Vertrag).
 
 **Grenze:** Der Evidenz-Lauf braucht echte InfluxDB-Historie. Ein Lauf ohne
 Zugang endet als `waiting` mit `influx_unavailable`; ein Lauf gegen den

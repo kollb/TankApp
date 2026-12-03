@@ -8,8 +8,9 @@ erreichbar gilt.
 
 Der Vergleich ist gepaart: je Block (2-h-Fenster) werden beide Policys aus
 denselben Bootstrap-Draws gerechnet, die Differenz ``Δ = Quantil − Minimum``
-je Station × Block gebildet und per Tages-Block-Bootstrap ein 95-%-CI für
-den mittleren Unterschied geschätzt (wie ``data-tools/ab_backtest.py``).
+je Station × Block gebildet. Die Zeilen werden unabhängig resampelt;
+das Intervall ist explorativ, kein Tages-Block-Bootstrap und kein
+Nachweis für einen Gewinn bei realisierten Käufen.
 
 Verwendung:
   python data-tools/ab_policy_backtest.py \\
@@ -20,8 +21,10 @@ Verwendung:
 Oder schneller Labor-Vergleich ohne echte Veröffentlichung:
   python data-tools/ab_policy_backtest.py --synthetic
 
-Ausgabe: gepaarte Differenz je Block, Konfidenz via Block-Bootstrap (Tage),
-Urteil wie in ``data-tools/ab_backtest.py`` (min 5 Blöcke, 95 %-CI).
+Ausgabe: gepaarte Differenz je Block und exploratives Zeilen-Bootstrap.
+Kein Freigabeurteil: Die Auswertung enthält weder beobachtete Kaufpreise
+noch die vollständige Entscheidungspolicy. Dafür ist ein gepaarter
+Backtest mit tatsächlichen Ergebnissen erforderlich.
 
 Wichtig: Die Veröffentlichung muss Quantil-Felder tragen (seit 0.86.0);
 Altveröffentlichungen liefern alle Quantile als ex-post-Minimum zurück
@@ -32,6 +35,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import math
 import sys
 from pathlib import Path
 from datetime import date
@@ -47,54 +51,19 @@ from engine.timeblocks import REACHABLE_QUANTILES  # noqa: E402
 
 def _load_publication(path: Path) -> dict:
     """Publication laden — split index + forecast files oder monolith."""
-    try:
-        from app.config import Settings
-        from app.data import publication as load_pub
+    raw = json.loads(path.read_text(encoding="utf-8"))
+    if not isinstance(raw, dict):
+        raise ValueError("Veröffentlichung muss ein JSON-Objekt sein")
+    if raw.get("layout") == "split-forecast-files":
+        from app.data import _merge_split_publication
 
-        # Minimal Settings, die nur den Pfad tragen — falls vorhanden.
-        candidates = [
-            path.parent.parent / "polling.json",
-            path.parent.parent.parent / "polling.json",
-        ]
-        for cand in candidates:
-            if cand.exists():
-                settings = Settings(
-                    data=path.parent.parent,
-                    archive=path.parent.parent / "archive",
-                    polling=cand,
-                    influx_env=path.parent.parent / "influx.env",
-                    netrc=path.parent.parent / "netrc",
-                    static=path.parent.parent / "static",
-                )
-                bundle = load_pub(settings)
-                if bundle.get("forecasts"):
-                    return bundle
-    except Exception:
-        pass
-    try:
-        raw = json.loads(path.read_text(encoding="utf-8"))
-        # Monolith direkt
-        if raw.get("forecasts"):
-            return raw
-        # Split index: Forecasts aus referenzierten Dateien zusammenbauen
-        if raw.get("layout") == "split-forecast-files":
-            base = path.parent
-            forecasts = []
-            for entry in raw.get("forecasts", []):
-                fp = entry.get("file")
-                if fp:
-                    fp_path = base / fp
-                    if fp_path.exists():
-                        part = json.loads(fp_path.read_text(encoding="utf-8"))
-                        if "forecast" in part:
-                            forecasts.append(part["forecast"])
-                        elif "forecasts" in part:
-                            forecasts.extend(part["forecasts"])
-            raw["forecasts"] = forecasts
-            return raw
-    except Exception:
-        pass
-    return json.loads(path.read_text(encoding="utf-8"))
+        bundle, reason = _merge_split_publication(raw, path.parent)
+        if reason:
+            raise ValueError(
+                f"Unvollständige oder beschädigte Veröffentlichung: {reason}"
+            )
+        return bundle
+    return raw
 
 
 def _block_bootstrap_ci(
@@ -135,8 +104,8 @@ def paired_policy_evaluation(
     """Gepaarte Policy-Evaluierung: gleiche Pfade, nur Quantil variiert.
 
     Für jede Station und jeden Block wird die Ersparnis (median und net)
-    aus ex-post-Minimum vs. erreichbarem Quantil gerechnet, die Differenz
-    je Block gebildet und per Tages-Bootstrap bewertet.
+    aus ex-post-Minimum vs. Fensterquantil gerechnet, die Differenz
+    je Block gebildet und explorativ per Zeilen-Bootstrap bewertet.
     """
     bundle = _load_publication(publication_path)
     forecasts = [
@@ -218,12 +187,17 @@ def paired_policy_evaluation(
 
         base_mat = pick(baseline_quantile)
         test_mat = pick(quantile)
-        anchor = 1.70  # neutraler Anker für Vergleich; echte Ersparnis skaliert linear mit (anchor - min)
-        # Falls Station einen letzten Polling-Preis hat, nutze ihn als Anker
+        # Kein erfundener Anker: Die gekappte Median-Ersparnis hängt vom
+        # tatsächlichen Referenzpreis ab und ist nicht überall linear.
+        raw_anchor = row.get("last_price")
+        if raw_anchor is None:
+            raw_anchor = row.get("price")
         try:
-            anchor = float(row.get("last_price") or row.get("price") or 1.70)
-        except Exception:
-            pass
+            anchor = float(raw_anchor)
+        except (TypeError, ValueError):
+            continue
+        if not math.isfinite(anchor) or anchor <= 0:
+            continue
 
         for block_idx in range(len(blocks)):
             # Überspringe ungestützte Blöcke (alle NaN/None)
@@ -270,7 +244,7 @@ def paired_policy_evaluation(
                 }
             )
 
-    # Block-CI: Tagesblöcke = Station × Block als unabhängige Blöcke (konservativ)
+    # Exploratives Zeilen-Bootstrap; Stationen und Blöcke können korreliert sein.
     ci_saving = _block_bootstrap_ci(np.array(all_diffs_saving, dtype=float))
     ci_net = (
         _block_bootstrap_ci(np.array(all_diffs_net, dtype=float))
@@ -284,23 +258,14 @@ def paired_policy_evaluation(
         }
     )
 
+    # Prognostizierter Vorteil ist keine beobachtete Ersparnis: auch ein
+    # scheinbar klares Zeilenintervall darf keine Policy-Freigabe begründen.
     verdict = "inconclusive"
-    reason = "zu wenig Blöcke für belastbares Urteil (braucht ≥5)"
-    if ci_saving["n_blocks"] and ci_saving["n_blocks"] >= 5:
-        if ci_saving["ci_low"] is not None and ci_saving["ci_high"] is not None:
-            if ci_saving["ci_high"] < 0:
-                verdict = "quantile_cheaper"
-                reason = "Erreichbares Quantil ist signifikant günstiger (Δ < 0, 95 %-CI ohne 0)"
-            elif ci_saving["ci_low"] > 0:
-                verdict = "quantile_dearer"
-                reason = "Erreichbares Quantil ist signifikant teurer (Δ > 0)"
-            else:
-                verdict = "no_difference"
-                reason = "Kein signifikanter Unterschied (95 %-CI enthält 0)"
-    elif ci_saving["n_blocks"] == 0:
-        reason = (
-            "Keine gepaarten Blöcke (Altveröffentlichung ohne Quantil-Felder? → Δ=0)"
-        )
+    reason = (
+        "Nur prognostizierte Ersparnis; kein gepaarter Backtest realisierter "
+        "Käufe und Empfehlungen. Zeilen-Bootstrap berücksichtigt keine "
+        "Abhängigkeiten zwischen Stationen und Zeitfenstern."
+    )
 
     return {
         "quantile": quantile,
@@ -314,7 +279,7 @@ def paired_policy_evaluation(
             "delta_saving_eur": ci_saving,
             "delta_net_eur": ci_net,
         },
-        "verdict": {"status": verdict, "reason": reason, "min_blocks": 5},
+        "verdict": {"status": verdict, "reason": reason},
     }
 
 
@@ -425,13 +390,16 @@ def main():
             bq = None
         print(f"Test-Policy quantile={q}, baseline={bq} (None=ex-post-Minimum)")
         print("Beide Policys rechnen auf denselben Pfaden — Differenz ist nur Policy.")
-        print("Für echte Messung: --publication runtime/engine/current.json verwenden.")
+        print(
+            "Für Prognose-Diagnostik: --publication mit einer Veröffentlichung verwenden."
+        )
         # Run synthetic evaluation inline
         minima = [[1.60 + 0.01 * i for _ in range(3)] for i in range(10)]
         q25 = [[v + 0.005 for v in row] for row in minima]
         fake_row = {
             "station_id": "synthetic",
             "fuel": args.fuel,
+            "last_price": 1.70,
             "draws_24h": {
                 "minima": minima,
                 "quantile_25": q25,

@@ -113,10 +113,9 @@ class Settings:
     # A12: Tote Stationen nach N Kalendertagen ohne Preis aus dem Ranking
     # (konfigurierbar, Default 7; 0 = nie tot). Das Polling-Set bleibt stabil.
     dead_after_days: int = 7
-    # Phase 3 (WP2): erreichbares Fenster-Quantil — None = ex-post-Minimum
-    # (klassisch, produktiv), 0.25/0.50 = erreichbares Zeit-Quantil innerhalb
-    # des Fensters (Shadow/A/B). Nur die Policy ändert sich, die Pfade bleiben
-    # identisch (gepaarter Vergleich). TANKAPP_REACHABLE_QUANTILE=0.25|0.50.
+    # Phase 3: None = ex-post-Minimum. Experimentelle Werte 0.25/0.50
+    # sind nicht freigegeben und werden vom Entscheidungspfad abgelehnt,
+    # bis Ereignisvertrag und Real-Backtest die Änderung belegen.
     reachable_quantile: float | None = None
     # O33: Ziel der Laufzeit-Backups (``ops/nas/backup.sh`` schreibt dorthin
     # ``tankapp-runtime-<datum>.tar.gz``). Die App liest es **nur** per stat,

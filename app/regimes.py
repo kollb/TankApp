@@ -27,6 +27,12 @@ unmarkierte Übergangsfenster ist der Fehler, vor dem §5.7 warnt.
 
 Nur Standardbibliothek — ``app/config.py`` wird von jedem CLI- und API-Pfad
 geladen.
+
+Phase 3 (WP3): Der Kalender ist vom Modellvertrag unabhängig — ein
+Vertragswechsel (``level_anchor``) ändert keine Regime-Kante und keinen
+``regime_ref``. Der Rollout (Shadow → Aktivierung → Replay) steht in
+``docs/betrieb/BETRIEB.md``; die Kohortentrennung selbst lebt in
+``app/gate_context.py``.
 """
 
 from __future__ import annotations

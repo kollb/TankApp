@@ -56,7 +56,9 @@ from typing import Any
 # Schema 4 (B2): Der Backtest liefert einen zeitlich getrennt geprüften
 # PIT-Kandidaten. Modellkern und Shared-Draw-Modus gehören in den
 # Fingerabdruck, damit nie eine Kurve einer anderen Verteilung dient.
-CACHE_SCHEMA_VERSION = 5
+# Schema 6: Mittagsdiagnose nutzt die tatsächlichen Poll-Zeitpunkte statt
+# der Verfügbarkeits-Rasterpunkte; alte Ergebnisse nicht wiederverwenden.
+CACHE_SCHEMA_VERSION = 6
 
 # Dieselben Spalten gehen als schlanke initargs in den Modell-Pool. Sie sind
 # vollständig für fit() + run_backtest(); die übrigen PriceSeries-Spalten sind

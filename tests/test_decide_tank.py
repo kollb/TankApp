@@ -472,3 +472,99 @@ def test_snapshot_carries_decline_code_and_blocking_reasons(tank_settings):
     assert beta["decline_code"] == "no_forecast"
     assert beta["blocking_reasons"][0] == "forecast_missing"
     assert beta["profile_id"] is None
+
+
+def test_research_actionable_old_new_and_quantiles_share_publication(
+    tank_settings, monkeypatch
+):
+    """Controlled paths exercise the real decision and causal simulator, not an oracle."""
+    import pandas as pd
+
+    from app.data import publication
+    from app.policy_ab import evaluate_fold, summarize
+    from types import SimpleNamespace
+
+    live = _live_with_wait_forecast(tank_settings)
+    path = tank_settings.runtime / "engine/current.json"
+    bundle = json.loads(path.read_text(encoding="utf-8"))
+    forecast = bundle["forecasts"][0]
+    forecast["draws_24h"] = {
+        "n": 10,
+        "blocks": [{"start": "2026-09-10T18:00:00Z", "end": "2026-09-10T20:00:00Z"}],
+        "minima": [[1.55]] * 7 + [[1.85]] * 3,
+        "quantile_25": [[1.67]] * 7 + [[1.86]] * 3,
+        "quantile_50": [[1.70]] * 7 + [[1.87]] * 3,
+    }
+    path.write_text(json.dumps(bundle), encoding="utf-8")
+    monkeypatch.setattr("app.decide._action_blocking_reasons", lambda *a, **kw: [])
+
+    def no_write(*args, **kwargs):
+        raise AssertionError("research must not write")
+
+    monkeypatch.setattr("app.decide.record_snapshot", no_write)
+    monkeypatch.setattr("app.decision_metrics.observe_decision", no_write)
+    dataset = pd.DataFrame(
+        [
+            {
+                "timestamp": pd.Timestamp(stamp),
+                "station_id": UID,
+                "fuel": "e10",
+                "status": "open",
+                "price": price,
+            }
+            for stamp, price in [
+                ("2026-09-10T13:55:00Z", 1.689),
+                ("2026-09-10T18:00:00Z", 1.60),
+                ("2026-09-10T19:55:00Z", 1.78),
+            ]
+        ]
+    )
+    research = evaluate_fold(
+        live=live,
+        publication=publication(tank_settings),
+        params={
+            "city": "Frankfurt",
+            "station_id": UID,
+            "fuel": "e10",
+            "liters": 40,
+            "tank_percent": 20,
+            "tank_capacity_l": 50,
+        },
+        origin=pd.Timestamp(NOW),
+        dataset=dataset,
+        fuel="e10",
+    )
+    arms = research["arms"]
+    assert arms["legacy_risk"]["snapshot"]["action"] == "wait"
+    assert arms["minimum"]["snapshot"]["action"] == "refuel_now"
+    assert arms["q25"]["snapshot"]["action"] != "wait"
+    assert arms["legacy_risk"]["risk"]["worst_case_saving_eur"] == 0
+    assert arms["minimum"]["risk"]["worst_case_saving_eur"] < 0
+    assert arms["legacy_risk"]["result"]["saving_eur"] == pytest.approx(-3.64)
+    assert arms["minimum"]["result"]["saving_eur"] == 0
+    fold = SimpleNamespace(day="2026-09-10", error=None, research=research)
+    summary = summarize([fold], role="synthetic", samples=10)
+    assert summary["risk_comparison"]["action_disagreement_count"] == 1
+    assert summary["risk_comparison"]["paired_mean_delta_eur"] == pytest.approx(3.64)
+    assert not summary["automatic_release"]
+
+    changed_future = dataset.copy()
+    changed_future.loc[changed_future["timestamp"] > pd.Timestamp(NOW), "price"] = 1.72
+    replay = evaluate_fold(
+        live=live,
+        publication=publication(tank_settings),
+        params={
+            "city": "Frankfurt",
+            "station_id": UID,
+            "fuel": "e10",
+            "liters": 40,
+            "tank_percent": 20,
+            "tank_capacity_l": 50,
+        },
+        origin=pd.Timestamp(NOW),
+        dataset=changed_future,
+        fuel="e10",
+    )
+    for policy in arms:
+        assert replay["arms"][policy]["snapshot"] == arms[policy]["snapshot"]
+    assert replay["arms"]["legacy_risk"]["result"]["saving_eur"] == pytest.approx(-1.24)

@@ -6,6 +6,7 @@ Draws; ``None`` heißt „keine Aussage“ (keine Draws / kein gestützter Block
 """
 
 from app.pside import (
+    expected_net_saving,
     expected_saving,
     expected_window_min_price,
     p_better,
@@ -140,3 +141,31 @@ def test_expected_saving_is_clipped_median_not_arithmetic_expectation():
     assert sum((1.70 - row[0]) * 40 for row in minima) / 3 < 0
     # Symmetric gains/losses yield zero, not EUR 1 from a positive-part gain.
     assert expected_saving([[1.60], [1.70], [1.80]], 0, 1.70, 40) == 0.0
+
+
+def test_expected_net_saving_is_signed_arithmetic_mean():
+    # Phase 3 WP1: echter Erwartungswert — Mittel über alle Pfade, ohne
+    # Kappung. Ein Preisanstieg zählt als negativer Nutzen (Verlust).
+    minima = [[1.60], [1.60], [2.00]]
+    # (0.10 + 0.10 - 0.30) * 40 / 3 = -0.10 * 40 / 3 = -1.333... -> -1.33
+    assert expected_net_saving(minima, 0, 1.70, 40) == -1.33
+    # Median-Variante bleibt gekappt (4.0) — beide stehen nebeneinander.
+    assert expected_saving(minima, 0, 1.70, 40) == 4.0
+    # Symmetrische Gewinne/Verluste: Mittel 0, Median gekappt 0.
+    assert expected_net_saving([[1.60], [1.70], [1.80]], 0, 1.70, 40) == 0.0
+    # Reiner Anstieg: negativ statt 0.
+    assert expected_net_saving([[1.80], [1.90]], 0, 1.70, 40) == -6.0
+    assert expected_saving([[1.80], [1.90]], 0, 1.70, 40) == 0.0
+    # NaN/None-Draws werden übersprungen, nicht als 0 gezählt.
+    assert expected_net_saving([[1.60], [float("nan")], [None]], 0, 1.70, 40) == 4.0
+
+
+def test_expected_net_saving_none_cases():
+    minima = [[1.60], [1.62]]
+    assert expected_net_saving(None, 0, 1.70, 40.0) is None
+    assert expected_net_saving(minima, None, 1.70, 40.0) is None
+    assert expected_net_saving(minima, 0, None, 40.0) is None
+    assert expected_net_saving(minima, 0, 1.70, 0.0) is None
+    assert expected_net_saving(minima, 0, 1.70, -10.0) is None
+    assert expected_net_saving([[float("nan")]], 0, 1.70, 40.0) is None
+    assert expected_net_saving([[None]], 0, 1.70, 40.0) is None

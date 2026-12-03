@@ -1756,8 +1756,8 @@ def fit(series: PriceSeries, origin, cfg: Config) -> dict:
     recent = price.loc[price.index >= last_day]
     naive = _naive_profile(recent, cfg)
     # 12-Uhr-Regel als Datenqualitäts-Signal: beobachtete Anstiege von
-    # mindestens 1 ct, deren 5-Minuten-Intervall keinen erlaubten
-    # Erhöhungspunkt (12:00 Uhr, ab Gesetzesbeginn) enthalten. Das sind
+    # mehr als 1 ct, deren Beobachtungsintervall keinen erlaubten
+    # Erhöhungspunkt (12:00 Uhr, ab Gesetzesbeginn) enthält. Das sind
     # mögliche Datenartefakte oder Regelverstöße; sie bleiben im Modell,
     # werden nur sichtbar gezählt.
     # M2: Der Zähler liest die vor-Hampel-Beobachtungen (``price_raw``) —
@@ -1775,12 +1775,29 @@ def fit(series: PriceSeries, origin, cfg: Config) -> dict:
     if len(index) > 1:
         both_finite = finite[1:] & finite[:-1]
         risen = price_values[1:] > price_values[:-1] + 0.01
-        # M3: echter lokaler Mittag (Wanduhr), nicht „Mitternacht + 12
-        # verstrichene Stunden“ — an Umstellungstagen sonst 11:00/13:00 Uhr.
+        # Rasterpunkte zeigen Verfügbarkeit (ceil), nicht den Zeitpunkt der
+        # Polls. Beispielsweise wird 12:00:02 erst um 12:05 verfügbar; das
+        # Intervall zwischen den tatsächlichen Polls kann 12:00 enthalten,
+        # auch wenn das Rasterintervall dies nicht tut. Nie eine Verletzung
+        # behaupten, wenn die erforderliche Herkunft fehlt oder unplausibel ist.
+        observed_at = pd.DatetimeIndex(
+            pd.to_datetime(frame["observed_at"], utc=True, errors="coerce")
+        )
+        candidate = both_finite & risen
+        valid_times = (
+            observed_at[:-1].notna()
+            & observed_at[1:].notna()
+            & (observed_at[:-1] <= index[:-1])
+            & (observed_at[1:] <= index[1:])
+            & (observed_at[:-1] <= observed_at[1:])
+        )
+        if (candidate & ~valid_times).any():
+            raise ValueError("12-Uhr-Diagnose: ungültige Beobachtungszeit")
+        # M3: echter lokaler Mittag (Wanduhr), auch am DST-Übergang.
         noon = wall_clock_hour(local_index[1:]).tz_convert(index.tz)
         after_law = noon >= law
-        spans_noon = (index[:-1] < noon) & (noon <= index[1:])
-        irregular_rises = int((both_finite & risen & after_law & ~spans_noon).sum())
+        spans_noon = (observed_at[:-1] < noon) & (noon <= observed_at[1:])
+        irregular_rises = int((candidate & after_law & ~spans_noon).sum())
     else:
         irregular_rises = 0
     last_observation = frame.observed_at.dropna()

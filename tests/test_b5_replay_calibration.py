@@ -21,6 +21,7 @@ import pytest
 from app.calibration_job import run_calibration
 from app.config import Settings, engine_config
 from app.feedback import (
+    REPLAY_SETTLEMENT_CONTRACT,
     advice_gate_rows,
     compute_advice_stats,
     load_store,
@@ -100,6 +101,7 @@ def _replay_entry(
     return {
         "id": f"replay-{day}-{station}",
         "source": source,
+        "settlement_contract": REPLAY_SETTLEMENT_CONTRACT,
         "replay_day": day,
         "fuel": "e10",
         "snapshot_id": snap["id"],
@@ -202,6 +204,19 @@ def test_early_calibration_opens_stage_only_with_artifact(tmp_path):
     assert stats["gate_stage"] == GATE_STAGE_EARLY
     assert "vorläufig kalibriert" in stats["gate_stage_label"]
     assert "vorläufig kalibriert" in stats["gate_status"]
+
+    # Nicht nur der rohe Store: Die echte Produktionslesekette muss sowohl
+    # Replay-Zeilen als auch das Artefakt an die Entscheidung durchreichen.
+    from app.read_state import _compute
+
+    bundle = _compute(settings, dt.datetime.now(dt.timezone.utc), "test|revision")
+    assert bundle.advice["gate_n_replay"] == 40
+    assert bundle.advice["calibrated_early"] is True
+    assert bundle.advice["release_ready"] is True
+
+    # Ein Alt-Artefakt ohne garantierte Ereignis-Herkunft darf nicht öffnen.
+    del store["calibration"][key]["evidence_contract"]
+    assert compute_advice_stats(store)["release_ready"] is False
 
     # Die Freigabe hängt am Kontext: eine fremde Kohorte erbt sie nicht.
     other = dict(CTX, regime_ref="2025-01-01T00:00")
@@ -448,6 +463,24 @@ def test_replay_entry_reaches_the_gate_row(tmp_path):
     again = record_evidence(settings, [entry])
     assert again == {"written": 0, "skipped": 1, "total": 1}
     assert compute_advice_stats(load_store(settings))["gate_n"] == 1
+
+    # Historie desselben Zeitpunkts unter einem anderen Modellvertrag darf
+    # das Replay der neuen Kohorte nicht als Duplikat blockieren.
+    fold.evidence["snapshot"] = {
+        **snapshot,
+        "gate_context": {**CTX, "model_contract": "profile_ar2+level_anchor=legacy"},
+    }
+    other = evidence_entry(fold)
+    assert other and other["id"] != entry["id"]
+    assert record_evidence(settings, [other])["written"] == 1
+    assert record_evidence(settings, [other])["skipped"] == 1
+
+
+def test_legacy_replay_settlement_is_not_gate_evidence():
+    entry = _replay_entry("2026-07-05", 0.8, "win")
+    assert len(advice_gate_rows({"replay": {"settlements": [entry]}})) == 1
+    del entry["settlement_contract"]
+    assert advice_gate_rows({"replay": {"settlements": [entry]}}) == []
 
 
 def test_label_names_missing_calibration_instead_of_endless_collecting():
@@ -1156,8 +1189,9 @@ def test_export_includes_training_lookback_without_changing_replay_window(
     monkeypatch.setattr(export_influx, "export_prices", export)
     frame, summary = load_dataset(settings, "2026-07-01", "2026-07-03")
     assert captured["start"] == dt.datetime(2026, 4, 1, tzinfo=dt.timezone.utc)
-    assert captured["stop"] == dt.datetime(2026, 7, 4, tzinfo=dt.timezone.utc)
+    assert captured["stop"] == dt.datetime(2026, 7, 6, tzinfo=dt.timezone.utc)
     assert summary["history_from"] == captured["start"].isoformat()
+    assert summary["history_until_exclusive"] == captured["stop"].isoformat()
     assert len(frame) == 1
 
 

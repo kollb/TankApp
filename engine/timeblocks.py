@@ -64,12 +64,11 @@ def block_key_utc(stamp: datetime, timezone_name: str, minutes: int = 120) -> da
 
 
 # Phase 3 (WP2): erreichbares Preis-Quantil innerhalb eines Fensters.
-#   0.25 = 25-%-Perzentil (empirisch „realistisch treffbar“ — kurze Dips
-#           zählen weniger, ein breites Tief bleibt günstig),
+#   0.25 = 25-%-Perzentil (kurze Dips zählen weniger; tatsächliche
+#           Erreichbarkeit ist nicht belegt),
 #   0.50 = Fenster-Median (noch konservativer).
-# Die A/B-Entscheidung (data-tools/ab_policy_backtest.py) vergleicht beide
-# gegen das ex-post-Minimum (1.0 = klassisches Minimum) auf identischen
-# Prognosepfaden; übernommen wird nur bei nachgewiesenem Gewinn.
+# Diese Kandidaten sind nicht produktiv freigegeben. Das Diagnosewerkzeug
+# vergleicht Prognosen, nicht realisierte Policy-Ergebnisse.
 REACHABLE_QUANTILES: tuple[float, ...] = (0.25, 0.50)
 REACHABLE_QUANTILE_DEFAULT: float | None = None  # None = ex-post-Minimum (0.0-Min)
 

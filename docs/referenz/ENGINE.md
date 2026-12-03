@@ -23,6 +23,8 @@
 - [Modell fitten](#5-modell-fitten-und-prognose-erzeugen)
 - [Messgrundlagen B0](#messgrundlagen-b0-seit-0560)
 - [Modell-Vertragsmatrix M1](#modell-vertragsmatrix-m1-seit-0700)
+- [Signierter Nutzen (Phase 3, WP1)](#signierter-nutzen-phase-3-wp1-seit-0860)
+- [Erreichbares Fenster-Quantil (Phase 3, WP2)](#erreichbares-fenster-quantil-phase-3-wp2-seit-0860)
 - [Entscheidungsfreigabe als Produkt-Blocker](#entscheidungsfreigabe-als-produkt-blocker-a5m7-seit-0700)
 - [Häufige Probleme](#6-häufige-probleme-am-windows-pc)
 - [Collector am PC prüfen](#7-optional-collector-am-pc-mit-dataapikeytxt-prüfen)
@@ -126,11 +128,18 @@ erhöhen; Senkungen sind jederzeit möglich (`price_law_local` in der
    begannen (z. B. in alten Backtests), werden nicht projiziert. NaN bleibt
    NaN — über Lücken hinweg wird nicht gekoppelt.
 3. **Datenqualität statt stiller Korrektur:** Beobachtete Anstiege von
-   mindestens 1 ct, deren 5-Minuten-Intervall keinen erlaubten 12:00-Uhr-Punkt
-   enthält, werden im Fit als `law_rise_outside_noon` gezählt und im
-   Backtest-Report ausgewiesen. Solche Punkte sind mögliche Datenartefakte
-   (z. B. gemeldete Zwischenstände) oder Regelverstöße; sie verbleiben im
-   Modell und werden nicht still gelöscht.
+   mehr als 1 ct, deren Intervall zwischen den tatsächlichen Poll-Zeitpunkten
+   keinen erlaubten 12:00-Uhr-Punkt enthält, werden im Fit als
+   `law_rise_outside_noon` gezählt und im Backtest-Report ausgewiesen.
+   Die aufgerundeten Verfügbarkeits-Rasterpunkte sind nicht die Poll-Zeitpunkte:
+   Ein Poll um 12:00:02 ist erst um 12:05 verfügbar, darf aber einen Anstieg
+   im tatsächlichen Intervall um 12:00 nicht als Regelverstoß markieren.
+   Fehlende oder ungültige Zeit-Herkunft bei einem zu prüfenden Preisanstieg
+   bricht den Fit ab. Der Vergleich überbrückt keine ungültigen/geschlossenen
+   Preiszustände; der wahre Änderungszeitpunkt zwischen zwei Polls bleibt
+   unbekannt. Solche Punkte sind mögliche Datenartefakte (z. B. gemeldete
+   Zwischenstände) oder Regelverstöße; sie verbleiben im Modell und werden
+   nicht still gelöscht. Backtest-Cache-Schema 6 invalidiert ältere Diagnosen.
 
 <details>
 <summary>Entwicklerdiagnose und manuelle Einzelwerkzeuge — nur bei Bedarf</summary>
@@ -969,10 +978,11 @@ der Backtest-Pfad bleibt unberührt. Jede Veröffentlichung trägt deshalb
 `bootstrap_mode` (`default` | `regime_short`, aus
 `app/model_contracts.py::bootstrap_mode` gegen die Basis 14 Tage), und die
 Vertrags-Kohorte lautet
-`{kind}+day_pair=…+shared=…+bootstrap=…`. Zwei verschiedene
-Ziehverteilungen landen damit nicht in einer M7-Statistik. Altbestände ohne
-Feld ergeben `model_contract = unknown` und öffnen keine Freigabe
-rückwirkend.
+`{kind}+day_pair=…+shared=…+bootstrap=…+level_anchor=…` (seit 0.86.0 mit
+dem Niveau-Verfahren; siehe [Rollout](../betrieb/BETRIEB.md#modellvertrag-rollout-phase-3-wp3-seit-0860)).
+Zwei verschiedene Ziehverteilungen landen damit nicht in einer M7-Statistik.
+Altbestände ohne Feld ergeben `model_contract = unknown` und öffnen keine
+Freigabe rückwirkend.
 
 - `is_forecast_released(model_kind)` ist die einzige Stelle, die der
   Freigabekette die Antwort gibt; ein nicht freigegebener Pfad sperrt mit
@@ -980,11 +990,109 @@ rückwirkend.
   **kein** Freigabegrund, sondern eine Kohortengrenze — ein älteres, aber
   gültiges Artefakt ohne das Feld bleibt freigabefähig, trifft aber keine
   gemessene Evidenz.
-- `CONTRACT_FINGERPRINT` verändert sich nur bei Vertragsänderung und steht
-  in den A70-Tests als Zeuge.
 - Die 12-Uhr-Regime-Auffälligkeit sperrt mit `regime_check_pending`
   (Schwellen 2/5/10 Stationen → ok/warn/blocked, `app/regime_monitor.py`);
   der Monitor steht in `/v1/health` unter `models.regime_monitor`.
+
+## Signierter Nutzen (Phase 3, WP1, seit 0.86.0)
+
+Die Entscheidungs-Policy optimiert keine einseitig geschönten Risiken mehr:
+Ein Preis**anstieg** während des Wartens zählt als echter negativer Verlust —
+in ct/L und in € — statt auf 0 gekappt zu werden. Zwei Größen stehen
+nebeneinander und dürfen nicht verwechselt werden (beide aus denselben
+Bootstrap-Pfaden, je Pfad `m = min_{t∈Fenster} p(t)` bzw. das gewählte
+Fenster-Quantil, siehe WP2):
+
+| Größe | Formel | Kappung | Bedeutung |
+|---|---|---|---|
+| `expected_saving_eur` (`app/pside.expected_saving`, historischer API-Name) | `max(0, (Anker − Median(m)) × Liter)` | bei 0 gekappt | **Typischer** Vorteil (Median): „im günstigsten Moment bis zu …“. Kein Erwartungswert, keine Verlustbilanz. Bleibt die €-Basis der Entscheidungstabelle und des Settlements. |
+| `expected_net_saving_eur` (`app/pside.expected_net_saving`, Phase 3) | `Mittel((Anker − m) × Liter)` über alle Pfade | **signiert** (negativ erlaubt) | **Echter Erwartungswert** des Nutzens: gewichtete Gewinn-/Verlustbilanz. Ein Anstieg zählt negativ, ein kleiner Vorteil positiv. |
+| `worst_case_saving_eur` (`app/decision_policy.worst_case_saving`) | `(Anker − q90(m)) × Liter`, `q90` = 90-%-Quantil der Fensterminima | **signiert** (seit Phase 3) | Ersparnis im ungünstigen Zehntel der Pfade. Liegt `q90` über dem Anker, ist das Ergebnis ein negativer Verlust (z. B. −19 ct/L → −7,60 € bei 40 L). |
+| `worst_case_saving_ct_per_liter` | `(Anker − q90(m)) × 100` | **signiert** | Dasselbe ungünstige Quantil als Preisabstand in ct/L; direkt aus den Draws berechnet, nicht aus gerundeten Euro zurückgerechnet. |
+| `risk_adjusted_saving_eur` (`app/decision_policy.risk_adjusted_saving`) | `Erwartung − Gewicht × max(0, Erwartung − Worst-Case)` | Ergebnis darf negativ werden | Tankstand-gewichteter Abschlag (Gewicht 0 ab 50 % Füllstand, 1 ab 10 %). Bei vollem Tank unverändert; bei knappem Tank kann ein schweres Warterisiko das Ergebnis negativ drücken. |
+
+Wo sie stehen: `primary.expected_saving_eur` / `primary.expected_net_saving_eur`,
+je Fenster `windows_today[].expected_saving_eur` / `expected_net_saving_eur`,
+`decision_policy.risk.{expected_saving_eur, expected_net_saving_eur,
+worst_case_saving_eur, worst_case_saving_ct_per_liter, risk_adjusted_saving_eur}` und im Advice-Snapshot
+(`expected_saving_eur`, `expected_net_saving_eur`, `reachable_quantile`).
+Der `benefit_contract.potential` beschreibt weiterhin nur die gekappte
+Median-Größe (`losses_included: false`) — der signierte Erwartungswert ist
+eine eigene, zusätzliche Größe, kein Ersatz für `p_better`.
+
+## Erreichbares Fenster-Quantil (Phase 3, WP2, seit 0.86.0)
+
+Das ex-post-Pfad-Minimum `min_{u∈W} P_u` ist die theoretische Untergrenze,
+aber kein im Alltag treffbarer Preis — ein einzelner 5-Min-Dip bestimmt das
+Fenster. Als realistischere Größe dient das **erreichbare Fenster-Quantil**
+innerhalb des 60–120-Min-Fensters, je Pfad:
+
+- `None` = ex-post-Minimum (klassisch, **produktiv**),
+- `0.25` = 25-%-Perzentil (Kandidat, tatsächliche Erreichbarkeit nicht belegt),
+- `0.50` = Fenster-Median (konservativer).
+
+Berechnung in `engine/probabilities.py` (`block_quantile`,
+`sliding_block_quantile`), Konstanten in `engine/timeblocks.py`
+(`REACHABLE_QUANTILES`). `app/model_jobs._draws` publiziert
+`quantile_25`/`quantile_50` (komprimiert) plus `sliding_q25`/`sliding_q50`
+neben den Minima. **Nicht freigegeben:** `app/decide` lehnt Quantil-Anfragen
+über Settings, `TANKAPP_REACHABLE_QUANTILE` und Request-Parameter mit
+`reachable_quantile_not_released` ab, bevor ein Snapshot geschrieben wird.
+Das Settlement bewertet derzeit das Minimum-Ereignis, nicht ein Zeitquantil;
+ein experimentelles Quantil darf deshalb weder live noch im Replay Evidenz
+für diesen Vertrag erzeugen. Bereits gespeicherte Quantil-Snapshots werden
+bei Gate und Frühkalibrierung ausgeschlossen. Die Quantilmatrizen bleiben
+für isolierte Diagnose verfügbar; bei angeschnittenen Blöcken gibt es keine
+Quantil-Suffix-Draws.
+
+**A/B-Status:** `data-tools/ab_policy_backtest.py` vergleicht die
+prognostizierten Größen paarweise auf denselben Draws. Es simuliert weder
+Kaufentscheidungen noch tatsächliche Kaufpreise und ist **kein** Nachweis für
+realisierte Ersparnis, Verlust- oder Empfehlungsquote. Sein exploratives
+Zeilen-Bootstrap berücksichtigt Abhängigkeiten zwischen Stationen und
+Zeitfenstern nicht. Prognosen ohne Preisanker (`last_price` oder `price`)
+werden übersprungen, statt einen Preis zu erfinden. Daher kann das Werkzeug
+keine Übernahme begründen.
+
+**Isolierter gepaarter Replay:** `data-tools/paired_policy_replay.py` passt
+je Ursprung einmal auf strikt davor liegende Daten, veröffentlicht einmal und
+rechnet Minimum, q25, q50 sowie ein Minimum mit der alten Risikokappung auf
+exakt diesem Stand. Die alte Risikoregel wird nur als Forschungsarm nach
+Commit `aa26d1389f2b35948b13d5f166af99d1e2f66d9e` rekonstruiert: Worst-Case und
+risikogewichtete Ersparnis werden jeweils bei null gekappt; alle übrigen
+Eingaben und Regeln sind aktuell und identisch. Dies ist kein vollständiger
+Vergleich zweier Softwarestände. `risk_comparison` zeigt die beiden Kennzahlen,
+Differenz, Paarabdeckung und Anzahl abweichender Aktionen rein deskriptiv.
+Ohne Tankstand unter 50 % bleibt das Risikogewicht null. Fehlende oder nicht
+übereinstimmende Draw-Artefakte sowie angeschnittene Quantilfenster werden
+nicht still durch Minima ersetzt. Der private Forschungspfad schreibt weder
+Advice-Snapshots noch Verfügbarkeitsmetriken oder Kalibrierung. Im Shadow wird
+nur M7 hypothetisch freigegeben, die übrigen Sperren gelten. Jeder Fold hat
+leere Scratch-Hysterese und keine persönlichen Belege.
+
+Die **vorab feste Kaufregel** kauft bei „jetzt“ bzw. ohne Empfehlung am
+frischen Anker; bei „warten“ beim ersten beobachteten offenen Preis im Fenster,
+der den zum Ursprung berechneten Zielpreis erreicht, sonst zum festen
+Fensterende mit maximal zehn Minuten alter offener Beobachtung. Bei einer
+Alternative wird der Preis am konservativ berechneten Ankunftszeitpunkt und
+der Umweg berücksichtigt. Ohne hinreichende Beobachtung wird die gesamte
+Paarung ausgeschlossen, niemals der spätere Tiefstpreis gewählt. Das Ergebnis
+ist ein **simulierter**, kein durch einen Tankbeleg nachgewiesener Kauf.
+
+Der Bericht vergleicht mittlere Ersparnis in € und ct/L, Verlust-, Empfehlungs-
+und Wartequote sowie Fehlfälle nach einem beobachteten kurzen Dip (Erholung
+innerhalb zehn Minuten bis zum simulierten Kauf, Kauf verfehlt 1 ct/L). Das 97,5-%-Intervall je
+Kandidat korrigiert die zwei Kandidatenvergleiche nach Bonferroni und
+resampelt Tage, nicht einzelne Fenster; längere zeitliche Abhängigkeiten sind
+damit nicht vollständig erfasst. `positive_evidence` verlangt
+einen als eingefroren bestätigten echten Holdout, mindestens 30 bewertbare
+Tage, mindestens 90 % Paarabdeckung und eine positive untere Intervallgrenze;
+die Bestätigung der Unberührtheit ist eine Betreiberangabe, keine automatisch
+verifizierte Tatsache. Auch ein solcher Befund schaltet **nichts automatisch**
+frei und ersetzt weder Datenqualitätsprüfung noch einen zum Quantilereignis
+passenden Gate-/Settlement-Vertrag. Beispieldaten und fehlende Abdeckung bleiben
+`inconclusive`. Der Default bleibt `None`, solange der echte NAS-Lauf und die
+Freigabe ausstehen. Ablauf: [Betrieb](../betrieb/BETRIEB.md#modellvertrag-rollout-phase-3-wp3-seit-0860).
 
 ## Entscheidungsfreigabe als Produkt-Blocker (A5/M7, seit 0.70.0)
 

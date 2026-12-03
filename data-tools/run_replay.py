@@ -16,7 +16,8 @@ Beispiele:
 
     # Echtes äußeres Abnahmeset (Freigabelauf, Rolle acceptance)
     .venv/bin/python data-tools/run_replay.py \\
-        --holdout data/acceptance/holdout.csv --role acceptance
+        --holdout data/acceptance/holdout.csv --role acceptance \\
+        --first-day 2026-10-01 --last-day 2026-10-04
 
 Report: ``results/replay/report.{json,md}`` (nicht versioniert).
 """

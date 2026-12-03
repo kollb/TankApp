@@ -15,9 +15,9 @@ Ursprungsstunden, 23-/25-Stunden-Tage, Regime und Datenqualitäten:
   ``acceptance`` im Report) — bis dahin bleibt die Hardware-/Datenabnahme
   offen (docs/planung/LUECKEN.md).
 * **Kennzahlen getrennt**: Quantilgüte (q50-MAE, PICP 50/95, PIT), Schärfe
-  (PI95-Breite), Ereignis-Brier (P_besser), Reliability (Bins + ECE),
-  Nettonutzen und Regret der Tagesentscheidung — je Slice Fuel/Pooling/
-  Modellvertrag/Horizont/Datenqualität.
+  (PI95-Breite), Ereignis-Brier (P_correct), Reliability (Bins + ECE),
+  sowie rückblickende Fenster-/Vergleichsminima als Orakel-Kennzahlen.
+  Slices: Fuel/Pooling/Modellvertrag/Horizont/Datenqualität.
 * **Unsicherheit** in Tages- und Regimeblöcken (Block-Bootstrap-KIs).
 * **Maschinenlesbarer Report** (``report.json`` + ``report.md``) mit den
   **vorab definierten Akzeptanzmargen** ``REPLAY_ACCEPTANCE`` — das Ergebnis
@@ -57,8 +57,8 @@ DECISION_PARAMS: dict[str, Any] = {
 
 # A21-B5.3: Akzeptanzmargen — **vor** jedem Lauf festgelegt (Engineering-
 # Defaults, keine nachträglich gesetzten Tore). ``band`` = Zielwert ± Toleranz;
-# ``max`` = Obergrenze. Gültig je Slice ab mindestens drei Folds;
-# das Gesamturteil ist die Konjunktion aller getroffenen Margen.
+# ``max`` = Obergrenze. Der Report prüft nur die Gesamtkennzahlen, nicht
+# einzelne Slices oder eine Mindestzahl von Folds; kein Freigabenachweis.
 REPLAY_ACCEPTANCE: dict[str, dict[str, float]] = {
     "picp50": {"target": 0.50, "tolerance": 0.15},
     "picp95": {"target": 0.95, "tolerance": 0.10},
@@ -98,7 +98,7 @@ class ReplayFold:
     sharpness95_ct: float | None = None
     pit_values: list[float] = field(default_factory=list)
     event_p: float | None = None
-    event_outcome: int | None = None
+    event_outcome: float | None = None
     net_benefit_ct: float | None = None
     regret_ct: float | None = None
     action: str | None = None
@@ -112,6 +112,7 @@ class ReplayFold:
     # Replay-Evidenz in den Store; im Report steht nur die Bewertung, nicht
     # der ganze Snapshot.
     evidence: dict[str, Any] | None = None
+    research: dict[str, Any] | None = None
     error: str | None = None
 
     def as_dict(self) -> dict[str, Any]:
@@ -242,8 +243,8 @@ def quantile_pit(joined: pd.DataFrame) -> list[float]:
     return out
 
 
-def event_scores(p_values: list[float], outcomes: list[int]) -> dict[str, Any]:
-    """Ereignis-Brier und Reliability (ECE) über P_besser-Bins."""
+def event_scores(p_values: list[float], outcomes: list[float]) -> dict[str, Any]:
+    """Ereignis-Brier und Reliability (ECE) über gepaarte P-/Outcome-Werte."""
     if not p_values:
         return {"event_brier": None, "ece": None, "bins": []}
     p = np.asarray(p_values, dtype=float)
@@ -282,12 +283,13 @@ def decision_scores(
     anchor: float | None,
     truth: pd.Series,
 ) -> dict[str, float | None]:
-    """Nettonutzen und Regret der Tagesentscheidung (ct, Konzept §6).
+    """Ex-post-Fensterminimum und Orakelabstand (ct), keine ausführbare Policy.
 
-    Politik folgt der Empfehlung: ``warten`` kauft am realisierten Minimum
-    des empfohlenen Fensters, ``jetzt`` am Anker. Der Orakel-Vergleich kauft
-    am Tagesminimum. ``regret_ct = orakel − politik`` (ct, nie kleiner 0
-    gerundet); ``net_benefit_ct`` ist der realisierte Nutzen der Politik.
+    Für ``warten`` wird rückblickend das spätere Fensterminimum ausgewählt;
+    dafür braucht man Wissen über die Zukunft. ``jetzt`` erhält den Anker.
+    Auch der Vergleich mit dem Minimum der übergebenen Wahrheit ist ein
+    Orakel. Diese historischen Kennzahlen belegen keinen real erzielbaren
+    Kaufpreis und dürfen nicht als WP2-Policy-Abnahme verwendet werden.
     """
     if anchor is None or truth is None or not len(truth):
         return {"net_benefit_ct": None, "regret_ct": None}
@@ -512,25 +514,42 @@ def synthetic_holdout(
     return pd.concat(rows, ignore_index=True)
 
 
+def _settlement_truth(dataset: pd.DataFrame, station: str) -> pd.Series:
+    """Beobachtete offene Preise für die nachträgliche Settlement-Abrechnung."""
+    if "status" not in dataset.columns:
+        return pd.Series(dtype=float, index=pd.DatetimeIndex([], tz="UTC"))
+    selected = dataset.loc[
+        (dataset["station_id"] == station) & (dataset["status"] == "open")
+    ].set_index("timestamp")
+    return selected["price"]
+
+
 def fold_evidence(
     snapshot: dict[str, Any] | None,
     origin: pd.Timestamp,
     truth_by_station: dict[str, pd.Series],
+    *,
+    observed_through: pd.Timestamp | None,
 ) -> dict[str, Any]:
     """Tagesbeweis aus dem Ledger-Snapshot + historischer Realisierung.
 
     Der Snapshot trägt die **Tabellenaktion** (``action``) und die
     Verteilungs-P (``p_correct``/``p_source``), also genau das, was im
     Shadow-Betrieb gemessen wird. Die Realisierung kommt aus den
-    historischen Preisen **nach** dem Ursprung — der Replay braucht dafür
-    keinen InfluxDB-Lesezugriff zur Abrechnungszeit.
+    historischen Preisen im Settlement-Fenster inklusive Slack — der Replay
+    braucht dafür keinen InfluxDB-Lesezugriff zur Abrechnungszeit.
 
     Abrechnungsregeln sind dieselben wie im Live-Settlement
     (``app/feedback.py::_settle_one_snapshot``, θ = 1 ct/L, gleiche
     Gleichstandsregel): Nur so sind Replay- und Live-Zeilen im Gate
     vergleichbar.
     """
-    from .feedback import _parse_ts
+    from .feedback import (
+        WAIT_SLACK_AFTER_MINUTES,
+        WAIT_SLACK_BEFORE_MINUTES,
+        _finite_price,
+        _parse_ts,
+    )
     from .outcomes import symmetric_threshold_outcome, threshold_outcome
 
     newest = snapshot
@@ -548,24 +567,41 @@ def fold_evidence(
             "action": action,
             "decline_reason": newest.get("decline_reason"),
         }
-    truth = truth_by_station.get(str(newest.get("station_id")))
+    # Live-Settlement bewertet bei einer Alternative deren Station; nie die
+    # eigene Station als stillen Ersatz verwenden.
+    station_id = (
+        newest.get("alt_station_id")
+        if action == "refuel_elsewhere"
+        else newest.get("station_id")
+    )
+    if not station_id:
+        return {"reason": "no_station", "action": action}
+    truth = truth_by_station.get(str(station_id))
     if truth is None or truth.empty:
         return {"reason": "no_truth", "action": action}
     start = _parse_ts(newest.get("window_start"))
     end = _parse_ts(newest.get("window_end"))
-    window = truth
-    if start is not None and end is not None:
-        window = truth.loc[(truth.index >= start) & (truth.index <= end)]
-    if window.empty:
-        window = truth.loc[truth.index > origin]
-    if window.empty:
+    if start is None or end is None or end < start:
+        return {"reason": "no_window", "action": action}
+    # Dieselben Zeitgrenzen wie das Live-Settlement, aber kein beliebiger
+    # Fallback auf den Rest des Tages bei einer Lücke.
+    lo = start - pd.Timedelta(minutes=WAIT_SLACK_BEFORE_MINUTES)
+    hi = end + pd.Timedelta(minutes=WAIT_SLACK_AFTER_MINUTES)
+    # Ein abgeschnittener Export darf nicht als vollständiges Fenster gelten:
+    # sonst kann ein späterer Preis fehlen und die Gate-Evidenz verzerrt sein.
+    # Der letzte Zeitstempel ist nur eine konservative Untergrenze der
+    # Datenreichweite, kein Beweis für Lückenfreiheit einzelner Stationen.
+    if observed_through is None or pd.isna(observed_through) or observed_through < hi:
+        return {"reason": "incomplete_settlement_window", "action": action}
+    window = truth.loc[(truth.index >= lo) & (truth.index <= hi)]
+    prices = [_finite_price(value) for value in window]
+    prices = [value for value in prices if value is not None]
+    if not prices:
         return {"reason": "no_realized_price", "action": action}
-    anchor = newest.get("price_now")
-    try:
-        anchor_value = float(anchor)
-        p_real = float(window.min())
-    except (TypeError, ValueError):
+    anchor_value = _finite_price(newest.get("price_now"))
+    if anchor_value is None:
         return {"reason": "no_emit_price", "action": action}
+    p_real = min(prices)
     saving = anchor_value - p_real
     theta = 0.01
     if action == "wait":
@@ -586,6 +622,16 @@ def fold_evidence(
     }
 
 
+def _event_pair_from_evidence(
+    evidence: dict[str, Any],
+) -> tuple[float | None, float | None]:
+    """Gepaarte Wahrscheinlichkeit und Kredit des Gate-Ereignisses."""
+    from .feedback import gate_row_from
+
+    row = gate_row_from(evidence.get("snapshot"), evidence)
+    return (row["p"], row["outcome"]) if row is not None else (None, None)
+
+
 def run_fold(
     *,
     dataset: pd.DataFrame,
@@ -597,6 +643,7 @@ def run_fold(
     params: dict[str, Any] | None = None,
     legacy_history_rows: int = 0,
     fuel: str = "e10",
+    research_callback: Callable[..., dict[str, Any]] | None = None,
 ) -> ReplayFold:
     """Ein Fold: echte Produktionskette ab ``origin`` + Bewertung.
 
@@ -688,9 +735,14 @@ def run_fold(
         ]
 
         truth_by_station: dict[str, pd.Series] = {}
+        settlement_truth: dict[str, pd.Series] = {}
         for station in stations:
             part = after.loc[after["station_id"] == station].set_index("timestamp")
             truth_by_station[station] = part["price"].astype(float)
+            # Settlement benutzt wie live nur offene Beobachtungen und kann
+            # den 30-Minuten-Slack vor dem Ursprung umfassen. Diese Werte
+            # fließen ausschließlich in die nachträgliche Abrechnung.
+            settlement_truth[station] = _settlement_truth(dataset, station)
         per_station_scores: list[tuple[str, dict[str, Any]]] = []
         for row in published.get("forecasts", []):
             if str(row.get("fuel") or "").lower() != fuel:
@@ -731,6 +783,18 @@ def run_fold(
             query=_query,
             clock=lambda: origin.to_pydatetime(),
         )
+        if research_callback is not None:
+            # Die Forschung erhält den exakt selben einmal gefitteten Stand;
+            # sie läuft vor jedem Ledger-Schreibvorgang ausschließlich in Scratch.
+            fold.research = research_callback(
+                live=live,
+                publication=published,
+                params=dict(params or DECISION_PARAMS),
+                origin=origin,
+                dataset=dataset,
+                fuel=fuel,
+            )
+            return fold
         # A21-B5.4: Der Ledger-Snapshot wird **in-memory** mitgenommen — die
         # 90-Tage-Retention lagert historische Tage beim Speichern aus, auf
         # der Platte wäre der Tagesbeweis nach dem Lauf nicht mehr da.
@@ -748,9 +812,6 @@ def run_fold(
         primary = decision.get("primary") or {}
         fold.action = primary.get("action")
         anchor = (primary.get("station") or {}).get("price_now")
-        # Ereignis-P wie im Ledger: p_correct der Empfehlung gegen
-        # „Warten lohnt“ (realisierter Tiefstpreis unter Anker).
-        fold.event_p = primary.get("p_correct")
         window = primary.get("recommended_window") or {}
         best_id = (primary.get("station") or {}).get("id") or (
             stations[0] if stations else ""
@@ -787,9 +848,6 @@ def run_fold(
         anchor_ts = origin
         if truth is not None and anchor is not None:
             realized = truth.loc[truth.index > anchor_ts].dropna()
-            fold.event_outcome = int(
-                bool(len(realized)) and float(realized.min()) < float(anchor),
-            )
             decision_result = decision_scores(
                 fold.action,
                 window.get("start"),
@@ -809,8 +867,15 @@ def run_fold(
         # A21-B5.4: Der Tagesbeweis wird **vor** der Bewertung des Gates
         # abgeleitet — er beschreibt den Snapshot, nicht das Verdict.
         fold.evidence = fold_evidence(
-            captured.get("snapshot"), origin, truth_by_station
+            captured.get("snapshot"),
+            origin,
+            settlement_truth,
+            observed_through=dataset["timestamp"].max(),
         )
+        # P(correct) muss zur tatsächlich abgerechneten Aktion, Station,
+        # Fenster- und Schwellenregel gehören. Fehlende Evidenz darf keinen
+        # künstlichen Misserfolg erzeugen; Ties zählen wie im Gate halb.
+        fold.event_p, fold.event_outcome = _event_pair_from_evidence(fold.evidence)
         legacy = legacy_mixed_verdict(store)
         fold.gate_legacy_calibrated = legacy.get("calibrated")
         fold.gate_legacy_n = legacy.get("gate_n")
@@ -866,6 +931,12 @@ def run_replay(
         ),
         "horizons": list(horizons),
         "legacy_history_rows": legacy_history_rows,
+        "decision_score_contract": {
+            "window_price": "ex_post_minimum",
+            "executable_policy": False,
+            "policy_ab_acceptance": False,
+            "warning": "Fensterminimum mit Zukunftswissen; kein realer Kaufpreis.",
+        },
         "overall": overall,
         "slices": _slice_overview(folds),
         "margins": evaluate_margins(overall),
@@ -989,9 +1060,13 @@ def _slice_overview(folds: list[ReplayFold]) -> dict[str, Any]:
 def _overall_metrics(folds: list[ReplayFold]) -> dict[str, Any]:
     ok = [f for f in folds if not f.error]
     pits = [p for f in ok for p in f.pit_values]
+    event_pairs = [
+        (f.event_p, f.event_outcome)
+        for f in ok
+        if f.event_p is not None and f.event_outcome is not None
+    ]
     events = event_scores(
-        [f.event_p for f in ok if f.event_p is not None],
-        [f.event_outcome for f in ok if f.event_p is not None],
+        [p for p, _ in event_pairs], [outcome for _, outcome in event_pairs]
     )
     regrets = [f.regret_ct for f in ok if f.regret_ct is not None]
     nets = [f.net_benefit_ct for f in ok if f.net_benefit_ct is not None]
@@ -1057,7 +1132,10 @@ def write_replay_report(result: dict[str, Any], out_dir: Path) -> tuple[Path, Pa
         f"{overall['n_folds']} Folds ({overall['n_failed']} fehlgeschlagen).",
         f"- Operator: {result['operator']} — Dateneingänge strikt vor dem "
         "Fold-Ursprung.",
-        "- Akzeptanzmargen waren vor dem Lauf festgelegt (REPLAY_ACCEPTANCE).",
+        "- Margen prüfen nur Gesamtkennzahlen, ohne Mindestzahl oder Slice-Prüfung; "
+        "kein Freigabenachweis.",
+        "- Achtung: Nettonutzen und Regret verwenden rückblickend das "
+        "Fensterminimum. Kein ausführbarer Kauf und kein Policy-A/B-Nachweis.",
         "",
         "## Abnahme-Manifest",
         "",
