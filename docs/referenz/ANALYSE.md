@@ -369,7 +369,7 @@ Seit 2026-04-01 dürfen Tankstellen Preis nur um 12:00 Uhr erhöhen; Senkungen j
 
 1. Strukturmodell: Mittags-Schritt nach 12:00 ab Gesetzesbeginn
 2. Prognose-Projektion: Median und Bootstrap-Pfade je Segment [12:00, nächste 12:00) auf nicht-steigend projiziert (Pool-adjacent-violators)
-3. Datenqualität: beobachtete Anstiege ≥1ct ohne erlaubten 12:00 Punkt werden als `law_rise_outside_noon` gezählt, nicht still gelöscht
+3. Datenqualität: beobachtete Anstiege über 1 ct ohne erlaubten 12:00-Punkt im Beobachtungsintervall werden als `law_rise_outside_noon` gezählt, nicht still gelöscht
 
 ### Backtest & Güte
 

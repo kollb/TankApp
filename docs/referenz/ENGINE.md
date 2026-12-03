@@ -128,11 +128,18 @@ erhöhen; Senkungen sind jederzeit möglich (`price_law_local` in der
    begannen (z. B. in alten Backtests), werden nicht projiziert. NaN bleibt
    NaN — über Lücken hinweg wird nicht gekoppelt.
 3. **Datenqualität statt stiller Korrektur:** Beobachtete Anstiege von
-   mindestens 1 ct, deren 5-Minuten-Intervall keinen erlaubten 12:00-Uhr-Punkt
-   enthält, werden im Fit als `law_rise_outside_noon` gezählt und im
-   Backtest-Report ausgewiesen. Solche Punkte sind mögliche Datenartefakte
-   (z. B. gemeldete Zwischenstände) oder Regelverstöße; sie verbleiben im
-   Modell und werden nicht still gelöscht.
+   mehr als 1 ct, deren Intervall zwischen den tatsächlichen Poll-Zeitpunkten
+   keinen erlaubten 12:00-Uhr-Punkt enthält, werden im Fit als
+   `law_rise_outside_noon` gezählt und im Backtest-Report ausgewiesen.
+   Die aufgerundeten Verfügbarkeits-Rasterpunkte sind nicht die Poll-Zeitpunkte:
+   Ein Poll um 12:00:02 ist erst um 12:05 verfügbar, darf aber einen Anstieg
+   im tatsächlichen Intervall um 12:00 nicht als Regelverstoß markieren.
+   Fehlende oder ungültige Zeit-Herkunft bei einem zu prüfenden Preisanstieg
+   bricht den Fit ab. Der Vergleich überbrückt keine ungültigen/geschlossenen
+   Preiszustände; der wahre Änderungszeitpunkt zwischen zwei Polls bleibt
+   unbekannt. Solche Punkte sind mögliche Datenartefakte (z. B. gemeldete
+   Zwischenstände) oder Regelverstöße; sie verbleiben im Modell und werden
+   nicht still gelöscht. Backtest-Cache-Schema 6 invalidiert ältere Diagnosen.
 
 <details>
 <summary>Entwicklerdiagnose und manuelle Einzelwerkzeuge — nur bei Bedarf</summary>
