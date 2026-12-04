@@ -12,6 +12,7 @@ Serverantworten (siehe [Browser-Integration](#browser-integration-gemockt-und-oh
 
 ## Inhaltsverzeichnis
 
+- [CI und Bildparität](#ci-und-bildparität)
 - [Was gemessen wird](#was-gemessen-wird)
 - [Frontend-Unit-Tests (Vitest)](#frontend-unit-tests-vitest)
 - [Der Demo-Stack](#der-demo-stack)
@@ -24,6 +25,16 @@ Serverantworten (siehe [Browser-Integration](#browser-integration-gemockt-und-oh
 - [Offen](#offen)
 
 ---
+
+## CI und Bildparität
+
+Die Python-Testdateien laufen bei Push und Pull Request in drei parallelen
+Jobs (`-n auto --dist loadfile`). Auf `main` prüft `nas-image` das gebaute
+Bild mit einer Smoke-Suite; die vollständige Suite im Bild läuft wöchentlich
+und auf Abruf in `.github/workflows/image-parity.yml`. Damit wird sie nicht
+bei jedem Push doppelt ausgeführt. Der BuildKit-Cache beschleunigt
+Wiederholungs-Builds; ein kalter Build und externe Runner-/Downloadzeiten sind
+nicht durch ein lokales Laufzeitbudget garantiert.
 
 ## Was gemessen wird
 

@@ -62,14 +62,6 @@ HOURS = list(range(24))
 BASES = ("overall", "hour")
 
 
-def _berlin_dow_hour(ts: dt.datetime):
-    try:
-        b = ts.astimezone(BERLIN)
-    except Exception:
-        b = ts
-    return b.weekday(), b.hour
-
-
 def _as_utc(ts: dt.datetime) -> dt.datetime:
     """Naive Zeitstempel als UTC lesen — sonst wirft min()/max() TypeError."""
     return ts if ts.tzinfo is not None else ts.replace(tzinfo=dt.timezone.utc)
@@ -212,3 +204,212 @@ def build_heatmap(
         "law_floor": law_floor.isoformat() if law_floor is not None else None,
         "points_before_law": before,
     }
+
+
+def build_heatmap_incremental(
+    points: list[dict],
+    kind: str = "level",
+    station_id: str | None = None,
+    basis: str = "overall",
+    law_floor: dt.datetime | None = None,
+    previous: dict | None = None,
+):
+    """Recompute only changed cells while preserving the 7×24 contract.
+
+    The input is still the complete, unchanged Influx query.  Cell fingerprints
+    include *all* samples (including duplicates and station identity); global
+    probability references are part of each affected fingerprint. This detects
+    corrections, deletions, expired points and changing comparison medians.
+    The returned private state is JSON-safe and may be persisted with the result.
+    """
+    import hashlib
+    import json
+
+    if basis not in BASES:
+        raise ValueError("invalid_basis")
+    floor = _as_utc(law_floor) if law_floor is not None else None
+    valid = [
+        p
+        for p in points
+        if isinstance(p.get("timestamp"), dt.datetime)
+        and p.get("price") is not None
+        and math.isfinite(p["price"])
+    ]
+    before = sum(
+        1 for p in valid if floor is not None and _as_utc(p["timestamp"]) < floor
+    )
+    valid = [p for p in valid if floor is None or _as_utc(p["timestamp"]) >= floor]
+    stamps = [_as_utc(p["timestamp"]) for p in valid]
+    selected = [
+        p for p in valid if station_id is None or p.get("station_id") == station_id
+    ]
+    stations = {p["station_id"] for p in selected if p.get("station_id") is not None}
+    cells = {}
+    hour_prices = {}
+    if valid:
+        local_inputs = [
+            p["timestamp"].astimezone(BERLIN)
+            if p["timestamp"].tzinfo is None
+            else p["timestamp"]
+            for p in valid
+        ]
+        local = pd.to_datetime(local_inputs, utc=True).tz_convert(BERLIN)
+        frame = pd.DataFrame({"dow": local.day_of_week, "hour": local.hour})
+        for key, positions in frame.groupby(["dow", "hour"]).indices.items():
+            cells[key] = [valid[index] for index in positions]
+        if kind != "level" and not station_id and basis == "hour":
+            for hour, positions in frame.groupby("hour").indices.items():
+                hour_prices[hour] = [valid[index]["price"] for index in positions]
+    overall = (
+        _median([p["price"] for p in valid])
+        if kind != "level" and not station_id and basis == "overall"
+        else None
+    )
+    hourly = (
+        {hour: _median(prices) for hour, prices in hour_prices.items()}
+        if kind != "level" and not station_id and basis == "hour"
+        else {}
+    )
+    previous_cells = (
+        previous.get("cells", {})
+        if isinstance(previous, dict) and previous.get("version") == 1
+        else {}
+    )
+    if not isinstance(previous_cells, dict):
+        previous_cells = {}
+
+    def checksum(entry):
+        return hashlib.sha256(
+            json.dumps(
+                [
+                    entry["signature"],
+                    entry["value"],
+                    entry["count"],
+                    entry["reference_count"],
+                ],
+                ensure_ascii=False,
+                separators=(",", ":"),
+                allow_nan=False,
+            ).encode()
+        ).hexdigest()
+
+    state = {"version": 1, "cells": {}, "recomputed_cells": 0}
+    matrix = [[None] * 24 for _ in range(7)]
+    counts = [[0] * 24 for _ in range(7)]
+    reference_counts = None if kind == "level" else [[0] * 24 for _ in range(7)]
+    for dow in range(7):
+        for hour in range(24):
+            rows = cells.get((dow, hour), [])
+            reference = hourly.get(hour) if basis == "hour" else overall
+            if reference_counts is not None and not station_id:
+                reference_counts[dow][hour] = (
+                    len(hour_prices.get(hour, [])) if basis == "hour" else len(valid)
+                )
+            if not rows:
+                continue
+            # Only price and station determine a cell's result; timestamp changes
+            # inside that cell still update the range independently below.
+            digest_data = [
+                kind,
+                station_id,
+                basis,
+                reference if kind != "level" and not station_id else None,
+                bool(selected),
+                sorted(
+                    json.dumps(
+                        [p.get("station_id"), p["price"]],
+                        ensure_ascii=False,
+                        default=str,
+                        separators=(",", ":"),
+                        allow_nan=False,
+                    )
+                    for p in rows
+                ),
+            ]
+            signature = hashlib.sha256(
+                json.dumps(
+                    digest_data,
+                    ensure_ascii=False,
+                    default=str,
+                    separators=(",", ":"),
+                    allow_nan=False,
+                ).encode()
+            ).hexdigest()
+            key = f"{dow}:{hour}"
+            cached = previous_cells.get(key)
+            if not (
+                isinstance(cached, dict)
+                and cached.get("signature") == signature
+                and type(cached.get("count")) is int
+                and 0 <= cached["count"] <= len(rows)
+                and "value" in cached
+                and (
+                    cached["value"] is None
+                    or (
+                        type(cached["value"]) in (int, float)
+                        and math.isfinite(cached["value"])
+                    )
+                )
+                and type(cached.get("reference_count")) is int
+                and 0 <= cached["reference_count"] <= len(rows)
+                and cached.get("checksum") == checksum(cached)
+            ):
+                state["recomputed_cells"] += 1
+                if kind == "level" or station_id:
+                    if (
+                        kind == "level"
+                        and station_id is not None
+                        and selected
+                        and not any(p.get("station_id") == station_id for p in rows)
+                    ):
+                        value, count, ref_count = None, 0, 0
+                    else:
+                        single = build_heatmap(
+                            rows, kind=kind, station_id=station_id, basis=basis
+                        )
+                        value = single["matrix"][dow][hour]
+                        count = single["counts"][dow][hour]
+                        ref_count = (
+                            single["reference_counts"][dow][hour]
+                            if single["reference_counts"] is not None
+                            else 0
+                        )
+                else:
+                    count = len(rows)
+                    value = (
+                        None
+                        if reference is None
+                        else round(
+                            sum(p["price"] <= reference + 1e-9 for p in rows)
+                            / count
+                            * 100,
+                            1,
+                        )
+                    )
+                    ref_count = 0
+                cached = {
+                    "signature": signature,
+                    "value": value,
+                    "count": count,
+                    "reference_count": ref_count,
+                }
+                cached["checksum"] = checksum(cached)
+            state["cells"][key] = cached
+            matrix[dow][hour] = cached["value"]
+            counts[dow][hour] = cached["count"]
+            if reference_counts is not None and station_id:
+                reference_counts[dow][hour] = cached["reference_count"]
+    return {
+        "days": DAYS,
+        "hours": HOURS,
+        "matrix": matrix,
+        "counts": counts,
+        "reference_counts": reference_counts,
+        "points": len(selected) if station_id else len(valid),
+        "stations": len(stations),
+        "basis": basis,
+        "range_from": min(stamps).isoformat() if stamps else None,
+        "range_to": max(stamps).isoformat() if stamps else None,
+        "law_floor": law_floor.isoformat() if law_floor is not None else None,
+        "points_before_law": before,
+    }, state

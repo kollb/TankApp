@@ -198,3 +198,56 @@ def test_lock_failure_returns_stale_without_starting_a_second_read(
     result = cached_heatmap(live, "Frankfurt")
     assert result["stale"] and not result["refreshing"]
     assert live.calls == 1
+
+
+def test_single_flight_is_shared_between_processes(tmp_path):
+    import multiprocessing
+    import os
+    import pytest
+
+    if os.name == "nt":
+        pytest.skip("fork-specific test; Windows uses msvcrt locking")
+    context = multiprocessing.get_context("fork")
+    live = FakeLive(tmp_path)
+    live.started = context.Event()
+    live.resume = context.Event()
+    live.block = True
+    process = context.Process(target=cached_heatmap, args=(live, "Frankfurt"))
+    process.start()
+    try:
+        assert live.started.wait(5)
+        other = FakeLive(tmp_path)
+        result = cached_heatmap(other, "Frankfurt")
+        assert result["refreshing"] and result["matrix"] == []
+        assert other.calls == 0
+    finally:
+        live.resume.set()
+        process.join(10)
+        if process.is_alive():
+            process.terminate()
+            process.join()
+    assert process.exitcode == 0
+    restarted = FakeLive(tmp_path)
+    assert cached_heatmap(restarted, "Frankfurt")["matrix"] == [[1]]
+    assert restarted.calls == 0
+
+
+def test_payload_corruption_cannot_be_served_as_fresh(tmp_path):
+    live = FakeLive(tmp_path)
+    cached_heatmap(live, "Frankfurt")
+    path = next((tmp_path / "runtime" / "cache").glob("heatmap_*.json"))
+    entry = json.loads(path.read_text())
+    entry["payload"]["matrix"] = [[999]]
+    path.write_text(json.dumps(entry))
+    restored = cached_heatmap(live, "Frankfurt")
+    assert restored["matrix"] == [[2]]
+    assert live.calls == 2
+
+
+def test_callers_cannot_mutate_cached_matrix(tmp_path):
+    live = FakeLive(tmp_path)
+    cached_heatmap(live, "Frankfurt")
+    result = cached_heatmap(live, "Frankfurt")
+    result["matrix"][0][0] = 999
+    assert cached_heatmap(live, "Frankfurt")["matrix"] == [[1]]
+    assert live.calls == 1

@@ -13,6 +13,7 @@ import tempfile
 import threading
 import time
 from collections import OrderedDict
+from copy import deepcopy
 import errno
 
 logger = logging.getLogger("tankapp.heatmap_cache")
@@ -78,6 +79,18 @@ def _key(settings, args):
     return hashlib.sha256(json.dumps(config, default=str).encode()).hexdigest()
 
 
+def _payload_digest(payload):
+    return hashlib.sha256(
+        json.dumps(
+            payload,
+            sort_keys=True,
+            ensure_ascii=False,
+            separators=(",", ":"),
+            allow_nan=False,
+        ).encode()
+    ).hexdigest()
+
+
 def _read(path):
     try:
         stat = path.stat()
@@ -93,6 +106,10 @@ def _read(path):
             and isinstance(data.get("computed_epoch"), (int, float))
             and isinstance(data.get("payload"), dict)
             and isinstance(data["payload"].get("matrix"), list)
+            and (
+                "payload_digest" not in data
+                or data["payload_digest"] == _payload_digest(data["payload"])
+            )
             and (
                 data.get("trigger_watermark") is None
                 or type(data["trigger_watermark"]) is int
@@ -163,6 +180,11 @@ def _write(path, value):
             os.unlink(name)
 
 
+def _cached_response(entry, *, stale, refreshing):
+    # Callers must not be able to mutate the process-wide cached matrix.
+    return {**deepcopy(entry["payload"]), "stale": stale, "refreshing": refreshing}
+
+
 def cached_heatmap(
     live,
     city,
@@ -188,7 +210,12 @@ def cached_heatmap(
 
     def calculate():
         trigger_at_start = _trigger_watermark(live.settings)
-        result = live.heatmap(*args)
+        incremental = getattr(live, "heatmap_incremental", None)
+        if callable(incremental):
+            prior = cached.get("cell_state") if cached else None
+            result, cell_state = incremental(*args, previous=prior)
+        else:
+            result, cell_state = live.heatmap(*args), None
         if result.get("error_code") is None:
             epoch = time.time()
             result = {
@@ -205,7 +232,9 @@ def cached_heatmap(
                     {
                         "computed_epoch": epoch,
                         "payload": result,
+                        "payload_digest": _payload_digest(result),
                         "trigger_watermark": trigger_at_start,
+                        "cell_state": cell_state,
                     },
                 )
             except (OSError, ValueError):
@@ -213,11 +242,11 @@ def cached_heatmap(
         return result
 
     if cached and _fresh(cached, _trigger_watermark(live.settings)):
-        return {**cached["payload"], "stale": False, "refreshing": False}
+        return _cached_response(cached, stale=False, refreshing=False)
     if cached:
         try:
             if 0 <= time.time() - retry_path.stat().st_mtime < 60:
-                return {**cached["payload"], "stale": True, "refreshing": False}
+                return _cached_response(cached, stale=True, refreshing=False)
         except OSError:
             pass
 
@@ -227,9 +256,18 @@ def cached_heatmap(
         if not _lock_file(lock):
             if cached:
                 lock.close()
-                return {**cached["payload"], "stale": True, "refreshing": True}
+                return _cached_response(cached, stale=True, refreshing=True)
             lock.close()
             return {
+                "city": city,
+                "fuel": fuel,
+                "kind": kind,
+                "weeks": weeks,
+                "station_id": station_id,
+                "basis": basis,
+                "window_days": weeks * 7,
+                "computed_at": None,
+                "data_watermark": None,
                 "days": [],
                 "hours": [],
                 "matrix": [],
@@ -242,7 +280,7 @@ def cached_heatmap(
             lock.close()
         logger.warning("Heatmap cache lock unavailable", exc_info=True)
         return (
-            {**cached["payload"], "stale": True, "refreshing": False}
+            _cached_response(cached, stale=True, refreshing=False)
             if cached
             else live.heatmap(*args)
         )
@@ -251,7 +289,7 @@ def cached_heatmap(
     current = _read(path)
     if current and _fresh(current, _trigger_watermark(live.settings)):
         lock.close()
-        return {**current["payload"], "stale": False, "refreshing": False}
+        return _cached_response(current, stale=False, refreshing=False)
 
     if cached and not background:
         try:
@@ -259,7 +297,7 @@ def cached_heatmap(
             return (
                 result
                 if result.get("error_code") is None
-                else {**cached["payload"], "stale": True, "refreshing": False}
+                else _cached_response(cached, stale=True, refreshing=False)
             )
         finally:
             lock.close()
@@ -283,7 +321,7 @@ def cached_heatmap(
                 lock.close()
 
         threading.Thread(target=refresh, daemon=True, name="heatmap-refresh").start()
-        return {**cached["payload"], "stale": True, "refreshing": True}
+        return _cached_response(cached, stale=True, refreshing=True)
     try:
         return {**calculate(), "stale": False, "refreshing": False}
     finally:

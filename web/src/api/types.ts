@@ -327,7 +327,7 @@ export interface ForecastResponse {
 export interface HeatmapResponse {
   stale?: boolean;
   refreshing?: boolean;
-  computed_at?: string;
+  computed_at?: string | null;
   data_watermark?: string | null;
   window_days?: number;
   generated_at: string;

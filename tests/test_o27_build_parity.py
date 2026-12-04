@@ -126,7 +126,9 @@ def test_pipeline_faehrt_die_suite_im_bild():
     text = TESTS_YML.read_text(encoding="utf-8")
     start = text.index("  nas-image:")
     job = text[start:]
-    assert re.search(r"docker build[^\n]*-f ops/nas/app/Dockerfile", job)
+    assert "docker/build-push-action@v6" in job
+    assert "file: ops/nas/app/Dockerfile" in job
+    assert "cache-from: type=gha,scope=nas-image" in job
     assert "Suite im Bild" in job, "der Job nennt den Nachweis nicht beim Namen"
     # Die Suite läuft im Bild (docker run … pytest), nicht auf dem Runner.
     assert re.search(r"docker run[^\n]*tankapp-web:check", job)
@@ -226,7 +228,7 @@ def test_check_bild_nennt_seinen_commit():
     sagen kann, welcher Stand läuft — genau die Frage, die B9 beantwortet.
     """
     job = TESTS_YML.read_text(encoding="utf-8").split("  nas-image:", 1)[1]
-    assert '--build-arg TANKAPP_BUILD_COMMIT="$GITHUB_SHA"' in job, (
+    assert "build-args: TANKAPP_BUILD_COMMIT=${{ github.sha }}" in job, (
         "das Check-Bild baut ohne Commit: /health.commit bliebe null, obwohl "
         "der Betrieb denselben Weg über compose.yml geht"
     )
@@ -243,14 +245,16 @@ def test_ci_test_shards_cover_every_test_file_once():
     assert "shard: [0, 1, 2]" in workflow
     assert "(NR-1)%3 == shard" in workflow
     assert "--dist loadfile" in workflow
+    command = next(
+        line.strip().rsplit(" > ", 1)[0]
+        for line in workflow.splitlines()
+        if line.strip().startswith("find tests -type f")
+    )
     shards = []
     for shard in range(3):
+        actual = command.replace("${{ matrix.shard }}", str(shard))
         result = subprocess.check_output(
-            [
-                "bash",
-                "-c",
-                f"find tests -type f \\( -name 'test_*.py' -o -name '*_test.py' \\) | sort | awk '(NR-1)%3 == {shard}'",
-            ],
+            ["bash", "-eo", "pipefail", "-c", actual],
             cwd=ROOT,
             text=True,
         )
@@ -262,3 +266,20 @@ def test_ci_test_shards_cover_every_test_file_once():
     }
     assert set.union(*shards) == expected
     assert sum(map(len, shards)) == len(expected)
+
+
+def test_image_full_suite_is_scheduled_and_push_uses_smoke_only():
+    main = TESTS_YML.read_text(encoding="utf-8").split("  nas-image:", 1)[1]
+    scheduled = (ROOT / ".github/workflows/image-parity.yml").read_text(
+        encoding="utf-8"
+    )
+    assert (
+        "tests/test_o27_build_parity.py tests/test_fast_quantile.py tests/test_heatmap.py"
+        in main
+    )
+    assert "schedule:" in scheduled and "workflow_dispatch:" in scheduled
+    assert "pull_request:" not in scheduled and "  push:" not in scheduled
+    assert (
+        'python -m pytest -q -p no:cacheprovider -n auto --dist loadfile"' in scheduled
+    )
+    assert "docker/build-push-action@v6" in scheduled

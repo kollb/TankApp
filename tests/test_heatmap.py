@@ -370,3 +370,34 @@ def test_http_stale_refresh_changes_etag_without_blocking(heat_settings):
         server.shutdown()
         server.server_close()
         thread.join(timeout=5)
+
+
+def test_incremental_cache_survives_restart_and_tracks_changed_cells(heat_settings):
+    import time
+    from app.heatmap_cache import cached_heatmap
+
+    rows = fourteen_days_rows()
+    live = LiveData(heat_settings, query=lambda *_: iter(rows), clock=lambda: NOW)
+    first = cached_heatmap(live, "Frankfurt", weeks=2)
+    path = next((heat_settings.runtime / "cache").glob("heatmap_*.json"))
+    entry = json.loads(path.read_text())
+    assert entry["cell_state"]["recomputed_cells"] > 1
+    entry["computed_epoch"] = time.time() - 901
+    path.write_text(json.dumps(entry))
+    # A fresh LiveData instance represents a server/worker restart.
+    restarted = LiveData(
+        heat_settings, query=lambda *_: iter(reversed(rows)), clock=lambda: NOW
+    )
+    second = cached_heatmap(restarted, "Frankfurt", weeks=2, background=False)
+    persisted = json.loads(path.read_text())
+    assert persisted["cell_state"]["recomputed_cells"] == 0
+    assert second["matrix"] == first["matrix"]
+    persisted["computed_epoch"] = time.time() - 901
+    path.write_text(json.dumps(persisted))
+    rows[0] = {**rows[0], "e10": "1.931"}
+    updated = cached_heatmap(restarted, "Frankfurt", weeks=2, background=False)
+    persisted = json.loads(path.read_text())
+    assert persisted["cell_state"]["recomputed_cells"] == 1
+    expected = restarted.heatmap("Frankfurt", weeks=2)
+    assert updated["matrix"] == expected["matrix"]
+    assert updated["counts"] == expected["counts"]

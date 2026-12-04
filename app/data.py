@@ -2417,6 +2417,9 @@ class LiveData:
         weeks=6,
         station_id=None,
         basis="overall",
+        *,
+        _cell_cache=None,
+        _state_sink=None,
     ):
         """Heatmaps DoW×Stunde: Niveau (Median) + Cheap-Probability.
 
@@ -2430,7 +2433,11 @@ class LiveData:
         sie beschreiben die Rechtslage vor dem Gesetz. ``law_floor`` und
         ``points_before_law`` im Payload machen den Schnitt sichtbar.
         """
-        from .heatmap import BASES as HEATMAP_BASES, build_heatmap
+        from .heatmap import (
+            BASES as HEATMAP_BASES,
+            build_heatmap,
+            build_heatmap_incremental,
+        )
         from .law import law_floor_utc
 
         if fuel not in FUELS:
@@ -2552,13 +2559,24 @@ class LiveData:
                 "influx_read_failed", e, rows_scanned=rows_scanned
             )
 
-        result = build_heatmap(
-            points,
-            kind=kind,
-            station_id=station_id,
-            basis=basis,
-            law_floor=law_floor_utc(self.settings),
-        )
+        if _state_sink is None:
+            result = build_heatmap(
+                points,
+                kind=kind,
+                station_id=station_id,
+                basis=basis,
+                law_floor=law_floor_utc(self.settings),
+            )
+        else:
+            result, state = build_heatmap_incremental(
+                points,
+                kind=kind,
+                station_id=station_id,
+                basis=basis,
+                law_floor=law_floor_utc(self.settings),
+                previous=_cell_cache,
+            )
+            _state_sink.update(state)
 
         return {
             "generated_at": now.isoformat(),
@@ -2592,6 +2610,12 @@ class LiveData:
             "points_before_law": result["points_before_law"],
             "error_code": None,
         }
+
+    def heatmap_incremental(self, *args, previous=None):
+        """Build the normal response plus private reusable per-cell state."""
+        state = {}
+        result = self.heatmap(*args, _cell_cache=previous, _state_sink=state)
+        return result, state
 
     def _heatmap_error(
         self,
