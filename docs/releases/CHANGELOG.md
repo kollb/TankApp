@@ -27,7 +27,9 @@ Bootstrap-Pfad eine horizontabhängige Drift-Störung
   der 12-Uhr-Projektion (B15) abgeschaltet: Die Störung ist je Pfad
   verschieden, die Dedup setzt aber bitgleiche Zeilen je Tageszug-Schlüssel
   voraus und würde die Streuung einer Gruppe auf einen Pfad zusammenfalten.
-  Ohne Drift dedupliziert die Projektion unverändert (bitgleich, Test).
+  Ohne Drift dedupliziert die Projektion unverändert (bitgleich, Test). Preis
+  ist Laufzeit (2000 Pfade, 168 h: 0,71 s → 1,69 s je Prognose); eine
+  vektorisierte PAVA wäre ein eigener Schritt.
 - **Ziehung.** Antithetisch (`±z`) und je Zeitpunkt median-zentriert, über
   `SeedSequence([seed, hours, LEVEL_DRIFT_SALT])` ableitbar — der
   Marktgleichlauf über Stationen (A11) und `shared_draws` bleiben erhalten.

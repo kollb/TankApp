@@ -171,7 +171,10 @@ Niveau-Drift-Störung:
   mit Drift würde die Projektion eines Pfads still auf seine Schlüsselgruppe
   geschrieben. Gemessen an 400 Ziehungen: ohne die Abschaltung 63
   überschriebene Pfade, bis zu 15 ct/L Abweichung. Ohne Drift bleibt die
-  Deduplizierung aktiv (bitgleich, Test).
+  Deduplizierung aktiv (bitgleich, Test). Der Preis ist Laufzeit: Die
+  Projektion rechnet dann jeden Pfad (2000 Pfade, 168 h: 0,71 s → 1,69 s je
+  Prognose). Bewusster Tausch — eine vektorisierte PAVA über alle Zeilen wäre
+  ein eigener Schritt mit eigenem Bitgleichheitsnachweis.
 - **Gemessene Grenze.** Der *veröffentlichte* `q50` läuft durch diese
   Projektion, und eine breitere Verteilung wird dort häufiger gepoolt: der
   Punktpfad kann um bis zu ~0,6 ct/L wandern (Median der Abweichung ~0,1
