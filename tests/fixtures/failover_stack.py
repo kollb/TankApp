@@ -114,14 +114,13 @@ def main():
             }
         }
         (root / "polling.json").write_text(json.dumps(metadata))
-        # Die Read-Edition ist die einzige Oberfläche (v6.0). Ohne gebautes
-        # Bundle dient „/“ einen ehrlichen 503 und die E2E-Spezifikationen
-        # gegen die Pi-Adresse schlagen fehl — also hart prüfen und den
-        # Build-Befehl nennen.
+        # Die Read-Edition ist die einzige Oberfläche (v6.0). Das Bundle
+        # ist versioniert — fehlt es trotzdem, dient „/“ einen ehrlichen
+        # 503 und die E2E-Spezifikationen schlagen fehl — also hart prüfen.
         if not install_read_edition(root / "templates"):
             raise SystemExit(
                 "rp2/dist fehlt oder ist unvollständig — "
-                "`npm --prefix web run build:rp2` vor dem E2E-Lauf ausführen."
+                "`npm --prefix web run build:rp2` ausführen und committen."
             )
         state = NasState(
             f"http://127.0.0.1:{link.server_port}",

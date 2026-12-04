@@ -95,7 +95,7 @@ rp2/
 ├── tankapp-fallback-gui.service     # systemd-Unit für die GUI
 ├── tankapp-forecast-cache.service   # systemd-Unit für den Cache
 ├── journald.conf.d/                 # Drop-in-Beispiel: Journal-Cap 50M (G2)
-├── dist/                            # extern gebautes React-Bundle (gitignored)
+├── dist/                            # gebautes React-Bundle (seit 0.88.0 versioniert)
 └── templates/                       # installierte Ausgabe (nur React-Bundle)
 ```
 
@@ -525,23 +525,10 @@ ss -tulnp | grep 8000
 
 ## Template-Updates
 
-Seit 0.70.1 wird die React-Leseausgabe außerhalb des RP2 gebaut. Auf dem
-RP2 sind weder Node noch npm erforderlich. Die Ressourcenfreigabe wurde
-vom Auftraggeber bestätigt; die Softwaretests ersetzen keine neue
-Hardwaremessung.
-
-Auf dem Entwicklungs-/Deployment-Rechner (Node 22):
-
-```bash
-npm --prefix web ci
-npm --prefix web run build
-# Nur das RP2-Bundle bei bereits geprüften Typen:
-npm --prefix web run build:rp2
-# Zielhostname und Checkout-Pfad an die Installation anpassen:
-rsync -av rp2/dist/ pi@rp2:~/TankApp/rp2/dist/
-```
-
-Danach auf dem RP2 den zugehörigen Code aktualisieren und neu starten:
+Seit 0.88.0 ist das gebaute RP2-Bundle (`rp2/dist/`) **versioniert** im
+Repository (Build deterministisch, ~270 KB). Auf dem RP2 sind weder Node
+noch npm erforderlich — der Deploy ist ein `git pull` und ein Service-
+Neustart:
 
 ```bash
 cd ~/TankApp && git pull
@@ -549,20 +536,39 @@ sudo systemctl restart tankapp-fallback-gui
 curl -fsS 'http://127.0.0.1:8000/?fallback=1' | grep pi-assets
 ```
 
+Die CI baut bei jeder Änderung von `web/` frisch und bricht ab, wenn das
+eingecheckte `rp2/dist` von dem Web-Stand abweicht („RP2-Bundle ist frisch
+eingecheckt“ in `tests.yml`) — ein Deploy vergisst das Bundle also nie.
+Die Ressourcenfreigabe wurde vom Auftraggeber bestätigt; die
+Softwaretests ersetzen keine neue Hardwaremessung.
+
+Nur wer den Web-Code selbst ändert, baut das Bundle lokal mit (Node 22):
+
+```bash
+npm --prefix web ci
+npm --prefix web run build:rp2
+# Ergebnis committen — es ist Teil des Deploy-Vertrags.
+```
+
+Danach auf dem RP2 wie oben: `git pull` + Neustart. Der rsync-Schritt
+entfällt seit 0.88.0.
+
 `install_read_edition` kopiert zuerst die gehashten Dateien aus `rp2/dist`
 nach `rp2/templates/pi-assets/`, zuletzt wird `index.html` atomar ersetzt.
-Beide Verzeichnisse sind Build-/Installationsartefakte, nicht versioniert.
-Alte Asset-Hashes bleiben für offene Tabs erhalten. Sie können bei einer
-Wartung nach Schließen aller alten Tabs aus `templates/pi-assets` entfernt
-werden; ein Neustart installiert die aktuellen Dateien erneut.
+`rp2/templates/` (installierte Ausgabe) ist ein Installationsartefakt und
+nicht versioniert; `rp2/dist/` dagegen schon. Alte Asset-Hashes bleiben für
+offene Tabs erhalten. Sie können bei einer Wartung nach Schließen aller
+alten Tabs aus `templates/pi-assets` entfernt werden; ein Neustart
+installiert die aktuellen Dateien erneut.
 
 Ohne `rp2/dist/index.html` und `rp2/dist/pi-assets` antwortet `/` seit
-RP2 v6.0 mit einem ehrlichen 503 und Bauanleitung — die frühere eingebettete
-Notausgabe ist entfernt; es gibt genau eine Oberfläche. Zum Rollback kann
-`rp2/dist` außerhalb des Checkouts gesichert und entfernt werden; der
-Service startet dann trotzdem (die JSON-API läuft) und `/` erklärt den
-Zustand, statt still eine veraltete Seite zu zeigen. Kein CDN und keine
-NAS-Verbindung sind zum Start der Leseausgabe nötig.
+RP2 v6.0 mit einem ehrlichen 503 (seit 0.88.0 mit dem Git-Pull-Hinweis
+statt der rsync-Anleitung) — die frühere eingebettete Notausgabe ist
+entfernt; es gibt genau eine Oberfläche. Zum Rollback kann `rp2/dist`
+außerhalb des Checkouts gesichert und entfernt werden; der Service startet
+dann trotzdem (die JSON-API läuft) und `/` erklärt den Zustand, statt
+still eine veraltete Seite zu zeigen. Kein CDN und keine NAS-Verbindung
+sind zum Start der Leseausgabe nötig.
 
 Die React-Ausgabe nutzt ausschließlich lesende `pi-v1`-Anfragen. Ihr
 `/pi-assets/`-Namensraum bleibt auch nach NAS-Rückkehr lokal. Erst ein

@@ -1712,12 +1712,16 @@ pre { padding: 12px; overflow-x: auto; font-size: 12.5px; line-height: 1.5; }
 <p>Der RP2 liefert seit v6.0 nur noch das gebaute React-Bundle aus
 <code>web/rp2</code> (<code>rp2/dist</code>). Die fruehere eingebettete
 Notausgabe wurde entfernt, damit es genau eine Oberflaeche gibt.</p>
-<p>Bauen und installieren auf dem Build-Host:</p>
-<pre>npm --prefix web ci
-npm --prefix web run build:rp2
-rsync -av rp2/dist/ &lt;RP2&gt;:~/TankApp/rp2/dist/
+<p>Normalerweise liefert das Repository das gebaute Bundle mit —
+ein <code>git pull</code> und ein Service-Neustart reichen:</p>
+<pre>git pull
 sudo systemctl restart tankapp-fallback-gui</pre>
-<p>Die JSON-API laeuft trotzdem (<code>/api/v1/health</code>,
+<p>Fehlt <code>rp2/dist</code> trotzdem (z. B. nach manuellem Verschieben),
+helfen auf dem Build-Host:</p>
+<pre>npm --prefix web ci
+npm --prefix web run build:rp2</pre>
+<p>und das Ergebnis nach <code>~/TankApp/rp2/dist/</code> bringen.
+Die JSON-API laeuft trotzdem (<code>/api/v1/health</code>,
 <code>/api/v1/stations</code>, …). Details: docs/betrieb/RP2.md.</p>
 </main>
 </body>
@@ -1733,10 +1737,10 @@ sudo systemctl restart tankapp-fallback-gui</pre>
 def install_read_edition(template_dir: Path, build_dir: Path | None = None) -> bool:
     """Install a prebuilt React edition; the Pi ships no other UI.
 
-    No Node runtime or network request on the Pi. Build on the deployment
-    host using npm --prefix web run build:rp2, then copy rp2/dist alongside
-    this module. Without a build, „/“ serves an honest 503 with the build
-    instructions — never a stale embedded page.
+    ``rp2/dist`` is committed to the repository (verified deterministic), so
+    a Pi deploy is ``git pull`` + service restart — no Node runtime or
+    network request on the Pi. If the dist is missing anyway, „/“ serves an
+    honest 503 with the recovery path — never a stale embedded page.
     """
     build_dir = build_dir or Path(__file__).resolve().parent / "dist"
     index = build_dir / "index.html"
@@ -1835,8 +1839,9 @@ def main():
     if not install_read_edition(template_dir):
         print(
             "HINWEIS: rp2/dist fehlt oder ist unvollstaendig — '/' antwortet "
-            "mit 503 und Bauanleitung. Bauen mit: npm --prefix web run "
-            "build:rp2, dann dist/ auf den RP2 kopieren und neu starten.",
+            "mit 503. Das Bundle ist versioniert: 'git pull' sollte es "
+            "herstellen; sonst lokal 'npm --prefix web run build:rp2' "
+            "ausfuehren und committen.",
             flush=True,
         )
     else:

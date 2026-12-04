@@ -381,7 +381,9 @@ Entscheidung.` bzw. `NAS ist nicht konfiguriert — diese Ansicht zeigt lokale
 Preise. Zur Orientierung, nicht zur Entscheidung.` (Muster in
 [Microcopy](MICROCOPY.md) §4a). Fehlt das gebaute Bundle komplett, ist `/`
 kein Fehlerbild mehr, sondern eine Bauanleitungs-Seite: HTTP 503 mit den
-Befehlen `npm --prefix web run build:rp2` und dem Service-Neustart.
+Befehlen `git pull` + Service-Neustart (seit 0.88.0 ist `rp2/dist`
+versioniert; ein lokaler `npm --prefix web run build:rp2` bleibt der
+Notfall-/Commit-Weg für Web-Änderungen).
 
 ## Zustände und Datenwahrheit
 

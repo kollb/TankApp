@@ -10,9 +10,15 @@ Version folgt [Semantic Versioning](https://semver.org/lang/de/).
 
 - **Lesemodus ist die einzige RP2-Oberfläche.** Die eingebettete
   Python-Notausgabe (`DEFAULT_INDEX_HTML`, Inline-`<script>`) ist entfernt;
-  ohne gebautes Bundle (`npm --prefix web run build:rp2`, nach `rp2/dist/`
-  kopiert) antwortet `/` mit einem ehrlichen 503 und Bauanleitung — die
-  JSON-API läuft trotzdem. `install_default_template` ist entfallen.
+  ohne gebautes Bundle antwortet `/` mit einem ehrlichen 503 (mit
+  Git-Pull-Hinweis) — die JSON-API läuft trotzdem.
+  `install_default_template` ist entfallen.
+- **`rp2/dist/` ist versioniert** (seit 0.88.0; Build deterministisch,
+  ~270 KB). Der Deploy auf dem RP2 ist damit ein `git pull` plus
+  `systemctl restart tankapp-fallback-gui` — kein Node/npm auf dem
+  Gerät, kein rsync-Schritt mehr. Die CI baut bei jeder `web/`-Änderung
+  frisch und bricht ab, wenn das eingecheckte Bundle abweicht
+  („RP2-Bundle ist frisch eingecheckt“).
 - **Gemeinsame Kernlogik** in `rp2/read_model.py` (reine Funktionen, ohne
   I/O): dynamische Altersberechnung (Uhrentripper geklemmt), Frische-Ampel
   grün/amber/grau (≤ 30 / 31–60 / älter oder geschlossen), Fresh-first-Ranking
@@ -42,6 +48,14 @@ Version folgt [Semantic Versioning](https://semver.org/lang/de/).
   (analysis/engine), tzdata ≥ 2026.6, holidays ≥ 0.109, pytest ≥ 9.2.0,
   ruff ≥ 0.17.6, react/react-dom 19.3.1, tailwindcss/@tailwindcss/vite
   4.3.5, @types/node 26.6.11, @types/react 19.3.3.
+- **Test-Robustheit:** `test_e2e_demo.py::test_selection_liefert_delta_mit_konfidenzintervall`
+  verlangte strikt `ci_lo ≤ δ̂ ≤ ci_hi` — ein Theorem, das das
+  Perzentil-Bootstrap-KI (Interpolation zwischen Ordnungsstatistiken auf
+  einem 0,0005-ct-Gitter) nicht garantiert; der Demobestand ankert am
+  Wandkalender, also war das ein Kalenderzufall, der auf der CI-Linie
+  unter Python 3.12 riss. Assertion jetzt: KI deckt δ̂ auf ±5 · 10⁻³ ct ab
+  (zehn Gitterstufen) — O16-Intent („Werte statt null“) bleibt, die
+  Kalenderflakiness ist weg.
 
 ## [0.87.0] – 2026-12-04
 
