@@ -1471,6 +1471,8 @@ Antwort:
 }
 ```
 
+- `computed_at`, `data_watermark` (neuester gelesener Preispunkt, auch vor der Gesetzeskante) und `window_days` dokumentieren den Cache-Stand. `stale` kennzeichnet ein altes Ergebnis, `refreshing` einen laufenden Refresh. Bei einem parallelen Kaltstart kann die Antwort zunächst eine leere Matrix mit `refreshing: true` enthalten; Clients sollten nach einigen Sekunden erneut abfragen.
+- Der Cache liegt unter `runtime/cache/heatmap_*.json`; er wird nach 15 Minuten oder einem neueren bekannten Uploader-Webhook-Datenstand aktualisiert. Ohne Webhook ist der tatsächliche neueste Influx-Zeitstempel bis zum nächsten Refresh unbekannt. Ein fehlgeschlagener Refresh behält den letzten guten Stand; die erste Berechnung ohne Cache kann weiterhin auf den historischen Read warten. Der Refresh liest weiterhin das gesamte Fenster; eine inkrementelle Fortschreibung der historischen Punkte ist nicht implementiert.
 - Matrix 7×24, Zeilen Mo–So, Spalten 0–23 Uhr (Europe/Berlin)
 - level: Werte €/L (z. B. 1.689) oder null
 - probability: Werte 0–100 % (z. B. 73.5) oder null

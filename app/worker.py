@@ -174,7 +174,22 @@ def execute(name, settings, progress=None):
     # 2/1 bei total=1). Deshalb kein zweiter build_selection-Aufruf mehr —
     # refresh() bleibt die einzige Quelle; der eigenständige Job „selection“
     # rechnet täglich separat.
-    return refresh(settings, progress=progress)
+    result = refresh(settings, progress=progress)
+    # Warm the same city-wide default shown in the laboratory. Warming is
+    # best-effort and must never turn a successful model publication red.
+    if result.get("state") == "success" and settings.influx_env.is_file():
+        try:
+            from .data import LiveData, metadata
+            from .heatmap_cache import cached_heatmap
+
+            metas, problem = metadata(settings)
+            if not problem and metas:
+                cached_heatmap(
+                    LiveData(settings), next(iter(metas))[0], background=False
+                )
+        except Exception as exc:
+            print(f"heatmap prewarm: {public_detail(exc)}", file=sys.stderr, flush=True)
+    return result
 
 
 def run(name, settings):

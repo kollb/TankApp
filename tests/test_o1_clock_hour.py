@@ -29,6 +29,7 @@ from app.feedback import (
     FEEDBACK_SCHEMA_VERSION,
     WH_MIN_FILLS,
     compute_wallet_stats,
+    load_ledger,
     load_store,
     migrate_store,
     record_fill,
@@ -199,7 +200,7 @@ def test_wh_histogram_moves_to_the_measured_evening_hour(settings_with_station):
             id=f"fill-abend-{index}",
             tanked_at=f"2026-09-{5 + index:02d}T18:40:00+02:00",
         )
-    wallet = compute_wallet_stats(load_store(settings_with_station), now=NOW)
+    wallet = compute_wallet_stats(load_ledger(settings_with_station), now=NOW)
     assert wallet["wh_personalized"] is True
     assert wallet["wh_n"] == WH_MIN_FILLS
     hours = wallet["wh_hours"]
@@ -220,7 +221,7 @@ def test_wh_histogram_names_server_booked_hours(settings_with_station):
     """O43: timestamp-free receipts use the server's real local hour, not 12."""
     for index in range(WH_MIN_FILLS):
         _fill(settings_with_station, id=f"fill-ohne-{index}")
-    wallet = compute_wallet_stats(load_store(settings_with_station), now=NOW)
+    wallet = compute_wallet_stats(load_ledger(settings_with_station), now=NOW)
     assert wallet["wh_n"] == WH_MIN_FILLS
     assert wallet["wh_default_n"] == 0
     assert wallet["wh_measured_n"] == WH_MIN_FILLS
@@ -241,7 +242,7 @@ def test_voided_fills_do_not_count_into_the_provenance(settings_with_station):
         settings_with_station, id="fill-storno", tanked_at="2026-09-13T06:10:00+02:00"
     )
     void_fill(settings_with_station, "fill-storno", clock=lambda: NOW)
-    wallet = compute_wallet_stats(load_store(settings_with_station), now=NOW)
+    wallet = compute_wallet_stats(load_ledger(settings_with_station), now=NOW)
     assert wallet["wh_clock_sources"]["beleg"] == 1
 
 

@@ -2579,6 +2579,11 @@ class LiveData:
             "reference_counts": result["reference_counts"],
             "range_from": result["range_from"],
             "range_to": result["range_to"],
+            "data_watermark": max(
+                (p["timestamp"] for p in points), default=None
+            ).isoformat()
+            if points
+            else None,
             "points": result["points"],
             "stations": result["stations"],
             # B30: Bodenkante der 12-Uhr-Regel — worauf diese Heatmap steht

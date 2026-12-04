@@ -29,7 +29,7 @@ Serverantworten (siehe [Browser-Integration](#browser-integration-gemockt-und-oh
 
 | Gate | Werkzeug | Gegenstand | Wann |
 |---|---|---|---|
-| Frontend-Unit-Tests | Vitest (`npm --prefix web run test`) | Aktive API-, Routing-, Entscheidungs-, Profil-, Formatter-, Glossar- und Barrierefreiheits-Verträge | `tests.yml`, web-Job vor Build und Browserprüfungen |
+| Frontend-Unit-Tests | Vitest (`npm --prefix web run test`) | Aktive API-, Routing-, Entscheidungs-, Profil-, Formatter-, Glossar- und Barrierefreiheits-Verträge | `tests.yml`, web-Job; Browserprüfungen laufen parallel |
 | Lighthouse | `@lhci/cli` (Chrome aus dem Playwright-Cache) | Drei GUI-Zustände: gefüllter Einstieg („Jetzt“), Labor (`?tab=labor`) und Einrichtungszustand (leerer Server), je 3 Läufe | eigener Workflow `quality.yml`: auf Abruf, sonntags 04:17 UTC, und bei PRs, die `web/`, `app/`, `engine/` oder `ops/quality/` anfassen |
 | Lastpfad | `node web/load/overview.mjs` (keine Abhängigkeit) | `GET /api/v1/overview` — 8 Clients, 30 s, gemischt aus Volllesen und `If-None-Match`-Revalidierung | derselbe Workflow |
 
@@ -117,7 +117,7 @@ umfasst die Live-Suite die folgenden Demo-, Responsive- und Failover-Specs.
 | Specs | `web/e2e/demo.spec.ts`, `web/e2e/mobile.spec.ts` und `web/e2e/failover.spec.ts`; keine `page.route`-Mocks. |
 | Config | `web/playwright.demo.config.ts` startet `ops/quality/demo_server.py --rebuild` auf Port **1357**; Projekte 1440 × 1050, 390 × 844 und 320 × 720. |
 | Aufruf | `npm --prefix web run test:e2e:demo` |
-| Läuft in | `.github/workflows/tests.yml` (web-Job) nach der gemockten Suite; der Demo-Stack gehört zum CI-Spiegel, nicht zum langsameren `quality.yml`-Workflow. |
+| Läuft in | `.github/workflows/tests.yml` (browser-Job) parallel zur gemockten Suite; der Demo-Stack gehört zum CI-Spiegel, nicht zum langsameren `quality.yml`-Workflow. |
 | Zusagen | Live-Entscheidung; ohne Stadt- und Stationsfilter bleibt der Tag ehrlich leer (`day: null`, „Noch kein Tagesverlauf vorhanden.“); echte Stationsnamen; `If-None-Match` → 304; Pi/NAS-Vertrag; Beleg-Outbox reiht einen retrybaren 503 ein und synchronisiert nach NAS-Rückkehr genau einmal. Die 400-Abweisung ohne Queue ist im Vitest-Regressionstest abgedeckt. `tests/test_e2e_demo.py` prüft separat die echte stationsbezogene Tageskurve samt Server-ETag. |
 | Ratchet | `tests/test_quality_gates.py::test_e2e_demo_suite_ist_keine_mock_suite` hält Mockfreiheit, aktuellen Leerzustand und Demo-Config/CI-Verdrahtung fest. |
 | Letzter lokaler Lauf | 24 Fälle: **20 bestanden, 4 projektbedingt übersprungen** (28.11.2026, ca. 38 s). |

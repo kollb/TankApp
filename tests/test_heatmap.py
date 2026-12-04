@@ -317,3 +317,56 @@ def test_input_codes_are_not_masked_as_read_errors(tmp_path):
     assert read_error["diagnostics"]["aggregate_window"] == "1h"
     assert read_error["diagnostics"]["rows_scanned"] == 4211
     assert "gelesene Zeilen: 4211" in read_error["diagnostics"]["error_detail"]
+
+
+def test_http_stale_refresh_changes_etag_without_blocking(heat_settings):
+    import time
+
+    started = threading.Event()
+    resume = threading.Event()
+    calls = []
+
+    def query(*_):
+        calls.append(1)
+        if len(calls) > 1:
+            started.set()
+            assert resume.wait(5)
+        yield from fourteen_days_rows()
+
+    live = LiveData(heat_settings, query=query, clock=lambda: NOW)
+    server = make_server(heat_settings, "127.0.0.1", 0, live)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    url = f"http://127.0.0.1:{server.server_port}/api/v1/heatmap?city=Frankfurt&fuel=e10&weeks=2"
+    try:
+        with urllib.request.urlopen(url) as response:
+            etag = response.headers["ETag"]
+            assert not json.load(response)["stale"]
+        path = next((heat_settings.runtime / "cache").glob("heatmap_*.json"))
+        entry = json.loads(path.read_text())
+        entry["computed_epoch"] = time.time() - 901
+        path.write_text(json.dumps(entry))
+        request = urllib.request.Request(url, headers={"If-None-Match": etag})
+        with urllib.request.urlopen(request, timeout=1) as response:
+            stale_etag = response.headers["ETag"]
+            assert response.status == 200
+            assert json.load(response)["refreshing"]
+        assert started.wait(2)
+        assert stale_etag != etag
+        resume.set()
+        deadline = time.monotonic() + 5
+        while time.monotonic() < deadline:
+            with urllib.request.urlopen(url) as response:
+                payload = json.load(response)
+                fresh_etag = response.headers["ETag"]
+            if not payload["refreshing"]:
+                break
+            time.sleep(0.01)
+        assert not payload["stale"]
+        assert fresh_etag != stale_etag
+        assert len(calls) == 2
+    finally:
+        resume.set()
+        server.shutdown()
+        server.server_close()
+        thread.join(timeout=5)

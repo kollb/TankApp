@@ -45,7 +45,8 @@ Uhr, 100 % Chance“, obwohl der Tracking-Bestand erst vier Tage alt war):
 
 import datetime as dt
 import math
-from collections import defaultdict
+
+import pandas as pd
 
 try:
     from zoneinfo import ZoneInfo
@@ -102,146 +103,112 @@ def build_heatmap(
     if basis not in BASES:
         raise ValueError("invalid_basis")
 
-    # Gruppiere Punkte je Zelle
-    # Für probability brauchen wir Stadtmedian je Zelle, je Stunde oder gesamt
-    cell_prices_all = defaultdict(list)  # (dow, hour) -> list prices aller Stationen
-    cell_prices_station = defaultdict(
-        list
-    )  # (dow, hour) -> list prices gefilterte Station
-    # O11: Comparator must exclude the selected station's whole cell sample,
-    # not merely one current row, otherwise its own price shifts the median.
-    cell_prices_by_station = defaultdict(lambda: defaultdict(list))
-    hour_prices = defaultdict(list)  # hour -> list prices aller Wochentage
-    used_stamps: list[dt.datetime] = []  # echte Reichweite der verwendeten Preise
-    used_stations: set = set()  # nur Stationen, deren Preise wirklich zählen
-    points_before_law = 0  # B30: nutzbare Preise vor der Bodenkante
+    # Preserve the old input acceptance and timestamp/range semantics. Grouping
+    # and comparisons below operate on columns, not per-cell Python lists.
+    valid = [
+        p
+        for p in points
+        if isinstance(p.get("timestamp"), dt.datetime)
+        and p.get("price") is not None
+        and math.isfinite(p["price"])
+    ]
     floor = _as_utc(law_floor) if law_floor is not None else None
-
-    for p in points:
-        ts = p["timestamp"]
-        if not isinstance(ts, dt.datetime):
-            continue
-        price = p.get("price")
-        if price is None or not math.isfinite(price):
-            continue
-        stamp = _as_utc(ts)
-        # B30: Vor der 12-Uhr-Bodenkante galt eine andere Rechtslage. Diese
-        # Preise zählen nicht mit — gezählt werden sie trotzdem, damit die
-        # Anzeige sagen kann, wie viel Bestand die Kante ausblendet.
-        if floor is not None and stamp < floor:
-            points_before_law += 1
-            continue
-        dow, hour = _berlin_dow_hour(ts)
-        used_stamps.append(stamp)
-        if p.get("station_id") is not None and (
-            station_id is None or p.get("station_id") == station_id
-        ):
-            # `stations` beschreibt, wessen Preise in der Matrix stehen —
-            # mit Stationsfilter also genau eine Station, nicht die Stadt.
-            used_stations.add(p["station_id"])
-        cell_prices_all[(dow, hour)].append(price)
-        station_key = p.get("station_id")
-        if station_key is not None:
-            cell_prices_by_station[(dow, hour)][station_key].append(price)
-        hour_prices[hour].append(price)
-        if station_id is None or p.get("station_id") == station_id:
-            cell_prices_station[(dow, hour)].append(price)
-
-    # Gesamtmedian für city (über alle Punkte)
-    all_prices_flat = [price for lst in cell_prices_all.values() for price in lst]
-    overall_median = _median(all_prices_flat)
-
-    # B12: Spaltenmedian je Stunde (alle Wochentage, alle Stationen des Fensters)
-    hour_median = {h: _median(lst) for h, lst in hour_prices.items()}
-
-    # Matrix aufbauen 7×24 — plus Zähler je Zelle: Die GUI blendet Zellen
-    # mit zu wenigen Preisen aus (sonst kürt ein einzelner Nacht-Preis die
-    # „günstigste Stunde“). Die Werte bleiben ehrlich im Payload, die
-    # Deutung („belastbar oder nicht“) trifft die Anzeige.
-    matrix = [[None for _ in range(24)] for _ in range(7)]
-    counts = [[0 for _ in range(24)] for _ in range(7)]
-    # Stichprobe der Vergleichs-Basis je Zelle (nur probability): mit Station
-    # der Stadtmedian derselben Zelle, bei basis=hour der Spalten-Median,
-    # bei basis=overall der Gesamtmedian des Fensters (dann überall gleich).
-    # Für level gibt es keine Vergleichs-Basis → None statt erfundener Zahlen.
-    reference_counts = None if kind == "level" else [[0] * 24 for _ in range(7)]
-    overall_count = len(all_prices_flat)
-    for dow in range(7):
-        for hour in range(24):
-            key = (dow, hour)
-            if reference_counts is not None:
-                if station_id:
-                    reference_counts[dow][hour] = sum(
-                        len(values)
-                        for sid, values in cell_prices_by_station.get(key, {}).items()
-                        if sid != station_id
-                    )
-                elif basis == "hour":
-                    reference_counts[dow][hour] = len(hour_prices.get(hour, ()))
-                else:
-                    reference_counts[dow][hour] = overall_count
-            if kind == "level":
-                lst = (
-                    cell_prices_station[key]
-                    if cell_prices_station
-                    else cell_prices_all[key]
-                )
-                counts[dow][hour] = len(lst)
-                median = _median(lst)
-                matrix[dow][hour] = None if median is None else round(median, 3)
-            else:  # probability
-                if station_id:
-                    # O11: P(selected station ≤ median of every *other*
-                    # station) per cell. This is LOO on station identity, so
-                    # repeated samples of the selected station cannot pull its
-                    # comparator toward themselves.
-                    reference_values = [
-                        price
-                        for sid, values in cell_prices_by_station.get(key, {}).items()
-                        if sid != station_id
-                        for price in values
-                    ]
-                    reference = _median(reference_values)
-                    lst = cell_prices_station.get(key, [])
-                elif basis == "hour":
-                    # B12: P(Preis ≤ Median derselben Stunde) — Tagesgang raus
-                    reference = hour_median.get(hour)
-                    lst = cell_prices_all.get(key, [])
-                else:
-                    # P(Preis ≤ Gesamtmedian) je Zelle
-                    reference = overall_median
-                    lst = cell_prices_all.get(key, [])
-                counts[dow][hour] = len(lst)
-                if not lst or reference is None:
-                    matrix[dow][hour] = None
-                else:
-                    cnt = sum(1 for price in lst if price <= reference + 1e-9)
-                    matrix[dow][hour] = round(cnt / len(lst) * 100, 1)
-
-    total_points = len(used_stamps)
-    station_points = (
-        sum(len(v) for v in cell_prices_station.values())
-        if station_id
-        else total_points
+    before = sum(
+        1 for p in valid if floor is not None and _as_utc(p["timestamp"]) < floor
     )
-    stations_involved = len(used_stations)
-
+    valid = [p for p in valid if floor is None or _as_utc(p["timestamp"]) >= floor]
+    stamps = [_as_utc(p["timestamp"]) for p in valid]
+    matrix = [[None] * 24 for _ in range(7)]
+    counts = [[0] * 24 for _ in range(7)]
+    reference_counts = None if kind == "level" else [[0] * 24 for _ in range(7)]
+    stations = set()
+    if valid:
+        # Naive datetime.astimezone() historically uses the host local zone;
+        # preserve that rare input case while normal UTC inputs stay vectorized.
+        local_inputs = [
+            p["timestamp"].astimezone(BERLIN)
+            if p["timestamp"].tzinfo is None
+            else p["timestamp"]
+            for p in valid
+        ]
+        local = pd.to_datetime(local_inputs, utc=True).tz_convert(BERLIN)
+        frame = pd.DataFrame(
+            {
+                "dow": local.day_of_week,
+                "hour": local.hour,
+                "price": [p["price"] for p in valid],
+                "station": [p.get("station_id") for p in valid],
+            }
+        )
+        selected = (
+            frame if station_id is None else frame.loc[frame.station.eq(station_id)]
+        )
+        stations = set(selected.station.dropna())
+        # Historical level fallback: if the station had no samples at all,
+        # the city matrix was returned, while points/stations remained zero.
+        level_source = selected if len(selected) else frame
+        keys = ["dow", "hour"]
+        probability_source = selected if station_id else frame
+        grouped = (
+            (level_source if kind == "level" else probability_source)
+            .groupby(keys)
+            .price
+        )
+        sizes = grouped.size()
+        if kind == "level":
+            values = grouped.median()
+        else:
+            if station_id:
+                others = frame.loc[frame.station.notna() & frame.station.ne(station_id)]
+                reference_group = others.groupby(keys).price
+                references = reference_group.median()
+                ref_counts = reference_group.size()
+                ref = pd.MultiIndex.from_frame(selected[keys]).map(references)
+                ref = pd.Series(ref, index=selected.index)
+            elif basis == "hour":
+                reference_group = frame.groupby("hour").price
+                refs_by_hour = reference_group.median()
+                counts_by_hour = reference_group.size()
+                ref = probability_source.hour.map(refs_by_hour)
+            else:
+                ref = pd.Series(frame.price.median(), index=probability_source.index)
+            comparisons = probability_source.assign(
+                cheap=probability_source.price.le(ref + 1e-9)
+            )
+            values = comparisons.groupby(keys).cheap.mean() * 100
+        for (dow, hour), n in sizes.items():
+            counts[dow][hour] = int(n)
+            if kind == "level":
+                matrix[dow][hour] = round(float(values.loc[dow, hour]), 3)
+            else:
+                if station_id and (dow, hour) not in references.index:
+                    continue
+                matrix[dow][hour] = round(float(values.loc[dow, hour]), 1)
+        if reference_counts is not None:
+            for dow in range(7):
+                for hour in range(24):
+                    if station_id:
+                        reference_counts[dow][hour] = int(
+                            ref_counts.get((dow, hour), 0)
+                        )
+                    elif basis == "hour":
+                        reference_counts[dow][hour] = int(counts_by_hour.get(hour, 0))
+                    else:
+                        reference_counts[dow][hour] = len(frame)
+        station_points = len(selected)
+    else:
+        station_points = 0
     return {
         "days": DAYS,
         "hours": HOURS,
         "matrix": matrix,
         "counts": counts,
         "reference_counts": reference_counts,
-        "points": station_points if station_id else total_points,
-        "stations": stations_involved,
+        "points": station_points if station_id else len(valid),
+        "stations": len(stations),
         "basis": basis,
-        # Echte Reichweite der verwendeten Preise (UTC, ISO-8601) — das
-        # angefragte Fenster ist oft größer als der Bestand.
-        "range_from": min(used_stamps).isoformat() if used_stamps else None,
-        "range_to": max(used_stamps).isoformat() if used_stamps else None,
-        # B30: Bodenkante der 12-Uhr-Regel und was sie ausblendet. Beides
-        # steht im Payload, damit die GUI die Reichweite erklären kann, statt
-        # eine kleinere Stichprobe still zu akzeptieren.
+        "range_from": min(stamps).isoformat() if stamps else None,
+        "range_to": max(stamps).isoformat() if stamps else None,
         "law_floor": law_floor.isoformat() if law_floor is not None else None,
-        "points_before_law": points_before_law,
+        "points_before_law": before,
     }

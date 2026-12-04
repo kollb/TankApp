@@ -38,6 +38,20 @@ afterEach(() => {
 });
 
 describe("Lab scoped revalidation", () => {
+  it("polls refreshing responses after five seconds and returns to the normal interval", async () => {
+    const get = vi.spyOn(api, "get").mockResolvedValueOnce({ matrix: [], refreshing: true }).mockResolvedValue({ matrix: [[1]], refreshing: false });
+    function View() { const r = useLabResource<{ matrix: number[][]; refreshing: boolean }>("heatmap", "0", 60_000); return <div>{JSON.stringify(r.data)}</div>; }
+    await act(async () => root.render(<View />));
+    await flush();
+    expect(host.textContent).toContain('"refreshing":true');
+    await tick(4_999);
+    expect(get).toHaveBeenCalledTimes(1);
+    await tick(1);
+    expect(get).toHaveBeenCalledTimes(2);
+    expect(host.textContent).toContain('"refreshing":false');
+    await tick(5_000);
+    expect(get).toHaveBeenCalledTimes(2);
+  });
   it("hides old scope immediately, ignores aborted responses, retries failure and retains an empty successful value", async () => {
     const firstB = deferred<unknown>();
     let bCalls = 0;

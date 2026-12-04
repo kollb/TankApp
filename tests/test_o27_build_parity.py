@@ -233,3 +233,32 @@ def test_check_bild_nennt_seinen_commit():
     # compose.yml muss denselben Namen führen, sonst driftet die Übergabe.
     compose = (ROOT / "ops" / "nas" / "app" / "compose.yml").read_text(encoding="utf-8")
     assert "TANKAPP_BUILD_COMMIT" in compose
+
+
+def test_ci_test_shards_cover_every_test_file_once():
+    """Die drei CI-Jobs verlieren keine Datei und führen sie nicht doppelt aus."""
+    import subprocess
+
+    workflow = TESTS_YML.read_text(encoding="utf-8")
+    assert "shard: [0, 1, 2]" in workflow
+    assert "(NR-1)%3 == shard" in workflow
+    assert "--dist loadfile" in workflow
+    shards = []
+    for shard in range(3):
+        result = subprocess.check_output(
+            [
+                "bash",
+                "-c",
+                f"find tests -type f \\( -name 'test_*.py' -o -name '*_test.py' \\) | sort | awk '(NR-1)%3 == {shard}'",
+            ],
+            cwd=ROOT,
+            text=True,
+        )
+        shards.append(set(result.splitlines()))
+    expected = {
+        str(path.relative_to(ROOT))
+        for pattern in ("test_*.py", "*_test.py")
+        for path in (ROOT / "tests").rglob(pattern)
+    }
+    assert set.union(*shards) == expected
+    assert sum(map(len, shards)) == len(expected)
