@@ -14,11 +14,11 @@ npm --prefix web run test:e2e:demo   # braucht python -m pip install -r requirem
 ```
 
 `pytest -n auto` fährt die Suite parallel über die Kerne der Maschine
-(pytest-xdist kommt aus `requirements-dev.txt`); die CI pinnt `-n 2` auf die
-zwei Kerne der Standard-Runner. Ohne `-n` bleibt alles ebenfalls grün — nur
-langsamer.
+(pytest-xdist kommt aus `requirements-dev.txt`); die CI verteilt die
+Testdateien zusätzlich auf drei parallele Jobs und nutzt dort `--dist loadfile`.
+Ohne `-n` bleibt alles ebenfalls grün — nur langsamer.
 
-**Die Browser-Suite gehört dazu.** `web`-Job der CI führt `npm --prefix web
+**Die Browser-Suite gehört dazu.** Der `browser`-Job der CI führt `npm --prefix web
 run test:e2e` aus (Playwright, Desktop 1440 px + Mobil 390 px); wer sie lokal
 auslässt, pusht rote Läufe. Einmalig `npx --prefix web playwright install
 chromium`, dann startet die Suite ihren Server (`tankapp.py serve`) selbst.

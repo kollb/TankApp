@@ -1,0 +1,39 @@
+name: NAS image full parity
+
+# Full production-image parity without duplicating the whole suite on every
+# main push. The push workflow keeps the image smoke test; this one runs weekly
+# and can be started manually before a release.
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: '37 3 * * 0'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  image-suite:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: docker/setup-buildx-action@v3
+      - uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: ops/nas/app/Dockerfile
+          load: true
+          tags: tankapp-web:check
+          build-args: TANKAPP_BUILD_COMMIT=${{ github.sha }}
+          cache-from: type=gha,scope=nas-image
+          cache-to: type=gha,mode=max,scope=nas-image
+      - name: Komplette Suite im NAS-Bild
+        run: >-
+          docker run --rm --user 0 -v "$PWD:/src" -w /src
+          -e TANKAPP_DATA_DIR=/tmp/tankapp-image
+          tankapp-web:check sh -c
+          "python -m pip install --no-cache-dir -q -r requirements-dev.txt &&
+          python -m pytest -q -p no:cacheprovider -n auto --dist loadfile"

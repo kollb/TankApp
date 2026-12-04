@@ -98,6 +98,28 @@ def block_minima(paths: np.ndarray, ids: np.ndarray) -> np.ndarray:
     return out
 
 
+def _row_nanquantile(values: np.ndarray, quantile: float) -> np.ndarray:
+    """Linear nanquantile along rows without NumPy's per-row Python dispatch."""
+    # NumPy preserves float32 arithmetic and has special infinity behaviour.
+    # Keep its implementation for these rare inputs, including integer overflow.
+    if values.dtype != np.float64 or np.isinf(values).any():
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore", RuntimeWarning)
+            return np.nanquantile(values, quantile, axis=1)
+    ordered = np.sort(values, axis=1)
+    count = np.sum(~np.isnan(ordered), axis=1)
+    position = np.maximum(count - 1, 0) * quantile
+    lo = np.floor(position).astype(int)
+    hi = np.ceil(position).astype(int)
+    rows = np.arange(len(values))
+    a, b = ordered[rows, lo], ordered[rows, hi]
+    fraction = position - lo
+    delta = b - a
+    result = np.where(fraction >= 0.5, b - delta * (1 - fraction), a + delta * fraction)
+    result[count == 0] = np.nan
+    return result
+
+
 def block_quantile(
     paths: np.ndarray, ids: np.ndarray, quantile: float = 0.25
 ) -> np.ndarray:
@@ -122,7 +144,7 @@ def block_quantile(
             mask = ids == block
             if mask.any():
                 # nanquantile ignores NaN (ungestützte Punkte) — wie nanmin.
-                out[:, block] = np.nanquantile(paths[:, mask], quantile, axis=1)
+                out[:, block] = _row_nanquantile(paths[:, mask], quantile)
     return out
 
 
@@ -218,7 +240,7 @@ def sliding_block_quantile(
         segment = paths[:, position : position + count]
         # nanquantile ignores NaN — ungestützte Punkte tragen keine Aussage.
         try:
-            values = np.nanquantile(segment, quantile, axis=1)
+            values = _row_nanquantile(segment, quantile)
         except ValueError:
             values = np.full(paths.shape[0], np.nan)
         columns.append(values)

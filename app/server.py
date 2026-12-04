@@ -3,6 +3,7 @@
 import datetime as dt
 import functools
 import gzip
+import hashlib
 import hmac
 import json
 import math
@@ -357,6 +358,10 @@ class Scheduler:
             return {"status": "rejected", "reason": "unknown_job"}
         with self.lock:
             self.pending[name] = merge_watermark(self.pending.get(name), watermark)
+        # A successful uploader signal is useful before the model job finishes.
+        from .heatmap_cache import note_watermark
+
+        note_watermark(self.settings, watermark)
         self.wake[name].set()
         return {"status": "queued", "job": name}
 
@@ -1039,7 +1044,9 @@ class Handler(SimpleHTTPRequestHandler):
         # ohne Neuberechnung. Läuft **nach** dem Lese-Schutz (O39): Ohne
         # Secret gibt es auch keinen Datenstands-Nachweis.
         etag = None
-        if norm_path == "/api/v1/overview" or norm_path in REVALIDATED_ROUTES:
+        if norm_path == "/api/v1/overview" or (
+            norm_path in REVALIDATED_ROUTES and norm_path != "/api/v1/heatmap"
+        ):
             params = {k: v[0] if len(v) == 1 else v for k, v in query.items()}
             etag = self.data.read_etag(norm_path, params)
             if etag:
@@ -1077,7 +1084,22 @@ class Handler(SimpleHTTPRequestHandler):
             # city is required for heatmap
             if not city:
                 raise ValueError("invalid_query")
-            return self.data.heatmap(city, fuel, kind, weeks, station_id, basis)
+            from .heatmap_cache import cached_heatmap
+
+            result = cached_heatmap(
+                self.data, city, fuel, kind, weeks, station_id, basis
+            )
+            # The cache can change without the collector data-version changing.
+            # Revalidate the actual response, including stale/refreshing state.
+            etag = hashlib.sha256(
+                json.dumps(result, sort_keys=True, default=str).encode()
+            ).hexdigest()
+            match = self.headers.get("If-None-Match") if self.headers else None
+            if match and _etag_matches(match, etag):
+                self._not_modified(etag)
+                return _ALREADY_ANSWERED
+            self._response_etag = etag
+            return result
 
         if norm_path in ("/api/v1/selection", "/api/v1/stations/selection"):
             return self.data.selection(fuel, city)
