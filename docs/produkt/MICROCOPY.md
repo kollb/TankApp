@@ -1,6 +1,6 @@
 # MICROCOPY — Regelwerk für alle Texte in der App
 
-> Stand: 04.12.2026 · App-Version **0.88.0** · gilt für `web/src/**`,
+> Stand: 28.11.2026 · App-Version **0.78.0** · gilt für `web/src/**`,
 > `web/rp2/**`, Fehlertexte in `app/**` und die
 > Push-Texte in `app/notify.py`. Neu mit 0.74.0 (UX-NEUENTWURF Batch 2):
 > die Labor-Methodik hat drei Blöcke, Rohdaten und CSV wohnen in „System“, Stationen
@@ -12,6 +12,12 @@
 > Trefferquote/Kalibrierung, Stations-Pool) und legt Tagebuch, Prognosekurve
 > und Rechenweg hinter „Warum & Rechenweg“ — die Zählung bleibt **ein** Satz
 > und steht nur einmal (in der Karte, nicht noch einmal in Block 1).
+> Neu mit 0.88.0 (keine Vollabnahme, Prüfstand bleibt 0.78.0): §4a ist gegen
+> die RP2-v6.0-Leseausgabe geprüft — `web/rp2/**` sind die einzigen
+> RP2-Oberflächen-Texte; die eingebettete Python-Notausgabe ist entfallen;
+> Prognose-Gültigkeit erscheint einzeln benannt statt pauschal
+> „Modellstand veraltet“; der Tagesverlauf nennt `day_min`/`day_max` und
+> `last_reported_price` mit Alter.
 > **Entfallen:** Sub-Tabs, Spielplatz, Experimente, Tankprofil-Rechner,
 > Einflüsse-Balken, eingebettetes Glossar, Heatmap-Schalter,
 > Fachjargon im Alltag.
