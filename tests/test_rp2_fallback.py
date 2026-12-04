@@ -13,11 +13,7 @@ Deckt ab:
 import datetime as dt
 import importlib.util
 import json
-import re
-import shutil
-import subprocess
 import sys
-import tempfile
 import threading
 import urllib.error
 import urllib.request
@@ -44,6 +40,9 @@ def load_rp2_module():
 rp2 = load_rp2_module()
 
 UTC = dt.timezone.utc
+
+# Test-Ersatz fuer das deployte React-Bundle (web/rp2, gebaut nach rp2/dist).
+TEST_BUNDLE_HTML = "<!doctype html><title>test bundle</title>"
 
 
 def now_iso(minutes_ago: float = 0.0) -> str:
@@ -165,9 +164,7 @@ def make_ctx(
     meta_path = tmp_path / "polling.json"
     template_dir = tmp_path / "templates"
     template_dir.mkdir(parents=True, exist_ok=True)
-    (template_dir / "index.html").write_text(
-        "MARKER: " + rp2.VERSION_MARKER, encoding="utf-8"
-    )
+    (template_dir / "index.html").write_text(TEST_BUNDLE_HTML, encoding="utf-8")
     if poll_lines is not None:
         write_poll_file(poll_dir, poll_lines, day_offset=poll_day_offset)
     meta_candidates = [meta_path] if with_meta else [tmp_path / "missing.json"]
@@ -327,8 +324,6 @@ def test_symmetric_quantiles_do_not_claim_expected_saving():
     assert summary["timeline"][0]["q50"] == 1.70
     assert not {"best", "windows", "price_score", "expected_saving"} & summary.keys()
     assert "expected_saving" not in json.dumps(summary)
-    assert "price_score" not in rp2.DEFAULT_INDEX_HTML
-    assert "keine erwartete Nettoersparnis" in rp2.DEFAULT_INDEX_HTML
 
 
 def test_summarize_forecast_ignores_past_points():
@@ -411,7 +406,7 @@ def test_fallback_index_served_and_forced(tmp_path):
     try:
         with urllib.request.urlopen(base + "/", timeout=5) as resp:
             body = resp.read().decode("utf-8")
-        assert rp2.VERSION_MARKER in body
+        assert TEST_BUNDLE_HTML in body
     finally:
         server.shutdown()
         server.server_close()
@@ -423,9 +418,7 @@ def test_city_filter_accepts_short_polling_keys(tmp_path):
     meta_path = tmp_path / "polling.json"
     template_dir = tmp_path / "templates"
     template_dir.mkdir(parents=True, exist_ok=True)
-    (template_dir / "index.html").write_text(
-        "MARKER: " + rp2.VERSION_MARKER, encoding="utf-8"
-    )
+    (template_dir / "index.html").write_text(TEST_BUNDLE_HTML, encoding="utf-8")
     meta_path.write_text(
         json.dumps(
             {
@@ -609,9 +602,16 @@ def test_read_series_hour_buckets_and_extremes(tmp_path):
     assert by_hour["23"]["value"] == 1.672
     assert by_hour["24"]["value"] == 1.666  # Mitternachtsstunde aus der Folgetags-Datei
     assert by_hour["24"]["at"] == local_iso(info["today"] + dt.timedelta(days=1), 0, 15)
-    assert out["min"] == {"value": 1.666, "at": "00:15"}
-    assert out["max"] == {"value": 1.690, "at": "07:55"}
-    assert out["now"] == {"value": 1.666, "at": "00:15"}  # letzte Meldung
+    assert out["day_min"]["value"] == 1.666
+    assert out["day_min"]["at"] == "00:15"
+    assert out["day_min"]["timestamp"].startswith("2026")
+    # Extrema ueber ALLE offenen Meldungen des Tages (nicht nur Stunden-Endpunkte):
+    # 07:05 (1.700) zaehlt fuer day_max, nicht nur die Stunden-Endpunkte.
+    assert out["day_max"]["value"] == 1.700
+    assert out["day_max"]["at"] == "07:05"
+    assert out["last_reported_price"]["value"] == 1.666
+    assert out["last_reported_price"]["at"] == "00:15"
+    assert out["last_reported_price"]["age_minutes"] is not None
     # Stunden ohne Meldung tragen keine Zahl (auch kein "at")
     for hour in ("06", "08", "09", "12"):
         assert by_hour[hour] == {"hour": hour, "value": None, "at": None}
@@ -624,8 +624,9 @@ def test_read_series_filters_fuel(tmp_path):
     by_hour = {h["hour"]: h for h in e5["hours"]}
     assert by_hour["12"]["value"] == 1.800
     assert by_hour["07"]["value"] is None  # die Stunde hatte nur E10
-    assert e5["min"] == {"value": 1.800, "at": "12:10"}
-    assert e5["now"] == {"value": 1.800, "at": "12:10"}
+    assert e5["day_min"]["value"] == 1.800
+    assert e5["day_min"]["at"] == "12:10"
+    assert e5["last_reported_price"]["value"] == 1.800
 
 
 def test_read_series_without_any_report_is_empty(tmp_path):
@@ -634,7 +635,8 @@ def test_read_series_without_any_report_is_empty(tmp_path):
     out = rp2.read_series(poll_dir, UID_A, "e10")
     assert len(out["hours"]) == 19
     assert all(h["value"] is None for h in out["hours"])
-    assert out["min"] is None and out["max"] is None and out["now"] is None
+    assert out["day_min"] is None and out["day_max"] is None
+    assert out["last_reported_price"] is None
 
 
 def test_series_endpoint_returns_daily_strip(tmp_path):
@@ -653,7 +655,9 @@ def test_series_endpoint_returns_daily_strip(tmp_path):
         by_hour = {h["hour"]: h for h in data["hours"]}
         assert by_hour["07"]["value"] == 1.690
         assert by_hour["08"]["value"] is None
-        assert data["max"]["value"] == 1.690
+        assert (
+            data["day_max"]["value"] == 1.700
+        )  # inkl. 07:05 (1.700), nicht nur Stunden-Endpunkte
     finally:
         server.shutdown()
         server.server_close()
@@ -750,79 +754,6 @@ def test_snapshot_ttl_collapses_parallel_endpoints(tmp_path, monkeypatch):
         server.server_close()
 
 
-def test_template_is_the_v4_gui_without_mock_data():
-    """Checkliste 2.1: Mock-Leiste und Beispieldaten sind raus, die Bausteine
-    der neuen Oberfläche stehen im ausgelieferten Template."""
-    html = rp2.DEFAULT_INDEX_HTML
-    for marker in (
-        "answer-card",
-        "daystrip",
-        "st-grid",
-        "view-werkstatt",
-        "sticky-chip",
-        "sort-tabs",
-        "REBOOT_HINT",
-    ):
-        assert marker in html
-    assert "Mockup" not in html
-    assert "const STATIONS = [" not in html  # keine Beispiel-Stationen
-    assert "const DAYSTRIP = {" not in html  # kein Mock-Tagesstreifen
-    assert "NOW_MIN" not in html  # keine Mock-Uhr
-
-
-def test_template_uses_city_options_for_short_city_filters():
-    html = rp2.DEFAULT_INDEX_HTML
-    assert "h.city_options" in html
-    assert "entry.value" in html
-    assert 'entry.value + " · " + entry.label' in html
-
-
-def test_fallback_names_itself_as_read_mode():
-    """UI-Neugestaltung (2026-09-26): Die Fallback-Oberfläche ist eine
-    reduzierte Edition derselben Marke, kein Fehlerbild — sie heißt
-    „Lesemodus“, benennt sich selbst (Banner) und sagt, was weiterläuft."""
-    html = rp2.DEFAULT_INDEX_HTML
-    assert 'mode-badge">Lesemodus · RP2' in html
-    # Die Kernzeile des Lesemodus: Datenalter ehrlich, keine Entscheidung.
-    assert "Zur Orientierung, nicht zur Entscheidung." in html
-    # Der Banner wird nur gesetzt, solange das NAS nicht erreichbar ist.
-    assert "NAS ist gerade nicht erreichbar" in html
-    # Sammlung läuft weiter — der Nutzer darf nicht glauben, alles stünde still.
-    assert "Es wird weitergesammelt" in html
-
-
-def test_answer_card_has_three_facts_and_freshness_footer():
-    """GUI-Neuentwurf §5.1 im Gleichschritt: Die Antwort-Karte der Pi-GUI
-    trägt dieselben drei Fakten in derselben Reihenfolge wie „Jetzt“ in der
-    NAS-GUI — nur der Tankstand fehlt hier bewusst, er ist NAS-Sache
-    (UMSETZUNG-FALLBACK-GUI-V2 §0). Darunter steht die Frische-Fußzeile mit
-    dem Alter von Preisen und Prognose."""
-    html = rp2.DEFAULT_INDEX_HTML
-    # Fakten-Markup und Beschriftungen — Reihenfolge im Fakten-Block, nicht im
-    # ganzen Dokument (die Werkstatt nennt „Frische Preise“ ebenfalls).
-    # B7: Der Fenster-Fakt trägt einen dynamischen Tag („heute“/„morgen“),
-    # deshalb wird hier nur der feste Bestandteil gefixt.
-    assert 'class="facts"' in html
-    start = html.index('class="facts"')
-    labels = ("Jetzt hier", "Fensterentscheidung", "Frische Preise")
-    positions = []
-    for label in labels:
-        at = html.index(label, start)
-        assert at > start, f"Fakt „{label}“ fehlt in der Antwort-Karte"
-        positions.append(at)
-    assert positions == sorted(positions)
-    # B7: Der Tag des Fensters kommt aus dayWord, Default „heute“.
-    assert "Keine Fensterentscheidung" in html
-    # Frische-Fußzeile: Satzbau und Altersquellen
-    assert 'class="fresh-footer"' in html
-    assert '" alt · Prognose "' in html
-    assert "Preise ' + priceAge +" in html
-    assert "+ forecastAge +" in html
-    assert "function minutesSince(iso)" in html
-    # Der Tankstand darf hier nicht auftauchen (bewusste Grenze des Fallbacks).
-    assert "Tank reicht?" not in html
-
-
 # ---------------------------------------------------------------------------
 # Server: NAS-Proxy
 # ---------------------------------------------------------------------------
@@ -874,7 +805,7 @@ def test_proxy_forwards_gui_and_api_when_nas_online(tmp_path):
             # ?fallback=1 erzwingt trotzdem die lokale Seite
             with urllib.request.urlopen(base + "/?fallback=1", timeout=5) as resp:
                 body = resp.read().decode("utf-8")
-            assert rp2.VERSION_MARKER in body
+            assert TEST_BUNDLE_HTML in body
         finally:
             server.shutdown()
             server.server_close()
@@ -901,7 +832,7 @@ def test_proxy_falls_back_to_local_when_nas_dies(tmp_path):
         # nächsten Request: Proxy schlägt fehl -> Fallback-GUI wird gesendet
         with urllib.request.urlopen(base + "/", timeout=5) as resp:
             body = resp.read().decode("utf-8")
-        assert rp2.VERSION_MARKER in body
+        assert TEST_BUNDLE_HTML in body
         health = get_json(base, "/api/v1/health")
         assert health["nas"]["online"] is False
         assert health["nas"]["error"]
@@ -941,37 +872,10 @@ def test_nas_unconfigured_always_fallback(tmp_path):
         health = get_json(base, "/api/v1/health")
         assert health["nas"]["configured"] is False
         with urllib.request.urlopen(base + "/", timeout=5) as resp:
-            assert rp2.VERSION_MARKER in resp.read().decode("utf-8")
+            assert TEST_BUNDLE_HTML in resp.read().decode("utf-8")
     finally:
         server.shutdown()
         server.server_close()
-
-
-# ---------------------------------------------------------------------------
-# Template-Installation
-# ---------------------------------------------------------------------------
-
-
-def test_install_default_template_replaces_stale_version(tmp_path):
-    template_dir = tmp_path / "tpl"
-    template_dir.mkdir()
-    stale = template_dir / "index.html"
-    stale.write_text("alt, ohne Marker", encoding="utf-8")
-    rp2.install_default_template(template_dir)
-    assert stale.read_text(encoding="utf-8") == rp2.DEFAULT_INDEX_HTML
-    assert (template_dir / "index.html.old").is_file()
-    # zweiter Aufruf: nichts passiert (Marker stimmt)
-    rp2.install_default_template(template_dir)
-    assert not stale.read_text(encoding="utf-8").startswith("alt")
-
-
-def test_install_default_template_keeps_custom_same_marker(tmp_path):
-    template_dir = tmp_path / "tpl"
-    template_dir.mkdir()
-    custom = "<html>" + rp2.VERSION_MARKER + "<body>customisiert</body></html>"
-    (template_dir / "index.html").write_text(custom, encoding="utf-8")
-    rp2.install_default_template(template_dir)
-    assert (template_dir / "index.html").read_text(encoding="utf-8") == custom
 
 
 # ---------------------------------------------------------------------------
@@ -999,13 +903,6 @@ def test_nas_config_from_env(monkeypatch):
 # ---------------------------------------------------------------------------
 
 
-def test_reboot_hint_is_rendered_into_the_fallback_page():
-    html = rp2.DEFAULT_INDEX_HTML
-    assert "const REBOOT_HINT = " in html
-    assert "Prognose-Puffer leer" in html
-    assert "__CACHE_REBOOT_HINT_JSON__" not in html
-
-
 def test_forecasts_error_names_the_volatile_tmp_cache(tmp_path):
     server, _ = start_fallback_server(
         tmp_path, poll_lines=default_poll_lines(), with_forecast=False
@@ -1020,216 +917,6 @@ def test_forecasts_error_names_the_volatile_tmp_cache(tmp_path):
     finally:
         server.shutdown()
         server.server_close()
-
-
-# ---------------------------------------------------------------------------
-# Regression: Das Inline-JS des Templates muss syntaktisch gültig sein.
-#
-# Ein einziger unmaskiertes Anführungszeichen in einem JS-String (z. B.
-# "<td class=\"station-cell\">") bricht das komplette <script> ab — die
-# Fallback-GUI bleibt dann für immer bei „Lade …“ hängen, OHNE Fehlerbanner,
-# weil refresh() gar nie ausgeführt wird. Die API lieferte dabei einwandfrei
-# Daten; nur das Template war kaputt. (Aufgefallen im Sep 2026-Betrieb.)
-# ---------------------------------------------------------------------------
-
-
-def _extract_inline_js() -> str:
-    scripts = re.findall(r"<script>([\s\S]*?)</script>", rp2.DEFAULT_INDEX_HTML)
-    assert len(scripts) == 1, "erwartet genau ein Inline-<script> im Template"
-    return scripts[0]
-
-
-_JS_REGEX_OK_PREV = set("(,=:[!&|?{};+-*%^~<>\n")
-_JS_KEYWORDS = {
-    "return",
-    "typeof",
-    "instanceof",
-    "in",
-    "of",
-    "new",
-    "delete",
-    "void",
-    "do",
-    "else",
-    "case",
-    "yield",
-    "await",
-}
-
-
-def _scan_js_string_literals(js: str) -> list:
-    """Kleiner Token-Scanner für die JS-Bug-Klasse „Kaputter String".
-
-    Erkennt (a) Strings, die bis zum Zeilenende nicht mehr geschlossen werden,
-    und (b) String-Literale, hinter denen direkt ein Bezeichner/Nachkomma steht
-    (Zeichen, die dort nur landen können, wenn ein unmaskiertes Anführungs-
-    Zeichen den String früher beendet hat). Kommentare, Regex-Literale und
-    escapete Sequenzen werden korrekt übersprungen.
-    """
-    i, n, line = 0, len(js), 1
-    last_char, last_word = None, ""
-    while i < n:
-        c = js[i]
-        if c == "\n":
-            line += 1
-            i += 1
-            last_char = c
-            continue
-        if c in " \t\r":
-            i += 1
-            continue
-        if c == "/" and i + 1 < n and js[i + 1] == "/":
-            j = js.find("\n", i)
-            i = n if j == -1 else j
-            continue
-        if c == "/" and i + 1 < n and js[i + 1] == "*":
-            j = js.find("*/", i + 2)
-            if j == -1:
-                return ["unterminated block comment at line %d" % line]
-            line += js[i:j].count("\n")
-            i = j + 2
-            continue
-        if c == "/" and (
-            last_char is None
-            or last_char in _JS_REGEX_OK_PREV
-            or last_word in _JS_KEYWORDS
-        ):
-            # Regex-Literal: bis zum nächsten unescapekten / außerhalb von []
-            j = i + 1
-            in_cls = False
-            while j < n:
-                cj = js[j]
-                if cj == "\n":
-                    return ["unterminated regex at line %d" % line]
-                if cj == "\\":
-                    j += 2
-                    continue
-                if in_cls:
-                    if cj == "]":
-                        in_cls = False
-                elif cj == "[":
-                    in_cls = True
-                elif cj == "/":
-                    break
-                j += 1
-            if j >= n:
-                return ["unterminated regex at line %d" % line]
-            i = j + 1
-            last_char = "/"
-            last_word = ""
-            continue
-        if c in "\"'":
-            quote = c
-            j = i + 1
-            while j < n:
-                if js[j] == "\\":
-                    j += 2
-                    continue
-                if js[j] == "\n":
-                    break
-                if js[j] == quote:
-                    break
-                j += 1
-            if j >= n or js[j] != quote:
-                return ["unterminated %s-string at line %d" % (quote, line)]
-            k = j + 1
-            while k < n and js[k] in " \t":
-                k += 1
-            if k < n and (js[k].isalpha() or js[k] in "_$"):
-                return [
-                    "identifier directly after %s-string at line %d" % (quote, line)
-                ]
-            i = j + 1
-            last_char = quote
-            last_word = ""
-            continue
-        if c.isalpha() or c in "_$":
-            j = i
-            while j < n and (js[j].isalnum() or js[j] in "_$"):
-                j += 1
-            last_word = js[i:j]
-            last_char = js[j - 1]
-            i = j
-            continue
-        last_char = c
-        last_word = ""
-        i += 1
-    return []
-
-
-def test_fallback_template_js_string_literals_wellformed():
-    """Ohne externe Abhängigkeit: kein JS-String im Template darf durch ein
-    unmaskiertes Anführungszeichen frühzeitig beendet werden."""
-    problems = _scan_js_string_literals(_extract_inline_js())
-    assert problems == [], problems
-
-
-@pytest.mark.skipif(shutil.which("node") is None, reason="node nicht installiert")
-def test_fallback_template_js_parses_with_node():
-    """Härtester Check: der echte JS-Parser muss das komplette Inline-<script>
-    ohne Syntaxfehler akzeptieren."""
-    js = _extract_inline_js()
-    with tempfile.NamedTemporaryFile(
-        "w", suffix=".js", encoding="utf-8", delete=False
-    ) as f:
-        f.write(js)
-        path = f.name
-    try:
-        proc = subprocess.run(
-            [shutil.which("node"), "--check", path],
-            capture_output=True,
-            timeout=30,
-        )
-    finally:
-        Path(path).unlink(missing_ok=True)
-    assert proc.returncode == 0, proc.stderr.decode("utf-8", "replace")
-
-
-# ---------------------------------------------------------------------------
-# Regression: Kopf-/Steuerleiste teilen die Inhaltsspalte mit <main>.
-#
-# Auf breiten Desktops liefen Schriftzug und Status-Pills über die ganze
-# Fensterbreite, während Karten und Listen in einer 1060-px-Spalte mittig
-# saßen — der Kopf wirkte „viel zu breit“ (bei 1920 px 416 px Versatz je
-# Seite). Ab 1100 px nutzt die Oberfläche die Breite zusätzlich: 1280 px
-# Spalte, Leiste in einer Zeile, Alltag zweispaltig.
-# ---------------------------------------------------------------------------
-
-
-def _css_rule(html: str, selector: str) -> str:
-    match = re.search(re.escape(selector) + r"\s*\{([^}]*)\}", html)
-    assert match, f"CSS-Regel fehlt: {selector}"
-    return match.group(1)
-
-
-def test_bars_and_main_share_one_content_column():
-    html = rp2.DEFAULT_INDEX_HTML
-    assert re.search(r"--content:\s*\d+px", _css_rule(html, ":root"))
-    for selector in (".topbar", ".controls", ".wrap"):
-        assert "var(--content)" in _css_rule(html, selector), selector
-
-
-def test_desktop_uses_the_width_instead_of_wasting_it():
-    html = rp2.DEFAULT_INDEX_HTML
-    assert html.count("@media (min-width: 1100px)") >= 3
-    assert "--content: 1280px" in html  # Schritt 1: Spalte wie max-w-7xl
-    assert "grid-template-columns: minmax(0, 7fr) minmax(0, 5fr)" in html  # Schritt 3
-    assert "flex-wrap: wrap" in html  # Leiste bricht um, statt zu quetschen
-    assert "#spark-grid .spark-card { margin-top: 0; }" in html
-
-
-def test_alltag_sections_are_grouped_in_two_columns():
-    html = rp2.DEFAULT_INDEX_HTML
-    assert '<div class="cols">' in html
-    assert '<div class="col col-a">' in html
-    assert '<div class="col col-b">' in html
-    # Nur die vier Alltag-Kicker tragen die (auf dem Desktop versteckte) Zahl.
-    assert html.count('<span class="idx">') == 4
-
-
-# ---------------------------------------------------------------------------
-# B3: Fenster-Zeiten in Ortszeit (nicht UTC)
-# ---------------------------------------------------------------------------
 
 
 def test_summarize_forecast_reports_local_time_not_utc(monkeypatch):
@@ -1452,81 +1139,6 @@ def test_decide_reports_fresh_set(tmp_path):
         server.server_close()
 
 
-def test_answer_card_has_stale_snapshot_wording():
-    """B8: Das Template trägt die Abwärtsemotion für ein veraltetes Set."""
-    assert "Preis-Momentaufnahme" in rp2.DEFAULT_INDEX_HTML
-
-
-def test_fresh_price_fact_counts_fuel_price_not_just_report():
-    """B9: „Frische Preise“ zählt frische Meldungen MIT Preis für den
-    gewählten Kraftstoff — nicht alle frischen Meldungen."""
-    js = _extract_inline_js()
-    assert "row.fresh && isNum(row.price)" in js
-
-
-@pytest.mark.skipif(shutil.which("node") is None, reason="node nicht installiert")
-def test_day_word_labels_windows_by_actual_day():
-    """B7: „Bestes Fenster heute“ zeigt nie auf morgen — dayWord liefert
-    „heute“/„morgen“/Datum nach Europe/Berlin."""
-    js = _extract_inline_js()
-    sources = []
-    for name in ("dayKey", "clockOf", "dayWord"):
-        match = re.search(rf"function {name}\([\s\S]*?\n\}}", js)
-        assert match, name
-        sources.append(match.group(0))
-    script = (
-        "const TZ = 'Europe/Berlin';\n"
-        + "\n".join(sources)
-        + """
-function berlinIso(offsetDays, hh, mm) {
-  // Berliner Wall-Clock → UTC-ISO (Offset am Stichtag probeieren).
-  const today = new Date().toLocaleDateString('sv-SE', { timeZone: TZ });
-  const t = Date.parse(today + 'T00:00:00Z') + offsetDays * 86400000
-    + hh * 3600000 + mm * 60000;
-  const f = new Intl.DateTimeFormat('de-DE', {
-    timeZone: TZ, hour: '2-digit', minute: '2-digit', hour12: false,
-  });
-  const parts = f.formatToParts(new Date(t));
-  const bh = Number(parts.find((p) => p.type === 'hour').value) % 24;
-  const bm = Number(parts.find((p) => p.type === 'minute').value);
-  const off = (bh * 60 + bm - (hh * 60 + mm)) * 60000;
-  return new Date(t - off).toISOString();
-}
-console.log(dayWord(berlinIso(0, 21, 25)));
-console.log(dayWord(berlinIso(1, 21, 25)));
-console.log(dayWord(berlinIso(2, 21, 25)));
-"""
-    )
-    proc = subprocess.run(
-        [shutil.which("node"), "-e", script],
-        capture_output=True,
-        timeout=30,
-    )
-    assert proc.returncode == 0, proc.stderr.decode("utf-8", "replace")
-    out = proc.stdout.decode("utf-8", "replace").splitlines()
-    assert out[0] == "heute"
-    assert out[1] == "morgen"
-    # In zwei Tagen: Datum TT.MM. (z. B. "16.09.")
-    assert re.fullmatch(r"\d{2}\.\d{2}\.", out[2])
-
-
-def test_template_microcopy_rules():
-    """MICROCOPY §1/§2 auch auf der Pi-GUI (GUI-TEXT-BEFUND T1/T2).
-
-    Die Fallback-GUI ist eine eigene Oberfläche ohne Vitest-Ratchet — die
-    Tonfall-Regeln (kein Emoji, kein Ausrufezeichen am Satzende, keine direkte
-    Anrede) werden deshalb hier gegen das ausgelieferte Template geprüft. Der
-    Possessiv bleibt erlaubt (§1, T10), Karten-Links sind keine Sätze.
-    """
-    text = re.sub(r"https?://\S+", " ", rp2.DEFAULT_INDEX_HTML)
-    emoji = re.search(r"[\U0001F000-\U0001FAFF\u2600-\u27BF]", text)
-    assert emoji is None, f"Emoji im Nutzertext: {emoji.group(0)!r}"
-    bang = re.search(r"[\wÄÖÜäöüß)\].]!\s*[\"'<]", text)
-    assert bang is None, f"Ausrufezeichen am Satzende: {bang.group(0)!r}"
-    address = re.search(r"\b(du|dir|dich)\b", text, flags=re.IGNORECASE)
-    assert address is None, f"direkte Anrede: {address.group(0)!r}"
-
-
 # ---------------------------------------------------------------------------
 # O44: Der Fallback spricht die Form der gebauten App (web/dist)
 # ---------------------------------------------------------------------------
@@ -1630,7 +1242,7 @@ def test_series_accepts_the_app_station_id(tmp_path):
         assert {k: v for k, v in by_id.items() if k != "generated_at"} == {
             k: v for k, v in by_name.items() if k != "generated_at"
         }
-        assert by_id["max"]["value"] == 1.690
+        assert by_id["day_max"]["value"] == 1.700
         # Ohne beide Namen bleibt es der 400er — kein stilles Raten.
         with pytest.raises(urllib.error.HTTPError) as exc:
             get_json(base, "/api/v1/series?fuel=e10")

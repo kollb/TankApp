@@ -1,7 +1,7 @@
 # MICROCOPY — Regelwerk für alle Texte in der App
 
-> Stand: 28.11.2026 · App-Version **0.78.0** · gilt für `web/src/**`,
-> `web/rp2/**`, `rp2/fallback_gui.py`, Fehlertexte in `app/**` und die
+> Stand: 04.12.2026 · App-Version **0.88.0** · gilt für `web/src/**`,
+> `web/rp2/**`, Fehlertexte in `app/**` und die
 > Push-Texte in `app/notify.py`. Neu mit 0.74.0 (UX-NEUENTWURF Batch 2):
 > die Labor-Methodik hat drei Blöcke, Rohdaten und CSV wohnen in „System“, Stationen
 > und Einstellungen sind verdichtet. Neu mit 0.75.0 (Batch 3): Profil und seltene
@@ -110,9 +110,9 @@ Eingabe ist optional, ein 50-%-Scheinwert wird nie vorgelegt. Belege und
 Tankbilanz sind ein eigener Bereich (**Belege & Bilanz**), kein
 Einstellungen-Unterbereich.
 
-### 4a. Fallback-GUI: feste Muster
+### 4a. ReadEdition (RP2): feste Muster
 
-Diese Sätze stehen so in `rp2/fallback_gui.py` — wiederverwenden, nicht neu formulieren: `Aktueller Preisvergleich` · `Nur Preisvergleich — Tank- und Warteentscheidungen benötigen die geprüfte NAS-Entscheidung und das persönliche Profil.` · `Noch kein frischer Preis.` · Kraftstoffzeile `<KRAFTSTOFF> · <ORT> · STAND <HH:MM> UHR` · Delta-Chip `beste`/`+<x> ct` · Lesemodus-Badge `Lesemodus · RP2` · `NAS ist gerade nicht erreichbar — die Preise zeigen den letzten gemeldeten Stand. Zur Orientierung, nicht zur Entscheidung.` · Frische-Fußzeile `Preise <4 min> alt · Prognose <35 min> alt` (Alter `—` statt „gerade eben“, wenn ein Stand fehlt).
+Diese Sätze stehen in der React-Leseausgabe (`web/rp2/ReadEdition.tsx`) — wiederverwenden, nicht neu formulieren: Badge `Lesemodus · RP2` · Status-Banner `NAS ist gerade nicht erreichbar — die Preise zeigen den letzten gemeldeten Stand. Zur Orientierung, nicht zur Entscheidung.` (bzw. `NAS ist nicht konfiguriert — diese Ansicht zeigt lokale Preise. Zur Orientierung, nicht zur Entscheidung.`) · Antwortzeile `Nur Preisvergleich — keine Empfehlung` · Frische-Unterzeile `Frische Preismeldung vor <n> Minuten — keine Freigabe` bzw. `Kein frischer Preis — letzte Meldung vor <n> Minuten — keine Freigabe` · Stationsgruppen `Frische Meldungen (<n>)` und einklappbar `Ältere / geschlossene Meldungen (<n>)` mit Hinweis `Keine davon ist ein aktuelles Angebot …` · Gültigkeitszeilen der Prognose aus `validity_reasons` (`stale_forecast`, `no_calibration`, `low_coverage`, `missing_points` → je ein deutscher Satz) · Frische-Ampel grün/amber/grau (≤ 30 / 31–60 / älter, geschlossen oder fehlendes Alter).
 
 ### 4b. Bereich „Übersicht“: feste Muster
 

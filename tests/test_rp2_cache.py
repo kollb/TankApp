@@ -79,8 +79,10 @@ class _FakeResponse:
         self.status = status
         self._body = body
 
-    def read(self):
-        return self._body
+    def read(self, size=-1):
+        if size is None or size < 0:
+            return self._body
+        return self._body[:size]
 
     def __enter__(self):
         return self
@@ -115,7 +117,9 @@ def test_cache_forecasts_writes_valid_payload(monkeypatch, tmp_path):
     body = json.dumps(
         {
             "generated_at": "2026-09-14T06:00:00+00:00",
-            "forecasts": [{"station_id": "x", "points": []}],
+            "forecasts": [
+                {"station_id": "x", "city": "X", "fuel": "E10", "points": []}
+            ],
             "count": 1,
         }
     ).encode("utf-8")
@@ -124,4 +128,56 @@ def test_cache_forecasts_writes_valid_payload(monkeypatch, tmp_path):
     assert cache_file.exists()
     saved = json.loads(cache_file.read_text(encoding="utf-8"))
     assert saved["_source"] == "NAS"
-    assert saved["forecasts"] == [{"station_id": "x", "points": []}]
+    assert saved["forecasts"] == [
+        {"station_id": "x", "city": "X", "fuel": "e10", "points": []}
+    ]
+
+
+# G5: Grosse/unbrauchbare Antworten werden nicht gecacht; ein verirrter
+# Eintrag aus dem NAS-Payload wird verworfen, nicht durchgereicht.
+
+
+def test_cache_forecasts_drops_malformed_entries(monkeypatch, tmp_path):
+    body = json.dumps(
+        {
+            "generated_at": "2026-09-14T06:00:00+00:00",
+            "forecasts": [
+                {"station_id": "x", "city": "X", "fuel": "e10", "points": []},
+                {"city": "Y", "fuel": "e10"},  # station_id fehlt -> verwerfen
+                "kaputt",  # kein Dict -> verwerfen
+            ],
+            "count": 3,
+        }
+    ).encode("utf-8")
+    ok, cache_file = _run_cache(monkeypatch, tmp_path, _FakeResponse(200, body))
+    assert ok is True
+    saved = json.loads(cache_file.read_text(encoding="utf-8"))
+    assert saved["forecasts"] == [
+        {"station_id": "x", "city": "X", "fuel": "e10", "points": []}
+    ]
+
+
+def test_cache_forecasts_rejects_when_all_entries_malformed(monkeypatch, tmp_path):
+    body = json.dumps(
+        {
+            "generated_at": "2026-09-14T06:00:00+00:00",
+            "forecasts": [{"city": "Y"}],  # kein brauchbarer Eintrag
+            "count": 1,
+        }
+    ).encode("utf-8")
+    ok, cache_file = _run_cache(monkeypatch, tmp_path, _FakeResponse(200, body))
+    assert ok is False
+    assert not cache_file.exists()
+
+
+def test_cache_forecasts_rejects_oversize_response(monkeypatch, tmp_path):
+    body = b"x" * 16
+
+    class _Big(_FakeResponse):
+        def read(self, size=-1):
+            return b"y" * 64  # groesser als das gepatchte Limit
+
+    monkeypatch.setattr(cache, "MAX_RESPONSE_BYTES", 8)
+    ok, cache_file = _run_cache(monkeypatch, tmp_path, _Big(200, body))
+    assert ok is False
+    assert not cache_file.exists()

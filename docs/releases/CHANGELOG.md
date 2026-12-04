@@ -4,6 +4,45 @@ Alle nennenswerten Änderungen ab jetzt. Format lose an
 [Keep a Changelog](https://keepachangelog.com/de/1.1.0/) angelehnt;
 Version folgt [Semantic Versioning](https://semver.org/lang/de/).
 
+## [0.88.0] – 2026-12-04
+
+**RP2-Leseausgabe v6.0: eine Oberfläche, gemeinsame Kernlogik, gehärteter Cache**
+
+- **Lesemodus ist die einzige RP2-Oberfläche.** Die eingebettete
+  Python-Notausgabe (`DEFAULT_INDEX_HTML`, Inline-`<script>`) ist entfernt;
+  ohne gebautes Bundle (`npm --prefix web run build:rp2`, nach `rp2/dist/`
+  kopiert) antwortet `/` mit einem ehrlichen 503 und Bauanleitung — die
+  JSON-API läuft trotzdem. `install_default_template` ist entfallen.
+- **Gemeinsame Kernlogik** in `rp2/read_model.py` (reine Funktionen, ohne
+  I/O): dynamische Altersberechnung (Uhrentripper geklemmt), Frische-Ampel
+  grün/amber/grau (≤ 30 / 31–60 / älter oder geschlossen), Fresh-first-Ranking
+  (`fresh` = offen + Preis + ≤ 30 Min, Preis aufsteigend; alles andere in
+  `older_closed`, angezeigt als „Ältere / geschlossene Meldungen“ und nie als
+  aktuelles Bestangebot), Tages-Extrema `day_min`/`day_max` über **alle**
+  gültigen offenen Meldungen (früher: nur Stunden-Endpunkte) und
+  `last_reported_price` mit Alter. `/api/v1/forecasts` trägt je Prognose
+  `validity` und `validity_reasons` (`stale_forecast`, `no_calibration`,
+  `low_coverage`, `missing_points` — Anzeigetiefe, nie Entscheidungsfreigabe).
+  Stationen-Payload trägt `age_minutes`, `last_seen_ts`, `freshness`,
+  `rank_group`, `fresh_max_minutes` und die Zählung `groups`
+  (`{fresh, older_closed}`) (statt des veralteten `fresh_minutes`; der
+  alte Name bleibt in `/api/v1/stations` als Alias erhalten).
+- **Cache-Härtung** (`rp2/cache_forecasts.py`): Antwortgröße begrenzt
+  (`CACHE_MAX_RESPONSE_BYTES`, Standard 16 MiB), Einträge ohne
+  `station_id`/`fuel` werden vor dem Schreiben verworfen (alle unbrauchbar →
+  kein Cache-Schreiben), Log-Ausgabe ASCII-sicher.
+- **ReadEdition neu gebaut** (`web/rp2/ReadEdition.tsx`): Fresh-first-
+  Stationenraster mit Frische-Punkt und getrenntem, eingeklappten Abschnitt
+  „Ältere / geschlossene Meldungen“; Antwortkarte zählt nur frische Preise;
+  Gültigkeitsgründe der Prognose werden einzeln benannt statt pauschal
+  „Modellstand veraltet“; der Tagesstreifen zeigt `day_min`/`day_max` und
+  `last_reported_price`. Darstellungslogik geteilt und getestet
+  (`web/src/rp2/readModel.ts`).
+- **Abhängigkeiten** (Sammelaktualisierung, Dependabot): pandas ≥ 3.1.1
+  (analysis/engine), tzdata ≥ 2026.6, holidays ≥ 0.109, pytest ≥ 9.2.0,
+  ruff ≥ 0.17.6, react/react-dom 19.3.1, tailwindcss/@tailwindcss/vite
+  4.3.5, @types/node 26.6.11, @types/react 19.3.3.
+
 ## [0.87.0] – 2026-12-04
 
 **Feinschliff Phase 2: Horizontabhängige Niveau-Drift-Unsicherheit**

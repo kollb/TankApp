@@ -63,7 +63,8 @@ Stationsfilter bleibt er als ehrlicher Leerzustand sichtbar.
 Die RP2-Leseausgabe (`web/rp2`) teilt Formatter, Theme-Helfer und Sheet-
 Komponente mit der Vollversion, bleibt aber ausdrücklich beim lesenden
 `pi-v1`-Vertrag. Navigation: Übersicht · Stationen · Mehr. Python bleibt
-Server und Notausgabe, wenn kein React-Build installiert ist;
+nur Server (kein eigener UI-Fallback — ohne React-Build antwortet `/` mit
+einem ehrlichen 503);
 [Deployment](../betrieb/RP2.md#template-updates).
 
 Die Desktop-Seitenleiste zeigt alle sieben Bereiche. Mobil bleiben Übersicht
@@ -373,10 +374,14 @@ der Lernphase keine tote Fläche (Muster in [Microcopy](MICROCOPY.md) §4b).
 
 Die RP2-Fallback-Oberfläche heißt **Lesemodus** (Badge `Lesemodus · RP2`):
 dieselbe Marke, reduzierte Edition, kein Fehlerbild. Solange das NAS
-nicht erreichbar ist, benennt sich der Status-Banner selbst —
-`NAS ist gerade nicht erreichbar — die Preise zeigen den letzten
-gemeldeten Stand. Zur Orientierung, nicht zur Entscheidung.` (Muster in
-[Microcopy](MICROCOPY.md) §4a).
+nicht erreichbar ist, trägt die Seite ihren eigenen Status: Unter dem Badge
+sagt eine Zeile den Zustand geradeheraus — `NAS ist gerade nicht erreichbar —
+die Preise zeigen den letzten gemeldeten Stand. Zur Orientierung, nicht zur
+Entscheidung.` bzw. `NAS ist nicht konfiguriert — diese Ansicht zeigt lokale
+Preise. Zur Orientierung, nicht zur Entscheidung.` (Muster in
+[Microcopy](MICROCOPY.md) §4a). Fehlt das gebaute Bundle komplett, ist `/`
+kein Fehlerbild mehr, sondern eine Bauanleitungs-Seite: HTTP 503 mit den
+Befehlen `npm --prefix web run build:rp2` und dem Service-Neustart.
 
 ## Zustände und Datenwahrheit
 

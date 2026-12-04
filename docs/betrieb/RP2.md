@@ -96,7 +96,7 @@ rp2/
 ├── tankapp-forecast-cache.service   # systemd-Unit für den Cache
 ├── journald.conf.d/                 # Drop-in-Beispiel: Journal-Cap 50M (G2)
 ├── dist/                            # extern gebautes React-Bundle (gitignored)
-└── templates/                       # installierte Ausgabe, Notausgabe ohne Build
+└── templates/                       # installierte Ausgabe (nur React-Bundle)
 ```
 
 Dokumentation liegt ausschließlich in `docs/` — diese Datei. Die alten
@@ -293,13 +293,19 @@ http://<RP2-IP>:8000
 - NAS bereit: vollständige NAS-GUI. Bei späterem Ausfall bleibt der Tab
   erhalten; nur Stationen/Preise haben einen kompatiblen lokalen Ersatz.
   Persönliche Eingaben bleiben im Tab, vorgemerkte Belege in IndexedDB.
-- NAS nicht bereit: Fallback-GUI v5 („Lesemodus · RP2“, seit 26.09.2026
-  so benannt), nur Preisvergleich,
-  Tagesstreifen und Stationsliste. Ein veralteter ausgewählter Preis heißt
-  „Preis-Momentaufnahme“, selbst wenn eine andere Station frisch meldet.
-  Drei Fakten: „Jetzt hier“ · „Fensterentscheidung — nur auf dem NAS“ ·
-  „Frische Preise“. Werkstatt: beschreibende Quantile mit Gültigkeitshinweis,
-  Rohdaten und Pufferstatus. Keine Tank-/Warteaktion, kein bestes Fenster.
+- NAS nicht bereit: Leseausgabe **v6.0** („Lesemodus · RP2“, einzige
+  Oberfläche seit 04.12.2026 — die eingebettete Python-Notausgabe ist
+  entfernt). Ohne gebautes Bundle antwortet `/` mit einem ehrlichen 503
+  und Bauanleitung; die JSON-API läuft trotzdem. Nur Preisvergleich,
+  Tagesstreifen und Stationsliste mit Fresh-first-Ranking: frische Meldungen
+  (offen, Preis, ≤ 30 Min) zuerst nach Preis, danach der eingeklappte
+  Abschnitt „Ältere / geschlossene Meldungen“. Ein veralteter ausgewählter
+  Preis heißt „Kein frischer Preis — letzte Meldung …“ statt einer
+  stillen Bestpreis-Behauptung. Drei Fakten: „Jetzt hier“ · „Frische
+  Preise“ · „Tank reicht? — nur in der Vollversion“. Mehr-Reiter:
+  beschreibende Quantile mit Gültigkeitsgründen (`validity_reasons`:
+  `stale_forecast`, `no_calibration`, `low_coverage`, `missing_points`).
+  Keine Tank-/Warteaktion, kein bestes Fenster.
 - Kraftstoff, Ort, Tankmenge (10–100 L), Sortierung und Darstellung bleiben
   lokale Präferenzen. Ein Pi-Tab pollt weiterhin seinen Pi-Vertrag und lädt
   bei NAS-Wiederkehr **nicht automatisch** neu. „NAS bereit — Ansicht öffnen“
@@ -333,10 +339,10 @@ Im Fallback-Modus beantwortet der RP2 dieselben Pfade selbst (JSON, nur lesend):
 | `/` | Fallback-GUI (HTML) bzw. proxyste NAS-GUI |
 | `/?fallback=1` | Fallback erzwingen, auch bei erreichbarem NAS |
 | `/api/v1/health` | Status: NAS, Preise, Prognosen, Metadaten, Collector |
-| `/api/v1/stations?fuel=e10` | alle Stationen mit Preisen und echtem Datenalter |
-| `/api/v1/forecasts?fuel=e10` | gecachte Prognosen + 24-h-Zusammenfassung |
+| `/api/v1/stations?fuel=e10` | alle Stationen mit Preisen und echtem Datenalter (`age_minutes`, `last_seen_ts`, `freshness`, `rank_group`; dazu `fresh_max_minutes` und die Zählung `groups: {fresh, older_closed}`) |
+| `/api/v1/forecasts?fuel=e10` | gecachte Prognosen + 24-h-Zusammenfassung; je Prognose `valid_for_display` sowie `validity`/`validity_reasons` (Anzeige-, keine Entscheidungsfreigabe) |
 | `/api/v1/decide?fuel=e10&liters=40` | Preisvergleich; `action=no_advice`, `decision_ready=false`, keine Fenster |
-| `/api/v1/series?station=<uuid>&fuel=e10` | Tagesverlauf 06–24 Uhr einer Station aus dem Puffer (je Stunde die letzte offene Meldung, `null` ohne Meldung; dazu `min`/`max`/`now`) |
+| `/api/v1/series?station=<uuid>&fuel=e10` | Tagesverlauf 06–24 Uhr einer Station aus dem Puffer (je Stunde die letzte offene Meldung, `null` ohne Meldung; dazu `day_min`/`day_max` über **alle** gültigen offenen Tagesmeldungen und `last_reported_price` mit Alter in Minuten) |
 | `/api/v1/nas-check` | NAS sofort neu prüfen (auch im Proxy-Modus) |
 
 **Versionierter Modus pro Tab (kein globales Modus-Cookie):**
@@ -550,10 +556,12 @@ Alte Asset-Hashes bleiben für offene Tabs erhalten. Sie können bei einer
 Wartung nach Schließen aller alten Tabs aus `templates/pi-assets` entfernt
 werden; ein Neustart installiert die aktuellen Dateien erneut.
 
-Ohne `rp2/dist/index.html` und `rp2/dist/pi-assets` installiert der Server
-weiterhin die eingebettete Notausgabe mit Inhalts-Hash-Marker. Zum Rollback
-kann `rp2/dist` außerhalb des Checkouts gesichert und entfernt werden;
-der nächste Neustart stellt die Notausgabe her. Kein CDN und keine
+Ohne `rp2/dist/index.html` und `rp2/dist/pi-assets` antwortet `/` seit
+RP2 v6.0 mit einem ehrlichen 503 und Bauanleitung — die frühere eingebettete
+Notausgabe ist entfernt; es gibt genau eine Oberfläche. Zum Rollback kann
+`rp2/dist` außerhalb des Checkouts gesichert und entfernt werden; der
+Service startet dann trotzdem (die JSON-API läuft) und `/` erklärt den
+Zustand, statt still eine veraltete Seite zu zeigen. Kein CDN und keine
 NAS-Verbindung sind zum Start der Leseausgabe nötig.
 
 Die React-Ausgabe nutzt ausschließlich lesende `pi-v1`-Anfragen. Ihr
@@ -569,7 +577,7 @@ Der RP2 läuft auf einer SD-Karte; Schreibzugriffe sind deshalb begrenzt.
 | Quelle | Verhalten | Wartung |
 |---|---|---|
 | `/tmp/tankapp_cache/cache.log` | Ring-Cap **1 MB** (`CACHE_LOG_MAX_BYTES`): wird die Grenze überschritten, bleibt nur die jüngere Hälfte plus Markierungszeile | keine — wächst nicht mehr unbegrenzt (Fix G1, Version 0.10.0) |
-| `/tmp/tankapp_cache/last_forecasts.json` | atomar überschrieben, feste Größe | keine |
+| `/tmp/tankapp_cache/last_forecasts.json` | atomar überschrieben; Antwortgröße **16 MiB** (`CACHE_MAX_RESPONSE_BYTES`) — größere NAS-Antworten werden verworfen, bevor sie den Speicher füllen; Einträge ohne `station_id`/`fuel` werden schon vor dem Schreiben aussortiert | keine |
 | `/dev/shm/tankapp/*.jsonl` | Ringpuffer im RAM, `RING_DAYS=7` | keine SD-Schreiblast; Inhalt liegt zusätzlich in InfluxDB |
 | journald (`tankapp-fallback-gui`, `tankapp-forecast-cache`) | `SystemMaxUse=50M` + `SystemMaxFileSize=10M` durch das Drop-in [rp2/journald.conf.d/50-tankapp-journal.conf](../../rp2/journald.conf.d/50-tankapp-journal.conf) | Einmal installieren (siehe [Journal-Größe begrenzen](#journal-größe-begrenzen-sd-karte-schonen)); Zwischendurch `journalctl --vacuum-size=50M` (Fix G2, Version 0.11.0) |
 | `/tmp/tankapp_cache` nach Reboot | `/tmp` ist flüchtig → bis zum ersten erfolgreichen Fetch zeigt der Fallback ehrlich „keine Prognose“ (`CACHE_REBOOT_HINT`) | **entschieden (G4, 0.29.0): bleibt so** — der häufigere SD-Schreibzugriff wäre teurer als ein in Minuten wieder gefüllter Puffer; die Startzeile von `cache_forecasts.py` (`boot_state_note()`) nennt den Zustand in `cache.log` und `systemctl status`. Preise aus `/dev/shm` sind nach tmpfs-Mount ebenfalls erst nach dem nächsten Poll da |

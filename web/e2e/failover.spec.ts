@@ -155,7 +155,7 @@ test("React-Leseausgabe lädt lokale Assets, bleibt lesend und zeigt echte Puffe
   ).toHaveAttribute("aria-current", "page");
   expect(await page.locator('script[type="module"]').getAttribute("src")).toMatch(/^\/pi-assets\//);
   await navigation.getByRole("button", { name: "Stationen", exact: true }).click();
-  await expect(page.getByText(/Stationen · gemeldete Preise/)).toBeVisible();
+  await expect(page.getByText(/gemeldete Preise, kein Umwegurteil/)).toBeVisible();
   // The list is fed by the real Pi handler, not a client-side fixture.
   const rows = page.locator("li button");
   await expect(rows.first()).toBeVisible();
@@ -163,7 +163,11 @@ test("React-Leseausgabe lädt lokale Assets, bleibt lesend und zeigt echte Puffe
   const detail = page.getByRole("dialog");
   await expect(detail).toBeVisible();
   await expect(detail.getByText(/Verlauf wird geladen/)).toHaveCount(0);
-  await expect(detail.getByText(/Uhr/)).toHaveCount(19);
+  // 06–24 Uhr: 19 Zellen; Tief/Hoch/Letzte Meldung als eigene Faktenkarten.
+  await expect(detail.locator(".grid .rounded-lg.bg-slate-800")).toHaveCount(19);
+  await expect(detail.getByText("Tages-Tief")).toBeVisible();
+  await expect(detail.getByText("Tages-Hoch")).toBeVisible();
+  await expect(detail.getByText("Letzte Meldung")).toBeVisible();
   await page.keyboard.press("Escape");
   await expect(detail).toBeHidden();
   await recover(page);
