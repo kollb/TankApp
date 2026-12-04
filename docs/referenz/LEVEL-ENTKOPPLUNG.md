@@ -133,8 +133,10 @@ Niveau-Drift-Störung:
   systematisch zu schmal (ein ruhiger Markt ist nicht driftfrei), ein
   Sechs-Stunden-Fenster mit Regimewechsel soll die 95-%-Hülle nicht
   aufblähen. Ohne belastbare Schätzung (zu kurze Reihe, keine
-  Niveau-Beobachtung) gilt der Rückfallwert 1,0 ct/L; der Grund steht als
-  `reason` im Artefakt, `raw_eur`, `n_pairs` und `clipped` daneben.
+  Niveau-Beobachtung) wird **nichts** modelliert: `applied = false` samt
+  `reason` (`too_few_pairs` / `no_level`), `raw_eur`, `n_pairs` und `clipped`
+  stehen daneben, der Rückfallwert 1,0 ct/L dokumentiert nur, was gegolten
+  hätte („nicht geraten“, wie beim Feiertags-Dummy).
 - **Ziehung ε_b**: zentriert und antithetisch (`±z` als Paare), also Summe
   **und** Median der Störung über die Pfade exakt 0. Ableitbar über
   `SeedSequence([seed, hours, LEVEL_DRIFT_SALT])` wie die gemeinsamen

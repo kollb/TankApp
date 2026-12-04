@@ -208,6 +208,7 @@ nicht zurück.
 | Top-3-Trefferquote | Keine Kennzahl über nicht veröffentlichte Kandidatenfenster |
 | OpenAPI | Markdown-API bleibt der Vertrag; Generator erst bei weiterem API-Verbraucher neu bewerten |
 | Ensemble-Gewichte | Horizontgewichte nicht geschätzt; das optionale Ensemble erhält keine unbelegte zweite Mischung |
+| M7-Kohorte und Niveau-Drift (0.87.0) | Die Drift-Unsicherheit verändert die Verteilung, aber **nicht** `model_contract_id`: die Vertrags-ID trägt `kind`, `day_pair`, `shared`, `bootstrap` und `level_anchor`, nicht die Drift-Streuung. Eine vor 0.87.0 gemessene M7-/PIT-Evidenz liegt damit formal in derselben Kohorte wie ein Lauf mit breiteren +6-h-Bändern. Bewusst so belassen, weil eine Erweiterung der ID alle veröffentlichten Kohorten umbenennt und bestehende Evidenz schließt; die Gate-Evidenz muss nach dem Rollout ohnehin neu gemessen werden. Ein Nachtrag (`+level_drift=on|off`) bleibt offen und braucht eigene Abnahme |
 | Ledger-Fallback | Laplace `(hits + 5)/(n + 10)` entspricht dem Beta(5,5)-Mittelwert; kein unbegründeter Schätzerwechsel |
 | Live-only-Handover | 90 Tage bleiben; die Regel ist kein M7-Zeitgeber und wird nicht zur künstlichen Gate-Beschleunigung verkürzt |
 | Stationslebenszyklus | Ranking darf tote Stationen ausblenden; Polling-Tausch bleibt bestätigt |

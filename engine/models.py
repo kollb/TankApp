@@ -496,9 +496,9 @@ def level_drift_sigma(
     Ergebnis (JSON-fähig, ohne Vektoren): ``sigma_eur`` (gekappt),
     ``raw_eur`` (ungekappt), ``n_pairs``, ``clipped``, ``horizon_hours``,
     ``cap_eur`` und ``reason`` (``None``, ``"too_few_pairs"`` oder
-    ``"no_level"``). Bei ``legacy``-Fit ist der Zustand durchgehend 0 — dann
-    meldet die Funktion ``applied=False`` und einen Rückfallwert, der nie
-    wirkt (``predict`` wendet den Baustein nur adaptiv an).
+    ``"no_level"``). Ein ``legacy``-Fit ruft die Funktion nicht auf: dort
+    fehlt ``market_drift.level_drift_sigma_eur`` ganz, und ``predict``
+    prognostiziert unverändert (kein stilles Niveau, keine stille Streuung).
     """
     values = np.asarray(trace, dtype=float).reshape(-1)
     horizon = float(horizon_hours)
@@ -512,7 +512,10 @@ def level_drift_sigma(
         "horizon_hours": horizon,
         "cap_eur": [LEVEL_DRIFT_SIGMA_MIN_EUR, LEVEL_DRIFT_SIGMA_MAX_EUR],
         "method": "robust_mad_level_change",
-        "applied": True,
+        # Ohne belastbare Schätzung wird **nichts** modelliert: Der Rückfallwert
+        # dokumentiert nur, was gegolten hätte. Dieselbe Regel wie beim
+        # Feiertags-Dummy — der Effekt wird nicht geraten.
+        "applied": False,
         "reason": "too_few_pairs",
     }
     if not np.isfinite(values).any():
@@ -547,6 +550,7 @@ def level_drift_sigma(
             "clipped": bool(
                 raw < LEVEL_DRIFT_SIGMA_MIN_EUR or raw > LEVEL_DRIFT_SIGMA_MAX_EUR
             ),
+            "applied": True,
             "reason": None,
         }
     )
@@ -554,14 +558,28 @@ def level_drift_sigma(
 
 
 def _path_median(paths: np.ndarray) -> np.ndarray:
-    """Spaltenweise Median der Pfade; ungestützte (All-NaN-)Spalten bleiben NaN."""
+    """Spaltenweise Median der Pfade; ungestützte (All-NaN-)Spalten bleiben NaN.
+
+    ``np.nanmedian`` kostet auf dem Vollraster (2000 Pfade × 7 Tage) ein
+    Vielfaches von ``np.median``, weil jeder Wert auf Endlichkeit geprüft wird.
+    Gemischte Spalten sind selten (Lücken entstehen spaltenweise), deshalb
+    läuft der schnelle Weg über die vollständig endlichen Spalten und nur der
+    Rest über ``np.nanmedian`` — gleiches Ergebnis, ein Bruchteil der Zeit.
+    """
     if paths.size == 0:
         return np.array([], dtype=float)
-    with warnings.catch_warnings():
-        warnings.filterwarnings(
-            "ignore", message="All-NaN slice encountered", category=RuntimeWarning
-        )
-        return np.nanmedian(paths, axis=0)
+    pure = np.isfinite(paths).all(axis=0)
+    medians = np.full(paths.shape[1], np.nan, dtype=float)
+    if pure.any():
+        medians[pure] = np.median(paths[:, pure], axis=0)
+    mixed = ~pure
+    if mixed.any():
+        with warnings.catch_warnings():
+            warnings.filterwarnings(
+                "ignore", message="All-NaN slice encountered", category=RuntimeWarning
+            )
+            medians[mixed] = np.nanmedian(paths[:, mixed], axis=0)
+    return medians
 
 
 def _level_drift_component(
@@ -609,10 +627,15 @@ def _level_drift_component(
     )
     if not np.any(scale > 0.0):
         return component
-    pair_count = (n_samples + 1) // 2
+    # Antithetische Paare. Bei ungerader Ziehung bleibt in der Mitte eine
+    # exakte 0 stehen — sonst wäre nach dem Abschneiden ein +z ohne Partner
+    # übrig und der Mittelwert der Störung nicht mehr null (Config erlaubt
+    # jede Zahl zwischen 100 und 10000, nicht nur gerade).
     seed = np.random.SeedSequence([int(cfg.seed), int(hours), int(salt)])
-    half = np.random.default_rng(seed).standard_normal(pair_count)
-    epsilon = np.concatenate([half, -half])[:n_samples]
+    half = np.random.default_rng(seed).standard_normal(n_samples // 2)
+    epsilon = np.concatenate([half, -half])
+    if n_samples % 2:
+        epsilon = np.concatenate([epsilon, [0.0]])
     return epsilon[:, None] * (sigma * scale)[None, :]
 
 
@@ -3268,7 +3291,8 @@ def predict(
         index,
         cfg,
         segments=segments,
-        day_codes=day_draws,
+        day_codes=day_codes,
+        day_draws=day_draws,
     )
     # B2: Eine nur aus früheren, zeitlich getrennten PITs abgenommene Kurve
     # verschiebt die Rang-Quantile der Bootstrap-Pfade. Danach wird die

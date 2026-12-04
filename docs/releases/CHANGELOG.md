@@ -20,8 +20,9 @@ Bootstrap-Pfad eine horizontabhängige Drift-Störung
   Sechs-Stunden-Änderungen des Niveau-Zustands, nur innerhalb eines lokalen
   Kalendertags, normal-äquivalent skaliert) und kappt auf `[0,4; 2,5] ct/L`;
   das Ergebnis steht je Kern im Artefakt
-  (`market_drift.level_drift_sigma_eur`) samt `raw_eur`, `n_pairs`,
-  `clipped` und `reason`.
+  (`market_drift.level_drift_sigma_eur`) samt `applied`, `raw_eur`, `n_pairs`,
+  `clipped` und `reason`; ohne belastbare Schätzung bleibt der Baustein aus
+  (`applied = false`), statt eine Streuung zu raten.
 - **Ziehung.** Antithetisch (`±z`) und je Zeitpunkt median-zentriert, über
   `SeedSequence([seed, hours, LEVEL_DRIFT_SALT])` ableitbar — der
   Marktgleichlauf über Stationen (A11) und `shared_draws` bleiben erhalten.
@@ -41,6 +42,13 @@ Bootstrap-Pfad eine horizontabhängige Drift-Störung
   Der Abnahme-Lauf auf echten NAS-Daten steht aus (ausstehender
   Betriebsnachweis, [LUECKEN](../planung/LUECKEN.md#ausstehender-betriebsnachweis)).
 
+- **Cache und Kohorte.** Backtest-Cache-Schema 7 verwirft Schema-6-Berichte:
+  Die Verteilung ändert sich, ohne dass Kern, Config oder Fingerabdruck-Spalten
+  anders wären — ein alter Bericht wäre eine Kurve aus einem anderen
+  Verteilungsvertrag. `model_contract_id` bleibt unverändert; die Drift-Streuung
+  ist (noch) kein Teil der Kohorten-ID, deshalb steht die M7-Evidenz vor
+  0.87.0 in derselben Kohorte (bewusste Grenze, siehe
+  [LUECKEN](../planung/LUECKEN.md#bewusste-grenzen)).
 - **Repo-Hygiene.** Die versehentlich eingecheckte Datei `-` im
   Repository-Root (JSON-Bericht eines Werkzeuglaufs) ist entfernt.
 

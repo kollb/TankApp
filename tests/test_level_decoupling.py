@@ -10,6 +10,7 @@ ab_backtest.py``).
 from __future__ import annotations
 
 import copy
+import warnings
 import importlib.util
 from dataclasses import replace
 from pathlib import Path
@@ -26,6 +27,7 @@ from engine.models import (
     LEVEL_DRIFT_SIGMA_MAX_EUR,
     LEVEL_DRIFT_SIGMA_MIN_EUR,
     _level_drift_component,
+    _path_median,
     fit,
     level_anchor_mode,
     level_drift_sigma,
@@ -299,7 +301,13 @@ def test_level_drift_sigma_reads_the_intraday_wander(cfg):
 
 
 def test_level_drift_sigma_falls_back_honestly(cfg):
-    """Ruhige Reihe → Untergrenze (kein „driftfrei“), kurze Reihe → Rückfallwert."""
+    """Ruhige Reihe → Untergrenze; ohne Daten wird **nichts** modelliert.
+
+    Ein ruhiger Markt ist nicht driftfrei (Untergrenze 0,4 ct/L), aber eine zu
+    kurze Reihe oder ein fehlendes Niveau ist keine Schätzung: dann bleibt der
+    Baustein aus (`applied=False`) und der Rückfallwert dokumentiert nur, was
+    gegolten hätte — dieselbe Regel wie beim Feiertags-Dummy („nicht geraten“).
+    """
     index = pd.date_range(
         "2026-06-01", periods=3 * 288, freq="5min", tz="Europe/Berlin"
     )
@@ -307,12 +315,20 @@ def test_level_drift_sigma_falls_back_honestly(cfg):
     assert calm["sigma_eur"] == LEVEL_DRIFT_SIGMA_MIN_EUR
     assert calm["raw_eur"] == 0.0
     assert calm["clipped"] is True
+    assert calm["applied"] is True
+    assert calm["reason"] is None
+    # Zu kurze Reihe (weniger Paare als die Mindestmenge) → aus, nicht raten.
     short = level_drift_sigma(
         np.zeros(24), pd.date_range("2026-06-01", periods=24, freq="5min"), cfg
     )
     assert short["reason"] == "too_few_pairs"
+    assert short["applied"] is False
     assert short["sigma_eur"] == LEVEL_DRIFT_SIGMA_DEFAULT_EUR
     assert short["n_pairs"] == 0
+    # Kein Niveau im Trace → ebenfalls aus.
+    none = level_drift_sigma(np.full(len(index), np.nan), index, cfg)
+    assert none["reason"] == "no_level"
+    assert none["applied"] is False
 
 
 def test_level_drift_component_is_zero_until_one_hour_and_antithetic(cfg):
@@ -342,9 +358,25 @@ def test_level_drift_component_is_zero_until_one_hour_and_antithetic(cfg):
     # (Marktgleichlauf über Stationen, A11) — kein verbrauchter RNG-Zustand.
     again = _level_drift_component(cfg, origin, index, sigma, hours=24)
     assert np.array_equal(component, again)
+    # Auch eine andere Station (andere Config, gleicher Samen/Horizont) zieht
+    # dieselben ε: genau die comonotone Kopplung, die A11 verlangt.
+    other_station = replace(cfg, train_days=21, min_train_days=14, seed=cfg.seed)
+    assert np.array_equal(
+        component, _level_drift_component(other_station, origin, index, sigma, hours=24)
+    )
     assert not np.array_equal(
         component, _level_drift_component(cfg, origin, index, sigma, hours=12)
     )
+    # Ungerade Ziehung: die mittlere Karte ist exakt 0, damit der Mittelwert
+    # trotz fehlendem Partner null bleibt (Config erlaubt 101 Ziehungen).
+    odd = replace(cfg, bootstrap_samples=101)
+    odd_component = _level_drift_component(odd, origin, index, sigma, hours=24)
+    assert odd_component.shape == (101, len(index))
+    assert np.allclose(odd_component.mean(axis=0), 0.0, atol=1e-15)
+    assert np.allclose(np.median(odd_component, axis=0), 0.0, atol=1e-15)
+    # Ein-Stunden-Horizont: der Baustein ist komplett wirkungslos.
+    one_hour = pd.date_range(origin, periods=12, freq="5min")
+    assert not _level_drift_component(cfg, origin, one_hour, sigma, hours=1).any()
 
 
 def test_drift_sigma_is_part_of_the_adaptive_artifact(jump_series, cfg):
@@ -424,6 +456,17 @@ def test_drift_widening_needs_an_adaptive_artifact(jump_series, cfg):
     with_width = with_key["q975"] - with_key["q025"]
     without_width = without["q975"] - without["q025"]
     assert float(with_width.max()) > float(without_width.max()) + 0.001
+    # Ein Artefakt, das die Schätzung selbst als „nicht anwendbar“ markiert
+    # (zu kurze Reihe, kein Niveau), prognostiziert exakt wie ohne Feld.
+    unavailable = copy.deepcopy(model)
+    for kernel in ("harmonic_ar2", "profile_ar2"):
+        unavailable["market_drift"]["level_drift_sigma_eur"][kernel]["applied"] = False
+    diag_unavailable: dict = {}
+    pd.testing.assert_frame_equal(
+        predict(unavailable, 24, kind="profile_ar2", diagnostics=diag_unavailable),
+        without,
+    )
+    assert diag_unavailable["level_drift"]["applied"] is False
 
 
 # ---------------------------------------------------------------------------
@@ -600,3 +643,19 @@ def test_block_bootstrap_reports_a_direction(ab):
     assert ci["ci_high"] < 0.0
     assert ci["excludes_zero"] is True
     assert ab.block_bootstrap_ci(np.array([]), samples=10, seed=1)["mean"] is None
+
+
+def test_path_median_matches_nanmedian_on_mixed_columns():
+    """Der schnelle Weg (endliche Spalten) ist bitgleich zu ``np.nanmedian``."""
+    rng = np.random.default_rng(3)
+    paths = rng.normal(size=(64, 7))
+    paths[:, 3] = np.nan  # ungestützte Spalte bleibt NaN
+    paths[5:9, 5] = np.nan  # gemischte Spalte
+    with warnings.catch_warnings():
+        warnings.filterwarnings("ignore", message="All-NaN slice")
+        expected = np.nanmedian(paths, axis=0)
+    got = _path_median(paths)
+    np.testing.assert_array_equal(np.isnan(got), np.isnan(expected))
+    finite = np.isfinite(expected)
+    np.testing.assert_array_equal(got[finite], expected[finite])
+    assert _path_median(np.empty((0, 0), dtype=float)).size == 0
