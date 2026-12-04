@@ -119,7 +119,7 @@ Seit 0.87.0 trägt jeder Bootstrap-Pfad zusätzlich eine horizontabhängige
 Niveau-Drift-Störung:
 
 ```
-δ_b(h) = ε_b · σ̂_ΔL · sqrt(max(0, h − 1) / 5)      h in Stunden ab dem Cutoff
+δ_b(h) = ε_b · σ̂_ΔL · min(1, sqrt(max(0, h − 1) / 5))      h in Stunden ab dem Cutoff
 ```
 
 - **Schätzung `σ̂_ΔL`** (`level_drift_sigma`, Artefaktfeld
@@ -142,10 +142,18 @@ Niveau-Drift-Störung:
   `SeedSequence([seed, hours, LEVEL_DRIFT_SALT])` wie die gemeinsamen
   Tagesblöcke — der Marktgleichlauf über Stationen (A11) bleibt erhalten,
   ohne Prozesszustand.
-- **Wirkung erst nach einer Stunde.** Bei `h ≤ 1 h` ist `δ = 0`; die bei
-  +1 h abgenommene Schärfe bleibt unverändert. Bei +3 h trägt die Störung die
-  halbe Varianz, bei +6 h erreicht sie `σ̂_ΔL`; darüber wächst sie mit
-  `sqrt(h)` weiter (Random-Walk-Annahme der Niveau-Unsicherheit).
+- **Wirkung erst nach einer Stunde, dann Sättigung.** Bei `h ≤ 1 h` ist
+  `δ = 0`; die bei +1 h abgenommene Schärfe bleibt unverändert. Bei +3 h trägt
+  die Störung die halbe Varianz, bei +6 h erreicht sie `σ̂_ΔL` und bleibt dort.
+  Eine Random-Walk-Fortschreibung mit `sqrt(h)` über sechs Stunden hinaus war
+  gebaut und ist **wieder verworfen**: Sie ist durch nichts gemessen und bläht
+  die lange Hülle messbar auf (synthetischer 28-Tage-Holdout, 300 Ziehungen,
+  je Horizont gegen die gesättigte Fassung: `sharpness95` bei +24 h 17,58 →
+  14,25 ct/L, bei +72 h 23,01 → 15,04 ct/L; WIS 1,35 → 1,26 bzw. 1,59 → 1,42,
+  PICP95 98,8 → 96,3 % bzw. 98,7 → 96,0 % — bei Ziel 95 %). Die
+  Mehr-Tages-Unsicherheit des Niveaus trägt bereits der gezogene
+  Tagesniveau-Offset (`market_drift.level_offsets_eur`); der Baustein schließt
+  die **Intraday**-Lücke, die dort herausgerechnet ist.
 - **Nur die Pfade, nie `q50`.** Der Baustein wirkt ausschließlich auf die
   Bootstrap-Pfade. Zusätzlich wird je Zeitpunkt der gemeinsame Lageanteil
   abgezogen (Median der Pfade vor/nach der Störung), weil der Median einer
@@ -156,15 +164,22 @@ Niveau-Drift-Störung:
   Quantil-Ordnung und der Conformal-Kalibrierung addiert — jede spätere Stufe
   sieht die vollständige Verteilung. Die Projektion macht jedes Szenario
   wieder rechtlich zulässig (keine Anhebung innerhalb eines Segments) und
-  erhält den Startanker (`h = 0 ⇒ δ = 0`).
+  erhält den Startanker (`h = 0 ⇒ δ = 0`). Weil die Störung **je Pfad**
+  verschieden ist, schaltet `predict` für diesen Lauf die
+  Schlüssel-Deduplizierung der Projektion (B15) ab (`key_dedup=False`): Sie
+  setzt voraus, dass Zeilen mit gleichem Tageszug-Schlüssel bitgleich sind —
+  mit Drift würde die Projektion eines Pfads still auf seine Schlüsselgruppe
+  geschrieben. Gemessen an 400 Ziehungen: ohne die Abschaltung 63
+  überschriebene Pfade, bis zu 15 ct/L Abweichung. Ohne Drift bleibt die
+  Deduplizierung aktiv (bitgleich, Test).
 - **Gemessene Grenze.** Der *veröffentlichte* `q50` läuft durch diese
   Projektion, und eine breitere Verteilung wird dort häufiger gepoolt: der
   Punktpfad kann um bis zu ~0,6 ct/L wandern (Median der Abweichung ~0,1
   ct/L über 24 h, gemessen mit 42 Trainingstagen und 2000 Ziehungen). Das ist
   kein Lagefehler des Bausteins, sondern die 12-Uhr-Regel; im gepaarten A/B-
   Lauf bleiben Signed Bias und MAE davon praktisch unberührt (+6 h: Bias
-  −0,93 → −0,96 ct/L, MAE 1,77 → 1,82 ct/L bei gleichzeitig PICP95 94,0 →
-  100 % und `sharpness95` 13,90 → 15,12 ct/L).
+  −2,09 → −0,99 ct/L, MAE 3,92 → 1,82 ct/L bei gleichzeitig PICP95 94,1 →
+  100 % und `sharpness95` 14,26 → 14,99 ct/L).
 - **Unverändert:** Quantil-Ordnung, Startanker, `shared_draws`-Kopplung,
   PIT-Kalibrierung und der Legacy-Modus. Ein Altartefakt ohne
   `level_drift_sigma_eur` prognostiziert bitgleich wie bisher — der Baustein

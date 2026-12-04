@@ -354,6 +354,10 @@ def test_level_drift_component_is_zero_until_one_hour_and_antithetic(cfg):
     ratio = column(6)[nonzero] / column(3)[nonzero]
     assert np.allclose(ratio, np.sqrt(5.0 / 2.0))
     assert np.max(np.abs(column(6))) <= 4.0 * sigma
+    # Ab +6 h **sättigt** die Störung: Kein unbelegtes Weiterwachsen mit
+    # sqrt(h) — die 72-h-Hülle würde sonst um die Hälfte aufgebläht.
+    assert np.array_equal(column(12), column(6))
+    assert np.array_equal(column(18), column(6))
     # Ableitbar statt zustandsbehaftet: derselbe Samen liefert dieselbe Störung
     # (Marktgleichlauf über Stationen, A11) — kein verbrauchter RNG-Zustand.
     again = _level_drift_component(cfg, origin, index, sigma, hours=24)
@@ -467,6 +471,27 @@ def test_drift_widening_needs_an_adaptive_artifact(jump_series, cfg):
         without,
     )
     assert diag_unavailable["level_drift"]["applied"] is False
+
+
+def test_drift_keeps_the_projection_from_folding_paths_together(jump_series, cfg):
+    """Die Schlüssel-Deduplizierung der 12-Uhr-Projektion (B15) darf mit Drift
+    **nicht** greifen.
+
+    Sie ist nur zulässig, solange Zeilen mit gleichem Tageszugs-Schlüssel
+    bitgleich sind. Die Drift-Störung ist je Pfad verschieden — mit Dedup
+    würde die Projektion *eines* Pfads still auf seine ganze Schlüsselgruppe
+    geschrieben (gemessen: 63 von 400 Pfaden überschrieben, bis zu 15 ct/L
+    Unterschied). Gegenprobe: ohne Drift bleibt die Dedup aktiv.
+    """
+    origin = pd.Timestamp("2026-06-18 08:30", tz="Europe/Berlin")
+    model = fit(jump_series, origin, cfg)
+    with_drift = predict(model, 24, kind="profile_ar2", return_paths=True)[1]
+    assert len(np.unique(with_drift, axis=0)) == with_drift.shape[0]
+    without = predict(
+        _with_sigma(model, 0.0), 24, kind="profile_ar2", return_paths=True
+    )[1]
+    # Ohne Drift wiederholen sich die Zeilen je Schlüssel — die Dedup läuft.
+    assert len(np.unique(without, axis=0)) < without.shape[0]
 
 
 # ---------------------------------------------------------------------------

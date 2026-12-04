@@ -582,6 +582,22 @@ def _path_median(paths: np.ndarray) -> np.ndarray:
     return medians
 
 
+def _level_drift_scale(index: pd.DatetimeIndex, origin: pd.Timestamp) -> np.ndarray:
+    """Anteil von ``σ̂_ΔL``, den ein Zeitpunkt trägt: ``sqrt((h−1)/5)``, gedeckelt.
+
+    Null bei ``h ≤ 1 h``, eins ab ``+6 h``. Jenseits von sechs Stunden **sättigt**
+    die Störung: Gemessen ist der Sechs-Stunden-Baustein; eine Random-Walk-
+    Fortschreibung darüber hinaus ist unbelegt und bläht die Hülle messbar auf
+    (synthetischer 28-Tage-Holdout, 300 Ziehungen: `sharpness95` bei +72 h
+    15,04 → 23,01 ct/L, WIS 1,42 → 1,59, PICP95 96,0 → 98,7 %). Die
+    Mehr-Tages-Unsicherheit des Niveaus trägt bereits der gezogene
+    Tagesniveau-Offset (``level_offsets_eur``).
+    """
+    hours = _minutes_between(index, origin) / 60.0
+    span = LEVEL_DRIFT_HORIZON_HOURS - 1.0
+    return np.minimum(1.0, np.sqrt(np.maximum(0.0, hours - 1.0) / span))
+
+
 def _level_drift_component(
     cfg: Config,
     origin: pd.Timestamp,
@@ -593,12 +609,14 @@ def _level_drift_component(
 ) -> np.ndarray:
     """Horizontabhängige Niveau-Drift-Störung je Bootstrap-Pfad, ``(n, m)``.
 
-    ``δ_b(h) = ε_b · σ̂_ΔL · sqrt(max(0, h − 1) / 5)`` mit ``h`` in Stunden ab
-    dem Cutoff. Drei Eigenschaften sind Absicht:
+    ``δ_b(h) = ε_b · σ̂_ΔL · min(1, sqrt(max(0, h − 1) / 5))`` mit ``h`` in
+    Stunden ab dem Cutoff. Drei Eigenschaften sind Absicht:
 
-    * **Null bei h ≤ 1 h** — die bei +1 h abgenommene Schärfe (und der dort
-      gewonnene Bias-Vorteil) bleibt bitgleich; bei +3 h trägt die Störung die
-      halbe Varianz, bei +6 h erreicht sie σ̂_ΔL.
+    * **Null bei h ≤ 1 h, Sättigung ab +6 h** — die bei +1 h abgenommene
+      Schärfe (und der dort gewonnene Bias-Vorteil) bleibt bitgleich; bei +3 h
+      trägt die Störung die halbe Varianz, bei +6 h erreicht sie σ̂_ΔL und
+      bleibt dort. Höher fortschreiben wäre unbelegt (siehe
+      ``_level_drift_scale``).
     * **Zentriert und antithetisch** — ``ε`` kommt als Paar ``±z``, also ist
       Summe **und** Median der Störung über die Pfade exakt 0: Der Punktpfad
       und der Pfad-Median (``q50``) wandern nicht, nur die Breite.
@@ -621,10 +639,7 @@ def _level_drift_component(
     component = np.zeros((n_samples, size), dtype=float)
     if sigma <= 0.0 or n_samples <= 0 or size == 0:
         return component
-    elapsed_hours = _minutes_between(index, origin) / 60.0
-    scale = np.sqrt(
-        np.maximum(0.0, elapsed_hours - 1.0) / (LEVEL_DRIFT_HORIZON_HOURS - 1.0)
-    )
+    scale = _level_drift_scale(index, origin)
     if not np.any(scale > 0.0):
         return component
     # Antithetische Paare. Bei ungerader Ziehung bleibt in der Mitte eine
@@ -1210,6 +1225,7 @@ def project_paths(
     *,
     day_codes: np.ndarray | None = None,
     day_draws: np.ndarray | None = None,
+    key_dedup: bool = True,
 ) -> np.ndarray:
     """12-Uhr-Projektion aller Bootstrap-Pfade, dedupliziert je Segment (B15).
 
@@ -1227,6 +1243,13 @@ def project_paths(
     berührt höchstens zwei Kalendertage, also trägt das Paar
     ``(Draw erster Tag, Draw zweiter Tag)`` bereits die ganze Information der
     Zeile.
+
+    Das gilt **nur ohne pfadweises Rauschen**: Die Niveau-Drift-Unsicherheit
+    addiert je Pfad eine eigene Störung, dann sind Zeilen mit gleichem
+    Schlüssel nicht mehr gleich, und die Schlüssel-Deduplizierung würde die
+    Projektion eines Pfads still auf seine Schlüsselgruppe schreiben (die
+    Streuung verschwände teilweise). ``key_dedup=False`` schaltet sie ab;
+    ``predict`` tut das genau dann, wenn der Drift-Baustein wirkt.
     """
     paths = np.asarray(paths, dtype=float)
     law = law_since_utc(cfg).tz_convert(cfg.timezone)
@@ -1234,7 +1257,8 @@ def project_paths(
         segments = _segment_bounds(index.tz_convert(cfg.timezone))
     n_samples = paths.shape[0]
     can_key_dedup = (
-        day_codes is not None
+        key_dedup
+        and day_codes is not None
         and day_draws is not None
         and day_draws.shape[0] == n_samples
         and len(day_codes) == len(index)
@@ -3223,7 +3247,6 @@ def predict(
     if diagnostics is not None:
         # Messwert, nicht Prognosezahl: welche Streuung ist aktiv, und wie
         # weit trägt der Horizont sie (0 bei +1 h, σ̂ bei +6 h)?
-        elapsed_hours = _minutes_between(index, origin) / 60.0
         diagnostics["level_drift"] = {
             "applied": bool(drift_sigma_eur > 0.0),
             "median_centered": True,
@@ -3233,12 +3256,7 @@ def predict(
             "raw_eur": drift_spec.get("raw_eur"),
             "clipped": drift_spec.get("clipped"),
             "max_scale": float(
-                np.sqrt(
-                    max(0.0, float(elapsed_hours.max()) - 1.0)
-                    / (LEVEL_DRIFT_HORIZON_HOURS - 1.0)
-                )
-                if len(elapsed_hours)
-                else 0.0
+                _level_drift_scale(index, origin).max() if len(index) else 0.0
             ),
         }
     # Feinschliff Phase 2: horizontabhängige Niveau-Drift-Unsicherheit auf den
@@ -3293,6 +3311,12 @@ def predict(
         segments=segments,
         day_codes=day_codes,
         day_draws=day_draws,
+        # Die Drift-Störung ist je Pfad verschieden: Zeilen mit gleichem
+        # Tageszugs-Schlüssel sind dann **nicht** gleich, eine Deduplizierung
+        # über den Schlüssel würde die Streuung der Gruppe auf einen Pfad
+        # zusammenfalten (gemessen: 63 von 400 Pfaden überschrieben, bis zu
+        # 15 ct/L Unterschied). Deshalb nur ohne Drift deduplizieren.
+        key_dedup=drift_sigma_eur <= 0.0,
     )
     # B2: Eine nur aus früheren, zeitlich getrennten PITs abgenommene Kurve
     # verschiebt die Rang-Quantile der Bootstrap-Pfade. Danach wird die

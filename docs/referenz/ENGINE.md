@@ -754,7 +754,7 @@ Je Modell in `data/models/forecast.json` (Schema 2, nur ergänzt):
 | `ar_shrink_events` | Zahl der ×0,9-Schritte des Stabilitätsnetzes im Haupt-AR(2) (`AR_SHRINK_FACTOR` 0,9, `AR_STABILITY_RADIUS` 0,98, höchstens `AR_SHRINK_MAX_STEPS` 100). 0 = Yule-Walker war stabil. Vor B0 geschah das Stauchen stumm. |
 | `ar_state_reset` | `true`, wenn die letzten zwei Residuen am Cutoff nicht endlich waren und der AR-Zustand auf 0 gesetzt wurde — der Nachlauf startet dann aus dem Nichts. |
 | `ar_detail.harmonic_ar2` / `ar_detail.profile_ar2` | Je Kern: `shrink_events`, `fallback` (`null` = echter Fit, sonst `too_few_points`, `too_few_triples`, `zero_variance`, `not_stabilised`), `triples` (zusammenhängende Tripel der Yule-Walker-Schätzung), `root_radius_raw`/`root_radius` (größter Wurzelbetrag vor/nach dem Stauchen), `shrink_factor`, `stability_radius`, `state_reset`. |
-| `market_drift.level_drift_sigma_eur` | Je Kern (`harmonic_ar2`, `profile_ar2`) die Streuung, mit der das gemessene Niveau über sechs Stunden weiterwandert: `sigma_eur`, `raw_eur`, `n_pairs`, `clipped`, `horizon_hours`, `cap_eur`, `method` (`robust_mad_level_change`), `applied`, `reason`. Robust aus den Sechs-Stunden-Änderungen des Niveau-Zustands geschätzt (1,4826 · MAD, nur Paare innerhalb eines lokalen Kalendertags, mindestens 12 Paare), gekappt auf 0,4–2,5 ct/L; `applied = false` bei zu kurzer Reihe (`too_few_pairs`) oder ohne Niveau (`no_level`) — dann wird nichts modelliert. Siehe [LEVEL-ENTKOPPLUNG](LEVEL-ENTKOPPLUNG.md). |
+| `market_drift.level_drift_sigma_eur` | Je Kern (`harmonic_ar2`, `profile_ar2`) die Streuung, mit der das gemessene Niveau über sechs Stunden weiterwandert: `sigma_eur`, `raw_eur`, `n_pairs`, `clipped`, `horizon_hours`, `cap_eur`, `method` (`robust_mad_six_hour_level_change` auf Gruppenebene, `robust_mad_level_change` je Kern), `applied`, `reason`. Robust aus den Sechs-Stunden-Änderungen des Niveau-Zustands geschätzt (1,4826 · MAD, nur Paare innerhalb eines lokalen Kalendertags, mindestens 12 Paare), gekappt auf 0,4–2,5 ct/L; `applied = false` bei zu kurzer Reihe (`too_few_pairs`) oder ohne Niveau (`no_level`) — dann wird nichts modelliert. Siehe [LEVEL-ENTKOPPLUNG](LEVEL-ENTKOPPLUNG.md). |
 | `ensemble.weight_spread` | Ensemble-Gewichtsstreuung (Befund M4): dieselben inversen MASE-Gewichte wie `ensemble.weights`, aber je 288-Slot-Block (ein Tag auf dem 5-Minuten-Raster) des 14-Tage-Validierungsfensters — `harmonic_per_block`, `std`, `min`/`max`/`range`, `blocks_favouring` (`harmonic_ar2`/`profile_ar2`/`tie`, Unentschieden bei < 0,005 Abstand zu 0,5). Reine Diagnose; `weights` bleiben die des Gesamtfensters. |
 
 `pava_pool_stats` ist **kein** Artefakt-Feld, sondern eine Prognose-Diagnose:
@@ -775,6 +775,8 @@ Die Prognose-Diagnose `level_drift` (nicht das Artefaktfeld
 `method`, `raw_eur`, `clipped` und `max_scale` — der Anteil der
 Sechs-Stunden-Streuung, den der Horizont erreicht (0 bei +1 h, 1 bei +6 h).
 Sie beantwortet die Frage, ob der Baustein wirkte, und mit welcher Streuung.
+`max_scale` sättigt bei 1: Der Baustein wirkt ab +1 h, erreicht bei +6 h
+`σ̂_ΔL` und bleibt darüber auf diesem Wert.
 
 ### Backtest-Bericht (`engine backtest`)
 

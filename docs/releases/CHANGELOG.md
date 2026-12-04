@@ -14,7 +14,7 @@ Holdout (Frankfurt/E10, 02.–29.11.2026) senkte Modell B Bias und MAE auf
 allen primären Horizonten, verlor aber bei +6 h Überdeckung (PICP95 64,10 →
 61,54 %, `sharpness95` 16,54 → 16,12 ct/L). Seit 0.87.0 trägt jeder
 Bootstrap-Pfad eine horizontabhängige Drift-Störung
-`δ_b(h) = ε_b · σ̂_ΔL · sqrt(max(0, h − 1) / 5)`:
+`δ_b(h) = ε_b · σ̂_ΔL · min(1, sqrt(max(0, h − 1) / 5))`:
 
 - **Schätzung.** `level_drift_sigma` misst robust (MAD der
   Sechs-Stunden-Änderungen des Niveau-Zustands, nur innerhalb eines lokalen
@@ -23,17 +23,29 @@ Bootstrap-Pfad eine horizontabhängige Drift-Störung
   (`market_drift.level_drift_sigma_eur`) samt `applied`, `raw_eur`, `n_pairs`,
   `clipped` und `reason`; ohne belastbare Schätzung bleibt der Baustein aus
   (`applied = false`), statt eine Streuung zu raten.
+- **Projektion.** Solange der Baustein wirkt, ist die Schlüssel-Deduplizierung
+  der 12-Uhr-Projektion (B15) abgeschaltet: Die Störung ist je Pfad
+  verschieden, die Dedup setzt aber bitgleiche Zeilen je Tageszug-Schlüssel
+  voraus und würde die Streuung einer Gruppe auf einen Pfad zusammenfalten.
+  Ohne Drift dedupliziert die Projektion unverändert (bitgleich, Test).
 - **Ziehung.** Antithetisch (`±z`) und je Zeitpunkt median-zentriert, über
   `SeedSequence([seed, hours, LEVEL_DRIFT_SALT])` ableitbar — der
   Marktgleichlauf über Stationen (A11) und `shared_draws` bleiben erhalten.
+- **Sättigung ab +6 h.** Der Baustein wächst bis +6 h mit `sqrt((h−1)/5)` und
+  bleibt danach auf `σ̂_ΔL` stehen. Eine `sqrt(h)`-Fortschreibung darüber
+  hinaus ist wieder verworfen: unbelegt, und sie bläht die lange Hülle messbar
+  auf (synthetischer 28-Tage-Holdout, gesättigt gegen fortgeschrieben:
+  `sharpness95` +72 h 15,04 → 23,01 ct/L, WIS 1,42 → 1,59, PICP95 96,0 →
+  98,7 % bei Ziel 95 %). Die Mehr-Tages-Unsicherheit trägt bereits der
+  gezogene Tagesniveau-Offset.
 - **Wirkung.** Null bei `h ≤ 1 h` (die +1-h-Schärfe bleibt bitgleich), halbe
-  Varianz bei +3 h, `σ̂_ΔL` bei +6 h. Der Baustein wirkt **nur** auf die
+  Varianz bei +3 h, `σ̂_ΔL` ab +6 h. Der Baustein wirkt **nur** auf die
   Pfade: `q50_raw` ist bitgleich, damit der halbierte Bias erhalten bleibt; der
   veröffentlichte `q50` läuft durch die 12-Uhr-Projektion und kann dort um bis
   zu ~0,6 ct/L (Median ~0,1) wandern, weil eine breitere Verteilung häufiger
   gepoolt wird — im gepaarten A/B-Lauf bleiben Bias und MAE praktisch
-  unberührt (+6 h Bias −0,93 → −0,96 ct/L, MAE 1,77 → 1,82) bei PICP95 94,0 →
-  100 % und `sharpness95` 13,90 → 15,12 ct/L. Angewandt **vor**
+  unberührt (+6 h Bias −2,09 → −0,99 ct/L, MAE 3,92 → 1,82) bei PICP95 94,1 →
+  100 % und `sharpness95` 14,26 → 14,99 ct/L. Angewandt **vor**
   Pfad-Projektion, Quantil-Ordnung und Kalibrierung.
 - **Rückwärtsvertrag.** Legacy-Modus und Altartefakte ohne das neue Feld
   prognostizieren bitgleich (`tests/test_b0_invariance.py` unverändert).
