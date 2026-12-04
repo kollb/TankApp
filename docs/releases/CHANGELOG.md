@@ -4,6 +4,46 @@ Alle nennenswerten Änderungen ab jetzt. Format lose an
 [Keep a Changelog](https://keepachangelog.com/de/1.1.0/) angelehnt;
 Version folgt [Semantic Versioning](https://semver.org/lang/de/).
 
+## [0.87.0] – 2026-12-04
+
+**Feinschliff Phase 2: Horizontabhängige Niveau-Drift-Unsicherheit**
+
+Der adaptive Anker misst das Niveau am Cutoff; seine **Wanderung** über die
+nächsten Stunden fehlte in den niveau-bereinigten Residuen. Im 28-Tage-
+Holdout (Frankfurt/E10, 02.–29.11.2026) senkte Modell B Bias und MAE auf
+allen primären Horizonten, verlor aber bei +6 h Überdeckung (PICP95 64,10 →
+61,54 %, `sharpness95` 16,54 → 16,12 ct/L). Seit 0.87.0 trägt jeder
+Bootstrap-Pfad eine horizontabhängige Drift-Störung
+`δ_b(h) = ε_b · σ̂_ΔL · sqrt(max(0, h − 1) / 5)`:
+
+- **Schätzung.** `level_drift_sigma` misst robust (MAD der
+  Sechs-Stunden-Änderungen des Niveau-Zustands, nur innerhalb eines lokalen
+  Kalendertags, normal-äquivalent skaliert) und kappt auf `[0,4; 2,5] ct/L`;
+  das Ergebnis steht je Kern im Artefakt
+  (`market_drift.level_drift_sigma_eur`) samt `raw_eur`, `n_pairs`,
+  `clipped` und `reason`.
+- **Ziehung.** Antithetisch (`±z`) und je Zeitpunkt median-zentriert, über
+  `SeedSequence([seed, hours, LEVEL_DRIFT_SALT])` ableitbar — der
+  Marktgleichlauf über Stationen (A11) und `shared_draws` bleiben erhalten.
+- **Wirkung.** Null bei `h ≤ 1 h` (die +1-h-Schärfe bleibt bitgleich), halbe
+  Varianz bei +3 h, `σ̂_ΔL` bei +6 h. Der Baustein wirkt **nur** auf die
+  Pfade: `q50_raw` ist bitgleich, damit der halbierte Bias erhalten bleibt; der
+  veröffentlichte `q50` läuft durch die 12-Uhr-Projektion und kann dort um bis
+  zu ~0,6 ct/L (Median ~0,1) wandern, weil eine breitere Verteilung häufiger
+  gepoolt wird — im gepaarten A/B-Lauf bleiben Bias und MAE praktisch
+  unberührt (+6 h Bias −0,93 → −0,96 ct/L, MAE 1,77 → 1,82) bei PICP95 94,0 →
+  100 % und `sharpness95` 13,90 → 15,12 ct/L. Angewandt **vor**
+  Pfad-Projektion, Quantil-Ordnung und Kalibrierung.
+- **Rückwärtsvertrag.** Legacy-Modus und Altartefakte ohne das neue Feld
+  prognostizieren bitgleich (`tests/test_b0_invariance.py` unverändert).
+  Tests und Beleg: `tests/test_level_decoupling.py`,
+  [LEVEL-ENTKOPPLUNG](../referenz/LEVEL-ENTKOPPLUNG.md#niveau-drift-unsicherheit-über-den-horizont).
+  Der Abnahme-Lauf auf echten NAS-Daten steht aus (ausstehender
+  Betriebsnachweis, [LUECKEN](../planung/LUECKEN.md#ausstehender-betriebsnachweis)).
+
+- **Repo-Hygiene.** Die versehentlich eingecheckte Datei `-` im
+  Repository-Root (JSON-Bericht eines Werkzeuglaufs) ist entfernt.
+
 ## [0.86.0] – 2026-12-01
 
 **Phase 3: Signierte Ersparnis + erreichbares Fenster-Quantil + kohortenreine Verträge**

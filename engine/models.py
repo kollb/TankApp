@@ -200,6 +200,36 @@ ADAPTIVE_LEVEL_SCALE_MAX_EUR = 0.05
 # Dämpfung würde das Signal wegdefinieren. 3 ct/L ist die Größenordnung, in
 # der Tankstellenpreise tatsächlich springen (ganze Cent).
 ADAPTIVE_LEVEL_HUBER_SCALE_EUR = 0.03
+# Feinschliff Phase 2: Unsicherheit der Niveau-*Drift*. Der adaptive Anker
+# misst das Niveau am Cutoff („wo steht der Markt gerade“); wie weit es in den
+# nächsten Stunden weiterwandert, ist eine **Verteilung**, kein Punkt. Ohne
+# diesen Baustein fehlt genau diese Unsicherheit in den Bootstrap-Pfaden: Im
+# 28-Tage-Holdout (Frankfurt/E10) sank PICP95 bei +6 h von 64,10 % auf
+# 61,54 %, weil ``sharpness95`` von 16,54 auf 16,12 ct/L schrumpfte — die
+# niveau-bereinigten Residuen tragen die Anker-Drift nicht mehr mit.
+#
+# Die Streuung wird robust aus den historischen Niveau-Änderungen über sechs
+# Stunden geschätzt (MAD der Differenzen ΔL_τ − ΔL_{τ−6h}, normal-äquivalent
+# skaliert) und auf ``[0,4; 2,5] ct/L`` gekappt:
+#   * Untergrenze 0,4 ct/L — ganz ohne Drift wäre die Hülle bei +6 h
+#     systematisch zu schmal; ein ruhiger Markt ist nicht „driftfrei“.
+#   * Obergrenze 2,5 ct/L — ein Sechs-Stunden-Fenster mit einem Regimewechsel
+#     oder einem Datenausreißer soll die 95-%-Hülle nicht aufblähen; die
+#     Differenz der beiden Halbtage mittelt solche Kanten bereits heraus.
+# Der Anstieg beginnt erst **nach** einer Stunde
+# (``sqrt(max(0, h − 1) / 5)``): Bei +1 h bleibt die bislang abgenommene
+# Schärfe bitgleich, bei +6 h erreicht die Zusatzstreuung σ̂_ΔL.
+LEVEL_DRIFT_HORIZON_HOURS = 6.0
+LEVEL_DRIFT_SIGMA_MIN_EUR = 0.004
+LEVEL_DRIFT_SIGMA_MAX_EUR = 0.025
+# Rückfall ohne belastbare Schätzung (zu kurze Reihe, nur Nachtstunden): die
+# Mitte des zulässigen Intervalls — sichtbar als ``reason`` im Artefakt.
+LEVEL_DRIFT_SIGMA_DEFAULT_EUR = 0.010
+LEVEL_DRIFT_MIN_PAIRS = 12
+# Eigener Salz-Wert, damit die Drift-Störung **ableitbar** bleibt wie die
+# gemeinsamen Tagesblöcke (``shared_day_uniforms``): gleicher Samen, gleicher
+# Horizont → identische ε je Station, also derselbe Marktgleichlauf (A11).
+LEVEL_DRIFT_SALT = 0x5D71
 LEVEL_ANCHOR_MODES = ("adaptive", "legacy")
 LEVEL_ANCHOR_DEFAULT = "adaptive"
 
@@ -437,6 +467,153 @@ def _daily_level_offsets(
     )
     offsets = np.where(finite, centered, 0.0)
     return day_level, offsets
+
+
+def level_drift_sigma(
+    trace: np.ndarray,
+    index: pd.DatetimeIndex,
+    cfg: Config,
+    *,
+    local_index: pd.DatetimeIndex | None = None,
+    horizon_hours: float = LEVEL_DRIFT_HORIZON_HOURS,
+) -> dict:
+    """Robuste Sechs-Stunden-Streuung des Niveau-Zustands ΔL_τ (in €/L).
+
+    ``trace`` ist derselbe kausale Niveau-Zustand, den
+    ``adaptive_level_detail`` je Rasterpunkt führt. Gemessen wird, wie stark
+    das Niveau **innerhalb eines Halbtags** wandert: Für jedes Paar
+    (τ, τ + 6 h) auf demselben lokalen Kalendertag wird die Differenz
+    ``ΔL_τ − ΔL_{τ−6 h}`` gebildet, daraus der Median und die median-absolute
+    Abweichung (MAD) um diesen Median. ``1,4826 · MAD`` ist die
+    normal-äquivalente Standardabweichung — robust gegen die einzelnen
+    Preissprünge, die in Tankstellendaten den Mittelwert sonst dominieren.
+
+    Der Tagesschnitt allein genügt hier nicht: Die Niveau-Offsets je
+    gezogenem Tag (``_daily_level_offsets``) beschreiben die Streuung der
+    *Tagesniveaus*, nicht die Wanderung *innerhalb* des Prognosetags. Genau
+    diese Wanderung fehlt den niveau-bereinigten Residuen bei +6 h.
+
+    Ergebnis (JSON-fähig, ohne Vektoren): ``sigma_eur`` (gekappt),
+    ``raw_eur`` (ungekappt), ``n_pairs``, ``clipped``, ``horizon_hours``,
+    ``cap_eur`` und ``reason`` (``None``, ``"too_few_pairs"`` oder
+    ``"no_level"``). Bei ``legacy``-Fit ist der Zustand durchgehend 0 — dann
+    meldet die Funktion ``applied=False`` und einen Rückfallwert, der nie
+    wirkt (``predict`` wendet den Baustein nur adaptiv an).
+    """
+    values = np.asarray(trace, dtype=float).reshape(-1)
+    horizon = float(horizon_hours)
+    step_minutes = float(getattr(cfg, "step_minutes", 5) or 5)
+    lag = int(round(horizon * 60.0 / step_minutes))
+    detail = {
+        "sigma_eur": LEVEL_DRIFT_SIGMA_DEFAULT_EUR,
+        "raw_eur": None,
+        "n_pairs": 0,
+        "clipped": False,
+        "horizon_hours": horizon,
+        "cap_eur": [LEVEL_DRIFT_SIGMA_MIN_EUR, LEVEL_DRIFT_SIGMA_MAX_EUR],
+        "method": "robust_mad_level_change",
+        "applied": True,
+        "reason": "too_few_pairs",
+    }
+    if not np.isfinite(values).any():
+        detail["reason"] = "no_level"
+        return detail
+    if lag <= 0 or len(values) <= lag or len(index) != len(values):
+        return detail
+    local = local_index if local_index is not None else index.tz_convert(cfg.timezone)
+    if len(local) != len(values):
+        return detail
+    later = values[lag:]
+    earlier = values[:-lag]
+    # Nur Paare **innerhalb** eines lokalen Kalendertags: Über Mitternacht
+    # misst die Differenz den Tageswechsel (und den Nachtspalt), nicht die
+    # Intraday-Wanderung des Niveaus.
+    same_day = np.asarray(local[lag:].normalize()) == np.asarray(
+        local[:-lag].normalize()
+    )
+    changes = (later - earlier)[same_day]
+    changes = changes[np.isfinite(changes)]
+    detail["n_pairs"] = int(changes.size)
+    if changes.size < LEVEL_DRIFT_MIN_PAIRS:
+        return detail
+    center = float(np.median(changes))
+    mad = float(np.median(np.abs(changes - center)))
+    raw = 1.4826 * mad
+    capped = float(np.clip(raw, LEVEL_DRIFT_SIGMA_MIN_EUR, LEVEL_DRIFT_SIGMA_MAX_EUR))
+    detail.update(
+        {
+            "sigma_eur": round(capped, 6),
+            "raw_eur": round(raw, 6),
+            "clipped": bool(
+                raw < LEVEL_DRIFT_SIGMA_MIN_EUR or raw > LEVEL_DRIFT_SIGMA_MAX_EUR
+            ),
+            "reason": None,
+        }
+    )
+    return detail
+
+
+def _path_median(paths: np.ndarray) -> np.ndarray:
+    """Spaltenweise Median der Pfade; ungestützte (All-NaN-)Spalten bleiben NaN."""
+    if paths.size == 0:
+        return np.array([], dtype=float)
+    with warnings.catch_warnings():
+        warnings.filterwarnings(
+            "ignore", message="All-NaN slice encountered", category=RuntimeWarning
+        )
+        return np.nanmedian(paths, axis=0)
+
+
+def _level_drift_component(
+    cfg: Config,
+    origin: pd.Timestamp,
+    index: pd.DatetimeIndex,
+    sigma_eur: float,
+    *,
+    hours: int,
+    salt: int = LEVEL_DRIFT_SALT,
+) -> np.ndarray:
+    """Horizontabhängige Niveau-Drift-Störung je Bootstrap-Pfad, ``(n, m)``.
+
+    ``δ_b(h) = ε_b · σ̂_ΔL · sqrt(max(0, h − 1) / 5)`` mit ``h`` in Stunden ab
+    dem Cutoff. Drei Eigenschaften sind Absicht:
+
+    * **Null bei h ≤ 1 h** — die bei +1 h abgenommene Schärfe (und der dort
+      gewonnene Bias-Vorteil) bleibt bitgleich; bei +3 h trägt die Störung die
+      halbe Varianz, bei +6 h erreicht sie σ̂_ΔL.
+    * **Zentriert und antithetisch** — ``ε`` kommt als Paar ``±z``, also ist
+      Summe **und** Median der Störung über die Pfade exakt 0: Der Punktpfad
+      und der Pfad-Median (``q50``) wandern nicht, nur die Breite.
+    * **Ableitbar statt zustandsbehaftet** — ``SeedSequence([seed, hours,
+      salt])`` liefert in jedem Prozess dieselben ε. Damit bleibt der
+      Marktgleichlauf über Stationen erhalten (A11), auch wenn die Drift
+      hier nicht als Tagesblock, sondern als eine Störung je Pfad gezogen
+      wird.
+
+    Die Störung ist **eine** Zahl je Pfad über den ganzen Horizont: Die
+    Frage „wie weit wandert das Niveau in diesem Szenario?“ ist ein
+    Szenarienzug, kein Tick-Rauschen. Sie wirkt in ``predict`` vor der
+    12-Uhr-Projektion, damit jedes Szenario danach wieder rechtlich zulässig
+    ist (die Projektion poolt den Anstieg) — der Lageanteil wird vorher je
+    Zeitpunkt entfernt.
+    """
+    sigma = float(sigma_eur or 0.0)
+    n_samples = int(cfg.bootstrap_samples)
+    size = len(index)
+    component = np.zeros((n_samples, size), dtype=float)
+    if sigma <= 0.0 or n_samples <= 0 or size == 0:
+        return component
+    elapsed_hours = _minutes_between(index, origin) / 60.0
+    scale = np.sqrt(
+        np.maximum(0.0, elapsed_hours - 1.0) / (LEVEL_DRIFT_HORIZON_HOURS - 1.0)
+    )
+    if not np.any(scale > 0.0):
+        return component
+    pair_count = (n_samples + 1) // 2
+    seed = np.random.SeedSequence([int(cfg.seed), int(hours), int(salt)])
+    half = np.random.default_rng(seed).standard_normal(pair_count)
+    epsilon = np.concatenate([half, -half])[:n_samples]
+    return epsilon[:, None] * (sigma * scale)[None, :]
 
 
 def _weighted_level_center(values: np.ndarray, cfg: Config | None) -> float:
@@ -1716,6 +1893,21 @@ def fit(series: PriceSeries, origin, cfg: Config) -> dict:
         ),
     }
     drift["level_anchor"] = anchor_mode
+    # Feinschliff Phase 2: Streuung der Intraday-Niveau-Drift, robust aus den
+    # historischen Niveau-Änderungen geschätzt. Sie wirkt **nur** auf die
+    # Bootstrap-Pfade (``predict``) und nur im adaptiven Modus; der Punktpfad
+    # q50 bleibt unverändert. Im Legacy-Modus wird nichts geschätzt — dort
+    # trägt der unbereinigte Tagesblock die Niveau-Unsicherheit wie bisher.
+    if anchor_mode == "adaptive":
+        drift["level_drift_sigma_eur"] = {
+            "harmonic_ar2": level_drift_sigma(
+                level_h["trace"], index, cfg, local_index=local_index
+            ),
+            "profile_ar2": level_drift_sigma(
+                level_p["trace"], index, cfg, local_index=local_index
+            ),
+            "method": "robust_mad_six_hour_level_change",
+        }
     drift["level_offsets_eur"] = {
         "harmonic_ar2": [round(float(value), 6) for value in offsets_h],
         "profile_ar2": [round(float(value), 6) for value in offsets_p],
@@ -2990,6 +3182,74 @@ def predict(
             null_fill_share[positions] = miss_info["null_fill_share"]
             release_ok[positions] = miss_info["release_ok"]
             paths[:, positions] = point[positions] + drawn + level_extra[:, positions]
+    # Feinschliff Phase 2: horizontabhängige Niveau-Drift-Unsicherheit. Der
+    # adaptive Anker misst das Niveau am Cutoff (ΔL_t); ob es bis +6 h noch
+    # wandert, steckte bisher nur in den Tagesblöcken — und die sind
+    # niveau-bereinigt. Die Streuung steht als robuste Größe im Artefakt
+    # (``market_drift.level_drift_sigma_eur``, aus den historischen
+    # Niveau-Änderungen geschätzt); hier wird sie je Pfad gezogen. Sie wirkt
+    # **nur auf die Pfade**, nie auf den Punktpfad ``q50``.
+    drift_sigma_eur = 0.0
+    drift_spec: dict = {}
+    if adaptive_active:
+        drift_spec = (drift_model.get("level_drift_sigma_eur") or {}).get(gap_key) or {}
+        if bool(drift_spec.get("applied", True)):
+            drift_sigma_eur = float(drift_spec.get("sigma_eur") or 0.0)
+        if not np.isfinite(drift_sigma_eur) or drift_sigma_eur < 0.0:
+            drift_sigma_eur = 0.0
+    if diagnostics is not None:
+        # Messwert, nicht Prognosezahl: welche Streuung ist aktiv, und wie
+        # weit trägt der Horizont sie (0 bei +1 h, σ̂ bei +6 h)?
+        elapsed_hours = _minutes_between(index, origin) / 60.0
+        diagnostics["level_drift"] = {
+            "applied": bool(drift_sigma_eur > 0.0),
+            "median_centered": True,
+            "sigma_eur": drift_sigma_eur,
+            "horizon_hours": LEVEL_DRIFT_HORIZON_HOURS,
+            "method": drift_spec.get("method"),
+            "raw_eur": drift_spec.get("raw_eur"),
+            "clipped": drift_spec.get("clipped"),
+            "max_scale": float(
+                np.sqrt(
+                    max(0.0, float(elapsed_hours.max()) - 1.0)
+                    / (LEVEL_DRIFT_HORIZON_HOURS - 1.0)
+                )
+                if len(elapsed_hours)
+                else 0.0
+            ),
+        }
+    # Feinschliff Phase 2: horizontabhängige Niveau-Drift-Unsicherheit auf den
+    # **Pfaden** (nie auf dem Punktpfad ``q50``), **vor** Pfad-Projektion,
+    # Quantil-Ordnung und Kalibrierung — jede Stufe danach sieht die
+    # vollständige Verteilung, und der Startanker (h = 0 ⇒ δ = 0) sowie die
+    # Quantil-Ordnung bleiben erhalten. Die Störung ist bei ``h ≤ 1 h`` null
+    # und wächst danach mit ``sqrt((h − 1)/5)`` bis σ̂_ΔL bei +6 h.
+    if drift_sigma_eur > 0.0:
+        level_drift = _level_drift_component(
+            cfg,
+            origin,
+            index,
+            drift_sigma_eur,
+            hours=hours,
+        )
+        # Lageanteil je Zeitpunkt entfernen: Die antithetische Paarung macht
+        # den Mittelwert der Störung exakt 0; der Median der **Summe** aus
+        # Residuum und Störung ist bei endlicher, schiefer (und hier
+        # diskreter) Residuenstichprobe dennoch nicht der Median des
+        # Residuums. Ohne diesen Schritt wanderte der Punktpfad um bis zu
+        # 1,7 ct/L — genau der Hub, den die Entkopplung vermeiden soll.
+        # Dieselbe Idee wie ``_weighted_level_center``: gezogen, aber um die
+        # Ziehung zentriert; die anschließende Projektion fängt auf, was der
+        # (stetige) Versatz an Monotonie kostet.
+        median_before = _path_median(paths)
+        median_after = _path_median(paths + level_drift)
+        center = np.where(
+            np.isfinite(median_before) & np.isfinite(median_after),
+            median_before - median_after,
+            0.0,
+        )
+        level_drift = level_drift + center[None, :]
+        paths = paths + level_drift
     if sparse_or_rare_slot.any():
         paths[:, sparse_or_rare_slot] = np.nan
     # Die 12-Uhr-Regel gilt für jedes Szenario, nicht nur für den Median.
@@ -3008,8 +3268,7 @@ def predict(
         index,
         cfg,
         segments=segments,
-        day_codes=day_codes,
-        day_draws=day_draws,
+        day_codes=day_draws,
     )
     # B2: Eine nur aus früheren, zeitlich getrennten PITs abgenommene Kurve
     # verschiebt die Rang-Quantile der Bootstrap-Pfade. Danach wird die

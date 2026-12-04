@@ -1,6 +1,6 @@
 # Tagesform und Niveau — Phase 2: Entkopplung
 
-> Stand: 01.12.2026 · Phase 2 der Niveau-Korrektur · App-Version **0.86.0** ·
+> Stand: 04.12.2026 · Phase 2 der Niveau-Korrektur · App-Version **0.87.0** ·
 > Beleg für die beabsichtigte Prognoseänderung (R5-Nachweis)
 
 ## Inhaltsverzeichnis
@@ -10,6 +10,7 @@
 - [Adaptives Niveau](#adaptives-niveau)
 - [Mittagssprung-Schutz](#mittagssprung-schutz)
 - [AR(2) und Block-Bootstrap auf den Restresiduen](#ar2-und-block-bootstrap-auf-den-restresiduen)
+- [Niveau-Drift-Unsicherheit über den Horizont](#niveau-drift-unsicherheit-über-den-horizont)
 - [Startanker der 12-Uhr-Projektion](#startanker-der-12-uhr-projektion)
 - [PIT-sauberer Conformal-Split](#pit-sauberer-conformal-split)
 - [A/B-Backtest](#ab-backtest)
@@ -103,6 +104,75 @@ dauerhaft erzeugt.
   `ADAPTIVE_LEVEL_OFFSET_FENCE_EUR = 0,09` begrenzt — derselbe untere Zaun
   wie für die Tagesblöcke: Ein Sechs-Wochen-Regimeunterschied gehört in das
   Niveau, nicht in die Tagesstreuung.
+
+## Niveau-Drift-Unsicherheit über den Horizont
+
+Der adaptive Anker misst das Niveau **am Cutoff**. Wie weit es in den nächsten
+Stunden weiterwandert, ist eine Verteilung — und genau die fehlte den
+niveau-bereinigten Residuen: Der Block-Bootstrap zieht `r − Median(ΔL_τ am
+Tag)`, die Anker-Drift selbst ist dort herausgerechnet. Im 28-Tage-Holdout
+(Frankfurt/E10, 02.–29.11.2026) zeigte sich das als **schmalere** 95-%-Hülle
+bei +6 h: `sharpness95` 16,54 → 16,12 ct/L, PICP95 64,10 % → 61,54 %, obwohl
+Signed Bias und MAE auf allen primären Horizonten massiv fielen.
+
+Seit 0.87.0 trägt jeder Bootstrap-Pfad zusätzlich eine horizontabhängige
+Niveau-Drift-Störung:
+
+```
+δ_b(h) = ε_b · σ̂_ΔL · sqrt(max(0, h − 1) / 5)      h in Stunden ab dem Cutoff
+```
+
+- **Schätzung `σ̂_ΔL`** (`level_drift_sigma`, Artefaktfeld
+  `market_drift.level_drift_sigma_eur`, je Kern): Median und MAD der
+  historischen Sechs-Stunden-Änderungen `ΔL_τ − ΔL_{τ−6 h}` auf dem
+  Trainingsraster, nur für Paare **innerhalb** eines lokalen Kalendertags
+  (über Mitternacht misst die Differenz den Tageswechsel, nicht die
+  Intraday-Wanderung). `1,4826 · MAD` ist die normal-äquivalente Streuung —
+  robust gegen die einzelnen Preissprünge, die den Mittelwert dominieren.
+  Gekappt auf `[0,4; 2,5] ct/L`: ganz ohne Drift wäre die Hülle bei +6 h
+  systematisch zu schmal (ein ruhiger Markt ist nicht driftfrei), ein
+  Sechs-Stunden-Fenster mit Regimewechsel soll die 95-%-Hülle nicht
+  aufblähen. Ohne belastbare Schätzung (zu kurze Reihe, keine
+  Niveau-Beobachtung) gilt der Rückfallwert 1,0 ct/L; der Grund steht als
+  `reason` im Artefakt, `raw_eur`, `n_pairs` und `clipped` daneben.
+- **Ziehung ε_b**: zentriert und antithetisch (`±z` als Paare), also Summe
+  **und** Median der Störung über die Pfade exakt 0. Ableitbar über
+  `SeedSequence([seed, hours, LEVEL_DRIFT_SALT])` wie die gemeinsamen
+  Tagesblöcke — der Marktgleichlauf über Stationen (A11) bleibt erhalten,
+  ohne Prozesszustand.
+- **Wirkung erst nach einer Stunde.** Bei `h ≤ 1 h` ist `δ = 0`; die bei
+  +1 h abgenommene Schärfe bleibt unverändert. Bei +3 h trägt die Störung die
+  halbe Varianz, bei +6 h erreicht sie `σ̂_ΔL`; darüber wächst sie mit
+  `sqrt(h)` weiter (Random-Walk-Annahme der Niveau-Unsicherheit).
+- **Nur die Pfade, nie `q50`.** Der Baustein wirkt ausschließlich auf die
+  Bootstrap-Pfade. Zusätzlich wird je Zeitpunkt der gemeinsame Lageanteil
+  abgezogen (Median der Pfade vor/nach der Störung), weil der Median einer
+  **Summe** bei endlicher, schiefer Residuenstichprobe nicht der Summe der
+  Mediane entspricht. Ergebnis: `q50_raw` ist **bitgleich** zum Lauf ohne den
+  Baustein (Test: < 0,05 ct/L, gemessen 0).
+- **Reihenfolge.** Der Baustein wird **vor** der 12-Uhr-Projektion, der
+  Quantil-Ordnung und der Conformal-Kalibrierung addiert — jede spätere Stufe
+  sieht die vollständige Verteilung. Die Projektion macht jedes Szenario
+  wieder rechtlich zulässig (keine Anhebung innerhalb eines Segments) und
+  erhält den Startanker (`h = 0 ⇒ δ = 0`).
+- **Gemessene Grenze.** Der *veröffentlichte* `q50` läuft durch diese
+  Projektion, und eine breitere Verteilung wird dort häufiger gepoolt: der
+  Punktpfad kann um bis zu ~0,6 ct/L wandern (Median der Abweichung ~0,1
+  ct/L über 24 h, gemessen mit 42 Trainingstagen und 2000 Ziehungen). Das ist
+  kein Lagefehler des Bausteins, sondern die 12-Uhr-Regel; im gepaarten A/B-
+  Lauf bleiben Signed Bias und MAE davon praktisch unberührt (+6 h: Bias
+  −0,93 → −0,96 ct/L, MAE 1,77 → 1,82 ct/L bei gleichzeitig PICP95 94,0 →
+  100 % und `sharpness95` 13,90 → 15,12 ct/L).
+- **Unverändert:** Quantil-Ordnung, Startanker, `shared_draws`-Kopplung,
+  PIT-Kalibrierung und der Legacy-Modus. Ein Altartefakt ohne
+  `level_drift_sigma_eur` prognostiziert bitgleich wie bisher — der Baustein
+  ist additiv und optional.
+
+Der Baustein ist ein **Breiten**-Baustein: Er behebt die zu schmale
+95-%-Hülle bei +6 h, er verschiebt keine Lage. Der Nachweis auf echten NAS-
+Daten (`data-tools/ab_backtest.py --holdout-days 28`, Kriterien Signed Bias &
+MAE, PICP95 ±1,00 pp, Ereignis-Brier) steht aus und ist als ausstehender
+Betriebsnachweis geführt.
 
 ## Startanker der 12-Uhr-Projektion
 
@@ -289,10 +359,10 @@ Bericht: [AB-NIVEAU.md](AB-NIVEAU.md).
 
 | Horizont | MAE A (ct/L) | MAE B (ct/L) | Bias A | Bias B | WIS A | WIS B | PICP95 A/B (%) |
 |---|---|---|---|---|---|---|---|
-| +1 h | 2,46 | **1,18** | −2,03 | **−0,84** | 1,10 | **0,83** | 100,0 / 100,0 |
-| +3 h | 3,85 | **1,33** | −3,53 | **−0,98** | 1,49 | **0,86** | 95,2 / 100,0 |
-| +6 h | 3,92 | **1,77** | −2,09 | **−0,93** | 1,49 | **0,95** | 94,0 / 100,0 |
-| +12 h | 3,12 | **1,94** | +1,51 | **+0,17** | 1,23 | **0,98** | 100,0 / 100,0 |
+| +1 h | 2,46 | **1,06** | −2,03 | **−0,66** | 1,10 | **0,80** | 100,0 / 100,0 |
+| +3 h | 3,85 | **1,32** | −3,52 | **−0,97** | 1,49 | **0,86** | 95,2 / 100,0 |
+| +6 h | 3,92 | **1,82** | −2,09 | **−0,96** | 1,49 | **0,97** | 94,0 / 100,0 |
+| +12 h | 3,12 | **1,94** | +1,51 | **+0,12** | 1,23 | **1,01** | 100,0 / 100,0 |
 
 An Niveauwechsel-Ursprüngen (7 Tagesblöcke):
 
@@ -321,9 +391,9 @@ nicht abnahmegeeignet.
   die Modelllogik und die Paarvergleiche, nicht die Marktrealität.
 - **Entscheidungskennzahlen.** Netto-Ersparnis und Regret folgen der
   Punktprognose und verbessern sich mit B bei +1 h, +6 h und +12 h
-  (Ersparnis 0,43/1,58/4,45 ct/L gegen 0,40/1,40/3,84 bei A) sowie beim
+  (Ersparnis 0,40/1,56/4,44 ct/L gegen 0,40/1,40/3,84 bei A) sowie beim
   Regret bei +1 h und +12 h; bei +3 h ist die Ersparnis minimal kleiner
-  (1,21 gegen 1,26 ct/L) und der Regret minimal größer (0,35 gegen 0,31).
+  (1,23 gegen 1,26 ct/L) und der Regret minimal größer (0,34 gegen 0,30).
   Die Kaufregel ist kein Abnahmekriterium — die Abweichung steht im Bericht.
 - **Startanker vs. Kalibrierung.** Der gehaltene Startanker verändert die
   Quantile am Cutoff (beabsichtigt). PICP95 und sharpness95 werden nach der
@@ -353,6 +423,9 @@ Niveau 0.
 | Mittagssprung wird gedämpft | `tests/test_level_decoupling.py` |
 | AR-Zustand und Blöcke laufen auf niveau-bereinigten Residuen, Offsets zentriert | `tests/test_level_decoupling.py` |
 | Startanker wird nie angehoben | `tests/test_level_decoupling.py` |
+| Drift-Streuung wird robust geschätzt, gekappt und fällt ehrlich zurück | `tests/test_level_decoupling.py` |
+| Drift wirkt erst nach 1 h, erreicht bei 6 h σ̂, ist mittelwert- und medianfrei | `tests/test_level_decoupling.py` |
+| Drift lässt `q50_raw` und `q50` unverändert, verbreitert nur +6 h | `tests/test_level_decoupling.py` |
 | Tagesniveau-Baustein verschiebt den Pfad-Median nicht (Regimewechsel) | `tests/test_probabilities.py` |
 | PIT-Label ignoriert Sprünge nach dem Ursprung | `tests/test_level_decoupling.py` |
 | Abnahmeregel (Signifikanz, sekundärer Horizont, „ohne Aussage“) | `tests/test_level_decoupling.py` |

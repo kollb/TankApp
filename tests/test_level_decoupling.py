@@ -9,6 +9,7 @@ ab_backtest.py``).
 
 from __future__ import annotations
 
+import copy
 import importlib.util
 from dataclasses import replace
 from pathlib import Path
@@ -21,8 +22,13 @@ from engine.config import Config
 from engine.data import normalize_observations, prepare_series
 from engine.models import (
     ADAPTIVE_LEVEL_NOON_WEIGHT,
+    LEVEL_DRIFT_SIGMA_DEFAULT_EUR,
+    LEVEL_DRIFT_SIGMA_MAX_EUR,
+    LEVEL_DRIFT_SIGMA_MIN_EUR,
+    _level_drift_component,
     fit,
     level_anchor_mode,
+    level_drift_sigma,
     predict,
 )
 
@@ -216,6 +222,208 @@ def test_anchor_projection_never_lifts_the_start_anchor(jump_series, cfg):
     local = until_noon.tz_convert("Europe/Berlin")
     before_noon = np.asarray(local.hour < 12)
     assert np.all(with_anchor[before_noon] <= without[before_noon] + 1e-12)
+
+
+# ---------------------------------------------------------------------------
+# Feinschliff: horizontabhängige Niveau-Drift-Unsicherheit (+6 h PICP95).
+#
+# Der adaptive Anker misst das Niveau am Cutoff; seine *Wanderung* über die
+# nächsten Stunden war in den niveau-bereinigten Residuen nicht mehr enthalten.
+# Der Baustein ergänzt sie ausschließlich auf den Bootstrap-Pfaden — der
+# Punktpfad q50 darf sich nicht bewegen, +1 h nicht aufgehen, +6 h messbar
+# breiter werden.
+# ---------------------------------------------------------------------------
+def _wander_frame(days: int, *, step_ct: float = 0.25) -> pd.DataFrame:
+    """Tagesprofil plus **nicht wiederholendes** Niveau-Wandern (Random Walk).
+
+    Ein rein tagesperiodisches Wandern (Sinus) würde das Slot-Profil g(s)
+    aufsaugen — es wäre keine Niveau-Unsicherheit, sondern Tagesform. Erst der
+    Zufallspfad je Tag ist das, was der adaptive Anker als ΔL_t führt und was
+    über sechs Stunden wandert.
+    """
+    index = pd.date_range(
+        "2026-06-01", periods=days * 288, freq="5min", tz="Europe/Berlin"
+    )
+    hour = np.asarray(index.hour + index.minute / 60, dtype=float)
+    rng = np.random.default_rng(11)
+    walk = np.cumsum(rng.normal(0.0, step_ct, len(index))) / 100.0
+    walk -= walk.mean()
+    return pd.DataFrame(
+        {
+            "timestamp": index.astype(str),
+            "city": "Testmarkt",
+            "station_id": "station-1",
+            "station_name": "Teststation",
+            "fuel": "E10",
+            "price": 1.70 + 0.01 * np.cos(hour * 2 * np.pi / 24) + walk,
+            "status": "open",
+            "source": "influxdb",
+        }
+    )
+
+
+def _sigma_of(model: dict, kernel: str = "profile_ar2") -> float:
+    return float(model["market_drift"]["level_drift_sigma_eur"][kernel]["sigma_eur"])
+
+
+def _with_sigma(model: dict, sigma: float) -> dict:
+    """Kopie des Artefakts mit vorgegebener Drift-Streuung (Gegenprobe)."""
+    clone = copy.deepcopy(model)
+    for key in ("harmonic_ar2", "profile_ar2"):
+        clone["market_drift"]["level_drift_sigma_eur"][key]["sigma_eur"] = sigma
+    return clone
+
+
+def test_level_drift_sigma_reads_the_intraday_wander(cfg):
+    """MAD der Sechs-Stunden-Änderung misst die Wanderung, nicht den Rauschpegel."""
+    index = pd.date_range(
+        "2026-06-01", periods=5 * 288, freq="5min", tz="Europe/Berlin"
+    )
+    minutes = np.arange(len(index), dtype=float) * float(cfg.step_minutes)
+    trace = 0.008 * np.sin(2 * np.pi * minutes / (24 * 60))
+    detail = level_drift_sigma(trace, index, cfg)
+    assert detail["applied"] is True
+    assert detail["reason"] is None
+    assert detail["method"] == "robust_mad_level_change"
+    # Nur Paare innerhalb eines lokalen Kalendertags — 5 Tage × (288 − 72).
+    assert detail["n_pairs"] == 5 * (288 - 72)
+    assert LEVEL_DRIFT_SIGMA_MIN_EUR < detail["sigma_eur"] < LEVEL_DRIFT_SIGMA_MAX_EUR
+    assert detail["clipped"] is False
+    # Doppelte Wanderung → doppelte Streuung (maßstabsgetreu, keine Schwelle).
+    doubled = level_drift_sigma(2 * trace, index, cfg)
+    assert doubled["sigma_eur"] == pytest.approx(2 * detail["sigma_eur"], rel=0.02)
+    assert doubled["clipped"] is False
+    huge = level_drift_sigma(10 * trace, index, cfg)
+    assert huge["sigma_eur"] == LEVEL_DRIFT_SIGMA_MAX_EUR
+    assert huge["clipped"] is True
+
+
+def test_level_drift_sigma_falls_back_honestly(cfg):
+    """Ruhige Reihe → Untergrenze (kein „driftfrei“), kurze Reihe → Rückfallwert."""
+    index = pd.date_range(
+        "2026-06-01", periods=3 * 288, freq="5min", tz="Europe/Berlin"
+    )
+    calm = level_drift_sigma(np.zeros(len(index)), index, cfg)
+    assert calm["sigma_eur"] == LEVEL_DRIFT_SIGMA_MIN_EUR
+    assert calm["raw_eur"] == 0.0
+    assert calm["clipped"] is True
+    short = level_drift_sigma(
+        np.zeros(24), pd.date_range("2026-06-01", periods=24, freq="5min"), cfg
+    )
+    assert short["reason"] == "too_few_pairs"
+    assert short["sigma_eur"] == LEVEL_DRIFT_SIGMA_DEFAULT_EUR
+    assert short["n_pairs"] == 0
+
+
+def test_level_drift_component_is_zero_until_one_hour_and_antithetic(cfg):
+    """δ(h) wirkt erst nach 1 h, wächst bis σ̂ bei 6 h und ist mittelwertfrei."""
+    origin = pd.Timestamp("2026-06-18 08:30", tz="Europe/Berlin")
+    index = pd.date_range(origin, periods=24 * 12, freq="5min")
+    sigma = 0.01
+    component = _level_drift_component(cfg, origin, index, sigma, hours=24)
+
+    def column(hours: float) -> np.ndarray:
+        return component[
+            :, int(np.flatnonzero(index == origin + pd.Timedelta(hours=hours))[0])
+        ]
+
+    assert np.all(column(0) == 0.0)
+    assert np.all(column(1) == 0.0)
+    # Antithetische Paare: Summe **und** Median bleiben exakt 0 — der
+    # Punktpfad kann durch die Störung nicht wandern.
+    assert np.allclose(component.mean(axis=0), 0.0, atol=1e-12)
+    assert np.allclose(np.median(component, axis=0), 0.0, atol=1e-12)
+    # Skalierung sqrt((h−1)/5): bei 3 h die halbe Varianz, bei 6 h σ̂.
+    nonzero = column(3) != 0.0
+    ratio = column(6)[nonzero] / column(3)[nonzero]
+    assert np.allclose(ratio, np.sqrt(5.0 / 2.0))
+    assert np.max(np.abs(column(6))) <= 4.0 * sigma
+    # Ableitbar statt zustandsbehaftet: derselbe Samen liefert dieselbe Störung
+    # (Marktgleichlauf über Stationen, A11) — kein verbrauchter RNG-Zustand.
+    again = _level_drift_component(cfg, origin, index, sigma, hours=24)
+    assert np.array_equal(component, again)
+    assert not np.array_equal(
+        component, _level_drift_component(cfg, origin, index, sigma, hours=12)
+    )
+
+
+def test_drift_sigma_is_part_of_the_adaptive_artifact(jump_series, cfg):
+    origin = pd.Timestamp("2026-06-18 08:30", tz="Europe/Berlin")
+    adaptive = fit(jump_series, origin, cfg)
+    spec = adaptive["market_drift"]["level_drift_sigma_eur"]
+    assert spec["method"] == "robust_mad_six_hour_level_change"
+    assert LEVEL_DRIFT_SIGMA_MIN_EUR <= _sigma_of(adaptive) <= LEVEL_DRIFT_SIGMA_MAX_EUR
+    # Legacy fittet kein Niveau — dann gibt es auch keine Drift-Streuung.
+    legacy = fit(jump_series, origin, replace(cfg, level_anchor="legacy"))
+    assert "level_drift_sigma_eur" not in legacy["market_drift"]
+
+
+def test_drift_keeps_the_point_path_and_widens_the_six_hour_band(cfg):
+    """Kernauflage: q50_raw bleibt, +6 h wird breiter, +1 h geht nicht auf."""
+    origin = pd.Timestamp("2026-06-16 08:30", tz="Europe/Berlin")
+    series = _series(_wander_frame(20), cfg)
+    model = fit(series, origin, cfg)
+    sigma = _sigma_of(model, "harmonic_ar2")
+    # Über dem Boden geschätzt: dieses Niveau wandert real, nicht nur im Rauschen.
+    assert sigma > LEVEL_DRIFT_SIGMA_MIN_EUR
+    on_diag: dict = {}
+    on, _ = predict(model, 24, return_paths=True, diagnostics=on_diag)
+    off_diag: dict = {}
+    off, _ = predict(
+        _with_sigma(model, 0.0), 24, return_paths=True, diagnostics=off_diag
+    )
+    assert on_diag["level_drift"]["applied"] is True
+    assert on_diag["level_drift"]["sigma_eur"] == sigma
+    assert off_diag["level_drift"]["applied"] is False
+
+    def position(hours: float) -> int:
+        return int(np.flatnonzero(on.index == origin + pd.Timedelta(hours=hours))[0])
+
+    # 1. Der Punktpfad ist unverändert — die halbierte Bias bleibt erhalten.
+    # ``q50_raw`` ist bitgleich (die Störung ist je Zeitpunkt median-zentriert).
+    a = np.asarray(on_diag["level_stages"]["q50_raw"], dtype=float)
+    b = np.asarray(off_diag["level_stages"]["q50_raw"], dtype=float)
+    both = np.isfinite(a) & np.isfinite(b)
+    assert both.any()
+    assert np.max(np.abs(a[both] - b[both])) < 0.0005  # 0,05 ct/L
+    # Der **veröffentlichte** Median läuft durch die 12-Uhr-Projektion, und eine
+    # breitere Verteilung wird dort häufiger gepoolt: ein kleiner, gemessener
+    # Resthub (hier < 1 ct/L) — dokumentiert in LEVEL-ENTKOPPLUNG.md. Der
+    # gepaarte A/B-Lauf zeigt, dass Signed Bias und MAE davon unberührt bleiben.
+    fa = np.asarray(on_diag["level_stages"]["q50_final"], dtype=float)
+    fb = np.asarray(off_diag["level_stages"]["q50_final"], dtype=float)
+    finite = np.isfinite(fa) & np.isfinite(fb)
+    assert np.max(np.abs(fa[finite] - fb[finite])) < 0.01  # 1 ct/L
+
+    def width(frame, hours: float) -> float:
+        row = frame.iloc[position(hours)]
+        return float(row["q975"] - row["q025"])
+
+    # 2. +6 h messbar breiter, +1 h praktisch unverändert.
+    widen_6h = width(on, 6) - width(off, 6)
+    widen_1h = width(on, 1) - width(off, 1)
+    assert widen_6h > 0.01  # ≥ 1 ct/L Zugewinn auf der 95-%-Hülle
+    assert abs(widen_1h) < 0.003  # < 0,3 ct/L — +1 h bleibt scharf
+    assert abs(widen_1h) < widen_6h / 4
+    assert width(on, 6) > width(on, 1)
+
+
+def test_drift_widening_needs_an_adaptive_artifact(jump_series, cfg):
+    """Ohne Drift-Eintrag (Altartefakt) bleibt die Prognose bitgleich."""
+    origin = pd.Timestamp("2026-06-18 08:30", tz="Europe/Berlin")
+    model = fit(jump_series, origin, cfg)
+    stripped = copy.deepcopy(model)
+    stripped["market_drift"].pop("level_drift_sigma_eur")
+    diag: dict = {}
+    with_key = predict(model, 24, kind="profile_ar2")
+    without = predict(stripped, 24, kind="profile_ar2", diagnostics=diag)
+    assert diag["level_drift"]["applied"] is False
+    # Die Punktspalten sind identisch; nur die Bänder werden breiter.
+    for column in ("structure", "profile_ar2", "harmonic_ar2", "ensemble"):
+        pd.testing.assert_series_equal(with_key[column], without[column], obj=column)
+    with_width = with_key["q975"] - with_key["q025"]
+    without_width = without["q975"] - without["q025"]
+    assert float(with_width.max()) > float(without_width.max()) + 0.001
 
 
 # ---------------------------------------------------------------------------

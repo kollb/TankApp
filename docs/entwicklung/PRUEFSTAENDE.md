@@ -1,6 +1,6 @@
 # Prüfstände der technischen Referenzen
 
-> Stand: 01.12.2026 · App-Version 0.86.0
+> Stand: 04.12.2026 · App-Version 0.87.0
 
 ## Inhaltsverzeichnis
 
@@ -11,7 +11,7 @@
 
 Diese Dokumente behalten ihre ursprüngliche fachliche Stand-Zeile. Umzug,
 Linkreparatur oder redaktionelle Neuordnung sind keine Vollabnahme gegen
-0.86.0. Einzelne neuere Abschnitte können zusätzlich gekennzeichnet sein
+0.87.0. Einzelne neuere Abschnitte können zusätzlich gekennzeichnet sein
 (so die Legacy-Audit-Korrekturen vom 30.11.2026 in API, ANALYSE, MICROCOPY,
 ENGINE, QUALITAET, BETRIEB und DATENWERKZEUGE: punktuelle Fehler korrigiert,
 keine Vollabnahme; ebenso die mit „seit 0.83.0“ gekennzeichneten
