@@ -1,6 +1,6 @@
 # A/B-Backtest: Niveau-Lücke (A) gegen Niveau-entkoppelt (B)
 
-> Stand: 01.12.2026 · App-Version 0.86.0 · Phase 2, gepaarter A/B-Lauf (erzeugt von `data-tools/ab_backtest.py`)
+> Stand: 04.12.2026 · App-Version 0.87.0 · Phase 2, gepaarter A/B-Lauf (erzeugt von `data-tools/ab_backtest.py`)
 
 ## Inhaltsverzeichnis
 
@@ -47,28 +47,28 @@ Paarweise Differenzen sind **B − A** je Ursprungstag (Block-Bootstrap, 95 %). 
 
 | Kennzahl | A | B |
 |---|---|---|
-| Signed Bias (ct/L) | -2.03 | -0.84 |
-| MAE (ct/L) | 2.46 | 1.18 |
-| Preisänderungs-MAE (ct/L) | 2.83 | 0.30 |
-| Pinball τ=0,5 (ct/L) | 1.23 | 0.59 |
-| Pinball τ=0,75 (ct/L) | 1.74 | 0.80 |
-| WIS (ct/L) | 1.10 | 0.83 |
+| Signed Bias (ct/L) | -2.03 | -0.67 |
+| MAE (ct/L) | 2.46 | 1.07 |
+| Preisänderungs-MAE (ct/L) | 2.83 | 0.29 |
+| Pinball τ=0,5 (ct/L) | 1.23 | 0.54 |
+| Pinball τ=0,75 (ct/L) | 1.74 | 0.70 |
+| WIS (ct/L) | 1.10 | 0.81 |
 | PICP95 (%) | 100.00 | 100.00 |
-| sharpness95 (ct/L) | 14.38 | 14.04 |
-| Brier „Warten lohnt sich“ (abgenommen) | 0.27 | 0.24 |
+| sharpness95 (ct/L) | 14.38 | 14.26 |
+| Brier „Warten lohnt sich“ (abgenommen) | 0.27 | 0.23 |
 | Brier „Preis über Anker“ (nicht abgenommen) | 0.18 | 0.18 |
-| Netto-Ersparnis (ct/L) | 0.40 | 0.43 |
-| Regret (ct/L) | 0.31 | 0.28 |
+| Netto-Ersparnis (ct/L) | 0.40 | 0.40 |
+| Regret (ct/L) | 0.31 | 0.31 |
 
 | Paarweise Differenz B − A | alle Tage | Niveauwechsel-Ursprünge | Kalendertag mit Wechsel |
 |---|---|---|---|
-| |Signed Bias| | -1.29 [-1.97; -0.65] | -3.03 [-4.22; -1.71] | -3.48 [-4.42; -2.59] |
-| Signed Bias | +1.20 [+0.43; +1.99] | +3.06 [+1.73; +4.24] | +3.50 [+2.60; +4.43] |
-| MAE | -1.29 [-1.97; -0.65] | -3.03 [-4.22; -1.71] | -3.48 [-4.42; -2.59] |
-| Preisänderungs-MAE | -2.52 [-3.08; -1.96] | -2.34 [-3.32; -1.50] | -2.69 [-3.51; -2.01] |
-| WIS | -0.27 [-0.41; -0.14] | -0.63 [-0.90; -0.34] | -0.71 [-0.92; -0.52] |
-| Netto-Ersparnis | +0.03 [-0.10; +0.16] | +0.07 [+0.01; +0.16] | -0.00 [-0.08; +0.07] |
-| Regret | -0.03 [-0.16; +0.10] | -0.06 [-0.14; -0.01] | +0.01 [-0.06; +0.09] |
+| |Signed Bias| | -1.39 [-2.08; -0.77] | -3.08 [-4.27; -1.75] | -3.56 [-4.48; -2.66] |
+| Signed Bias | +1.36 [+0.61; +2.14] | +3.12 [+1.79; +4.29] | +3.58 [+2.68; +4.51] |
+| MAE | -1.39 [-2.08; -0.77] | -3.08 [-4.27; -1.75] | -3.56 [-4.48; -2.66] |
+| Preisänderungs-MAE | -2.54 [-3.09; -1.97] | -2.33 [-3.29; -1.52] | -2.70 [-3.51; -2.04] |
+| WIS | -0.29 [-0.43; -0.16] | -0.64 [-0.91; -0.36] | -0.73 [-0.93; -0.54] |
+| Netto-Ersparnis | -0.00 [-0.13; +0.12] | +0.04 [+0.01; +0.07] | -0.01 [-0.09; +0.05] |
+| Regret | +0.00 [-0.12; +0.13] | -0.04 [-0.06; -0.01] | +0.02 [-0.04; +0.09] |
 
 ## Horizont +3h
 
@@ -78,26 +78,26 @@ Paarweise Differenzen sind **B − A** je Ursprungstag (Block-Bootstrap, 95 %). 
 |---|---|---|
 | Signed Bias (ct/L) | -3.52 | -0.98 |
 | MAE (ct/L) | 3.85 | 1.33 |
-| Preisänderungs-MAE (ct/L) | 4.40 | 0.47 |
-| Pinball τ=0,5 (ct/L) | 1.93 | 0.66 |
+| Preisänderungs-MAE (ct/L) | 4.40 | 0.53 |
+| Pinball τ=0,5 (ct/L) | 1.93 | 0.67 |
 | Pinball τ=0,75 (ct/L) | 2.81 | 0.91 |
 | WIS (ct/L) | 1.49 | 0.86 |
 | PICP95 (%) | 95.24 | 100.00 |
-| sharpness95 (ct/L) | 14.36 | 14.03 |
+| sharpness95 (ct/L) | 14.36 | 14.65 |
 | Brier „Warten lohnt sich“ (abgenommen) | 0.33 | 0.21 |
-| Brier „Preis über Anker“ (nicht abgenommen) | 0.22 | 0.17 |
-| Netto-Ersparnis (ct/L) | 1.26 | 1.21 |
-| Regret (ct/L) | 0.30 | 0.35 |
+| Brier „Preis über Anker“ (nicht abgenommen) | 0.22 | 0.18 |
+| Netto-Ersparnis (ct/L) | 1.26 | 1.23 |
+| Regret (ct/L) | 0.30 | 0.34 |
 
 | Paarweise Differenz B − A | alle Tage | Niveauwechsel-Ursprünge | Kalendertag mit Wechsel |
 |---|---|---|---|
-| |Signed Bias| | -2.52 [-3.42; -1.71] | -4.43 [-6.14; -2.62] | -4.93 [-6.30; -3.62] |
-| Signed Bias | +2.55 [+1.56; +3.55] | +4.48 [+2.65; +6.16] | +4.98 [+3.66; +6.35] |
-| MAE | -2.52 [-3.42; -1.71] | -4.43 [-6.14; -2.62] | -4.93 [-6.30; -3.62] |
-| Preisänderungs-MAE | -3.93 [-4.80; -3.03] | -3.88 [-5.32; -2.51] | -4.20 [-5.46; -3.06] |
-| WIS | -0.63 [-0.92; -0.40] | -1.13 [-1.82; -0.59] | -1.40 [-2.01; -0.88] |
-| Netto-Ersparnis | -0.05 [-0.20; +0.11] | +0.09 [-0.03; +0.17] | -0.02 [-0.11; +0.08] |
-| Regret | +0.05 [-0.11; +0.20] | -0.08 [-0.16; +0.03] | +0.02 [-0.07; +0.11] |
+| |Signed Bias| | -2.52 [-3.41; -1.70] | -4.42 [-6.10; -2.64] | -4.91 [-6.28; -3.64] |
+| Signed Bias | +2.54 [+1.56; +3.55] | +4.45 [+2.65; +6.12] | +4.96 [+3.66; +6.32] |
+| MAE | -2.52 [-3.41; -1.70] | -4.42 [-6.10; -2.64] | -4.91 [-6.28; -3.64] |
+| Preisänderungs-MAE | -3.87 [-4.73; -2.99] | -3.82 [-5.25; -2.48] | -4.16 [-5.41; -3.06] |
+| WIS | -0.63 [-0.91; -0.39] | -1.13 [-1.80; -0.59] | -1.39 [-1.99; -0.87] |
+| Netto-Ersparnis | -0.03 [-0.19; +0.12] | +0.11 [+0.04; +0.17] | -0.01 [-0.11; +0.08] |
+| Regret | +0.03 [-0.12; +0.19] | -0.10 [-0.15; -0.04] | +0.01 [-0.08; +0.11] |
 
 ## Horizont +6h
 
@@ -105,28 +105,28 @@ Paarweise Differenzen sind **B − A** je Ursprungstag (Block-Bootstrap, 95 %). 
 
 | Kennzahl | A | B |
 |---|---|---|
-| Signed Bias (ct/L) | -2.09 | -0.93 |
-| MAE (ct/L) | 3.92 | 1.77 |
-| Preisänderungs-MAE (ct/L) | 3.79 | 1.04 |
-| Pinball τ=0,5 (ct/L) | 1.96 | 0.89 |
-| Pinball τ=0,75 (ct/L) | 2.48 | 1.12 |
-| WIS (ct/L) | 1.49 | 0.95 |
+| Signed Bias (ct/L) | -2.09 | -0.99 |
+| MAE (ct/L) | 3.92 | 1.82 |
+| Preisänderungs-MAE (ct/L) | 3.79 | 1.15 |
+| Pinball τ=0,5 (ct/L) | 1.96 | 0.91 |
+| Pinball τ=0,75 (ct/L) | 2.48 | 1.16 |
+| WIS (ct/L) | 1.49 | 0.97 |
 | PICP95 (%) | 94.05 | 100.00 |
-| sharpness95 (ct/L) | 14.26 | 13.90 |
-| Brier „Warten lohnt sich“ (abgenommen) | 0.40 | 0.23 |
+| sharpness95 (ct/L) | 14.26 | 14.99 |
+| Brier „Warten lohnt sich“ (abgenommen) | 0.40 | 0.24 |
 | Brier „Preis über Anker“ (nicht abgenommen) | 0.14 | 0.13 |
-| Netto-Ersparnis (ct/L) | 1.40 | 1.58 |
+| Netto-Ersparnis (ct/L) | 1.40 | 1.57 |
 | Regret (ct/L) | 0.80 | 0.62 |
 
 | Paarweise Differenz B − A | alle Tage | Niveauwechsel-Ursprünge | Kalendertag mit Wechsel |
 |---|---|---|---|
-| |Signed Bias| | -2.14 [-2.76; -1.55] | -1.96 [-3.12; -0.81] | -3.57 [-4.52; -2.74] |
-| Signed Bias | +1.16 [+0.34; +1.97] | +1.93 [+0.80; +3.02] | +3.55 [+2.75; +4.47] |
-| MAE | -2.14 [-2.76; -1.55] | -1.96 [-3.12; -0.81] | -3.57 [-4.52; -2.74] |
-| Preisänderungs-MAE | -2.74 [-3.44; -2.01] | -1.93 [-3.03; -0.76] | -3.20 [-4.11; -2.40] |
-| WIS | -0.54 [-0.76; -0.37] | -0.51 [-0.88; -0.19] | -1.10 [-1.60; -0.66] |
-| Netto-Ersparnis | +0.18 [-0.06; +0.45] | -0.16 [-1.24; +0.62] | +0.00 [-0.41; +0.30] |
-| Regret | -0.18 [-0.45; +0.06] | +0.16 [-0.62; +1.24] | -0.00 [-0.30; +0.41] |
+| |Signed Bias| | -2.10 [-2.70; -1.51] | -1.94 [-3.08; -0.80] | -3.54 [-4.48; -2.70] |
+| Signed Bias | +1.09 [+0.27; +1.90] | +1.90 [+0.80; +2.98] | +3.51 [+2.71; +4.40] |
+| MAE | -2.10 [-2.70; -1.51] | -1.94 [-3.08; -0.80] | -3.54 [-4.48; -2.70] |
+| Preisänderungs-MAE | -2.63 [-3.32; -1.92] | -1.85 [-2.93; -0.73] | -3.15 [-4.02; -2.39] |
+| WIS | -0.52 [-0.74; -0.34] | -0.51 [-0.86; -0.21] | -1.08 [-1.58; -0.65] |
+| Netto-Ersparnis | +0.18 [-0.07; +0.45] | -0.29 [-1.52; +0.57] | -0.10 [-0.54; +0.24] |
+| Regret | -0.18 [-0.45; +0.07] | +0.29 [-0.57; +1.52] | +0.10 [-0.24; +0.54] |
 
 ## Horizont +12h
 
@@ -135,27 +135,27 @@ Paarweise Differenzen sind **B − A** je Ursprungstag (Block-Bootstrap, 95 %). 
 | Kennzahl | A | B |
 |---|---|---|
 | Signed Bias (ct/L) | 1.51 | 0.17 |
-| MAE (ct/L) | 3.12 | 1.94 |
-| Preisänderungs-MAE (ct/L) | 2.19 | 1.92 |
-| Pinball τ=0,5 (ct/L) | 1.56 | 0.97 |
-| Pinball τ=0,75 (ct/L) | 1.18 | 0.93 |
-| WIS (ct/L) | 1.23 | 0.98 |
+| MAE (ct/L) | 3.12 | 1.93 |
+| Preisänderungs-MAE (ct/L) | 2.19 | 1.91 |
+| Pinball τ=0,5 (ct/L) | 1.56 | 0.96 |
+| Pinball τ=0,75 (ct/L) | 1.18 | 0.92 |
+| WIS (ct/L) | 1.23 | 0.99 |
 | PICP95 (%) | 100.00 | 100.00 |
-| sharpness95 (ct/L) | 14.23 | 13.93 |
+| sharpness95 (ct/L) | 14.23 | 15.14 |
 | Brier „Warten lohnt sich“ (abgenommen) | 0.20 | 0.12 |
 | Brier „Preis über Anker“ (nicht abgenommen) | 0.11 | 0.04 |
-| Netto-Ersparnis (ct/L) | 3.84 | 4.45 |
-| Regret (ct/L) | 1.56 | 0.95 |
+| Netto-Ersparnis (ct/L) | 3.84 | 4.42 |
+| Regret (ct/L) | 1.56 | 0.97 |
 
 | Paarweise Differenz B − A | alle Tage | Niveauwechsel-Ursprünge | Kalendertag mit Wechsel |
 |---|---|---|---|
-| |Signed Bias| | -1.18 [-1.90; -0.54] | +0.17 [-0.05; +0.42] | +0.17 [-0.05; +0.42] |
-| Signed Bias | -1.34 [-2.13; -0.59] | -0.21 [-0.44; -0.01] | -0.21 [-0.44; -0.01] |
-| MAE | -1.18 [-1.90; -0.54] | +0.17 [-0.05; +0.42] | +0.17 [-0.05; +0.42] |
-| Preisänderungs-MAE | -0.26 [-0.58; +0.06] | -0.20 [-0.74; +0.49] | -0.20 [-0.74; +0.49] |
-| WIS | -0.25 [-0.40; -0.12] | +0.03 [-0.01; +0.08] | +0.03 [-0.01; +0.08] |
-| Netto-Ersparnis | +0.61 [-0.13; +1.43] | +0.06 [-1.33; +1.26] | +0.06 [-1.33; +1.26] |
-| Regret | -0.61 [-1.43; +0.13] | -0.06 [-1.26; +1.33] | -0.06 [-1.26; +1.33] |
+| |Signed Bias| | -1.19 [-1.90; -0.56] | +0.16 [-0.07; +0.40] | +0.16 [-0.07; +0.40] |
+| Signed Bias | -1.34 [-2.14; -0.59] | -0.23 [-0.45; -0.04] | -0.23 [-0.45; -0.04] |
+| MAE | -1.19 [-1.90; -0.56] | +0.16 [-0.07; +0.40] | +0.16 [-0.07; +0.40] |
+| Preisänderungs-MAE | -0.27 [-0.59; +0.05] | -0.20 [-0.75; +0.48] | -0.20 [-0.75; +0.48] |
+| WIS | -0.24 [-0.38; -0.10] | +0.02 [-0.04; +0.09] | +0.02 [-0.04; +0.09] |
+| Netto-Ersparnis | +0.59 [-0.15; +1.41] | +0.00 [-1.37; +1.20] | +0.00 [-1.37; +1.20] |
+| Regret | -0.59 [-1.41; +0.15] | +0.00 [-1.20; +1.37] | +0.00 [-1.20; +1.37] |
 
 ## Lesart
 

@@ -58,7 +58,12 @@ from typing import Any
 # Fingerabdruck, damit nie eine Kurve einer anderen Verteilung dient.
 # Schema 6: Mittagsdiagnose nutzt die tatsächlichen Poll-Zeitpunkte statt
 # der Verfügbarkeits-Rasterpunkte; alte Ergebnisse nicht wiederverwenden.
-CACHE_SCHEMA_VERSION = 6
+# Schema 7 (0.87.0): Die Bootstrap-Pfade tragen die horizontabhängige
+# Niveau-Drift-Unsicherheit (`market_drift.level_drift_sigma_eur`). Die
+# Verteilung und damit PICP95/sharpness/WIS ändern sich, ohne dass Kern,
+# Config oder Fingerabdruck-Spalten anders wären — ein Schema-6-Bericht wäre
+# eine Kurve aus einem anderen Verteilungsvertrag und wird deshalb verfehlt.
+CACHE_SCHEMA_VERSION = 7
 
 # Dieselben Spalten gehen als schlanke initargs in den Modell-Pool. Sie sind
 # vollständig für fit() + run_backtest(); die übrigen PriceSeries-Spalten sind
