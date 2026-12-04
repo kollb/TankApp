@@ -156,6 +156,14 @@ keinen Eintrag in TODO. Dasselbe gilt für zusätzliche Ensemble-Gewichte.
 
 ## Ausstehender Betriebsnachweis
 
+**Heatmap und CI:** Die Zell-Fortschreibung liest weiter das vollständige
+Influx-Fenster. Ihre Laufzeit und Cache-Treffer sind bisher nur mit Mock-Daten
+belegt, nicht auf dem NAS mit echtem Bestand. Ein GitHub-Actions-Lauf unter
+**drei Minuten** ist ebenfalls nicht nachgewiesen; kalte Image-/Browser-Builds
+und Runner-Downloads können ihn überschreiten. Vor der Abnahme reale Laufzeiten
+und Cache-Hits messen; die vollständige Bildsuite läuft planmäßig und auf Abruf,
+auf `main` nur ein Smoke-Test ([Qualität](../entwicklung/QUALITAET.md#ci-und-bildparität)).
+
 Diese Grenzen gelten für spätere Freigaben oder Erweiterungen. Sie sind keine
 laufenden Handlungsaufträge: Reine Betriebszeit (B6), noch fehlende Füllungen,
 optionale ACI-Aktivierung und Winterbeobachtung stehen deshalb nicht in TODO.

@@ -217,6 +217,8 @@ export function WeeklyHeatmapChart({
         )
       }
     >
+      {(heat?.refreshing || (!heat && !loadErrorCode)) && <p className="muted-line" role="status">Heatmap wird im Hintergrund aktualisiert…</p>}
+      {heat?.stale && !heat.refreshing && <p className="muted-line" role="status">Aktualisierung fehlgeschlagen. Der letzte Stand wird angezeigt.</p>}
       <div className="lab-chart-slot lab-chart-slot-260">
         {series.length > 0 ? (
           <ApexChart
@@ -226,7 +228,7 @@ export function WeeklyHeatmapChart({
             height={260}
             ariaLabel="Wochen-Heatmap nach Wochentag und Stunde"
           />
-        ) : (
+        ) : ((!heat && !loadErrorCode) || heat?.refreshing) ? null : (
           <p className="muted-line lab-chart-empty">Keine Messwerte verfügbar.{" "}Code: {heat?.error_code ?? loadErrorCode ?? "—"}{heat?.detail ? ` (${heat.detail})` : heat?.reason ? ` (${heat.reason})` : ""} · Punkte: {heat?.points ?? 0} · vor Regel: {heat?.points_before_law ?? 0} · Zeitraum: {heat?.range_from ?? "—"} – {heat?.range_to ?? "—"}</p>
         )}
       </div>

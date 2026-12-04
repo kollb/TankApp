@@ -59,6 +59,12 @@ describe("AP2/AP3 — WeeklyHeatmapChart & CalibrationChart ApexOptions", () => 
     capturedProps.length = 0;
   });
 
+  it("zeigt den Aktualisierungsstatus statt leerer Daten beim Kaltstart", async () => {
+    await render(<WeeklyHeatmapChart heat={null} />);
+    expect(host?.querySelector('[role="status"]')?.textContent).toContain("Heatmap wird im Hintergrund aktualisiert");
+    expect(host?.textContent).not.toContain("Keine Messwerte verfügbar");
+  });
+
   it("filtert Nachtstunden standardmäßig aus, blendet sie per Toggle ein und überschreibt Preis-Formatter", async () => {
     const heat: HeatmapResponse = {
       kind: "level",

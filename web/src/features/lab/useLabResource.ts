@@ -55,12 +55,14 @@ export function useLabResource<T>(
     let controller: AbortController | null = null;
     const load = async () => {
       controller = new AbortController();
+      let retrySoon = false;
       try {
         const data = await requestLab<T>(path, controller);
         if (stopped) return;
         if (data == null || typeof data !== "object" || Array.isArray(data) || (validate && !validate(data))) {
           throw new Error("Ungültige Antwort bei der Aktualisierung");
         }
+        retrySoon = (data as { refreshing?: boolean; stale?: boolean }).refreshing === true || (data as { stale?: boolean }).stale === true;
         const next: Resource<T> = { path: scope, data, error: null, stale: false };
         latest.current = next;
         setStored(next);
@@ -72,7 +74,7 @@ export function useLabResource<T>(
         latest.current = next;
         setStored(next);
       } finally {
-        if (!stopped) timer = setTimeout(load, Math.max(5_000, interval));
+        if (!stopped) timer = setTimeout(load, retrySoon ? 5_000 : Math.max(5_000, interval));
       }
     };
     void load();
