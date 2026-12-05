@@ -33,6 +33,7 @@ from __future__ import annotations
 
 import json
 import math
+import os
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any, Callable
@@ -884,6 +885,80 @@ def run_fold(
     return fold
 
 
+# A21-B5.5 (Replay-Beschleunigung, S5): Ein Replay-Tag hängt nur von Daten
+# **vor** seinem Ursprung ab. Die Folds sind damit unabhängig und dürfen
+# parallel laufen; Evidenz und Bericht bleiben chronologisch, weil die
+# Ergebnisse in Einreichreihenfolge eingesammelt werden.
+_REPLAY_PARALLEL_STATE: dict[str, Any] = {}
+
+
+def _init_replay_fold_worker(
+    dataset, settings_factory, cfg, params, horizons, fuel, legacy_history_rows
+) -> None:
+    _REPLAY_PARALLEL_STATE.update(
+        dataset=dataset,
+        settings_factory=settings_factory,
+        cfg=cfg,
+        params=params,
+        horizons=horizons,
+        fuel=fuel,
+        legacy_history_rows=legacy_history_rows,
+    )
+
+
+def _run_replay_fold_worker(origin, fold_dir) -> ReplayFold:
+    state = _REPLAY_PARALLEL_STATE
+    return run_fold(
+        dataset=state["dataset"],
+        settings_factory=state["settings_factory"],
+        origin=origin,
+        cfg=state["cfg"],
+        workdir=fold_dir,
+        horizons=state["horizons"],
+        params=state["params"],
+        legacy_history_rows=state["legacy_history_rows"],
+        fuel=state["fuel"],
+    )
+
+
+def replay_parallel_workers(requested: int | None = None) -> int:
+    """Worker für unabhängige Replay-Tage (S5).
+
+    ``requested`` (oder ``TANKAPP_REPLAY_WORKERS``) hat Vorrang; ``0``/``None``
+    heißt automatisch: verfügbare CPUs, gedeckelt auf 4. Der Deckel ist die
+    RAM-Grenze des NAS — jeder Worker hält eine Station-Matrix
+    (``B × Raster``) im Speicher, und ein 60-Tage-Lauf soll nicht am
+    Speicher sterben. ``1`` schaltet die Parallelität ab.
+    """
+    from .model_jobs import available_cpu_count
+
+    value = requested
+    if value is None:
+        try:
+            value = int(os.environ.get("TANKAPP_REPLAY_WORKERS", "0"))
+        except ValueError:
+            value = 0
+    if value is not None and int(value) > 0:
+        return max(1, min(64, int(value)))
+    return max(1, min(4, available_cpu_count()))
+
+
+def _fold_parallel_safe(settings_factory: Callable[[Path], Any]) -> bool:
+    """Nur pickling-fähige Settings-Factories dürfen in einen Prozess-Pool.
+
+    Closures (Tests, CLI-Aufrufe mit ``lambda``) sind bewusst nicht
+    serialisierbar; sie bleiben auf dem seriellen Pfad — dieselben Zahlen,
+    nur langsamer. Der Bericht weist die gewählte Worker-Zahl aus.
+    """
+    import pickle
+
+    try:
+        pickle.dumps(settings_factory)
+    except Exception:
+        return False
+    return True
+
+
 def run_replay(
     *,
     dataset: pd.DataFrame,
@@ -897,22 +972,61 @@ def run_replay(
     legacy_history_rows: int = 0,
     fuel: str = "e10",
     horizons: tuple[int, ...] = (24, 72, 168),
+    parallel_workers: int | None = None,
 ) -> dict[str, Any]:
-    """Walk-forward über alle Ursprünge + maschinenlesbarer Gesamtbericht."""
+    """Walk-forward über alle Ursprünge + maschinenlesbarer Gesamtbericht.
+
+    ``parallel_workers`` (S5): Anzahl **unabhängiger Replay-Tage**, die
+    parallel gerechnet werden. Ein Tag hängt nur von Daten *vor* seinem
+    Ursprung ab; die Zufallsfolgen leiten sich aus ``cfg.seed`` ab, die
+    Evidenz wird in Einreichreihenfolge eingesammelt. ``None`` (Default) =
+    seriell — Aufrufer behalten ihr Verhalten, die CLI entscheidet über
+    ``--workers``/``TANKAPP_REPLAY_WORKERS``."""
     folds: list[ReplayFold] = []
-    for i, origin in enumerate(origins):
-        fold = run_fold(
-            dataset=dataset,
-            settings_factory=settings_factory,
-            origin=origin,
-            cfg=cfg,
-            workdir=workdir / f"fold-{i:03d}",
-            horizons=horizons,
-            params=params,
-            legacy_history_rows=legacy_history_rows,
-            fuel=fuel,
-        )
-        folds.append(fold)
+    workers = (
+        replay_parallel_workers(parallel_workers)
+        if parallel_workers is not None
+        else 1
+    )
+    if workers > 1 and len(origins) > 1 and _fold_parallel_safe(settings_factory):
+        import multiprocessing as mp
+        from concurrent.futures import ProcessPoolExecutor
+
+        with ProcessPoolExecutor(
+            max_workers=min(workers, len(origins), replay_parallel_workers(1)),
+            mp_context=mp.get_context("spawn"),
+            initializer=_init_replay_fold_worker,
+            initargs=(
+                dataset,
+                settings_factory,
+                cfg,
+                params,
+                horizons,
+                fuel,
+                legacy_history_rows,
+            ),
+        ) as pool:
+            futures = [
+                pool.submit(_run_replay_fold_worker, origin, workdir / f"fold-{i:03d}")
+                for i, origin in enumerate(origins)
+            ]
+            # In Einreichreihenfolge einsammeln: der Bericht ist unabhängig
+            # von der Worker-Zahl chronologisch (die Evidenz auch).
+            folds = [future.result() for future in futures]
+    else:
+        for i, origin in enumerate(origins):
+            fold = run_fold(
+                dataset=dataset,
+                settings_factory=settings_factory,
+                origin=origin,
+                cfg=cfg,
+                workdir=workdir / f"fold-{i:03d}",
+                horizons=horizons,
+                params=params,
+                legacy_history_rows=legacy_history_rows,
+                fuel=fuel,
+            )
+            folds.append(fold)
     scored = [f for f in folds if not f.error and f.gate_new_calibrated is not None]
     divergences = sum(
         1
@@ -924,6 +1038,7 @@ def run_replay(
         "schema_version": 1,
         "seed": seed,
         "role": role,
+        "parallel_workers": workers,
         "fuel": fuel,
         "operator": (
             "app.refresh.refresh (Aufbereitung→Fit→Bootstrap→PIT→Projektion→"

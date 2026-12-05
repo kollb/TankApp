@@ -382,14 +382,53 @@ def _run_replay_worker(origin, workdir):
     )
 
 
-def replay_workers() -> int:
+#: Speicherbedarf eines Replay-Workers, grob aber ehrlich: ein Fold hält
+#: Pfade der Größe ``B × Horizont`` (2000 × 2016 float64 ≈ 32 MB) plus
+#: Backtest-Zwischenstände, Projektions-Kopien und pandas-Rahmen. Gemessen
+#: auf der Referenzbox: ~0,45 GB RSS je Arbeiter bei B=2000; für den NAS
+#: wird mit 0,5 GB gerechnet, damit die Grenze nicht zu knapp sitzt.
+REPLAY_WORKER_BYTES = 500 * 1024 * 1024
+
+
+def replay_workers(*, memory_budget_bytes: int | None = None) -> int:
+    """Worker für unabhängige Replay-Tage — CPU- **und** RAM-gedeckelt.
+
+    ``TANKAPP_REPLAY_WORKERS`` setzt die Obergrenze (0 = automatisch). Der
+    automatische Wert ist das Minimum aus CPU-Zahl und dem, was das
+    Speicherbudget hergibt (``TANKAPP_REPLAY_MEMORY_MB``, Default 0/auto =
+    halbe Systemspeichermenge). Ohne diese Grenze startet ein 4-Kern-NAS
+    bei B=2000 vier Arbeiter à ~0,5 GB — auf einem 2-GB-Gerät der sichere
+    Weg in den OOM-Killer, und der Replay stirbt mitten im Lauf.
+    """
     from .model_jobs import available_cpu_count
 
     try:
         value = int(os.environ.get("TANKAPP_REPLAY_WORKERS", "0"))
     except ValueError:
         value = 0
-    return min(64, value) if value > 0 else min(4, available_cpu_count())
+    if value > 0:
+        ceiling = value
+    else:
+        ceiling = min(8, available_cpu_count())
+    if memory_budget_bytes is None:
+        try:
+            budget_mb = int(os.environ.get("TANKAPP_REPLAY_MEMORY_MB", "0"))
+        except ValueError:
+            budget_mb = 0
+        if budget_mb > 0:
+            memory_budget_bytes = budget_mb * 1024 * 1024
+        else:
+            try:
+                total = os.sysconf("SC_PAGE_SIZE") * os.sysconf("SC_PHYS_PAGES")
+            except (ValueError, OSError, AttributeError):
+                total = 0
+            # Die Hälfte des Systemspeichers ist für die Arbeiter reserviert;
+            # der Rest bleibt für den Elternprozess, pandas und den Store.
+            memory_budget_bytes = int(total * 0.5) if total else 0
+    if memory_budget_bytes:
+        by_memory = max(1, int(memory_budget_bytes // REPLAY_WORKER_BYTES))
+        ceiling = min(ceiling, by_memory)
+    return max(1, min(64, ceiling))
 
 
 def active_regime_start(settings, fuel: str, now: dt.datetime):

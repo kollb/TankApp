@@ -728,6 +728,7 @@ def run_backtest(
                     shared_draws=shared_draws,
                     day_pair=day_pair,
                     return_paths=True,
+                    paths_not_needed=True,
                 )
                 h_valid = h_observed & h_forecast.q50.notna() & h_forecast.naive.notna()
                 h_rows = h_forecast.loc[h_valid].copy()

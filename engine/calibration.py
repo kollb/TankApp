@@ -195,6 +195,46 @@ def calibrate_paths(paths: Any, spec: dict[str, Any]) -> np.ndarray:
     return out
 
 
+def calibrate_quantiles(
+    quantiles: Any, spec: dict[str, Any], levels: Any
+) -> np.ndarray:
+    """Wendet die PIT-Kalibrierung **auf Quantil-Kurven** an (S2).
+
+    ``calibrate_paths`` ist je Spalte eine monotone Abbildung: der Pfad wird
+    sortiert, die Ränge ``(i+0.5)/n`` werden über ``Q_roh(H^-1(rang))`` auf
+    neue Werte gelegt und den sortierten Pfaden zurückgegeben. Auf eine
+    Kurvenschar ``(steps, levels)`` mit ``levels`` als Rangpositionen
+    angewandt heißt das:
+
+    ``q_level(k) = interp(Q_roh(H^-1(k)), rang_alt, q_level_alt)``
+
+    mit ``rang_alt = (j+0.5)/n`` über die *Anzahl der Levels* und
+    ``q_level_alt`` den sortierten Kurvenwerten an diesem Zeitpunkt. Genau
+    das ist die Abbildung, die auf jedem Pfad-Draw dieselbe Steigung
+    erzeugen würde, weil zwischen den Rängen linear interpoliert wird.
+
+    Voraussetzung: die Quantile sind **monoton** in den Levels (Rang-Quantile
+    sind das per Konstruktion). Ist an einem Zeitpunkt etwas nicht endlich
+    oder nicht monoton, bleibt diese Spalte unverändert.
+    """
+    values = np.asarray(quantiles, dtype=float)
+    level_array = np.asarray(levels, dtype=float)
+    if values.ndim != 2 or values.shape[1] != len(level_array):
+        raise ValueError("calibrate_quantiles erwartet (steps, len(levels)).")
+    if not valid_calibration(spec):
+        return values.copy()
+    out = values.copy()
+    n = len(level_array)
+    source_rank = (np.arange(n, dtype=float) + 0.5) / n
+    for column in range(values.shape[0]):
+        row = values[column]
+        if not np.isfinite(row).all() or np.any(np.diff(row) < 0):
+            continue
+        raw_rank = _inverse_cdf(source_rank, spec)
+        out[column] = np.interp(raw_rank, source_rank, row)
+    return out
+
+
 def _coverage(values: np.ndarray) -> dict[str, float | None]:
     valid = _finite_pits(values)
     if not len(valid):

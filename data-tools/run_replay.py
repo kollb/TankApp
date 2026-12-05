@@ -146,6 +146,15 @@ def main(argv: list[str] | None = None) -> int:
         default=None,
         help="Datenverzeichnis der App für --record (Default: TANKAPP_DATA_DIR)",
     )
+    # A21-B5.5: unabhängige Replay-Tage parallel. Der Deckel liegt in
+    # ``app.replay.replay_parallel_workers`` (RAM-Grenze des NAS: jeder
+    # Worker hält eine B×Raster-Matrix); 1 = seriell.
+    parser.add_argument(
+        "--workers",
+        type=int,
+        default=None,
+        help="parallele Replay-Tage (Default: TANKAPP_REPLAY_WORKERS oder seriell)",
+    )
     parser.add_argument("--out", type=Path, default=Path("results/replay"))
     parser.add_argument("--workdir", type=Path, default=Path("results/replay/work"))
     args = parser.parse_args(argv)
@@ -206,14 +215,22 @@ def main(argv: list[str] | None = None) -> int:
         cfg,
         origin_hours=origin_hours,
     )
+    from functools import partial
+
+    # ``partial`` statt Lambda: nur so ist die Factory pickling-fähig, und
+    # ``--workers > 1`` kann einen Prozess-Pool starten.
+    factory = (
+        partial(workspace_settings, dataset=dataset, fuel=args.fuel)
+        if args.workers and args.workers > 1
+        else lambda workdir: workspace_settings(workdir, dataset, fuel=args.fuel)
+    )
     result = run_replay(
         dataset=dataset,
-        settings_factory=lambda workdir: workspace_settings(
-            workdir, dataset, fuel=args.fuel
-        ),
+        settings_factory=factory,
         cfg=cfg,
         workdir=args.workdir,
         origins=origins,
+        parallel_workers=args.workers,
         role=role,
         seed=args.seed,
         legacy_history_rows=args.legacy_history_rows,

@@ -71,6 +71,31 @@ class Config:
     # veröffentlichter Punkt) fest, statt ihn beim Poolen einer späteren
     # Anhebung mit anzuheben. Aus = bitgleiches Verhalten vor 0.85.0.
     anchor_projection: bool = True
+    # Replay-Beschleunigung (docs/referenz/REPLAY-BESCHLEUNIGUNG.md):
+    # ``antithetic_draws`` schichtet die Tageszug-Uniforms antithetisch
+    # (Varianzreduktion bei kleinerem ``bootstrap_samples``). Default aus —
+    # die veröffentlichten Pfade einer B=2000-Prognose bleiben damit
+    # bitgleich zum Referenzvertrag; der Replay-Kernel misst den Unterschied.
+    antithetic_draws: bool = False
+    # ``analytic_quantiles`` ersetzt die Monte-Carlo-Quantile des Replays
+    # durch den Cornish-Fisher-Kernel (Mittelwert = Punktpfad, Streuung aus
+    # den gezogenen Residuen). Nur für Messläufe; die App veröffentlicht
+    # weiterhin die empirischen Quantile.
+    analytic_quantiles: bool = False
+    # ``quantiles_before_projection`` projiziert im Replay nur die
+    # **Quantil-Kurven** (q025…q975) über die 12-Uhr-Regel, nicht jeden
+    # einzelnen Bootstrap-Pfad — Faktor ~400 weniger PAVA-Aufrufe. Das ist
+    # **approximativ** (die Projektion ist kein Gitter-Homomorphismus); die
+    # Abweichung wird im Benchmark gegen den Pfadpfad gemessen. Default aus:
+    # die veröffentlichten Pfade bleiben bitgleich.
+    quantiles_before_projection: bool = False
+    # ``quantile_projection_levels``: Dichte der Staffel, die im Quantil-Modus
+    # projiziert wird. Die fünf veröffentlichten Leitern (q025/q10/q50/q90/
+    # q975) reichen gemessen **nicht**: bis 0,061 ct/L Abweichung, weil
+    # zwischen den Kurven interpoliert wird. 41 Leitern (Schritt 0,02375)
+    # halten 0,045 ct/L — bei weiterhin nur ~5 ms Projektion je Aufruf
+    # statt ~1,7 s. Leer = die veröffentlichten Leitern selbst.
+    quantile_projection_levels: tuple[float, ...] = ()
 
     def __hash__(self):
         # Das Dict bleibt unhashbar — über den sortierten Inhalt hashen,
@@ -99,11 +124,20 @@ class Config:
                 ),
                 self.level_anchor,
                 self.anchor_projection,
+                bool(self.antithetic_draws),
+                bool(self.analytic_quantiles),
+                bool(self.quantiles_before_projection),
+                tuple(self.quantile_projection_levels),
             )
         )
 
     def __post_init__(self):
         ZoneInfo(self.timezone)
+        # Tupel normalisieren: die Config wird als Schlüssel gehasht und über
+        # Gleichheit verglichen ("wieder gleich" nach Dict-Runde) — eine Liste
+        # und ein Tupel mit gleichem Inhalt sind dann nicht mehr gleich.
+        object.__setattr__(self, "quantile_projection_levels",
+                           tuple(float(x) for x in self.quantile_projection_levels))
         for name, sub in self.city_subdivs.items():
             if not name.strip():
                 raise ValueError("city_subdivs: Stadt-Label darf nicht leer sein.")
