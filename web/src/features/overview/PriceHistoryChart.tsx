@@ -22,11 +22,13 @@ import {
   actualPointsFor,
   berlinNoonsBetween,
   chartWindow,
+  clockFlags,
   FORECAST_HORIZON_HOURS,
   forecastSeries,
   HISTORY_HORIZON_HOURS,
   HORIZON_EMPTY_HINT,
   largestGap,
+  phaseBandLabel,
   phaseRuns,
   sliceForecastPoints,
   windowForecast,
@@ -369,20 +371,20 @@ export function PriceHistoryChart({ overview, stations = [], loading = false }: 
     }
 
     const origin = Date.parse(forecast?.origin || forecast?.published_at || forecast?.generated_at || "");
-    const visible = (x: number) => Number.isFinite(x) && (!window || (x >= window.min && x <= window.max));
-    const near = Number.isFinite(origin) && Math.abs(nowMs - origin) < 10 * 60_000;
-    const addClockLine = (x: number, text: string, color: string) => {
-      if (!visible(x)) return;
+    for (const flag of clockFlags({ originMs: origin, nowMs, window: window ?? null })) {
+      const color = flag.role === "now" ? M3_CHART_COLORS.neutral : M3_CHART_COLORS.wait;
       xaxisAnnotations.push({
-        x, borderColor: color, strokeDashArray: 4,
-        label: { text, style: { color, background: M3_CHART_COLORS.surfaceHigh, fontSize: "10px" } },
+        x: flag.x,
+        borderColor: color,
+        strokeDashArray: 4,
+        label: {
+          text: flag.text,
+          textAnchor: flag.textAnchor,
+          offsetX: flag.offsetX,
+          offsetY: flag.offsetY,
+          style: { color, background: M3_CHART_COLORS.surfaceHigh, fontSize: "10px" },
+        },
       });
-    };
-    if (near) {
-      addClockLine(nowMs, `Jetzt & Modell · ${clockLabel(new Date(nowMs).toISOString())}`, M3_CHART_COLORS.wait);
-    } else {
-      addClockLine(origin, `Modellstand · ${clockLabel(forecast?.origin || forecast?.published_at || forecast?.generated_at)}`, M3_CHART_COLORS.wait);
-      addClockLine(nowMs, `Jetzt · ${clockLabel(new Date(nowMs).toISOString())}`, M3_CHART_COLORS.neutral);
     }
 
     const yaxisAnnotations: NonNullable<ApexOptions["annotations"]>["yaxis"] = [];
@@ -433,9 +435,11 @@ export function PriceHistoryChart({ overview, stations = [], loading = false }: 
 
     // Preisplateaus und echte Datenlücken getrennt kennzeichnen: ein lange
     // unveränderter Preis ist eine Aussage, lange ohne Meldung eine Lücke —
-    // vorher pauschal „Nachtruhe / keine Änderung“.
+    // vorher pauschal „Nachtruhe / keine Änderung“. Datenlücken nur als
+    // Fläche; der Text sitzt unter dem Chart („Bestandslücke im Verlauf“).
     for (const run of phaseRuns(activeActualPoints)) {
       const isGap = run.kind === "gap";
+      const layout = phaseBandLabel(run, window ?? null);
       xaxisAnnotations.push({
         x: run.start,
         x2: run.end,
@@ -443,18 +447,24 @@ export function PriceHistoryChart({ overview, stations = [], loading = false }: 
         opacity: isGap ? 0.1 : 0.08,
         borderColor: isGap ? M3_CHART_COLORS.amber : M3_CHART_COLORS.neutral,
         strokeDashArray: 4,
-        label: {
-          text: isGap ? "Datenlücke — keine Meldungen" : "Preis unverändert",
-          orientation: "horizontal",
-          position: "top",
-          offsetY: 20,
-          borderColor: "transparent",
-          style: {
-            color: isGap ? M3_CHART_COLORS.amber : M3_CHART_COLORS.textMuted,
-            background: "transparent",
-            fontSize: "9px",
-          },
-        },
+        ...(layout
+          ? {
+              label: {
+                text: layout.text,
+                orientation: "horizontal" as const,
+                position: "top" as const,
+                offsetY: layout.offsetY,
+                offsetX: layout.offsetX,
+                textAnchor: layout.textAnchor,
+                borderColor: "transparent",
+                style: {
+                  color: M3_CHART_COLORS.textMuted,
+                  background: "transparent",
+                  fontSize: "9px",
+                },
+              },
+            }
+          : {}),
       });
     }
 

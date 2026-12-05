@@ -1080,6 +1080,10 @@ def _build_station_metadata(settings, cache_file):
 
 
 def public_job(settings, name):
+    if name == "replay":
+        from .progress import reclaim_orphaned_running
+
+        reclaim_orphaned_running(settings, "replay")
     raw = read_json(settings.runtime / "jobs" / f"{name}.json", {})
     if not isinstance(raw, dict):
         raw = {}

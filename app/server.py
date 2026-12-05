@@ -1751,6 +1751,9 @@ def serve(settings, host="0.0.0.0", port=1355, jobs=False):
         raise ValueError(
             "GUI-Build fehlt. NAS: tankapp.py nas-up; Entwicklung: npm --prefix web run build."
         )
+    from .progress import reclaim_orphaned_running
+
+    reclaim_orphaned_running(settings, "replay")
     scheduler = Scheduler(settings)
     live = LiveData(settings)
     live.jobs_enabled = jobs

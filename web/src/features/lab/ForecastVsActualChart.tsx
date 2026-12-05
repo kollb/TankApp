@@ -93,73 +93,170 @@ export function ForecastVsActualChart({
     return medians.length ? Math.min(...medians) : null;
   }, [points]);
 
-  const chartSeries = useMemo(() => {
-    const list: Array<{ name: string; type?: string; data: Array<{ x: number; y: number | null }> }> = [];
-    const medianData = points
-      .filter((p): p is typeof p & { q50: number } => p.q50 != null)
-      .map((p) => ({ x: p.x, y: p.q50 }));
-    if (medianData.length > 0) {
-      list.push({ name: "Prognose (Median)", type: "line", data: medianData });
+  const chartModel = useMemo(() => {
+    const list: Array<{
+      name: string;
+      type?: string;
+      data: Array<{ x: number; y: number | null | [number, number] }>;
+    }> = [];
+    const colors: string[] = [];
+    const widths: number[] = [];
+    const dashes: number[] = [];
+    const fillOpacity: number[] = [];
+
+    const bandData = points
+      .filter((p): p is typeof p & { q025: number; q975: number } => p.q025 != null && p.q975 != null)
+      .map((p) => ({ x: p.x, y: [p.q025, p.q975] as [number, number] }));
+    if (bandData.length > 0) {
+      list.push({ name: "95-%-Band", type: "rangeArea", data: bandData });
+      colors.push(M3_CHART_COLORS.neutral);
+      widths.push(0);
+      dashes.push(0);
+      fillOpacity.push(0.18);
     }
-    const upperData = points
-      .filter((p): p is typeof p & { q975: number } => p.q975 != null)
-      .map((p) => ({ x: p.x, y: p.q975 }));
-    if (upperData.length > 0) {
-      list.push({ name: "Q97,5 (95-%-Band)", type: "line", data: upperData });
-    }
-    const lowerData = points
-      .filter((p): p is typeof p & { q025: number } => p.q025 != null)
-      .map((p) => ({ x: p.x, y: p.q025 }));
-    if (lowerData.length > 0) {
-      list.push({ name: "Q2,5 (95-%-Band)", type: "line", data: lowerData });
-    }
+
     const inlineActual = points
       .filter((p): p is typeof p & { actual: number } => p.actual != null)
-      .map((p) => ({ x: p.x, y: p.actual }));
+      .map((p) => ({ x: p.x, y: p.actual as number | null }));
     const actualData =
       inlineActual.length > 0
         ? inlineActual
         : observedPoints.map((p) => ({ x: p.x, y: p.y }));
     if (actualData.length > 0) {
       list.push({ name: "Ist-Preis", type: "line", data: actualData });
+      colors.push(M3_CHART_COLORS.go);
+      widths.push(2);
+      dashes.push(0);
+      fillOpacity.push(0);
     }
-    return list;
+
+    const medianData = points
+      .filter((p): p is typeof p & { q50: number } => p.q50 != null)
+      .map((p) => ({ x: p.x, y: p.q50 as number | null }));
+    if (medianData.length > 0) {
+      // Zuletzt = oben: die blaue Median-Linie bleibt über Band und Ist-Linie
+      // sichtbar, auch wenn die Kurven deckungsgleich laufen (gestrichelt + dicker).
+      list.push({ name: "Prognose (Median)", type: "line", data: medianData });
+      colors.push(M3_CHART_COLORS.wait);
+      widths.push(3);
+      dashes.push(5);
+      fillOpacity.push(0);
+    }
+
+    return { list, colors, widths, dashes, fillOpacity, medianData };
   }, [points, observedPoints]);
+
+  const chartSeries = chartModel.list;
 
   const yBounds = useMemo(() => {
     const vals: Array<number | null> = [];
     for (const s of chartSeries) {
       for (const pt of s.data) {
-        vals.push(pt.y);
+        if (Array.isArray(pt.y)) {
+          vals.push(pt.y[0], pt.y[1]);
+        } else {
+          vals.push(pt.y);
+        }
       }
     }
     return computeDynamicYBounds(vals, 0.015);
   }, [chartSeries]);
 
-  const options = useMemo<ApexOptions>(
-    () => ({
+  const originMs = forecast?.origin ? Date.parse(forecast.origin) : Number.NaN;
+
+  const options = useMemo<ApexOptions>(() => {
+    const forecastIndex = chartSeries.findIndex((s) => s.name === "Prognose (Median)");
+    const originPointIndex =
+      Number.isFinite(originMs) && chartModel.medianData.length
+        ? chartModel.medianData.reduce((best, pt, idx) => {
+            const bestDelta = Math.abs(chartModel.medianData[best].x - originMs);
+            return Math.abs(pt.x - originMs) < bestDelta ? idx : best;
+          }, 0)
+        : 0;
+    const originY =
+      forecastIndex >= 0 && chartModel.medianData[originPointIndex]
+        ? chartModel.medianData[originPointIndex].y
+        : null;
+
+    return {
       chart: {
         id: "lab-forecast-vs-actual",
         type: "line",
         toolbar: { show: false },
         parentHeightOffset: 0,
+        dropShadow: {
+          enabled: forecastIndex >= 0,
+          enabledOnSeries: forecastIndex >= 0 ? [forecastIndex] : [],
+          color: M3_CHART_COLORS.bg,
+          top: 0,
+          left: 0,
+          blur: 2,
+          opacity: 0.85,
+        },
       },
       grid: {
         padding: { top: 8, right: 10, bottom: 4, left: 6 },
       },
-      colors: [M3_CHART_COLORS.wait, M3_CHART_COLORS.neutral, M3_CHART_COLORS.neutral, M3_CHART_COLORS.go],
+      colors: chartModel.colors,
       stroke: {
         curve: "smooth",
-        width: [2.5, 1, 1, 2.5],
-        dashArray: [0, 4, 4, 0],
+        width: chartModel.widths,
+        dashArray: chartModel.dashes,
+      },
+      fill: {
+        type: "solid",
+        opacity: chartModel.fillOpacity,
+      },
+      markers: {
+        size: chartSeries.map(() => 0),
+        hover: { size: 4 },
+        discrete:
+          forecastIndex >= 0 && chartModel.medianData.length > 0
+            ? [
+                {
+                  seriesIndex: forecastIndex,
+                  dataPointIndex: originPointIndex,
+                  size: 5,
+                  fillColor: M3_CHART_COLORS.wait,
+                  strokeColor: M3_CHART_COLORS.surfaceHigh,
+                  strokeWidth: 2,
+                },
+              ]
+            : [],
       },
       annotations: {
-        xaxis: forecast?.origin && Number.isFinite(Date.parse(forecast.origin)) ? [{
-          x: Date.parse(forecast.origin),
-          borderColor: M3_CHART_COLORS.wait,
-          strokeDashArray: 4,
-          label: { text: "Prognosestart", style: { color: M3_CHART_COLORS.wait, background: M3_CHART_COLORS.surfaceHigh, fontSize: "10px" } },
-        }] : [],
+        xaxis: Number.isFinite(originMs)
+          ? [
+              {
+                x: originMs,
+                borderColor: M3_CHART_COLORS.wait,
+                strokeDashArray: 4,
+                label: {
+                  text: "Prognosestart",
+                  style: {
+                    color: M3_CHART_COLORS.wait,
+                    background: M3_CHART_COLORS.surfaceHigh,
+                    fontSize: "10px",
+                  },
+                },
+              },
+            ]
+          : [],
+        points:
+          Number.isFinite(originMs) && typeof originY === "number"
+            ? [
+                {
+                  x: originMs,
+                  y: originY,
+                  marker: {
+                    size: 5,
+                    fillColor: M3_CHART_COLORS.wait,
+                    strokeColor: M3_CHART_COLORS.surfaceHigh,
+                    strokeWidth: 2,
+                  },
+                },
+              ]
+            : [],
       },
       xaxis: {
         type: "datetime",
@@ -186,9 +283,8 @@ export function ForecastVsActualChart({
         position: "top",
         horizontalAlign: "right",
       },
-    }),
-    [horizon, yBounds.min, yBounds.max, forecast?.origin],
-  );
+    };
+  }, [horizon, yBounds.min, yBounds.max, originMs, chartSeries, chartModel]);
 
   return (
     <M3Card

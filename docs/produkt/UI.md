@@ -24,7 +24,7 @@
 > ([Release 0.78.0](../releases/CHANGELOG.md#0780--2026-11-28)).
 > Neu in 0.84.0 (seit 0.84.0): Belege & Bilanz als eigener Bereich
 > (`?tab=belege`), Preisverlauf als Stufenlinie mit getrennten
-> „Datenlücke“/„Preis unverändert“-Phasen und Details-Schalter,
+> Datenlücken-Flächen/„Preis unverändert“-Phasen und Details-Schalter,
 > Chart-Empfehlungsfenster nur bei freigegebener Handlung, „Vorteil nach
 > Fahrtkosten“ statt „Server-Netto“, Tankstand „Unbekannt“ statt 50 %
 > ([Release 0.84.0](../releases/CHANGELOG.md#0840--2026-12-01)).

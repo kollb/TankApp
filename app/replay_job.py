@@ -772,15 +772,36 @@ def write_job_state(settings, **fields: Any) -> dict[str, Any]:
         current = json.loads(path.read_text(encoding="utf-8"))
     except Exception:
         current = {}
-    current.update({key: value for key, value in fields.items() if value is not None})
+    for key, value in fields.items():
+        if value is None:
+            current.pop(key, None)
+        else:
+            current[key] = value
     atomic_json(path, current)
     return current
+
+
+def reclaim_orphaned_replay(settings) -> dict[str, Any]:
+    """Verwaister ``running``-Stand nach Prozess-Tod → ``interrupted``.
+
+    Der Replay läuft als Thread im Server, nicht als Worker-Prozess. Stirbt
+    der Container, bleibt ``runtime/jobs/replay.json`` sonst auf ``running``
+    stehen — die GUI zeigt dauerhaft „Läuft …“ und der Start-Knopf bleibt
+    gesperrt. ``pid`` und der Thread-Flag entscheiden, ob der Schreiber
+    noch lebt.
+    """
+    from .progress import reclaim_orphaned_running
+
+    return reclaim_orphaned_running(
+        settings, REPLAY_JOB, thread_alive=_REPLAY_ACTIVE.is_set()
+    )
 
 
 def replay_running(settings) -> bool:
     """Läuft gerade ein Replay? (Prozess-Flag **und** Fortschrittsdatei.)"""
     if _REPLAY_ACTIVE.is_set():
         return True
+    reclaim_orphaned_replay(settings)
     from .progress import read_progress
 
     progress = read_progress(settings, REPLAY_JOB)
@@ -823,6 +844,7 @@ def start_replay(
         error_detail=None,
         from_date=from_date,
         to_date=to_date,
+        pid=os.getpid(),
     )
     thread = threading.Thread(
         target=_run_replay_thread,

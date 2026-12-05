@@ -20,7 +20,7 @@ const iso = (minutes: number) => new Date(now + minutes * 60_000).toISOString();
 
 type Captured = { series: ApexOptions["series"]; options: ApexOptions };
 
-async function renderChart(overview: OverviewResponse): Promise<Captured> {
+async function renderChart(overview: OverviewResponse, originMinutes = -63): Promise<Captured> {
   const host = document.createElement("div");
   document.body.append(host);
   const root = createRoot(host);
@@ -28,8 +28,8 @@ async function renderChart(overview: OverviewResponse): Promise<Captured> {
   vi.spyOn(Date, "now").mockReturnValue(now);
   vi.spyOn(api, "get").mockImplementation(async <T,>(path: string) => {
     if (path.startsWith("forecast")) return {
-      origin: iso(-63), points: [
-        { timestamp: iso(-63), q50: 1.70, q025: 1.60, q975: 1.80 },
+      origin: iso(originMinutes), points: [
+        { timestamp: iso(originMinutes), q50: 1.70, q025: 1.60, q975: 1.80 },
         { timestamp: iso(60), q50: 1.69, q025: null, q975: null },
         { timestamp: iso(120), q50: 1.68, q025: 1.59, q975: 1.78 },
       ],
@@ -147,9 +147,39 @@ describe("Treppenlinie, Datenlücken und Detailzustand", () => {
     expect(curve[istIndex]).toBe("stepline");
 
     const labels = annotationLabels(props);
-    expect(labels).toContain("Datenlücke — keine Meldungen");
+    expect(labels).not.toContain("Datenlücke — keine Meldungen");
     expect(labels).toContain("Preis unverändert");
     expect(labels.some((text) => text.includes("Nachtruhe"))).toBe(false);
+    const gapBand = props.options.annotations?.xaxis?.find(
+      (item) => item.fillColor === "#FBBF24" && item.x2 != null,
+    );
+    expect(gapBand).toBeTruthy();
+    expect(gapBand?.label?.text ?? "").toBe("");
+    const plateau = props.options.annotations?.xaxis?.find(
+      (item) => item.label?.text === "Preis unverändert",
+    );
+    expect(plateau?.label?.textAnchor === "end" || plateau?.label?.textAnchor === "start").toBe(true);
+  });
+
+  it("fasst Modellstand und Jetzt unter 10 Minuten zu einer Fahne zusammen", async () => {
+    const props = await renderChart(readyOverview(), 0);
+    const labels = annotationLabels(props);
+    expect(labels.some((text) => text.startsWith("Modellstand & Jetzt ·"))).toBe(true);
+    expect(labels.some((text) => text.startsWith("Modellstand ·"))).toBe(false);
+    expect(labels.some((text) => text.startsWith("Jetzt ·"))).toBe(false);
+  });
+
+  it("versetzt Modellstand und Jetzt vertikal, wenn sie 10–90 Minuten auseinanderliegen", async () => {
+    const props = await renderChart(readyOverview(), -30);
+    const flags = (props.options.annotations?.xaxis ?? []).filter((item) => {
+      const text = item.label?.text ?? "";
+      return text.startsWith("Modellstand ·") || text.startsWith("Jetzt ·");
+    });
+    expect(flags).toHaveLength(2);
+    const origin = flags.find((item) => (item.label?.text ?? "").startsWith("Modellstand ·"));
+    const nowFlag = flags.find((item) => (item.label?.text ?? "").startsWith("Jetzt ·"));
+    expect(origin?.label?.offsetY ?? 0).toBe(0);
+    expect(nowFlag?.label?.offsetY ?? 0).toBeGreaterThan(0);
   });
 
   it("hält Standardansicht ruhig und zeigt Regelgrenze, Median und Tiefpunkt erst im Detailzustand", async () => {

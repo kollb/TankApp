@@ -33,7 +33,10 @@ Stand. Wer die Historie braucht, liest das Journal.
 from __future__ import annotations
 
 import datetime as dt
+import json
 import math
+import os
+import uuid
 from typing import Any
 
 from polling_plan import atomic_json
@@ -128,6 +131,13 @@ JOB_PHASE_SCHEDULES: dict[str, tuple[dict[str, float], list[str]]] = {
 # (z. B. hart beendeter Container) — die GUI zeigt dann keinen Fortschritt
 # mehr statt eine Geister-Anzeige zu konservieren.
 STALE_SECONDS = 6 * 3600
+
+# Persistierter ``running``-Stand ohne lebenden Prozess (Container-Recreate):
+# der Start-Knopf im Labor muss sofort wieder frei sein, nicht erst nach
+# STALE_SECONDS.
+INTERRUPTED_BY_RESTART = (
+    "Lauf durch Server-Neustart unterbrochen — kann neu gestartet werden"
+)
 
 
 def _now() -> dt.datetime:
@@ -261,6 +271,7 @@ class JobProgress:
             "eta_s": eta,
             "message": self.message,
             "done": self.done,
+            "pid": os.getpid(),
         }
 
     def _steps_done(self) -> int:
@@ -352,6 +363,113 @@ def _next_phase_for(phase: str, order: list[str]) -> str:
     return order[index + 1] if index + 1 < len(order) else "done"
 
 
+def process_is_alive(pid: Any) -> bool:
+    """True, wenn ``pid`` noch ein existierender Prozess ist.
+
+    ``os.kill(pid, 0)`` signalisiert nicht, prüft nur die Existenz. Fehlt die
+    PID oder ist sie nicht positiv, gilt der Prozess als tot — ein
+    ``running``-Stand ohne Schreiber ist ein Geist.
+    """
+    try:
+        value = int(pid)
+    except (TypeError, ValueError):
+        return False
+    if value <= 0:
+        return False
+    try:
+        os.kill(value, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+    except OSError:
+        return False
+    return True
+
+
+def _read_job_dict(path) -> dict[str, Any]:
+    try:
+        raw = json.loads(path.read_text(encoding="utf-8"))
+    except Exception:
+        return {}
+    return raw if isinstance(raw, dict) else {}
+
+
+def reclaim_orphaned_running(
+    settings,
+    job: str,
+    *,
+    thread_alive: bool = False,
+    detail: str = INTERRUPTED_BY_RESTART,
+) -> dict[str, Any]:
+    """``running`` ohne lebenden Prozess/Thread → ``interrupted``.
+
+    Wird beim Start von Server/Worker und beim Lesen des Job-Status
+    aufgerufen. Ein aktiver Thread (``thread_alive``) oder eine noch
+    existierende ``pid`` lässt den Stand unberührt.
+    """
+    jobs_dir = settings.runtime / "jobs"
+    path = jobs_dir / f"{job}.json"
+    current = _read_job_dict(path)
+    if current.get("state") != "running":
+        return current
+    if thread_alive or process_is_alive(current.get("pid")):
+        return current
+    now = _now()
+    now_iso = now.isoformat()
+    runs = list(current.get("runs") or [])
+    runs.append(
+        {
+            "run_id": uuid.uuid4().hex[:12],
+            "status": "interrupted",
+            "started_at": current.get("started_at"),
+            "finished_at": now_iso,
+            "from_date": current.get("from_date"),
+            "to_date": current.get("to_date"),
+            "error_code": "interrupted",
+            "error_detail": detail,
+        }
+    )
+    current.update(
+        {
+            "state": "interrupted",
+            "finished_at": now_iso,
+            "error_code": "interrupted",
+            "error_detail": detail,
+            "pid": 0,
+            "runs": runs[-20:],
+        }
+    )
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        atomic_json(path, current)
+    except OSError:
+        return current
+    progress_path = jobs_dir / f"{job}.progress.json"
+    progress = _read_job_dict(progress_path)
+    if progress and not progress.get("done"):
+        progress.update(
+            {
+                "state": "interrupted",
+                "done": True,
+                "phase": "done",
+                "phase_label": PHASE_LABELS.get("done", "Fertig"),
+                "message": detail,
+                "updated_at": now_iso,
+                "pid": 0,
+            }
+        )
+        try:
+            atomic_json(progress_path, progress)
+        except OSError:
+            pass
+    append_log(
+        jobs_dir / f"{job}.log",
+        f"{now_iso.replace('+00:00', 'Z')} {job}: {detail}",
+    )
+    return current
+
+
 def read_progress(settings, job: str) -> dict[str, Any] | None:
     """Fortschritt eines **laufenden** Jobs, sonst ``None``.
 
@@ -366,6 +484,10 @@ def read_progress(settings, job: str) -> dict[str, Any] | None:
         return None
     if raw.get("done"):
         return None
+    if raw.get("state") == "running":
+        pid = raw.get("pid")
+        if pid is not None and not process_is_alive(pid):
+            return None
     stamp = raw.get("updated_at")
     if isinstance(stamp, str):
         try:
@@ -376,4 +498,6 @@ def read_progress(settings, job: str) -> dict[str, Any] | None:
             updated = updated.replace(tzinfo=UTC)
         if (_now() - updated).total_seconds() > STALE_SECONDS:
             return None
-    return raw
+    visible = dict(raw)
+    visible.pop("pid", None)
+    return visible

@@ -21,6 +21,7 @@
 
 import type { DayPoint, DecisionWindow, ForecastPoint } from "../../api/types";
 import { mapHistoryPoints, type MappedHistoryPoint } from "../../components/charts";
+import { clockLabel } from "../../utils/format";
 
 export type Horizon = "today" | "3d" | "7d";
 
@@ -346,4 +347,103 @@ export function berlinNoonsBetween(minMs: number, maxMs: number): number[] {
     cursor.setTime(cursor.getTime() + 24 * 3600_000);
   }
   return noons;
+}
+
+/** Unter 10 Minuten (oder identisch) werden Modellstand und Jetzt eine Fahne. */
+export const CLOCK_MERGE_MS = 10 * 60_000;
+/** Zwischen 10 und 90 Minuten versetzen sich die Labels vertikal. */
+export const CLOCK_STAGGER_MS = 90 * 60_000;
+export const CLOCK_STAGGER_OFFSET_Y = 24;
+/** Näher als 20 Minuten am linken Fensterrand: Label in den Plot schieben. */
+export const CLOCK_LEFT_EDGE_MS = 20 * 60_000;
+
+export type ClockFlagRole = "combined" | "origin" | "now";
+
+export interface ClockFlag {
+  x: number;
+  text: string;
+  role: ClockFlagRole;
+  offsetY: number;
+  offsetX: number;
+  textAnchor: "start" | "middle" | "end";
+}
+
+function clockVisible(x: number, window: { min: number; max: number } | null): boolean {
+  return Number.isFinite(x) && (window == null || (x >= window.min && x <= window.max));
+}
+
+function leftAware(
+  x: number,
+  window: { min: number; max: number } | null,
+): Pick<ClockFlag, "offsetX" | "textAnchor"> {
+  const nearLeft =
+    window != null && Number.isFinite(window.min) && x - window.min < CLOCK_LEFT_EDGE_MS;
+  // Am linken Rand start-verankern, sonst läuft der Text in die Y-Ticks.
+  return nearLeft ? { offsetX: 8, textAnchor: "start" } : { offsetX: 0, textAnchor: "middle" };
+}
+
+/**
+ * Vertikale Zeitmarken: Modellstand und Jetzt nicht übereinander stapeln.
+ *
+ * - Abstand < 10 min (oder identisch) → eine Fahne `Modellstand & Jetzt · HH:mm`
+ * - 10–90 min → Modellstand oben, Jetzt tiefer
+ * - näher am linken Chart-Rand → Label in den Plot (nicht über die Y-Ticks)
+ */
+export function clockFlags(args: {
+  originMs: number;
+  nowMs: number;
+  window: { min: number; max: number } | null;
+}): ClockFlag[] {
+  const { originMs, nowMs, window } = args;
+  const originOk = Number.isFinite(originMs);
+  const nowOk = Number.isFinite(nowMs);
+  if (!originOk && !nowOk) return [];
+
+  const stamp = (ms: number) => clockLabel(new Date(ms).toISOString());
+  const flags: ClockFlag[] = [];
+  const push = (x: number, text: string, role: ClockFlagRole, offsetY: number) => {
+    if (!clockVisible(x, window)) return;
+    flags.push({ x, text, role, offsetY, ...leftAware(x, window) });
+  };
+
+  if (originOk && nowOk && Math.abs(nowMs - originMs) < CLOCK_MERGE_MS) {
+    push(nowMs, `Modellstand & Jetzt · ${stamp(nowMs)}`, "combined", 0);
+    return flags;
+  }
+
+  const stagger =
+    originOk && nowOk && Math.abs(nowMs - originMs) <= CLOCK_STAGGER_MS;
+  if (originOk) {
+    push(originMs, `Modellstand · ${stamp(originMs)}`, "origin", 0);
+  }
+  if (nowOk) {
+    push(nowMs, `Jetzt · ${stamp(nowMs)}`, "now", stagger ? CLOCK_STAGGER_OFFSET_Y : 0);
+  }
+  return flags;
+}
+
+export interface PhaseBandLabel {
+  text: string;
+  textAnchor: "start" | "middle" | "end";
+  offsetX: number;
+  offsetY: number;
+}
+
+/**
+ * Datenlücken bekommen keinen schwebenden Text (Fläche + Hinweis unter dem
+ * Chart reichen). Preisplateaus heißen „Preis unverändert“, rechtsbündig an
+ * der linken Kante der Phase — am Chart-Rand in den Plot geschoben, damit
+ * die Y-Achsen-Ticks frei bleiben.
+ */
+export function phaseBandLabel(
+  run: PhaseRun,
+  window: { min: number; max: number } | null,
+): PhaseBandLabel | null {
+  if (run.kind === "gap") return null;
+  const atLeft =
+    window != null && Number.isFinite(window.min) && run.start - window.min < CLOCK_LEFT_EDGE_MS;
+  if (atLeft) {
+    return { text: "Preis unverändert", textAnchor: "start", offsetX: 10, offsetY: 28 };
+  }
+  return { text: "Preis unverändert", textAnchor: "end", offsetX: -8, offsetY: 28 };
 }

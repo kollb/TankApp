@@ -1716,7 +1716,10 @@ Fortschritt und Log laufen über dieselben Dateien wie die Intervall-Jobs:
 `GET /api/v1/jobs` → `jobs.replay` (`state`, `progress_pct`,
 `current_step` = „Tag 45/150 · 2026-08-14“, `logs`), Dateien
 `runtime/jobs/replay.json`, `runtime/jobs/replay.progress.json`,
-`runtime/jobs/replay.log`. Fehlerfälle: `404 not_found` (Job-Betrieb oder
+`runtime/jobs/replay.log`. Ein `running`-Stand, dessen `pid` nach
+Server-/Worker-Start nicht mehr lebt, wird auf `interrupted` gesetzt
+(„Lauf durch Server-Neustart unterbrochen — kann neu gestartet werden“) —
+sonst bliebe der Labor-Knopf gesperrt. Fehlerfälle: `404 not_found` (Job-Betrieb oder
 `TANKAPP_GUI_JOB_START=0`), `400 invalid_from_date`, `409
 job_already_running`. Nach dem Lauf läuft die Früh-Kalibrierung automatisch,
 sobald `n ≥ 30`; das Ergebnis steht in `store["calibration"]` und im
