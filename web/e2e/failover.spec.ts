@@ -55,7 +55,7 @@ async function entries(page: Page) {
   }));
 }
 
-test("Pi-Tab bleibt beim Vertrag; Rückwechsel erhält Kraftstoff, Ort und Eingabe", async ({ page }) => {
+test("Pi-Tab bleibt beim Vertrag; Rückwechsel erhält Kraftstoff und Ort", async ({ page }) => {
   const errors: string[] = [];
   page.on("pageerror", (error) => errors.push(error.message));
   await link("offline");
@@ -63,14 +63,10 @@ test("Pi-Tab bleibt beim Vertrag; Rückwechsel erhält Kraftstoff, Ort und Einga
   await expect(page.locator("#answer-title")).toContainText("Preisvergleich");
   await page.locator("#city").selectOption("Demostadt");
   await page.locator('#fuel-tabs button[data-fuel="e5"]').click();
-  // Still focused/uncommitted: the explicit handoff must save the input,
-  // not just whatever the last change handler happened to store.
-  await page.locator("#liters").fill("95");
   await recover(page);
   await page.locator("#refresh-btn").click();
   await expect(page.locator("#nas-text")).toContainText("NAS bereit");
   await expect(page.locator("#answer-title")).toContainText("Preisvergleich");
-  await expect(page.locator("#liters")).toHaveValue("95");
   expect(page.url()).toContain("fallback=1");
   const response = await page.request.get(pi + "/api/v1/decide", { headers: { "X-TankApp-UI": "pi-v1" } });
   expect((await response.json()).f1.recommendation).toBe("no_advice");
@@ -82,9 +78,12 @@ test("Pi-Tab bleibt beim Vertrag; Rückwechsel erhält Kraftstoff, Ort und Einga
     page.getByRole("heading", { name: "Übersicht", exact: true }),
   ).toBeVisible();
   await expect(page.locator("#answer-title")).toHaveCount(0);
-  await expect.poll(() => page.evaluate(() => JSON.parse(localStorage.getItem("tankapp.liters")!))).toBe(95);
-  expect(await page.evaluate(() => JSON.parse(localStorage.getItem("tankapp.city")!))).toBe("Demostadt");
-  expect(await page.evaluate(() => JSON.parse(localStorage.getItem("tankapp.fuel")!))).toBe("e5");
+  // Die Vollversion liest ihren Stand aus `tankapp.v2.*` (AppContext) —
+  // genau dort muss der Pi-Rückwechsel hinterlassen, was der Nutzer gewählt
+  // hat. Liters gibt es bewusst nicht: Mengen kommen in der Vollversion aus
+  // dem Profil.
+  await expect.poll(() => page.evaluate(() => JSON.parse(localStorage.getItem("tankapp.v2.city")!))).toBe("Demostadt");
+  expect(await page.evaluate(() => JSON.parse(localStorage.getItem("tankapp.v2.fuel")!))).toBe("e5");
   expect(errors).toEqual([]);
 });
 

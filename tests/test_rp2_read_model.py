@@ -70,9 +70,23 @@ def test_freshness_bucket_boundaries():
     assert read_model.freshness_bucket("open", None) == "older"
 
 
-def test_age_minutes_clamps_future_timestamps():
-    future = NOW + timedelta(minutes=5)
+def test_age_minutes_clamps_small_future_skew_to_zero():
+    future = NOW + timedelta(minutes=1)  # innerhalb der Toleranz (Uhrentripper)
     assert read_model.age_minutes(future, NOW) == 0.0
+
+
+def test_age_minutes_rejects_far_future_timestamps():
+    future = NOW + timedelta(minutes=5)  # größer als FUTURE_TOLERANCE_MIN
+    assert read_model.age_minutes(future, NOW) is None
+    # … und wird damit nie als frisch gewertet
+    assert read_model.freshness_bucket("open", read_model.age_minutes(future, NOW)) == "older"
+    assert (
+        read_model.rank_group(
+            {"status": "open", "e10": 1.65, "age_minutes": read_model.age_minutes(future, NOW)},
+            "e10",
+        )
+        == "older_closed"
+    )
 
 
 def test_group_counts_sums_rank_groups():

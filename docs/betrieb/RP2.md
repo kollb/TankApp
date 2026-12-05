@@ -306,11 +306,16 @@ http://<RP2-IP>:8000
   beschreibende Quantile mit Gültigkeitsgründen (`validity_reasons`:
   `stale_forecast`, `no_calibration`, `low_coverage`, `missing_points`).
   Keine Tank-/Warteaktion, kein bestes Fenster.
-- Kraftstoff, Ort, Tankmenge (10–100 L), Sortierung und Darstellung bleiben
-  lokale Präferenzen. Ein Pi-Tab pollt weiterhin seinen Pi-Vertrag und lädt
-  bei NAS-Wiederkehr **nicht automatisch** neu. „NAS bereit — Ansicht öffnen“
-  ist der ausdrückliche Wechsel; auch der noch fokussierte Tankmengenwert
-  wird vorher gesichert. Bei Speicherfehler bleibt die Ansicht stehen.
+- Kraftstoff, Ort, Sortierung und Darstellung bleiben lokale Präferenzen.
+  Ein Pi-Tab pollt weiterhin seinen Pi-Vertrag und lädt bei NAS-Wiederkehr
+  **nicht automatisch** neu. „NAS bereit — Ansicht öffnen“ ist der
+  ausdrückliche Wechsel; dabei werden Kraftstoff und Ort in den Namespace
+  gesichert, den die Vollversion tatsächlich liest (`tankapp.v2.fuel` /
+  `tankapp.v2.city`, mit dem Stadtnamen als Wert — so filtert die
+  NAS-Stationsliste). Eine Tankmenge gibt es in der Leseausgabe bewusst
+  nicht: In der Vollversion kommen Mengen aus dem Profil, und ein zuvor
+  getippter Wert ohne Abnehmer wäre eine Scheinsicherung. Bei
+  Speicherfehler bleibt die Ansicht stehen.
 - NAS und Pi müssen gemeinsam aktualisiert werden; die Modusbindung gilt
   für die Oberflächen ab 0.61.0 / RP2 v5, nicht rückwirkend für alte Tabs.
 

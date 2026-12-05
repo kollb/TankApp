@@ -94,7 +94,6 @@ export function ReadEdition() {
     return value === "e5" || value === "diesel" ? value : "e10";
   });
   const [city, setCity] = useState(() => saved("city", ""));
-  const [liters, setLiters] = useState(() => String(saved("liters", 40)));
   const [tab, setTab] = useState("Übersicht");
   const [health, setHealth] = useState<Health | null>(null);
   const [stations, setStations] = useState<Station[]>([]);
@@ -105,6 +104,7 @@ export function ReadEdition() {
   const [detailError, setDetailError] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [cacheError, setCacheError] = useState(false);
+  const [forecastNote, setForecastNote] = useState<string | null>(null);
   const [pending, setPending] = useState(true);
   const [refresh, setRefresh] = useState(0);
   const [now, setNow] = useState(Date.now);
@@ -128,7 +128,7 @@ export function ReadEdition() {
             `stations?${query}`,
             controller.signal,
           ),
-          piGet<{ forecasts: Forecast[]; generated_at: string }>(
+          piGet<{ forecasts: Forecast[]; generated_at: string | null; available?: boolean; error?: string }>(
             `forecasts?${query}`,
             controller.signal,
           ).catch(() => null),
@@ -138,7 +138,9 @@ export function ReadEdition() {
         setStations(s.stations);
         setForecasts(f?.forecasts ?? []);
         setForecastAt(f?.generated_at ?? null);
-        setCacheError(!f);
+        const unavailable = f === null || f.available === false;
+        setCacheError(unavailable);
+        setForecastNote(unavailable ? (f?.error ?? null) : null);
         setError(null);
       } catch {
         if (!controller.signal.aborted)
@@ -186,18 +188,19 @@ export function ReadEdition() {
         );
         return;
       }
-      const amount = Number(liters.replace(",", "."));
-      if (!Number.isFinite(amount) || amount < 10 || amount > 100) {
-        setError(
-          "Tankmenge außerhalb des Bereichs — möglich sind 10 bis 100 L.",
-        );
-        return;
-      }
-      // Saving must succeed before navigation, including the currently typed value.
-      localStorage.setItem("tankapp.liters", JSON.stringify(amount));
-      localStorage.setItem("tankapp.fuel", JSON.stringify(fuel));
+      // Die Vollversion liest denselben Stand aus ihrem eigenen Namespace
+      // (`tankapp.v2.*`, AppContext) — nicht aus den Pi-Schlüsseln
+      // (`tankapp.fuel`/`tankapp.city` mit Set-Key-Semantik). Also dort
+      // sichern, wo die Vollversion tatsächlich liest — mit deren Wert-
+      // Semantik: Fuel ist deckungsgleich (e10/e5/diesel), bei `city`
+      // speichert die Vollversion den sichtbaren Stadtnamen (so filtert die
+      // NAS-Stationsliste), nicht den RP2-Set-Key.
+      // Die Tankmenge hat in der Vollversion bewusst keinen Consumer
+      // (Mengen kommen aus dem Profil) — es wird dafür kein Schein-Key
+      // geschrieben.
+      localStorage.setItem("tankapp.v2.fuel", JSON.stringify(fuel));
       localStorage.setItem(
-        "tankapp.city",
+        "tankapp.v2.city",
         JSON.stringify(
           health?.city_options.find((c) => c.value === city)?.label ?? city,
         ),
@@ -293,17 +296,6 @@ export function ReadEdition() {
             </button>
           ))}
         </div>
-        <label className="text-sm">
-          Tankmenge{" "}
-          <input
-            id="liters"
-            inputMode="decimal"
-            value={liters}
-            onChange={(e) => setLiters(e.target.value)}
-            className="w-16 rounded-lg bg-slate-800 p-2"
-          />{" "}
-          L
-        </label>
         <button
           id="refresh-btn"
           aria-label="Neu laden"
@@ -465,8 +457,8 @@ export function ReadEdition() {
           </p>
           {cacheError && (
             <p>
-              Kein Prognose-Cache verfügbar — nach einem Neustart füllt sich
-              der RAM-Puffer mit dem nächsten erfolgreichen Abruf.
+              {forecastNote ??
+                "Kein Prognose-Cache verfügbar — nach einem Neustart füllt sich der RAM-Puffer mit dem nächsten Abruf (alle 5 Minuten)."}
             </p>
           )}
           {forecasts

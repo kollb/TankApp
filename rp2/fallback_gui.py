@@ -30,8 +30,8 @@ API-Endpunkte (Fallback-Modus):
   GET /api/v1/forecasts?fuel=  gecachte Prognosen + Zusammenfassung je Station
   GET /api/v1/decide?fuel=&liters=  Preisvergleich, immer no_advice
   GET /api/v1/series?station=&fuel= Tagesverlauf 06–24 Uhr aus dem Puffer
-                                 (day_min/day_max über ALLE offenen Meldungen,
-                                 letzte Meldung als last_reported_price)
+                                 (day_min/day_max über alle offenen Meldungen
+                                 des Tages, letzte Meldung als last_reported_price)
   GET /api/v1/nas-check        NAS-Status sofort neu prüfen
 
 Die eingebettete Notausgabe (HTML/JS im selben Modul) wurde mit Fallback-GUI
@@ -363,9 +363,10 @@ def read_series(poll_dir: Path, uid: str, fuel: str) -> dict:
     24 Uhr, sie bleibt im Normalbetrieb leer.
 
     ``day_min``/``day_max`` sind die echten beobachteten Extrema über **alle**
-    gültigen offenen Meldungen des Tages (nicht nur der Stunden-Endpunkte);
-    ``last_reported_price`` benennt die letzte Meldung ehrlich mit Alter —
-    es gibt keinen „Jetzt“-Preis.
+    gültigen offenen Meldungen des heutigen Tages (06–23 Uhr). Die Zelle
+    „24“ (Mitternachtsstunde des Folgetags) erscheint im Streifen, zählt
+    aber nicht zu den Tages-Extrema. ``last_reported_price`` benennt die
+    letzte Meldung ehrlich mit Alter — es gibt keinen „Jetzt“-Preis.
 
     Rückgabe (bewusst nur die angefragte Station, damit der Payload klein
     bleibt): ``hours`` (06…24 mit Wert + Zeitstempel), ``day_min``/``day_max``
@@ -375,7 +376,8 @@ def read_series(poll_dir: Path, uid: str, fuel: str) -> dict:
     today = datetime.now(tz).date()
     tomorrow = today + timedelta(days=1)
     slots: dict[int, dict] = {}
-    reports: list[dict] = []  # ALLE gültigen offenen Meldungen (für Extrema)
+    reports_day: list[dict] = []  # heute — für die Tages-Extrema
+    reports_all: list[dict] = []  # heute + Slot 24 — für die letzte Meldung
     for day in (today, tomorrow):
         path = poll_dir / f"{day.strftime('%Y-%m-%d')}.jsonl"
         if not path.is_file():
@@ -420,7 +422,12 @@ def read_series(poll_dir: Path, uid: str, fuel: str) -> dict:
                 "time": local.strftime("%H:%M"),
                 "_at": fetched,
             }
-            reports.append(point)
+            reports_all.append(point)
+            if local.date() == today:
+                # Tages-Extrema nur der heutige Tag — die Slot-24-Meldung
+                # (Mitternachtsstunde) gehört in den Streifen, nicht in die
+                # Extrema des heutigen Tages.
+                reports_day.append(point)
             prev = slots.get(slot)
             if prev is None or prev["_at"] <= fetched:
                 slots[slot] = point
@@ -433,7 +440,10 @@ def read_series(poll_dir: Path, uid: str, fuel: str) -> dict:
             else {"hour": f"{slot:02d}", "value": None, "at": None}
         )
 
-    day_min, day_max, last_reported = read_model.day_extremes(reports)
+    day_min, day_max, _ = read_model.day_extremes(reports_day)
+    # „Letzte Meldung“ bleibt ehrlich die letzte beobachtete — auch wenn sie
+    # in der Mitternachtsstunde (Slot 24) fiel.
+    _, _, last_reported = read_model.day_extremes(reports_all)
     if last_reported is not None:
         last_ts = parse_ts(last_reported.get("timestamp"))
         age = read_model.age_minutes(last_ts, utcnow())
@@ -1349,8 +1359,9 @@ def make_server(ctx: Context, host: str = "0.0.0.0", port: int = 8000):
                         "stations": len(stations),
                         "open": sum(1 for st in stations if st["status"] == "open"),
                         "fetched_at": newest.isoformat() if newest else None,
-                        "age_minutes": round(
-                            (price_now - newest).total_seconds() / 60.0, 1
+                        "age_minutes": max(
+                            0.0,
+                            round((price_now - newest).total_seconds() / 60.0, 1),
                         )
                         if newest
                         else None,
@@ -1366,8 +1377,9 @@ def make_server(ctx: Context, host: str = "0.0.0.0", port: int = 8000):
                         if forecasts
                         else None,
                         "cached_at": cached_ts.isoformat() if cached_ts else None,
-                        "age_hours": round(
-                            (price_now - gen_ts).total_seconds() / 3600.0, 1
+                        "age_hours": max(
+                            0.0,
+                            round((price_now - gen_ts).total_seconds() / 3600.0, 1),
                         )
                         if gen_ts
                         else None,
@@ -1445,7 +1457,8 @@ def make_server(ctx: Context, host: str = "0.0.0.0", port: int = 8000):
             city = self._city(query)
             snap = ctx.snapshot()
             forecasts = snap["forecasts"]
-            if not forecasts or not forecasts.get("forecasts"):
+            forecast_rows = forecasts.get("forecasts") if isinstance(forecasts, dict) else None
+            if forecasts is None or not isinstance(forecast_rows, list):
                 self._json(
                     {
                         "available": False,
@@ -1460,6 +1473,33 @@ def make_server(ctx: Context, host: str = "0.0.0.0", port: int = 8000):
                         " offline, Fehler-Antwort oder Reboot. " + CACHE_REBOOT_HINT,
                     },
                     status=503,
+                )
+                return
+            if not forecast_rows:
+                # Cache existiert und ist valide — er enthält nur keine
+                # Prognosen (z. B. hat das NAS aktuell keine geliefert). Das
+                # ist kein fehlender Puffer und kein Reboot: 200 mit
+                # ``available: false`` und einer eigenen Aussage, statt die
+                # Meldung „Kein Prognose-Cache … Reboot“ auszugeben.
+                gen_ts = parse_ts(forecasts.get("generated_at"))
+                now = utcnow()
+                self._json(
+                    {
+                        "available": False,
+                        "fuel": fuel,
+                        "count": 0,
+                        "forecasts": [],
+                        "generated_at": forecasts.get("generated_at"),
+                        "cached_at": forecasts.get("_cached_at"),
+                        "age_hours": max(
+                            0.0, round((now - gen_ts).total_seconds() / 3600.0, 1)
+                        )
+                        if gen_ts
+                        else None,
+                        "error": "Prognose-Cache ist leer — das NAS hat zuletzt"
+                        " keine Prognosen geliefert (Details im Cache-Log"
+                        " /tmp/tankapp_cache/cache.log).",
+                    }
                 )
                 return
             by_station = {
@@ -1487,7 +1527,22 @@ def make_server(ctx: Context, host: str = "0.0.0.0", port: int = 8000):
                     if (fc_price := st.get(fuel)) is not None and st["status"] == "open"
                     else None
                 )
-                points = fc.get("points") or []
+                # Nur validierte Display-Punkte (24-h-Horizont, geordnete
+                # Quantile, zeitsortiert) verlassen den Server — unveränderte
+                # Durchreichung roher Cache-Punkte zeigte Müll-Zeilen neben
+                # einem gültigen Modellstand. Die Anzeige darf genau das
+                # zeigen, was geprüft wurde.
+                display_points = [
+                    {
+                        "timestamp": point["timestamp"],
+                        "q025": point["q025"],
+                        "q50": point["q50"],
+                        "q975": point["q975"],
+                    }
+                    for point in read_model.valid_display_points(
+                        fc.get("points"), now
+                    )
+                ]
                 validity = read_model.classify_forecast(forecasts, fc, now)
                 entries.append(
                     {
@@ -1503,8 +1558,8 @@ def make_server(ctx: Context, host: str = "0.0.0.0", port: int = 8000):
                         "validity_reasons": validity["validity_reasons"],
                         "decision_ready": False,
                         "current_price": current,
-                        "summary": summarize_forecast(points, now, current),
-                        "points": points,
+                        "summary": summarize_forecast(display_points, now, current),
+                        "points": display_points,
                     }
                 )
             entries.sort(key=lambda e: (e["name"], e["station_id"]))
@@ -1516,7 +1571,9 @@ def make_server(ctx: Context, host: str = "0.0.0.0", port: int = 8000):
                     "count": len(entries),
                     "generated_at": forecasts.get("generated_at"),
                     "cached_at": forecasts.get("_cached_at"),
-                    "age_hours": round((now - gen_ts).total_seconds() / 3600.0, 1)
+                    "age_hours": max(
+                        0.0, round((now - gen_ts).total_seconds() / 3600.0, 1)
+                    )
                     if gen_ts
                     else None,
                     "forecasts": entries,
@@ -1593,7 +1650,12 @@ def make_server(ctx: Context, host: str = "0.0.0.0", port: int = 8000):
             # A snapshot, not a station decision: stale selected prices stay
             # visible and explicitly labelled, even if another station is fresh.
             fresh_in_set = sum(1 for s in open_stations if s["fresh"])
-            oldest_age = max(s["age_minutes"] for s in open_stations)
+            # ``age_minutes`` kann jetzt ``None`` sein (Uhrentripper in die
+            # Zukunft) — dann ist das älteste Alter unbekannt, nicht 0.
+            oldest_age = max(
+                (s["age_minutes"] for s in open_stations if s["age_minutes"] is not None),
+                default=None,
+            )
             # Fix: spart vs zweitgünstigste statt vs teuerste (Top1 vs Top10 nicht sinnvoll)
             ref_for_saving = second if second else priciest
             f2 = {
@@ -1741,14 +1803,22 @@ def install_read_edition(template_dir: Path, build_dir: Path | None = None) -> b
     a Pi deploy is ``git pull`` + service restart — no Node runtime or
     network request on the Pi. If the dist is missing anyway, „/“ serves an
     honest 503 with the recovery path — never a stale embedded page.
+
+    Asset bereinigung: nach der Installation bleiben nur die frisch
+    referenzierten Assets plus die der vorherigen ``index.html`` liegen —
+    ein offener Tab findet seine Chunks noch, ältere Build-Generationen
+    werden aber nicht unbegrenzt älter (sonst wächst das Verzeichnis auf
+    der SD-Karte mit jedem Deploy). Das Bereinigen ist Best-Effort;
+    schlägt es fehl, bleibt die Installation trotzdem gültig.
     """
     build_dir = build_dir or Path(__file__).resolve().parent / "dist"
     index = build_dir / "index.html"
     assets = build_dir / "pi-assets"
     if not index.is_file() or not assets.is_dir():
         return False
+    new_index_text = index.read_text(encoding="utf-8")
     references = re.findall(
-        r'(?:src|href)="(/pi-assets/[^"?#]+)"', index.read_text(encoding="utf-8")
+        r'(?:src|href)="(/pi-assets/[^"?#]+)"', new_index_text
     )
     if not references or any(
         not (build_dir / ref.lstrip("/")).resolve().is_relative_to(assets.resolve())
@@ -1757,11 +1827,29 @@ def install_read_edition(template_dir: Path, build_dir: Path | None = None) -> b
     ):
         return False
     template_dir.mkdir(parents=True, exist_ok=True)
-    # Hashed assets first, entry point last; keep old hashes for open tabs.
+    previous_references: list[str] = []
+    previous_index = template_dir / "index.html"
+    if previous_index.is_file():
+        try:
+            previous_references = re.findall(
+                r'(?:src|href)="(/pi-assets/[^"?#]+)"',
+                previous_index.read_text(encoding="utf-8"),
+            )
+        except OSError:
+            previous_references = []
+    # Hashed assets first, entry point last; keep the previous generation
+    # for open tabs — prune everything older than that.
     shutil.copytree(assets, template_dir / "pi-assets", dirs_exist_ok=True)
     temporary = template_dir / "index.html.new"
     shutil.copyfile(index, temporary)
     temporary.replace(template_dir / "index.html")
+    keep = {Path(ref).name for ref in references + previous_references}
+    try:
+        for child in (template_dir / "pi-assets").iterdir():
+            if child.is_file() and child.name not in keep:
+                child.unlink()
+    except OSError:
+        pass  # Aufräumen darf keinen sichtbaren Deploy blockieren
     return True
 
 

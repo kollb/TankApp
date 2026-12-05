@@ -37,6 +37,11 @@ FRESH_MAX_MIN = 30
 # grau/eingeklappt; dazwischen (31–60) gilt Amber. Nur Anzeige-Hinweis,
 # keine zweite Bedeutungslogik.
 STALE_WARN_MIN = 60
+# Uhrentripper in die Zukunft bis zu dieser Toleranz gelten als „gerade
+# eben“ (0.0) — größere Abweichungen sind keine Frische-Aussage, sondern
+# ein Uhrfehler: ``age_minutes`` liefert dann ``None`` (unbekannt), und die
+# Station landet in „older“/``older_closed``, statt frischer zu wirken als sie ist.
+FUTURE_TOLERANCE_MIN = 2.0
 
 FUELS = ("e5", "e10", "diesel")
 
@@ -69,15 +74,21 @@ def is_number(value) -> bool:
 def age_minutes(last_seen: datetime | None, now: datetime) -> float | None:
     """Alter einer Meldung in Minuten — dynamisch gegen ``now``.
 
-    Liegt ``last_seen`` in der Zukunft (Uhrentripper zwischen Collector und
-    Pi), wird auf 0.0 geklemmt statt negativ zu werden. Naive oder fehlende
-    Stempel liefern ``None``.
+    Liegt ``last_seen`` bis zu ``FUTURE_TOLERANCE_MIN`` in der Zukunft
+    (kleiner Uhrentripper zwischen Collector und Pi), wird auf 0.0 geklemmt.
+    Weiter in der Zukunft liegende Stempel sind keine Frische-Aussage,
+    sondern ein Uhrfehler — geliefert wird ``None`` (Alter unbekannt),
+    damit die Meldung nie frischer wirkt als sie belegt ist. Naive oder
+    fehlende Stempel liefern ebenfalls ``None``.
     """
     if last_seen is None:
         return None
     if last_seen.tzinfo is None:
         last_seen = last_seen.replace(tzinfo=timezone.utc)
-    return max(0.0, (now - last_seen).total_seconds() / 60.0)
+    seconds = (now - last_seen).total_seconds()
+    if seconds < -FUTURE_TOLERANCE_MIN * 60.0:
+        return None
+    return max(0.0, seconds / 60.0)
 
 
 def freshness_bucket(status: str | None, age: float | None) -> str:

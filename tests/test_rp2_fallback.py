@@ -602,16 +602,18 @@ def test_read_series_hour_buckets_and_extremes(tmp_path):
     assert by_hour["23"]["value"] == 1.672
     assert by_hour["24"]["value"] == 1.666  # Mitternachtsstunde aus der Folgetags-Datei
     assert by_hour["24"]["at"] == local_iso(info["today"] + dt.timedelta(days=1), 0, 15)
-    assert out["day_min"]["value"] == 1.666
-    assert out["day_min"]["at"] == "00:15"
-    assert out["day_min"]["timestamp"].startswith("2026")
-    # Extrema ueber ALLE offenen Meldungen des Tages (nicht nur Stunden-Endpunkte):
-    # 07:05 (1.700) zaehlt fuer day_max, nicht nur die Stunden-Endpunkte.
+    # Extrema nur der heutige Tag — die Folgetag-Mitternachtsstunde ist im
+    # Streifen (Stunde 24), nicht in den Extrema des Tages enthalten.
+    assert out["day_min"]["value"] == 1.672
+    assert out["day_min"]["at"] == "23:55"
     assert out["day_max"]["value"] == 1.700
     assert out["day_max"]["at"] == "07:05"
     assert out["last_reported_price"]["value"] == 1.666
     assert out["last_reported_price"]["at"] == "00:15"
-    assert out["last_reported_price"]["age_minutes"] is not None
+    # Der Folgetag-00:15-Eintrag liegt in der Zukunft (die Fixture schreibt
+    # eine Folgetags-Datei) — das Alter einer Zukunftsmeldung ist unbekannt,
+    # nicht „gerade eben“ (Uhrentripper-Regel, > Toleranz → None).
+    assert out["last_reported_price"]["age_minutes"] is None
     # Stunden ohne Meldung tragen keine Zahl (auch kein "at")
     for hour in ("06", "08", "09", "12"):
         assert by_hour[hour] == {"hour": hour, "value": None, "at": None}
@@ -1727,7 +1729,7 @@ def test_complete_write_rejections_keep_outbox_error_codes(
         server.server_close()
 
 
-def test_read_edition_install_is_local_and_keeps_old_asset_hashes(tmp_path):
+def test_read_edition_install_keeps_current_and_previous_generation(tmp_path):
     build = tmp_path / "bundle"
     assets = build / "pi-assets"
     assets.mkdir(parents=True)
@@ -1737,11 +1739,29 @@ def test_read_edition_install_is_local_and_keeps_old_asset_hashes(tmp_path):
     )
     target = tmp_path / "templates"
     (target / "pi-assets").mkdir(parents=True)
+    # Bereits laufende Installation einer älteren Generation — die bleibt
+    # für offene Tabs erhalten, ältere Generationen werden geprunt.
+    (target / "index.html").write_text(
+        '<script src="/pi-assets/read-old.js"></script>', encoding="utf-8"
+    )
     (target / "pi-assets/read-old.js").write_text("// old", encoding="utf-8")
+    (target / "pi-assets/read-older.js").write_text("// older", encoding="utf-8")
     assert rp2.install_read_edition(target, build)
     assert (target / "index.html").read_bytes() == (build / "index.html").read_bytes()
     assert (target / "pi-assets/read-new.js").is_file()
+    # Vorherige Generation bleibt für offene Tabs liegen …
     assert (target / "pi-assets/read-old.js").is_file()
+    # … aber alles, was weder aktuell noch vorher referenziert ist, geht weg.
+    assert not (target / "pi-assets/read-older.js").exists()
+    # Ein drittes Deployed ersetzt die älteste Generation.
+    (assets / "read-newer.js").write_text("// newer", encoding="utf-8")
+    (build / "index.html").write_text(
+        '<script src="/pi-assets/read-newer.js"></script>', encoding="utf-8"
+    )
+    assert rp2.install_read_edition(target, build)
+    assert (target / "pi-assets/read-newer.js").is_file()
+    assert (target / "pi-assets/read-new.js").is_file()  # vorherige Generation
+    assert not (target / "pi-assets/read-old.js").exists()  # jetzt zu alt
     assert not rp2.install_read_edition(target, tmp_path / "missing")
     assert (target / "index.html").read_bytes() == (build / "index.html").read_bytes()
 
@@ -1755,3 +1775,139 @@ def test_read_edition_rejects_incomplete_bundle(tmp_path):
     target = tmp_path / "templates"
     assert not rp2.install_read_edition(target, build)
     assert not (target / "index.html").exists()
+
+
+def test_forecasts_empty_but_valid_cache_is_not_reported_as_missing(tmp_path):
+    """Ein gültiger, leerer Cache (NAS lieferte keine Prognosen) ist kein
+    fehlender Puffer: 200 mit available=false und einer eigenen Aussage —
+    nicht der „Kein Prognose-Cache … Reboot“-Text."""
+    server, ctx = start_fallback_server(
+        tmp_path, poll_lines=default_poll_lines(), with_forecast=False
+    )
+    now = dt.datetime.now(UTC)
+    ctx.cache_file.parent.mkdir(parents=True, exist_ok=True)
+    ctx.cache_file.write_text(
+        json.dumps(
+            {
+                "forecasts": [],
+                "generated_at": now.isoformat(),
+                "_cached_at": now.isoformat(),
+            }
+        ),
+        encoding="utf-8",
+    )
+    base = f"http://127.0.0.1:{server.server_port}"
+    try:
+        result = get_json(base, "/api/v1/forecasts?fuel=e10")
+        assert result["available"] is False
+        assert result["count"] == 0
+        assert result["forecasts"] == []
+        assert "leer" in result["error"]
+        assert "Reboot" not in result["error"]
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
+def test_forecasts_endpoint_only_serves_valid_points(tmp_path):
+    """Rohe Cache-Punkte verlassen den Server nicht: Vergangenheit,
+    verletzte Quantil-Ordnung und außerhalb des 24-h-Horizonts werden
+    verworfen — angezeigt wird genau das Geprüfte."""
+    server, ctx = start_fallback_server(tmp_path, poll_lines=default_poll_lines())
+    now = dt.datetime.now(UTC)
+    payload = json.loads(ctx.cache_file.read_text())
+    fc = payload["forecasts"][0]
+    good = {
+        "timestamp": (now + dt.timedelta(hours=1)).isoformat(),
+        "q025": 1.60,
+        "q50": 1.70,
+        "q975": 1.80,
+    }
+    garbage = {
+        "timestamp": (now + dt.timedelta(hours=2)).isoformat(),
+        "q025": 9.99,
+        "q50": 1.00,
+        "q975": 0.01,
+    }
+    past = {
+        "timestamp": (now - dt.timedelta(hours=1)).isoformat(),
+        "q025": 1.60,
+        "q50": 1.70,
+        "q975": 1.80,
+    }
+    beyond = {
+        "timestamp": (now + dt.timedelta(hours=30)).isoformat(),
+        "q025": 1.60,
+        "q50": 1.70,
+        "q975": 1.80,
+    }
+    fc["points"] = [garbage, past, good, beyond]
+    fc.update(
+        calibrated=True,
+        stale_data_at_origin=False,
+        rolling_picp_7d={"current": {"badge": "green"}},
+    )
+    ctx.cache_file.write_text(json.dumps(payload), encoding="utf-8")
+    base = f"http://127.0.0.1:{server.server_port}"
+    try:
+        result = get_json(base, "/api/v1/forecasts?fuel=e10")
+        entry = next(e for e in result["forecasts"] if e["station_id"] == fc["station_id"])
+        assert [p["timestamp"] for p in entry["points"]] == [good["timestamp"]]
+        assert entry["valid_for_display"] is True
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
+def test_station_with_far_future_timestamp_is_not_fresh(tmp_path):
+    """Uhrentripper in die Zukunft (> FUTURE_TOLERANCE_MIN): Alter unbekannt,
+    nicht frisch — die Meldung wirkt nie frischer als belegt."""
+    future = (dt.datetime.now(UTC) + dt.timedelta(minutes=30)).isoformat()
+    lines = [
+        {
+            "fetched_at": future,
+            "source": "test",
+            "city": "Gütersloh",
+            "prices": {UID_A: {"status": "open", "e10": 1.70}},
+        }
+    ]
+    server, _ = start_fallback_server(tmp_path, poll_lines=lines)
+    base = f"http://127.0.0.1:{server.server_port}"
+    try:
+        stations = get_json(base, "/api/v1/stations?fuel=e10")["stations"]
+        row = next(s for s in stations if s["station_id"] == UID_A)
+        assert row["fresh"] is False
+        assert row["age_minutes"] is None
+        assert row["freshness"] == "older"
+        assert row["rank_group"] == "older_closed"
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
+def test_series_day_extrema_exclude_midnight_slot(tmp_path):
+    """Slot 24 (Mitternachtsstunde, Folgetag) ist im Streifen, nicht in den
+    Tages-Extrema — „Letzte Meldung“ bleibt davon unberührt."""
+    poll_dir = tmp_path / "poll"
+    today = dt.datetime.now(LOCAL_TZ).date()
+    tomorrow = today + dt.timedelta(days=1)
+    write_day_file(
+        poll_dir,
+        today,
+        [
+            poll_line(today, 7, 5, {"status": "open", "e10": 1.700}),
+            poll_line(today, 18, 20, {"status": "open", "e10": 1.684}),
+            poll_line(today, 23, 55, {"status": "open", "e10": 1.672}),
+        ],
+    )
+    write_day_file(
+        poll_dir,
+        tomorrow,
+        [poll_line(tomorrow, 0, 15, {"status": "open", "e10": 1.111})],
+    )
+    out = rp2.read_series(poll_dir, UID_A, "e10")
+    by_hour = {h["hour"]: h for h in out["hours"]}
+    assert by_hour["24"]["value"] == 1.111
+    assert out["day_min"]["value"] == 1.672
+    assert out["day_max"]["value"] == 1.700
+    assert out["last_reported_price"]["value"] == 1.111

@@ -56,6 +56,31 @@ Version folgt [Semantic Versioning](https://semver.org/lang/de/).
   unter Python 3.12 riss. Assertion jetzt: KI deckt δ̂ auf ±5 · 10⁻³ ct ab
   (zehn Gitterstufen) — O16-Intent („Werte statt null“) bleibt, die
   Kalenderflakiness ist weg.
+- **Implementierungs-Audit der Leseausgabe (Nachbesserung zu 0.88.0):**
+  - Der NAS-Rückwechsel schrieb `tankapp.fuel`/`tankapp.city`/`tankapp.liters` —
+    Keys, die in der Vollversion nirgends gelesen werden (die Vollversion
+    nutzt `tankapp.v2.*`; Tankmengen kommen aus dem Profil). Jetzt
+    `tankapp.v2.fuel`/`tankapp.v2.city` mit deren Semantik (Stadtname als
+    Wert). Das e2e prüft diese Keys.
+  - Das Prognose-Panel zeigte `points` ungefiltert; die geprüfte Teilmenge
+    (24-h-Horizont, Quantil-Ordnung) floss nur in `summary`, das nirgends
+    gerendert wird. Der Server liefert jetzt ausschließlich validierte,
+    zeitsortierte Punkte — was angezeigt wird, ist was geprüft wurde.
+  - Ein gültiger, aber leerer Cache (`forecasts: []`) wurde als „Kein
+    Prognose-Cache … Reboot“ mit 503 gemeldet; jetzt 200 mit
+    `available: false` und eigener, zutreffender Aussage (Health und
+    Forecasts sind konsistent).
+  - Uhrentripper in die Zukunft (> 2 Min): `age_minutes` liefert `None`
+    (unbekannt) statt 0.0 — eine Meldung in der Zukunft wirkt nie frischer
+    als belegt. Kleine Abweichungen bis 2 Min bleiben „gerade eben“.
+  - Tages-Extrema `day_min`/`day_max` beziehen sich jetzt strikt auf den
+    heutigen Tag; die Slot-24-Meldung (Mitternachtsstunde) bleibt im
+    Streifen und in der letzten Meldung, nicht in den Tages-Extrema.
+  - `/api/v1/forecasts` und `/api/v1/health`: negative `age_hours` bei
+    Zukunfts-`generated_at` geklemmt.
+  - `install_read_edition`: nach einem Deploy bleiben nur die aktuelle und
+    die vorherige Bundle-Generation liegen (vorher: unbegrenztes Wachstum
+    der Chunks).
 
 ## [0.87.0] – 2026-12-04
 
