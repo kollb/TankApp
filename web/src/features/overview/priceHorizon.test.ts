@@ -5,8 +5,11 @@ import {
   actualPointsFor,
   berlinNoonsBetween,
   chartWindow,
+  clockFlags,
+  CLOCK_STAGGER_OFFSET_Y,
   forecastSeries,
   largestGap,
+  phaseBandLabel,
   phaseRuns,
   sliceForecastPoints,
   windowForecast,
@@ -200,5 +203,53 @@ describe("Phasen des Ist-Verlaufs: Plateau vs. Datenlücke (AP2)", () => {
     expect(runs.map((run) => run.kind)).toEqual(["gap", "plateau"]);
     // Die kurze Schlussphase (0,5 h) bleibt unbeschriftet.
     expect(runs[1]).toMatchObject({ start: pt(4, 1.69).x, end: pt(7, 1.69).x });
+  });
+});
+
+describe("Zeitmarken: Modellstand und Jetzt", () => {
+  const window = { min: NOW - 6 * hourMs, max: NOW + 6 * hourMs };
+
+  it("fasst identische und <10-Minuten-Abstände zu einer Fahne zusammen", () => {
+    const same = clockFlags({ originMs: NOW, nowMs: NOW, window });
+    expect(same).toHaveLength(1);
+    expect(same[0].role).toBe("combined");
+    expect(same[0].text.startsWith("Modellstand & Jetzt ·")).toBe(true);
+
+    const near = clockFlags({ originMs: NOW - 9 * 60_000, nowMs: NOW, window });
+    expect(near).toHaveLength(1);
+    expect(near[0].role).toBe("combined");
+  });
+
+  it("versetzt die Labels vertikal zwischen 10 und 90 Minuten", () => {
+    const flags = clockFlags({ originMs: NOW - 30 * 60_000, nowMs: NOW, window });
+    expect(flags.map((flag) => flag.role)).toEqual(["origin", "now"]);
+    expect(flags[0].offsetY).toBe(0);
+    expect(flags[1].offsetY).toBe(CLOCK_STAGGER_OFFSET_Y);
+  });
+
+  it("lässt weit auseinanderliegende Marken unversetzt und schiebt Randmarken in den Plot", () => {
+    const flags = clockFlags({ originMs: NOW - 2 * hourMs, nowMs: NOW, window });
+    expect(flags.every((flag) => flag.offsetY === 0)).toBe(true);
+
+    const leftWindow = { min: NOW, max: NOW + 6 * hourMs };
+    const atLeft = clockFlags({ originMs: NOW, nowMs: NOW + 2 * hourMs, window: leftWindow });
+    const origin = atLeft.find((flag) => flag.role === "origin");
+    expect(origin?.textAnchor).toBe("start");
+    expect(origin?.offsetX ?? 0).toBeGreaterThan(0);
+  });
+
+  it("schreibt Datenlücken ohne Text und platziert Preis unverändert außerhalb der Y-Ticks", () => {
+    const runWindow = { min: NOW, max: NOW + 10 * hourMs };
+    expect(phaseBandLabel({ kind: "gap", start: NOW, end: NOW + 4 * hourMs, hours: 4 }, runWindow)).toBeNull();
+    const atLeft = phaseBandLabel(
+      { kind: "plateau", start: NOW, end: NOW + 4 * hourMs, hours: 4 },
+      runWindow,
+    );
+    expect(atLeft).toMatchObject({ text: "Preis unverändert", textAnchor: "start" });
+    const inside = phaseBandLabel(
+      { kind: "plateau", start: NOW + hourMs, end: NOW + 5 * hourMs, hours: 4 },
+      runWindow,
+    );
+    expect(inside).toMatchObject({ text: "Preis unverändert", textAnchor: "end", offsetX: -8 });
   });
 });

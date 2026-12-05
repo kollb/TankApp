@@ -61,6 +61,7 @@ function replayStatus(run: ReplayRunRecord): { label: string; tone: "go" | "wait
   const status = String(run.status ?? "").toLowerCase();
   const failed = num(run.days_error) ?? num(run.folds_failed) ?? 0;
   const total = num(run.days_total) ?? num(run.days) ?? 0;
+  if (status === "interrupted") return { label: "Unterbrochen", tone: "wait" };
   if (["failed", "waiting", "aborted"].includes(status)) return { label: "Fehlgeschlagen", tone: "risk" };
   if (["partial"].includes(status) || failed > 0 || (total > 0 && num(run.days_ok) !== total)) {
     return { label: "Teilweise / mit Fehlern", tone: "wait" };

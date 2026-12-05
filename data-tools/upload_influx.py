@@ -938,10 +938,13 @@ def run_upload(cfg: Cfg, state: State) -> int:
                 "werden FIFO verloren! Uploader + NAS prüfen."
             )
 
-    # Even if no price rows, try to upload heartbeat periodically (every 60s)
+    # Even if no price rows, try to upload heartbeat periodically (every 60s).
+    # ``0.0`` means "noch nie gesendet". Nach einem frischen Boot ist
+    # ``monotonic()`` oft kleiner als 60 s — ohne diese Ausnahme fiele der
+    # erste Herzschlag aus (derselbe Befund wie bei ``last_webhook``).
     heartbeat_line = None
     now_mono = time.monotonic()
-    if now_mono - state.last_heartbeat >= 60:
+    if not state.last_heartbeat or now_mono - state.last_heartbeat >= 60:
         hb = read_heartbeat_file(cfg.poll_dir)
         if hb:
             heartbeat_line = heartbeat_to_line(

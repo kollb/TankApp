@@ -51,7 +51,7 @@ function jobTone(state: string | undefined): "go" | "wait" | "risk" | "neutral" 
   if (!state) return "neutral";
   const s = state.toLowerCase();
   if (["ok", "idle", "success", "succeeded", "ready"].includes(s)) return "go";
-  if (["running", "queued", "pending"].includes(s)) return "wait";
+  if (["running", "queued", "pending", "interrupted"].includes(s)) return "wait";
   if (["error", "failed", "aborted", "stale", "partial"].includes(s)) return "risk";
   return "neutral";
 }

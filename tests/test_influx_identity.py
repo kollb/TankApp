@@ -773,6 +773,9 @@ def test_webhook_skipped_when_only_heartbeat_uploaded(
         writes.extend(lines)
 
     monkeypatch.setattr(uploader, "influx_write", write)
+    # Kurz nach einem Pi-/Runner-Neustart ist monotonic() < 60 s. Der erste
+    # Herzschlag muss trotzdem sofort geschrieben werden.
+    monkeypatch.setattr(uploader.time, "monotonic", lambda: 10.0)
     # Heartbeat vorhanden, aber keine Preiszeilen hinter dem Ack.
     heartbeat = cfg.poll_dir / "meta" / "heartbeat.json"
     heartbeat.write_text(

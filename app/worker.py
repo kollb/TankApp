@@ -17,7 +17,7 @@ from polling_plan import atomic_json
 from .config import Settings
 from .data import read_json
 from .errors import public_detail
-from .progress import JobProgress, append_log
+from .progress import JobProgress, append_log, reclaim_orphaned_running
 
 
 # A21-B5.4: Jobs ohne Intervall. Der Replay läuft auf Knopfdruck (Labor) —
@@ -193,6 +193,7 @@ def execute(name, settings, progress=None):
 
 
 def run(name, settings):
+    reclaim_orphaned_running(settings, "replay")
     path = settings.runtime / "jobs" / f"{name}.json"
     before = read_json(path, {})
     before = before if isinstance(before, dict) else {}
