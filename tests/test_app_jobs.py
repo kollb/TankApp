@@ -3,6 +3,7 @@ import datetime as dt
 import json
 import os
 import subprocess
+import sys
 import time
 
 import pytest
@@ -1678,23 +1679,60 @@ def test_read_progress_hides_running_when_pid_is_dead(tmp_path):
     assert read_progress(settings, "replay") is None
 
 
-def test_live_replay_pid_is_not_interrupted(tmp_path):
-    """Lebende PID bleibt ``running`` — kein Fehlalarm neben einem aktiven Server."""
+def test_inproc_thread_keeps_own_pid_running(tmp_path):
+    """Solange der Replay-Thread in diesem Prozess läuft, bleibt running."""
     from app.progress import reclaim_orphaned_running
+    from app.replay_job import replay_running
+
+    settings = Settings(data=tmp_path, polling=tmp_path / "missing")
+    jobs = _write_orphan_replay(settings, pid=os.getpid())
+    reclaim_orphaned_running(settings, "replay", thread_alive=True)
+    assert json.loads((jobs / "replay.json").read_text())["state"] == "running"
+    from app.replay_job import _REPLAY_ACTIVE
+
+    _REPLAY_ACTIVE.set()
+    try:
+        assert replay_running(settings) is True
+    finally:
+        _REPLAY_ACTIVE.clear()
+
+
+def test_own_pid_without_thread_is_interrupted_as_pid_reuse(tmp_path):
+    """Nach Recreate ist Python oft wieder PID 2 — eigene PID ohne Thread ist tot."""
+    from app.progress import INTERRUPTED_BY_RESTART, reclaim_orphaned_running
     from app.replay_job import replay_running
 
     settings = Settings(data=tmp_path, polling=tmp_path / "missing")
     jobs = _write_orphan_replay(settings, pid=os.getpid())
     reclaim_orphaned_running(settings, "replay", thread_alive=False)
     state = json.loads((jobs / "replay.json").read_text())
-    assert state["state"] == "running"
-    assert replay_running(settings) is True
-    # Aufräumen, damit parallele Tests den Thread-Flag nicht erben.
-    from app.replay_job import _REPLAY_ACTIVE
+    assert state["state"] == "interrupted"
+    assert state["error_detail"] == INTERRUPTED_BY_RESTART
+    assert replay_running(settings) is False
 
-    _REPLAY_ACTIVE.clear()
-    reclaim_orphaned_running(settings, "replay", thread_alive=True)
-    assert json.loads((jobs / "replay.json").read_text())["state"] == "running"
+
+def test_foreign_live_pid_is_not_interrupted(tmp_path):
+    """Lebende PID eines *anderen* Prozesses (Server aus Sicht des Workers) bleibt running."""
+    from app.progress import reclaim_orphaned_running
+    from app.replay_job import replay_running
+
+    holder = subprocess.Popen(
+        [sys.executable, "-c", "import time; time.sleep(30)"],
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+    )
+    settings = Settings(data=tmp_path, polling=tmp_path / "missing")
+    try:
+        jobs = _write_orphan_replay(settings, pid=holder.pid)
+        reclaim_orphaned_running(settings, "replay", thread_alive=False)
+        state = json.loads((jobs / "replay.json").read_text())
+        assert state["state"] == "running"
+        assert replay_running(settings) is True
+        reclaim_orphaned_running(settings, "replay", thread_alive=True)
+        assert json.loads((jobs / "replay.json").read_text())["state"] == "running"
+    finally:
+        holder.kill()
+        holder.wait(timeout=5)
 
 
 @pytest.mark.skipif(os.name != "posix", reason="SIGTERM-Handler ist POSIX-only")

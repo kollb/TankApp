@@ -36,6 +36,8 @@ import datetime as dt
 import json
 import math
 import os
+import sys
+import threading
 import uuid
 from typing import Any
 
@@ -387,6 +389,47 @@ def process_is_alive(pid: Any) -> bool:
     return True
 
 
+def _inproc_job_alive(job: str) -> bool:
+    """Läuft der Job als Thread in *diesem* Prozess?"""
+    name = f"tankapp-{job}"
+    if any(t.name == name and t.is_alive() for t in threading.enumerate()):
+        return True
+    if job == "replay":
+        mod = sys.modules.get("app.replay_job")
+        flag = getattr(mod, "_REPLAY_ACTIVE", None) if mod is not None else None
+        if flag is not None and flag.is_set():
+            return True
+    return False
+
+
+def job_writer_is_live(
+    state: dict[str, Any],
+    job: str,
+    *,
+    thread_alive: bool = False,
+) -> bool:
+    """True, wenn der ``running``-Stand noch einen Schreiber hat.
+
+    Replay läuft als Thread im Server, nicht als eigener Prozess. Nach einem
+    Container-Recreate bekommt Python oft dieselbe kleine PID (mit
+    ``init: true`` typisch PID 2). ``os.kill(pid, 0)`` allein würde den
+    Geist dann als lebendig missverstehen. Deshalb:
+
+    * ein aktiver Thread / das In-Prozess-Flag zählt immer;
+    * eine **fremde**, noch lebende PID (Worker sieht den Server) zählt;
+    * dieselbe PID wie dieser Prozess ohne Thread ist ein Neustart.
+    """
+    if thread_alive or _inproc_job_alive(job):
+        return True
+    pid = state.get("pid")
+    if not process_is_alive(pid):
+        return False
+    try:
+        return int(pid) != os.getpid()
+    except (TypeError, ValueError):
+        return False
+
+
 def _read_job_dict(path) -> dict[str, Any]:
     try:
         raw = json.loads(path.read_text(encoding="utf-8"))
@@ -406,14 +449,14 @@ def reclaim_orphaned_running(
 
     Wird beim Start von Server/Worker und beim Lesen des Job-Status
     aufgerufen. Ein aktiver Thread (``thread_alive``) oder eine noch
-    existierende ``pid`` lässt den Stand unberührt.
+    existierende **fremde** ``pid`` lässt den Stand unberührt.
     """
     jobs_dir = settings.runtime / "jobs"
     path = jobs_dir / f"{job}.json"
     current = _read_job_dict(path)
     if current.get("state") != "running":
         return current
-    if thread_alive or process_is_alive(current.get("pid")):
+    if job_writer_is_live(current, job, thread_alive=thread_alive):
         return current
     now = _now()
     now_iso = now.isoformat()

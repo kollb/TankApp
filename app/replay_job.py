@@ -798,14 +798,11 @@ def reclaim_orphaned_replay(settings) -> dict[str, Any]:
 
 
 def replay_running(settings) -> bool:
-    """Läuft gerade ein Replay? (Prozess-Flag **und** Fortschrittsdatei.)"""
+    """Läuft gerade ein Replay? (Prozess-Flag **oder** ehrlicher Job-Stand.)"""
     if _REPLAY_ACTIVE.is_set():
         return True
-    reclaim_orphaned_replay(settings)
-    from .progress import read_progress
-
-    progress = read_progress(settings, REPLAY_JOB)
-    return bool(progress and progress.get("state") == "running")
+    state = reclaim_orphaned_replay(settings)
+    return state.get("state") == "running"
 
 
 def start_replay(

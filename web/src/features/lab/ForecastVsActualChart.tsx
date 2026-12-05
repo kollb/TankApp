@@ -204,7 +204,7 @@ export function ForecastVsActualChart({
         dashArray: chartModel.dashes,
       },
       fill: {
-        type: "solid",
+        type: chartSeries.map((s) => (s.type === "rangeArea" ? "solid" : "solid")),
         opacity: chartModel.fillOpacity,
       },
       markers: {

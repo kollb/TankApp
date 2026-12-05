@@ -411,8 +411,12 @@ export function clockFlags(args: {
     return flags;
   }
 
+  const originVisible = originOk && clockVisible(originMs, window);
+  const nowVisible = nowOk && clockVisible(nowMs, window);
   const stagger =
-    originOk && nowOk && Math.abs(nowMs - originMs) <= CLOCK_STAGGER_MS;
+    originVisible &&
+    nowVisible &&
+    Math.abs(nowMs - originMs) <= CLOCK_STAGGER_MS;
   if (originOk) {
     push(originMs, `Modellstand · ${stamp(originMs)}`, "origin", 0);
   }
