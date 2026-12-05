@@ -17,6 +17,7 @@ import datetime as dt
 import http.client
 import json
 import threading
+import time
 
 import pytest
 
@@ -163,6 +164,14 @@ def test_health_zeigt_latenzfenster_und_sperrenzaehler(server):
     """Das Fenster fasst zusammen, was der Header je Antwort sagt (O37/O26)."""
     for _ in range(6):  # ab fünf Antworten je Route nennt summary() einen p95
         _get(server, "/api/v1/health")
+    # ``observe()`` läuft im Handler-Thread nach der Antwort: unter Last
+    # (pytest-xdist) kann die Buchhaltung noch fehlen, während der Client
+    # schon das JSON liest — kurz einwirken lassen wie in test_a21_b2_latency.
+    deadline = time.monotonic() + 5.0
+    while time.monotonic() < deadline:
+        if metrics.summary()["count"] >= 6:
+            break
+        time.sleep(0.02)
     status, _headers, body = _get(server, "/api/v1/health")
     assert status == 200
     performance = json.loads(body)["performance"]
