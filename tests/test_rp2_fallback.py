@@ -1851,7 +1851,9 @@ def test_forecasts_endpoint_only_serves_valid_points(tmp_path):
     base = f"http://127.0.0.1:{server.server_port}"
     try:
         result = get_json(base, "/api/v1/forecasts?fuel=e10")
-        entry = next(e for e in result["forecasts"] if e["station_id"] == fc["station_id"])
+        entry = next(
+            e for e in result["forecasts"] if e["station_id"] == fc["station_id"]
+        )
         assert [p["timestamp"] for p in entry["points"]] == [good["timestamp"]]
         assert entry["valid_for_display"] is True
     finally:

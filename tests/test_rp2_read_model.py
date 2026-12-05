@@ -79,10 +79,17 @@ def test_age_minutes_rejects_far_future_timestamps():
     future = NOW + timedelta(minutes=5)  # größer als FUTURE_TOLERANCE_MIN
     assert read_model.age_minutes(future, NOW) is None
     # … und wird damit nie als frisch gewertet
-    assert read_model.freshness_bucket("open", read_model.age_minutes(future, NOW)) == "older"
+    assert (
+        read_model.freshness_bucket("open", read_model.age_minutes(future, NOW))
+        == "older"
+    )
     assert (
         read_model.rank_group(
-            {"status": "open", "e10": 1.65, "age_minutes": read_model.age_minutes(future, NOW)},
+            {
+                "status": "open",
+                "e10": 1.65,
+                "age_minutes": read_model.age_minutes(future, NOW),
+            },
             "e10",
         )
         == "older_closed"
