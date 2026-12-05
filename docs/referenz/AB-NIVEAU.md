@@ -1,6 +1,6 @@
 # A/B-Backtest: Niveau-Lücke (A) gegen Niveau-entkoppelt (B)
 
-> Stand: 04.12.2026 · App-Version 0.87.0 · Phase 2, gepaarter A/B-Lauf (erzeugt von `data-tools/ab_backtest.py`)
+> Stand: 04.12.2026 · App-Version 0.88.0 · Phase 2, gepaarter A/B-Lauf (erzeugt von `data-tools/ab_backtest.py`)
 
 ## Inhaltsverzeichnis
 

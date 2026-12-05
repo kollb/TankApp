@@ -7,6 +7,12 @@ import {
   countLabel,
   euroPerLiter,
 } from "../src/utils/format";
+import {
+  freshnessOf,
+  splitStations,
+  validityReasonLabel,
+  type Freshness,
+} from "../src/rp2/readModel";
 import { BottomSheet } from "../src/components/BottomSheet";
 
 // Deliberately a separate contract: no NAS decision hooks, writes or service
@@ -19,6 +25,10 @@ type Station = {
   fresh: boolean;
   observed_at: string | null;
   maps_url: string | null;
+  age_minutes?: number | null;
+  last_seen_ts?: string | null;
+  freshness?: Freshness;
+  rank_group?: "fresh" | "older_closed";
 };
 type Health = {
   nas: {
@@ -34,13 +44,31 @@ type Forecast = {
   station_id: string;
   name: string;
   valid_for_display: boolean;
+  validity?: string;
+  validity_reasons?: string[];
   points: { timestamp: string; q025?: number; q50?: number; q975?: number }[];
 };
-type Series = { hours: { hour: string; value: number | null }[] };
+type SeriesPoint = { value: number | null; at: string | null; timestamp?: string };
+type Series = {
+  hours: { hour: string; value: number | null }[];
+  day_min?: SeriesPoint | null;
+  day_max?: SeriesPoint | null;
+  last_reported_price?: (SeriesPoint & { age_minutes?: number | null }) | null;
+};
 type FuelType = "e10" | "e5" | "diesel";
 const card = "rounded-2xl border border-slate-800 bg-slate-900 p-5";
 const button =
   "rounded-lg border border-slate-700 bg-slate-800 px-3 py-2 text-sm";
+const FRESHNESS_DOT: Record<Freshness, string> = {
+  fresh: "bg-emerald-400",
+  amber: "bg-amber-400",
+  older: "bg-slate-500",
+};
+const FRESHNESS_WORD: Record<Freshness, string> = {
+  fresh: "frisch",
+  amber: "alternd",
+  older: "veraltet",
+};
 function saved<T>(key: string, fallback: T): T {
   try {
     return (
@@ -66,7 +94,6 @@ export function ReadEdition() {
     return value === "e5" || value === "diesel" ? value : "e10";
   });
   const [city, setCity] = useState(() => saved("city", ""));
-  const [liters, setLiters] = useState(() => String(saved("liters", 40)));
   const [tab, setTab] = useState("Übersicht");
   const [health, setHealth] = useState<Health | null>(null);
   const [stations, setStations] = useState<Station[]>([]);
@@ -77,6 +104,7 @@ export function ReadEdition() {
   const [detailError, setDetailError] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [cacheError, setCacheError] = useState(false);
+  const [forecastNote, setForecastNote] = useState<string | null>(null);
   const [pending, setPending] = useState(true);
   const [refresh, setRefresh] = useState(0);
   const [now, setNow] = useState(Date.now);
@@ -100,7 +128,7 @@ export function ReadEdition() {
             `stations?${query}`,
             controller.signal,
           ),
-          piGet<{ forecasts: Forecast[]; generated_at: string }>(
+          piGet<{ forecasts: Forecast[]; generated_at: string | null; available?: boolean; error?: string }>(
             `forecasts?${query}`,
             controller.signal,
           ).catch(() => null),
@@ -110,7 +138,9 @@ export function ReadEdition() {
         setStations(s.stations);
         setForecasts(f?.forecasts ?? []);
         setForecastAt(f?.generated_at ?? null);
-        setCacheError(!f);
+        const unavailable = f === null || f.available === false;
+        setCacheError(unavailable);
+        setForecastNote(unavailable ? (f?.error ?? null) : null);
         setError(null);
       } catch {
         if (!controller.signal.aborted)
@@ -158,18 +188,19 @@ export function ReadEdition() {
         );
         return;
       }
-      const amount = Number(liters.replace(",", "."));
-      if (!Number.isFinite(amount) || amount < 10 || amount > 100) {
-        setError(
-          "Tankmenge außerhalb des Bereichs — möglich sind 10 bis 100 L.",
-        );
-        return;
-      }
-      // Saving must succeed before navigation, including the currently typed value.
-      localStorage.setItem("tankapp.liters", JSON.stringify(amount));
-      localStorage.setItem("tankapp.fuel", JSON.stringify(fuel));
+      // Die Vollversion liest denselben Stand aus ihrem eigenen Namespace
+      // (`tankapp.v2.*`, AppContext) — nicht aus den Pi-Schlüsseln
+      // (`tankapp.fuel`/`tankapp.city` mit Set-Key-Semantik). Also dort
+      // sichern, wo die Vollversion tatsächlich liest — mit deren Wert-
+      // Semantik: Fuel ist deckungsgleich (e10/e5/diesel), bei `city`
+      // speichert die Vollversion den sichtbaren Stadtnamen (so filtert die
+      // NAS-Stationsliste), nicht den RP2-Set-Key.
+      // Die Tankmenge hat in der Vollversion bewusst keinen Consumer
+      // (Mengen kommen aus dem Profil) — es wird dafür kein Schein-Key
+      // geschrieben.
+      localStorage.setItem("tankapp.v2.fuel", JSON.stringify(fuel));
       localStorage.setItem(
-        "tankapp.city",
+        "tankapp.v2.city",
         JSON.stringify(
           health?.city_options.find((c) => c.value === city)?.label ?? city,
         ),
@@ -183,11 +214,15 @@ export function ReadEdition() {
       setSwitching(false);
     }
   }
+  const { fresh: freshStations, olderClosed } = splitStations(stations);
   const open = stations.filter((s) => s.status === "open" && s.price !== null);
-  const fresh = open.filter((s) => s.fresh);
-  const cheapest = [...(fresh.length ? fresh : open)].sort(
-    (a, b) => a.price! - b.price!,
-  )[0];
+  const cheapest =
+    freshStations[0] ??
+    [...open].sort((a, b) => a.price! - b.price!)[0];
+  const cheapestIsFresh = Boolean(
+    cheapest && freshStations.some((s) => s.station_id === cheapest.station_id),
+  );
+  const freshPrices = freshStations.length;
   const ready = health?.nas.online;
   const configured = health?.nas.configured ?? Boolean(health?.nas.base_url);
   return (
@@ -261,17 +296,6 @@ export function ReadEdition() {
             </button>
           ))}
         </div>
-        <label className="text-sm">
-          Tankmenge{" "}
-          <input
-            id="liters"
-            inputMode="decimal"
-            value={liters}
-            onChange={(e) => setLiters(e.target.value)}
-            className="w-16 rounded-lg bg-slate-800 p-2"
-          />{" "}
-          L
-        </label>
         <button
           id="refresh-btn"
           aria-label="Neu laden"
@@ -325,8 +349,9 @@ export function ReadEdition() {
             </p>
             {cheapest && (
               <p className="mt-2 text-sm text-amber-400">
-                Preisstand {ageLabel(cheapest.observed_at, now)} — keine
-                Freigabe
+                {cheapestIsFresh
+                  ? `Frische Preismeldung ${ageLabel(cheapest.last_seen_ts ?? cheapest.observed_at, now)} — keine Freigabe`
+                  : `Kein frischer Preis — letzte Meldung ${ageLabel(cheapest.last_seen_ts ?? cheapest.observed_at, now)} — keine Freigabe`}
               </p>
             )}
           </section>
@@ -336,8 +361,8 @@ export function ReadEdition() {
               <dd>{cheapest ? euroPerLiter(cheapest.price!) : "—"}</dd>
             </div>
             <div>
-              <dt className="text-slate-400">Bestes Fenster</dt>
-              <dd>Keine Freigabe im Lesemodus</dd>
+              <dt className="text-slate-400">Frische Preise</dt>
+              <dd>{countLabel(freshPrices)}</dd>
             </div>
             <div>
               <dt className="text-slate-400">Tank reicht?</dt>
@@ -358,33 +383,54 @@ export function ReadEdition() {
         <section className={card}>
           <h1 className="text-xl font-bold">Stationen</h1>
           <p className="my-3 text-sm text-slate-400">
-            {countLabel(stations.length)} Stationen · gemeldete Preise, kein
-            Umwegurteil
+            {countLabel(freshPrices)} frisch · {countLabel(stations.length)}{" "}
+            insgesamt · gemeldete Preise, kein Umwegurteil
           </p>
           {!stations.length && <p>Noch keine Preise in dieser Auswahl.</p>}
-          <ul className="divide-y divide-slate-800">
-            {stations.map((s) => (
-              <li key={s.station_id} className="py-3">
-                <button
-                  className="flex w-full items-center justify-between gap-3 text-left"
-                  onClick={() => setSelected(s)}
-                >
-                  <span className="min-w-0 break-words">{s.name}</span>
-                  <strong className="shrink-0">
-                    {s.status === "open" && s.price !== null
-                      ? euroPerLiter(s.price)
-                      : "Kein offener Preis"}
-                  </strong>
-                </button>
-                <p className="mt-1 text-xs text-slate-400">
-                  {s.status === "open"
-                    ? "Als geöffnet gemeldet"
-                    : "Nicht als geöffnet gemeldet"}{" "}
-                  · {ageLabel(s.observed_at, now)}
-                </p>
-              </li>
-            ))}
-          </ul>
+          {freshStations.length > 0 && (
+            <>
+              <h2 className="mb-2 text-sm font-semibold text-emerald-400">
+                Frische Meldungen ({countLabel(freshStations.length)})
+              </h2>
+              <ul className="divide-y divide-slate-800">
+                {freshStations.map((s) => (
+                  <StationRow
+                    key={s.station_id}
+                    station={s}
+                    now={now}
+                    onSelect={setSelected}
+                  />
+                ))}
+              </ul>
+            </>
+          )}
+          {freshStations.length === 0 && stations.length > 0 && (
+            <p className="mb-3 text-sm text-amber-400">
+              Kein frischer Preis — nichts davon ist jünger als 30 Minuten.
+            </p>
+          )}
+          {olderClosed.length > 0 && (
+            <details className="mt-2 rounded-xl border border-slate-800 p-3">
+              <summary className="cursor-pointer select-none text-sm font-semibold text-slate-400">
+                Ältere / geschlossene Meldungen (
+                {countLabel(olderClosed.length)})
+              </summary>
+              <p className="mt-2 text-xs text-slate-500">
+                Keine davon ist ein aktuelles Angebot — die Meldungen sind
+                älter als 30 Minuten, geschlossen oder ohne Kraftstoffpreis.
+              </p>
+              <ul className="mt-2 divide-y divide-slate-800">
+                {olderClosed.map((s) => (
+                  <StationRow
+                    key={s.station_id}
+                    station={s}
+                    now={now}
+                    onSelect={setSelected}
+                  />
+                ))}
+              </ul>
+            </details>
+          )}
         </section>
       )}
       {tab === "Mehr" && (
@@ -411,58 +457,74 @@ export function ReadEdition() {
           </p>
           {cacheError && (
             <p>
-              Kein Prognose-Cache verfügbar — nach einem Neustart füllt sich der
-              RAM-Puffer mit dem nächsten erfolgreichen Abruf.
+              {forecastNote ??
+                "Kein Prognose-Cache verfügbar — nach einem Neustart füllt sich der RAM-Puffer mit dem nächsten Abruf (alle 5 Minuten)."}
             </p>
           )}
           {forecasts
-            .filter((f) => f.points?.length)
-            .map((f) => (
-              <div
-                key={f.station_id}
-                className="rounded-xl border border-slate-700 p-3"
-              >
-                <h3 className="font-bold">{f.name}</h3>
-                {!f.valid_for_display ? (
-                  <p>Modellstand veraltet — keine Kurve angezeigt.</p>
-                ) : (
-                  <div
-                    className="overflow-x-auto"
-                    role="region"
-                    aria-label={`Modellstand ${f.name}`}
-                    tabIndex={0}
-                  >
-                    <table className="w-full text-left text-sm">
-                      <caption className="text-left">
-                        Preisband des gespeicherten Modells
-                      </caption>
-                      <thead>
-                        <tr>
-                          <th>Zeit</th>
-                          <th>Unteres Quantil</th>
-                          <th>Median</th>
-                          <th>Oberes Quantil</th>
-                        </tr>
-                      </thead>
-                      <tbody>
-                        {f.points.map((p, i) => (
-                          <tr key={i}>
-                            <td>{clockLabel(p.timestamp)}</td>
-                            <td>
-                              {p.q025 == null ? "—" : euroPerLiter(p.q025)}
-                            </td>
-                            <td>{p.q50 == null ? "—" : euroPerLiter(p.q50)}</td>
-                            <td>
-                              {p.q975 == null ? "—" : euroPerLiter(p.q975)}
-                            </td>
+            .map((f) => {
+              const reasons = f.validity_reasons ?? [];
+              return (
+                <div
+                  key={f.station_id}
+                  className="rounded-xl border border-slate-700 p-3"
+                >
+                  <h3 className="font-bold">{f.name}</h3>
+                  {!f.valid_for_display ? (
+                    <div className="mt-1">
+                      <p className="text-sm text-amber-400">
+                        Modellstand nicht für die Anzeige freigegeben — keine
+                        Kurve angezeigt.
+                      </p>
+                      {reasons.length > 0 && (
+                        <ul className="mt-2 list-disc space-y-1 pl-5 text-sm text-slate-400">
+                          {reasons.map((reason) => (
+                            <li key={reason}>{validityReasonLabel(reason)}</li>
+                          ))}
+                        </ul>
+                      )}
+                    </div>
+                  ) : (
+                    <div
+                      className="mt-1 overflow-x-auto"
+                      role="region"
+                      aria-label={`Modellstand ${f.name}`}
+                      tabIndex={0}
+                    >
+                      <table className="w-full text-left text-sm">
+                        <caption className="text-left">
+                          Preisband des gespeicherten Modells
+                        </caption>
+                        <thead>
+                          <tr>
+                            <th>Zeit</th>
+                            <th>Unteres Quantil</th>
+                            <th>Median</th>
+                            <th>Oberes Quantil</th>
                           </tr>
-                        ))}
-                      </tbody>
-                    </table>
-                  </div>
-                )}
-              </div>
-            ))}
+                        </thead>
+                        <tbody>
+                          {f.points.map((p, i) => (
+                            <tr key={i}>
+                              <td>{clockLabel(p.timestamp)}</td>
+                              <td>
+                                {p.q025 == null ? "—" : euroPerLiter(p.q025)}
+                              </td>
+                              <td>
+                                {p.q50 == null ? "—" : euroPerLiter(p.q50)}
+                              </td>
+                              <td>
+                                {p.q975 == null ? "—" : euroPerLiter(p.q975)}
+                              </td>
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                    </div>
+                  )}
+                </div>
+              );
+            })}
         </section>
       )}
       <footer className="mt-6 text-xs leading-relaxed text-slate-400">
@@ -475,23 +537,59 @@ export function ReadEdition() {
         onClose={() => setSelected(null)}
       >
         <p className="mb-3 text-sm text-slate-400">
-          Tagesverlauf aus dem lokalen Puffer — fehlende Meldungen bleiben leer.
+          Tagesverlauf aus dem lokalen Puffer — fehlende Meldungen bleiben
+          leer.
         </p>
         {detailError ? (
           <p role="alert">Tagesverlauf gerade nicht erreichbar.</p>
         ) : !series ? (
           <p>Verlauf wird geladen …</p>
         ) : (
-          <div className="grid grid-cols-3 gap-2 sm:grid-cols-6">
-            {series.hours.map((h) => (
-              <div key={h.hour} className="rounded-lg bg-slate-800 p-2">
-                <span>{countLabel(Number(h.hour))} Uhr</span>
-                <p className="text-sm">
-                  {h.value == null ? "—" : euroPerLiter(h.value)}
-                </p>
+          <>
+            <div className="grid grid-cols-3 gap-2 sm:grid-cols-6">
+              {series.hours.map((h) => (
+                <div key={h.hour} className="rounded-lg bg-slate-800 p-2">
+                  <span>{countLabel(Number(h.hour))} Uhr</span>
+                  <p className="text-sm">
+                    {h.value == null ? "—" : euroPerLiter(h.value)}
+                  </p>
+                </div>
+              ))}
+            </div>
+            <dl className="mt-3 grid grid-cols-1 gap-2 text-sm sm:grid-cols-3">
+              <div className="rounded-lg border border-slate-800 p-2">
+                <dt className="text-slate-400">Tages-Tief</dt>
+                <dd>
+                  {series.day_min
+                    ? `${euroPerLiter(series.day_min.value ?? 0)}${
+                        series.day_min.at ? ` · ${series.day_min.at} Uhr` : ""
+                      }`
+                    : "—"}
+                </dd>
               </div>
-            ))}
-          </div>
+              <div className="rounded-lg border border-slate-800 p-2">
+                <dt className="text-slate-400">Tages-Hoch</dt>
+                <dd>
+                  {series.day_max
+                    ? `${euroPerLiter(series.day_max.value ?? 0)}${
+                        series.day_max.at ? ` · ${series.day_max.at} Uhr` : ""
+                      }`
+                    : "—"}
+                </dd>
+              </div>
+              <div className="rounded-lg border border-slate-800 p-2">
+                <dt className="text-slate-400">Letzte Meldung</dt>
+                <dd>
+                  {series.last_reported_price
+                    ? `${euroPerLiter(series.last_reported_price.value ?? 0)} · ${ageLabel(
+                        series.last_reported_price.timestamp,
+                        now,
+                      )}`
+                    : "—"}
+                </dd>
+              </div>
+            </dl>
+          </>
         )}
         {selected?.maps_url && /^https:\/\//.test(selected.maps_url) && (
           <a
@@ -505,5 +603,40 @@ export function ReadEdition() {
         )}
       </BottomSheet>
     </div>
+  );
+}
+function StationRow({
+  station,
+  now,
+  onSelect,
+}: {
+  station: Station;
+  now: number;
+  onSelect: (station: Station) => void;
+}) {
+  const freshness = freshnessOf(station);
+  const open = station.status === "open" && station.price !== null;
+  return (
+    <li className="py-3">
+      <button
+        className="flex w-full items-center justify-between gap-3 text-left"
+        onClick={() => onSelect(station)}
+      >
+        <span className="flex min-w-0 items-center gap-2">
+          <span
+            aria-hidden="true"
+            className={`h-2 w-2 shrink-0 rounded-full ${FRESHNESS_DOT[freshness]}`}
+          />
+          <span className="min-w-0 break-words">{station.name}</span>
+        </span>
+        <strong className="shrink-0">
+          {open ? euroPerLiter(station.price!) : "Kein offener Preis"}
+        </strong>
+      </button>
+      <p className="mt-1 text-xs text-slate-400">
+        {open ? "Als geöffnet gemeldet" : "Nicht als geöffnet gemeldet"} ·{" "}
+        {FRESHNESS_WORD[freshness]} · {ageLabel(station.last_seen_ts ?? station.observed_at, now)}
+      </p>
+    </li>
   );
 }

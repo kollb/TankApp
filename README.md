@@ -4,7 +4,7 @@ TankApp beantwortet mit echten Tankstellenpreisen drei Fragen: **Jetzt oder
 warten? Hier oder woanders? Heute oder später?** Preisbeobachtung,
 Modellprognose und persönliche Tankbilanz bleiben dabei getrennt.
 
-> Stand: 04.12.2026 · App-Version **0.87.0**
+> Stand: 04.12.2026 · App-Version **0.88.0**
 > [Dokumentation](docs/README.md) · [Offene Aufgaben](docs/planung/TODO.md) ·
 > [Release-Historie](docs/releases/CHANGELOG.md) · [Mitwirken](CONTRIBUTING.md)
 
@@ -60,7 +60,7 @@ engine/       Aufbereitung, Modelle, Bootstrap und Backtest
 data-tools/   Collector, Upload, Archiv-Sync und Datenpflege
 analysis/     Offline-Selektion und Analysewerkzeuge
 web/          React-GUI sowie Unit- und Browser-Tests
-rp2/          NAS-Proxy, Prognose-Cache und Fallback-GUI
+rp2/          NAS-Proxy, Prognose-Cache und Leseausgabe (einzige RP2-Oberfläche)
 ops/          Deployment, Backup und Qualitätsmessung
 tests/        Python-Tests
 docs/         Thematische Dokumentation; Einstieg: docs/README.md

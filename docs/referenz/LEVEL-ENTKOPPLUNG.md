@@ -1,6 +1,6 @@
 # Tagesform und Niveau — Phase 2: Entkopplung
 
-> Stand: 04.12.2026 · Phase 2 der Niveau-Korrektur · App-Version **0.87.0** ·
+> Stand: 04.12.2026 · Phase 2 der Niveau-Korrektur · App-Version **0.88.0** ·
 > Beleg für die beabsichtigte Prognoseänderung (R5-Nachweis)
 
 ## Inhaltsverzeichnis

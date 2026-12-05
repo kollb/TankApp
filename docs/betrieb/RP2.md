@@ -95,8 +95,8 @@ rp2/
 ├── tankapp-fallback-gui.service     # systemd-Unit für die GUI
 ├── tankapp-forecast-cache.service   # systemd-Unit für den Cache
 ├── journald.conf.d/                 # Drop-in-Beispiel: Journal-Cap 50M (G2)
-├── dist/                            # extern gebautes React-Bundle (gitignored)
-└── templates/                       # installierte Ausgabe, Notausgabe ohne Build
+├── dist/                            # gebautes React-Bundle (seit 0.88.0 versioniert)
+└── templates/                       # installierte Ausgabe (nur React-Bundle)
 ```
 
 Dokumentation liegt ausschließlich in `docs/` — diese Datei. Die alten
@@ -293,18 +293,29 @@ http://<RP2-IP>:8000
 - NAS bereit: vollständige NAS-GUI. Bei späterem Ausfall bleibt der Tab
   erhalten; nur Stationen/Preise haben einen kompatiblen lokalen Ersatz.
   Persönliche Eingaben bleiben im Tab, vorgemerkte Belege in IndexedDB.
-- NAS nicht bereit: Fallback-GUI v5 („Lesemodus · RP2“, seit 26.09.2026
-  so benannt), nur Preisvergleich,
-  Tagesstreifen und Stationsliste. Ein veralteter ausgewählter Preis heißt
-  „Preis-Momentaufnahme“, selbst wenn eine andere Station frisch meldet.
-  Drei Fakten: „Jetzt hier“ · „Fensterentscheidung — nur auf dem NAS“ ·
-  „Frische Preise“. Werkstatt: beschreibende Quantile mit Gültigkeitshinweis,
-  Rohdaten und Pufferstatus. Keine Tank-/Warteaktion, kein bestes Fenster.
-- Kraftstoff, Ort, Tankmenge (10–100 L), Sortierung und Darstellung bleiben
-  lokale Präferenzen. Ein Pi-Tab pollt weiterhin seinen Pi-Vertrag und lädt
-  bei NAS-Wiederkehr **nicht automatisch** neu. „NAS bereit — Ansicht öffnen“
-  ist der ausdrückliche Wechsel; auch der noch fokussierte Tankmengenwert
-  wird vorher gesichert. Bei Speicherfehler bleibt die Ansicht stehen.
+- NAS nicht bereit: Leseausgabe **v6.0** („Lesemodus · RP2“, einzige
+  Oberfläche seit 04.12.2026 — die eingebettete Python-Notausgabe ist
+  entfernt). Ohne gebautes Bundle antwortet `/` mit einem ehrlichen 503
+  und Bauanleitung; die JSON-API läuft trotzdem. Nur Preisvergleich,
+  Tagesstreifen und Stationsliste mit Fresh-first-Ranking: frische Meldungen
+  (offen, Preis, ≤ 30 Min) zuerst nach Preis, danach der eingeklappte
+  Abschnitt „Ältere / geschlossene Meldungen“. Ein veralteter ausgewählter
+  Preis heißt „Kein frischer Preis — letzte Meldung …“ statt einer
+  stillen Bestpreis-Behauptung. Drei Fakten: „Jetzt hier“ · „Frische
+  Preise“ · „Tank reicht? — nur in der Vollversion“. Mehr-Reiter:
+  beschreibende Quantile mit Gültigkeitsgründen (`validity_reasons`:
+  `stale_forecast`, `no_calibration`, `low_coverage`, `missing_points`).
+  Keine Tank-/Warteaktion, kein bestes Fenster.
+- Kraftstoff, Ort, Sortierung und Darstellung bleiben lokale Präferenzen.
+  Ein Pi-Tab pollt weiterhin seinen Pi-Vertrag und lädt bei NAS-Wiederkehr
+  **nicht automatisch** neu. „NAS bereit — Ansicht öffnen“ ist der
+  ausdrückliche Wechsel; dabei werden Kraftstoff und Ort in den Namespace
+  gesichert, den die Vollversion tatsächlich liest (`tankapp.v2.fuel` /
+  `tankapp.v2.city`, mit dem Stadtnamen als Wert — so filtert die
+  NAS-Stationsliste). Eine Tankmenge gibt es in der Leseausgabe bewusst
+  nicht: In der Vollversion kommen Mengen aus dem Profil, und ein zuvor
+  getippter Wert ohne Abnehmer wäre eine Scheinsicherung. Bei
+  Speicherfehler bleibt die Ansicht stehen.
 - NAS und Pi müssen gemeinsam aktualisiert werden; die Modusbindung gilt
   für die Oberflächen ab 0.61.0 / RP2 v5, nicht rückwirkend für alte Tabs.
 
@@ -333,10 +344,10 @@ Im Fallback-Modus beantwortet der RP2 dieselben Pfade selbst (JSON, nur lesend):
 | `/` | Fallback-GUI (HTML) bzw. proxyste NAS-GUI |
 | `/?fallback=1` | Fallback erzwingen, auch bei erreichbarem NAS |
 | `/api/v1/health` | Status: NAS, Preise, Prognosen, Metadaten, Collector |
-| `/api/v1/stations?fuel=e10` | alle Stationen mit Preisen und echtem Datenalter |
-| `/api/v1/forecasts?fuel=e10` | gecachte Prognosen + 24-h-Zusammenfassung |
+| `/api/v1/stations?fuel=e10` | alle Stationen mit Preisen und echtem Datenalter (`age_minutes`, `last_seen_ts`, `freshness`, `rank_group`; dazu `fresh_max_minutes` und die Zählung `groups: {fresh, older_closed}`) |
+| `/api/v1/forecasts?fuel=e10` | gecachte Prognosen + 24-h-Zusammenfassung; je Prognose `valid_for_display` sowie `validity`/`validity_reasons` (Anzeige-, keine Entscheidungsfreigabe) |
 | `/api/v1/decide?fuel=e10&liters=40` | Preisvergleich; `action=no_advice`, `decision_ready=false`, keine Fenster |
-| `/api/v1/series?station=<uuid>&fuel=e10` | Tagesverlauf 06–24 Uhr einer Station aus dem Puffer (je Stunde die letzte offene Meldung, `null` ohne Meldung; dazu `min`/`max`/`now`) |
+| `/api/v1/series?station=<uuid>&fuel=e10` | Tagesverlauf 06–24 Uhr einer Station aus dem Puffer (je Stunde die letzte offene Meldung, `null` ohne Meldung; dazu `day_min`/`day_max` über **alle** gültigen offenen Tagesmeldungen und `last_reported_price` mit Alter in Minuten) |
 | `/api/v1/nas-check` | NAS sofort neu prüfen (auch im Proxy-Modus) |
 
 **Versionierter Modus pro Tab (kein globales Modus-Cookie):**
@@ -519,23 +530,10 @@ ss -tulnp | grep 8000
 
 ## Template-Updates
 
-Seit 0.70.1 wird die React-Leseausgabe außerhalb des RP2 gebaut. Auf dem
-RP2 sind weder Node noch npm erforderlich. Die Ressourcenfreigabe wurde
-vom Auftraggeber bestätigt; die Softwaretests ersetzen keine neue
-Hardwaremessung.
-
-Auf dem Entwicklungs-/Deployment-Rechner (Node 22):
-
-```bash
-npm --prefix web ci
-npm --prefix web run build
-# Nur das RP2-Bundle bei bereits geprüften Typen:
-npm --prefix web run build:rp2
-# Zielhostname und Checkout-Pfad an die Installation anpassen:
-rsync -av rp2/dist/ pi@rp2:~/TankApp/rp2/dist/
-```
-
-Danach auf dem RP2 den zugehörigen Code aktualisieren und neu starten:
+Seit 0.88.0 ist das gebaute RP2-Bundle (`rp2/dist/`) **versioniert** im
+Repository (Build deterministisch, ~270 KB). Auf dem RP2 sind weder Node
+noch npm erforderlich — der Deploy ist ein `git pull` und ein Service-
+Neustart:
 
 ```bash
 cd ~/TankApp && git pull
@@ -543,18 +541,39 @@ sudo systemctl restart tankapp-fallback-gui
 curl -fsS 'http://127.0.0.1:8000/?fallback=1' | grep pi-assets
 ```
 
+Die CI baut bei jeder Änderung von `web/` frisch und bricht ab, wenn das
+eingecheckte `rp2/dist` von dem Web-Stand abweicht („RP2-Bundle ist frisch
+eingecheckt“ in `tests.yml`) — ein Deploy vergisst das Bundle also nie.
+Die Ressourcenfreigabe wurde vom Auftraggeber bestätigt; die
+Softwaretests ersetzen keine neue Hardwaremessung.
+
+Nur wer den Web-Code selbst ändert, baut das Bundle lokal mit (Node 22):
+
+```bash
+npm --prefix web ci
+npm --prefix web run build:rp2
+# Ergebnis committen — es ist Teil des Deploy-Vertrags.
+```
+
+Danach auf dem RP2 wie oben: `git pull` + Neustart. Der rsync-Schritt
+entfällt seit 0.88.0.
+
 `install_read_edition` kopiert zuerst die gehashten Dateien aus `rp2/dist`
 nach `rp2/templates/pi-assets/`, zuletzt wird `index.html` atomar ersetzt.
-Beide Verzeichnisse sind Build-/Installationsartefakte, nicht versioniert.
-Alte Asset-Hashes bleiben für offene Tabs erhalten. Sie können bei einer
-Wartung nach Schließen aller alten Tabs aus `templates/pi-assets` entfernt
-werden; ein Neustart installiert die aktuellen Dateien erneut.
+`rp2/templates/` (installierte Ausgabe) ist ein Installationsartefakt und
+nicht versioniert; `rp2/dist/` dagegen schon. Alte Asset-Hashes bleiben für
+offene Tabs erhalten. Sie können bei einer Wartung nach Schließen aller
+alten Tabs aus `templates/pi-assets` entfernt werden; ein Neustart
+installiert die aktuellen Dateien erneut.
 
-Ohne `rp2/dist/index.html` und `rp2/dist/pi-assets` installiert der Server
-weiterhin die eingebettete Notausgabe mit Inhalts-Hash-Marker. Zum Rollback
-kann `rp2/dist` außerhalb des Checkouts gesichert und entfernt werden;
-der nächste Neustart stellt die Notausgabe her. Kein CDN und keine
-NAS-Verbindung sind zum Start der Leseausgabe nötig.
+Ohne `rp2/dist/index.html` und `rp2/dist/pi-assets` antwortet `/` seit
+RP2 v6.0 mit einem ehrlichen 503 (seit 0.88.0 mit dem Git-Pull-Hinweis
+statt der rsync-Anleitung) — die frühere eingebettete Notausgabe ist
+entfernt; es gibt genau eine Oberfläche. Zum Rollback kann `rp2/dist`
+außerhalb des Checkouts gesichert und entfernt werden; der Service startet
+dann trotzdem (die JSON-API läuft) und `/` erklärt den Zustand, statt
+still eine veraltete Seite zu zeigen. Kein CDN und keine NAS-Verbindung
+sind zum Start der Leseausgabe nötig.
 
 Die React-Ausgabe nutzt ausschließlich lesende `pi-v1`-Anfragen. Ihr
 `/pi-assets/`-Namensraum bleibt auch nach NAS-Rückkehr lokal. Erst ein
@@ -569,7 +588,7 @@ Der RP2 läuft auf einer SD-Karte; Schreibzugriffe sind deshalb begrenzt.
 | Quelle | Verhalten | Wartung |
 |---|---|---|
 | `/tmp/tankapp_cache/cache.log` | Ring-Cap **1 MB** (`CACHE_LOG_MAX_BYTES`): wird die Grenze überschritten, bleibt nur die jüngere Hälfte plus Markierungszeile | keine — wächst nicht mehr unbegrenzt (Fix G1, Version 0.10.0) |
-| `/tmp/tankapp_cache/last_forecasts.json` | atomar überschrieben, feste Größe | keine |
+| `/tmp/tankapp_cache/last_forecasts.json` | atomar überschrieben; Antwortgröße **16 MiB** (`CACHE_MAX_RESPONSE_BYTES`) — größere NAS-Antworten werden verworfen, bevor sie den Speicher füllen; Einträge ohne `station_id`/`fuel` werden schon vor dem Schreiben aussortiert | keine |
 | `/dev/shm/tankapp/*.jsonl` | Ringpuffer im RAM, `RING_DAYS=7` | keine SD-Schreiblast; Inhalt liegt zusätzlich in InfluxDB |
 | journald (`tankapp-fallback-gui`, `tankapp-forecast-cache`) | `SystemMaxUse=50M` + `SystemMaxFileSize=10M` durch das Drop-in [rp2/journald.conf.d/50-tankapp-journal.conf](../../rp2/journald.conf.d/50-tankapp-journal.conf) | Einmal installieren (siehe [Journal-Größe begrenzen](#journal-größe-begrenzen-sd-karte-schonen)); Zwischendurch `journalctl --vacuum-size=50M` (Fix G2, Version 0.11.0) |
 | `/tmp/tankapp_cache` nach Reboot | `/tmp` ist flüchtig → bis zum ersten erfolgreichen Fetch zeigt der Fallback ehrlich „keine Prognose“ (`CACHE_REBOOT_HINT`) | **entschieden (G4, 0.29.0): bleibt so** — der häufigere SD-Schreibzugriff wäre teurer als ein in Minuten wieder gefüllter Puffer; die Startzeile von `cache_forecasts.py` (`boot_state_note()`) nennt den Zustand in `cache.log` und `systemctl status`. Preise aus `/dev/shm` sind nach tmpfs-Mount ebenfalls erst nach dem nächsten Poll da |

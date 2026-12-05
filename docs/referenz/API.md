@@ -1420,6 +1420,16 @@ Für RP2 Fallback-GUI Cache, nur 24h Horizonte (ohne 3d/7d):
 {"generated_at": "...", "count": 20, "forecasts": [{"station_id": "...", "city": "...", "fuel": "e10", "origin": "...", "points": [...]}, ...]}
 ```
 
+Der RP2-Fallback berechnet seit RP2 v6.0 aus diesem Payload je Prognose
+neben `valid_for_display` zusätzlich `validity` und `validity_reasons`
+(Anzeigegründe, deterministisch angeordnet): `stale_forecast`,
+`no_calibration`, `low_coverage`, `missing_points`. Das sind
+Anzeige-Gründe, keine Entscheidungsfreigabe — `decision_ready` bleibt
+`false`. Der Cache-Dienst (`rp2/cache_forecasts.py`) verwirft fehlerhafte
+Einträge (fehlende `station_id`/`fuel`) bereits vor dem Schreiben und
+begrenzt die Antwortgröße. Details:
+[RP2.md](../betrieb/RP2.md#fallback-api-und-umschaltzeiten).
+
 ## Heatmap (B3.9)
 
 `GET /api/v1/heatmap?city=Frankfurt&fuel=e10&kind=probability&weeks=6&basis=hour&station_id=uuid`

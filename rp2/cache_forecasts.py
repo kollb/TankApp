@@ -12,6 +12,12 @@ import urllib.error
 import urllib.request
 from datetime import datetime, timezone
 from pathlib import Path
+import importlib.util
+
+_RM_PATH = Path(__file__).resolve().parent / "read_model.py"
+_spec = importlib.util.spec_from_file_location("read_model", _RM_PATH)
+read_model = importlib.util.module_from_spec(_spec)
+_spec.loader.exec_module(read_model)
 
 # Konfiguration ueber Umgebungsvariablen (systemd: Environment=NAS_IP=...)
 NAS_IP = os.environ.get("NAS_IP", "")
@@ -26,6 +32,13 @@ LOG_FILE = CACHE_DIR / "cache.log"
 # des RP2 zusätzlich Schreibverschleiß). Ring-Cap: ab dieser Größe wird nur die
 # jüngere Hälfte behalten.
 LOG_MAX_BYTES = int(os.environ.get("CACHE_LOG_MAX_BYTES", str(1024 * 1024)))
+
+# G5: Antwortgroesse begrenzen — ein NAS, das versehentlich/kaputt eine riesige
+# Antwort liefert, wuerde sonst komplett in den Speicher gelesen (und dann auf
+# die SD-Karte geschrieben). 16 MiB ist grosszuegig (echte Payloads: wenige 100 KB).
+MAX_RESPONSE_BYTES = int(
+    os.environ.get("CACHE_MAX_RESPONSE_BYTES", str(16 * 1024 * 1024))
+)
 
 # Stelle sicher, dass Cache-Verzeichnis existiert
 CACHE_DIR.mkdir(parents=True, exist_ok=True)
@@ -87,20 +100,36 @@ def cache_forecasts():
     try:
         with urllib.request.urlopen(NAS_URL, timeout=10) as response:
             if response.status == 200:
-                data = json.loads(response.read().decode("utf-8"))
+                raw = response.read(MAX_RESPONSE_BYTES + 1)
+                if len(raw) > MAX_RESPONSE_BYTES:
+                    log(
+                        f"[WARN] NAS-Antwort groesser als "
+                        f"{MAX_RESPONSE_BYTES} Bytes — nichts gecacht."
+                    )
+                    return False
+                data = json.loads(raw.decode("utf-8"))
 
                 # Payload validieren, bevor gecacht wird: Ein Dict ohne die
                 # „forecasts“-Liste (z. B. ein Fehler- oder halbes Payload)
                 # würde andernfalls als Cache durchgehen und die Fallback-GUI
                 # mit „Prognose-Cache fehlt“ verärgern — ohne dass das NAS
                 # schuld ist.
-                if not isinstance(data, dict) or not isinstance(
-                    data.get("forecasts"), list
-                ):
+                try:
+                    data, stats = read_model.sanitize_forecasts(data)
+                except ValueError as exc:
                     log(
-                        "⚠️  NAS-Antwort ohne 'forecasts'-Liste — "
+                        f"[WARN] NAS-Antwort unbrauchbar ({exc}) — "
                         "nichts gecacht (NAS-Payload prüfen)."
                     )
+                    return False
+                if stats["dropped"]:
+                    log(
+                        f"[WARN] {stats['dropped']} Prognose-Eintraege "
+                        f"verworfen (fehlende station_id/fuel), "
+                        f"{stats['kept']} behalten."
+                    )
+                if stats["kept"] == 0 and stats["dropped"] > 0:
+                    log("[WARN] Alle Prognose-Eintraege unbrauchbar — nichts gecacht.")
                     return False
 
                 # Füge Metadaten hinzu
@@ -114,23 +143,23 @@ def cache_forecasts():
                 os.replace(tmp, CACHE_FILE)
 
                 log(
-                    f"✅ Prognosen gecached: {data.get('count', 0)} Stationen, "
+                    f"[OK] Prognosen gecached: {stats['kept']} Stationen, "
                     f"generiert: {data.get('generated_at')}"
                 )
                 return True
             log(
-                f"⚠️  NAS antwortete mit Status {response.status} — "
+                f"[WARN] NAS antwortete mit Status {response.status} — "
                 f"nichts gecacht (Endpunkt: {NAS_URL})"
             )
             return False
     except (urllib.error.URLError, urllib.error.HTTPError, OSError) as e:
-        log(f"⚠️  NAS nicht erreichbar: {type(e).__name__}")
+        log(f"[WARN] NAS nicht erreichbar: {type(e).__name__}")
         return False
     except json.JSONDecodeError as e:
-        log(f"⚠️  Ungültige JSON-Antwort: {e}")
+        log(f"[WARN] Ungueltige JSON-Antwort: {e}")
         return False
     except Exception as e:
-        log(f"⚠️  Unerwarteter Fehler: {type(e).__name__}: {e}")
+        log(f"[ERROR] Unerwarteter Fehler: {type(e).__name__}: {e}")
         return False
 
 
@@ -141,7 +170,7 @@ def main():
 
     if not NAS_IP and "NAS_URL" not in os.environ:
         log(
-            "❌ Keine NAS-IP konfiguriert. Setze NAS_IP in "
+            "[ERROR] Keine NAS-IP konfiguriert. Setze NAS_IP in "
             "/etc/systemd/system/tankapp-forecast-cache.service.d/nas.conf "
             "oder starte mit NAS_IP=192.168.x.y python3 cache_forecasts.py"
         )
@@ -161,7 +190,7 @@ def main():
             log("Cache-Service beendet")
             break
         except Exception as e:
-            log(f"⚠️  Fehler in Hauptschleife: {e}")
+            log(f"[ERROR] Fehler in Hauptschleife: {e}")
             time.sleep(60)  # Warte vor neuem Versuch
     return 0
 

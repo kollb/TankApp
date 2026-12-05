@@ -78,6 +78,18 @@ jobs:
       - run: npm --prefix web ci
       - run: npm --prefix web test
       - run: npm --prefix web run build
+      # Der Pi deployt per `git pull`: das eingecheckte rp2/dist MUSS zum
+      # Web-Stand passen. Der rp2-Bundle-Build ist deterministisch — ein
+      # Diff heißt, web/ wurde geändert, ohne das frische Bundle mitzu-
+      # committen. `git status --porcelain` erfasst auch neue Hashes.
+      - name: RP2-Bundle ist frisch eingecheckt
+        run: |
+          stale=$(git status --porcelain -- rp2/dist)
+          if [ -n "$stale" ]; then
+            echo "::error::rp2/dist ist veraltet. Lokal bauen und committen: npm --prefix web run build:rp2"
+            echo "$stale"
+            exit 1
+          fi
       - name: RP2-Leseausgabe für Deployment bereitstellen
         uses: actions/upload-artifact@v7
         with:
