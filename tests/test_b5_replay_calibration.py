@@ -11,6 +11,7 @@ Stufe nur mit vollständigem Vertragskontext und bestandener Conformal-Abnahme
 
 from __future__ import annotations
 
+import dataclasses
 import datetime as dt
 import json
 from pathlib import Path
@@ -1233,7 +1234,15 @@ def test_fold_reports_refresh_waiting_and_does_not_patch_archive(tmp_path, monke
         workdir=tmp_path / "fold",
     )
     assert "replay_refresh_failed: insufficient_history" in fold.error
-    assert observed["offline_config"] is cfg
+    # S2: Der Fold uebergibt dem Refresh die **Replay-Config** -- dieselbe
+    # Config, nur mit dem Replay-Default fuer ``quantiles_before_projection``
+    # (``app.replay.replay_config``). Alles andere bleibt identisch.
+    seen = observed["offline_config"]
+    assert seen is not cfg
+    assert dataclasses.replace(
+        seen, quantiles_before_projection=False
+    ) == cfg
+    assert seen.quantiles_before_projection is True
     assert app.history.prepare_archive is original
 
 

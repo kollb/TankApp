@@ -606,6 +606,10 @@ def run_backtest(
                 model = fit(item, origin, cfg)
                 # B0: Pfade mitnehmen — die Quantile sind mit und ohne
                 # ``return_paths`` dieselben; aus den Pfaden kommt der PIT.
+                # Die Pfade fliessen in den PIT (``rows["pit"]``) und von
+                # dort in die Kalibrierung — hier ist ``paths_not_needed``
+                # deshalb bewusst NICHT gesetzt: der Quantil-Modus bleibt
+                # auf diesem Pfad aus.
                 forecast, paths = predict(
                     model,
                     index=target,
@@ -721,6 +725,9 @@ def run_backtest(
                 if not h_observed.any():
                     horizon_folds[horizon_hours]["no_common_observations"] += 1
                     continue
+                # Mehrtage-PIT ist Diagnose (``h_rows["pit"]``); die
+                # Kalibrierung haengt am 24-h-Zweig. Hier darf der
+                # Quantil-Modus deshalb arbeiten.
                 h_forecast, h_paths = predict(
                     model,
                     index=h_target,
@@ -747,9 +754,19 @@ def run_backtest(
                 h_rows["timestamp"] = h_rows.index.map(lambda time: time.isoformat())
                 h_rows["horizon_hours"] = horizon_hours
                 h_positions = np.flatnonzero(h_valid.to_numpy())
-                h_rows["pit"] = pit_values(
-                    h_paths[:, h_positions], h_rows["actual"].to_numpy(dtype=float)
-                )
+                # Im Quantil-Modus (``paths_not_needed=True`` oben) sind die
+                # Pfade NICHT projiziert; ein daraus gerechneter PIT waere
+                # still eine andere Verteilung. Dieses Feld ist reine
+                # Diagnose — im Quantil-Modus bleibt es deshalb leer, statt
+                # eine Zahl zu behaupten, die nicht zur Veroeffentlichung
+                # passt. Die Kalibrierung haengt am 24-h-Zweig (dort wird
+                # pfadweise projiziert).
+                if bool(getattr(cfg, "quantiles_before_projection", False)):
+                    h_rows["pit"] = np.nan
+                else:
+                    h_rows["pit"] = pit_values(
+                        h_paths[:, h_positions], h_rows["actual"].to_numpy(dtype=float)
+                    )
                 h_rows["regime_break_spanned"] = _spanned(
                     station_breaks, training_start, h_rows.index
                 )

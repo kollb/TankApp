@@ -822,6 +822,10 @@ def _run(task: tuple) -> dict[str, Any]:
             model,
             hours=hours,
             return_paths=True,
+            # Die Draw-Veröffentlichung braucht die Pfade; im Replay gilt
+            # ``quantiles_before_projection=True`` (``app.replay.replay_config``),
+            # der Modus muss hier also explizit aus bleiben.
+            paths_not_needed=False,
             shared_draws=shared,
             day_pair=bool(_STATE.get("day_pair", True)),
             kind=model_kind,

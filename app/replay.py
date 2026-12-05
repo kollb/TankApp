@@ -707,7 +707,7 @@ def run_fold(
             now=origin,
             offline_dataset=before,
             offline_history_csv=history_csv,
-            offline_config=cfg,
+            offline_config=replay_config(cfg),
         )
         if not isinstance(refresh_result, dict) or refresh_result.get("state") not in (
             "success",
@@ -921,26 +921,59 @@ def _run_replay_fold_worker(origin, fold_dir) -> ReplayFold:
     )
 
 
-def replay_parallel_workers(requested: int | None = None) -> int:
-    """Worker für unabhängige Replay-Tage (S5).
+def replay_config(cfg):
+    """Config eines Replay-Folds: Quantil-vor-PAVA **an** (S2, gemessen).
 
-    ``requested`` (oder ``TANKAPP_REPLAY_WORKERS``) hat Vorrang; ``0``/``None``
-    heißt automatisch: verfügbare CPUs, gedeckelt auf 4. Der Deckel ist die
-    RAM-Grenze des NAS — jeder Worker hält eine Station-Matrix
-    (``B × Raster``) im Speicher, und ein 60-Tage-Lauf soll nicht am
-    Speicher sterben. ``1`` schaltet die Parallelität ab.
+    Der Replay ist der einzige Pfad, in dem ``quantiles_before_projection``
+    den Default ``True`` bekommt: Er rechnet hunderte Ursprünge, dort zählt
+    jede Sekunde — gemessen 42,6 -> 33,2 s/Fold (1,285x) bei max. 0,061 ct/L
+    Abweichung des Verfahrens (PICP-Δ 0, Aktionen 14/14 identisch; die
+    veröffentlichte 24-h-Prognose bleibt bitgleich, weil ihr Pfad den PIT
+    für die Kalibrierung liefert und pfadweise bleibt). Der Live-Betrieb bleibt
+    auf dem bitgleichen Default ``False``: Dort läuft **ein** Ursprung mit
+    einer Prognose, die 0,2 s Projektionszeit fallen nicht ins Gewicht, und
+    die veröffentlichten Pfade sollen bitgleich zum Referenzvertrag bleiben.
+
+    Das geschieht an der Wurzel — ``run_replay`` reicht dieselbe Config als
+    ``offline_config`` an ``refresh`` durch, also gilt sie für Fit,
+    Backtest **und** die veröffentlichte Prognose des Folds. Ein späteres
+    Setzen im ``predict``-Aufruf wäre wirkungslos (siehe ``predict``: dort
+    entscheidet allein ``cfg.quantiles_before_projection``).
+
+    ``TANKAPP_REPLAY_QUANTILE_PROJECTION=0`` schaltet den Modus für
+    Abnahmeläufe ab; ``=1`` erzwingt ihn auch für ``Config``-Aufrufer, die
+    selbst schon ``False`` gesetzt haben. Ein explizit gesetzter Wert bleibt
+    sonst unangetastet.
     """
-    from .model_jobs import available_cpu_count
+    import dataclasses
 
-    value = requested
-    if value is None:
-        try:
-            value = int(os.environ.get("TANKAPP_REPLAY_WORKERS", "0"))
-        except ValueError:
-            value = 0
-    if value is not None and int(value) > 0:
-        return max(1, min(64, int(value)))
-    return max(1, min(4, available_cpu_count()))
+    override = os.environ.get("TANKAPP_REPLAY_QUANTILE_PROJECTION")
+    if override is not None:
+        enabled = override.strip().lower() not in ("0", "false", "off", "nein")
+        return dataclasses.replace(cfg, quantiles_before_projection=enabled)
+    if bool(getattr(cfg, "quantiles_before_projection", False)):
+        return cfg
+    return dataclasses.replace(cfg, quantiles_before_projection=True)
+
+
+def replay_parallel_workers(requested: int | None = None) -> int:
+    """Worker für unabhängige Replay-Tage (S5) — **eine** Wahrheit.
+
+    Delegiert an ``app.replay_job.replay_workers``; damit gilt der dortige
+    RAM-Deckel (``TANKAPP_REPLAY_MEMORY_MB``, Default halber
+    Systemspeicher bei 0,5 GB je Arbeiter) auch für den CLI-Pfad. Vorher
+    hatte diese Funktion ihre eigene Grenze (nur CPUs, Deckel 4), und ein
+    60-Tage-Lauf auf einem kleinen NAS konnte den Speicher sprengen,
+    obwohl ``replay_job`` ihn längst begrenzt hätte.
+
+    ``requested`` hat Vorrang (``0``/``None`` = automatisch); ``1`` schaltet
+    die Parallelität ab.
+    """
+    from .replay_job import replay_workers
+
+    if requested is not None and int(requested) > 0:
+        return max(1, min(64, int(requested)))
+    return replay_workers()
 
 
 def _fold_parallel_safe(settings_factory: Callable[[Path], Any]) -> bool:

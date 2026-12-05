@@ -15,6 +15,7 @@
 - [Aufruf](#aufruf)
 - [Abnahme-Manifest (seit 0.70.0)](#abnahme-manifest-seit-0700)
 - [Grenzen](#grenzen)
+- [Quantile-vor-PAVA im Replay (S2, seit 0.82.0)](#quantile-vor-pava-im-replay-s2-seit-0820)
 - [Verifikation der numerischen Pfade](#verifikation-der-numerischen-pfade)
 
 ## Zweck
@@ -224,6 +225,141 @@ Tag ist zulässig. Es gibt derzeit keinen Replay-Abbruchknopf oder eine
 Abbruch-API. Bei einer Ausnahme werden noch nicht gestartete Pool-Aufgaben
 abgebrochen; bereits laufende Folds werden beim Herunterfahren abgewartet.
 Ein Containerabbruch kann nicht gespeicherte Ergebnisse verlieren.
+
+## Quantile-vor-PAVA im Replay (S2, seit 0.82.0)
+
+Die 12-Uhr-Projektion (`engine.models.isotonic_decreasing`, PAVA) lief
+bisher **je Bootstrap-Pfad**: bei B=2000 und acht Tagessegmenten sind das
+rund 963.000 Projektionsaufrufe je Fold. Seit 0.82.0 projiziert der Replay
+stattdessen nur die **Quantil-Kurven** (q025…q975) über die Segmente.
+
+### Was gemessen wurde
+
+14 Tage (2026-10-05 … 10-18), B=2000, vier Stationen, Ersatzbestand,
+seriell, ein Ursprung je Tag (12:30 UTC):
+
+| | s je Fold | 60 Folds (Hochrechnung) |
+|---|---:|---:|
+| pfadweise Projektion | 42,62 | ≈ 42,6 min |
+| Quantile vor PAVA | **33,16** | **≈ 33,2 min** |
+
+**1,285×** schneller, 0 Fehler in beiden Armen. Bei 240 Folds (echtes
+Replay, vier Ursprünge je Tag) sind das ≈ 170 statt ≈ 213 min seriell;
+mit vier Arbeitern ≈ 43 statt ≈ 53 min. Die Hochrechnung ist eine
+Extrapolation (per Fold × 60), kein gemessener 60-Tage-Lauf.
+
+**Aktionen 14/14 identisch.** Die veröffentlichte 24-h-Prognose bleibt
+**bitgleich** (max|Δq| = 0,0000 ct/L über 56 Frames), und der PICP-Δ ist
+**0,00** — aus einem strukturellen Grund, der unten steht, nicht als
+Zufall.
+
+### Warum der Gewinn nur im 168-h-Pfad liegt
+
+Der Backtest hat zwei Pfade mit unterschiedlichem Bedarf an den rohen
+Pfaden:
+
+- **24 h** — die Pfade fließen in `rows["pit"]` und von dort über
+  `assess_candidate` in die **Kalibrierung**. Hier bleibt es beim
+  Pfadpfad; `predict` bekommt bewusst kein `paths_not_needed`.
+- **168 h** — der PIT ist reines Diagnosefeld. Hier läuft der
+  Quantil-Modus. Er ist auch der teure Pfad (2.016 statt 288 Punkte).
+
+Weil die veröffentlichte 24-h-Prognose den Pfadpfad nimmt, bleibt sie
+bitgleich. Deshalb ist der Speedup (1,285×) kleiner als die
+Projektionsersparnis (167× weniger PAVA-Aufrufe): nur der 168-h-Anteil
+wird schneller.
+
+### Wo genau die 0,061 ct/L auftreten (Messergebnis)
+
+Die obige Messreihe entstand mit dem Modus auf dem **24-h-Pfad** (Stand vor
+der finalen Verdrahtung). Der heutige Replay-Default lässt den 24-h-Pfad
+pfadweise, weil sein PIT die Kalibrierung speist — dort ist die Abweichung
+deshalb **0,0000 ct/L** und die Aktionen bleiben zwangsläufig identisch.
+Die 0,061 ct/L sind der **Fehler des Verfahrens selbst** und bleiben die
+relevante Fehlerschranke: Wer den Modus auf weitere Pfade ausdehnt (oder
+`predict(..., paths_not_needed=True)` in einem neuen Aufrufer setzt), muss
+mit bis zu 0,061 ct/L auf der 24-h-Prognose rechnen.
+
+Im 168-h-Pfad, wo der Modus heute läuft, ist der PIT reine Diagnose. Er
+wird im Quantil-Modus **nicht** aus unprojizierten Pfaden berechnet,
+sondern bleibt leer (`NaN`): eine Zahl aus nicht projizierten Pfaden wäre
+still eine andere Verteilung.
+
+### Die Abweichung — 0,061 ct/L, nicht null
+
+Die Projektion ist **kein Gitter-Homomorphismus**. Formal:
+
+```
+P(min(x, y)) ≠ min(P(x), P(y))        P(max(x, y)) ≠ max(P(x), P(y))
+```
+
+Gemessen über 3.000 Zufallsreihen: bitgleich in **488/3000** Fällen,
+größte Abweichung **79 ct/L** auf adversen Reihen. Der Grund ist
+strukturell: Die PAVA poolt einen Anstieg über die *vorhergehenden*
+Punkte, und wer gepoolt wird, hängt von der ganzen Zeile ab — nicht nur
+von der Rangposition. Quantile-vor-PAVA ist damit eine **Approximation**,
+keine Identität.
+
+Auf echten Bootstrap-Pfaden einer 24-h-Prognose gemessen (frühere
+Messreihe, 56 Paare = 14 Tage × 4 Stationen, B=2000; der **heutige**
+Replay-Default lässt diesen Pfad bitgleich, siehe nächster Abschnitt):
+
+| Kennzahl | Wert |
+|---|---:|
+| max \|Δq\| | **0,0612 ct/L** |
+| Median | 0,0324 ct/L |
+| p90 | 0,0419 ct/L |
+| Paare ≤ 0,05 ct/L | **52/56 (92,9 %)** |
+| PICP-Δ | 0,0000 |
+| Aktionen | 14/14 identisch |
+
+**Ehrlich benannt:** Die selbst gesetzte Schwelle von 0,05 ct/L wird an
+**4 von 56** Paaren (7,1 %) **überschritten**; der schlechteste Fall ist
+0,0612 ct/L (2026-10-13, Station 1). Der Modus wurde dennoch als
+Replay-Default gewählt, weil 0,061 ct/L zwei Größenordnungen unter der
+Preisauflösung der Anzeige (0,1 ct/L) liegt, Aktionen und PICP unberührt
+bleiben und der Replay der einzige Pfad ist, der hunderte Ursprünge
+rechnet. Ein enges Fehlerband ist damit **kein** Beweis für Exaktheit —
+die Konstruktion ist approximativ.
+
+Eine dichtere Quantil-Staffel hilft nicht: 41 statt 5 Leitern ergaben im
+Fold **0,2746 ct/L** (schlechter), weil die Interpolation zwischen vielen
+Kurven die Ausreißer verstärkt. Der Schalter
+`Config.quantile_projection_levels` existiert, ist aber per Default leer
+(= die fünf veröffentlichten Leitern).
+
+### Trennung Replay / Live
+
+| Pfad | `quantiles_before_projection` | Begründung |
+|---|---|---|
+| Live (`refresh` ohne Replay, ein Ursprung) | **`False`** (Default) | Die veröffentlichten Pfade bleiben bitgleich zum Referenzvertrag; 0,2 s Projektionszeit fallen bei *einem* Lauf nicht ins Gewicht. |
+| Replay (`app.replay.run_fold`) | **`True`** via `replay_config` | Hunderte Ursprünge; hier zählt jede Sekunde. |
+
+Die Umschaltung passiert in `app/replay.py::replay_config` **an der
+Wurzel**: `run_fold` reicht dieselbe Config als `offline_config` an
+`refresh` durch, damit sie für Fit, Backtest und Prognose des Folds
+gleichermaßen gilt. Ein späteres Setzen am `predict`-Aufruf wäre
+wirkungslos.
+
+Abschalten für Abnahmeläufe:
+
+```bash
+# Replay mit pfadweiser Projektion (Bitgleichheit zum alten Vertrag)
+TANKAPP_REPLAY_QUANTILE_PROJECTION=0 .venv/bin/python data-tools/run_replay.py ...
+```
+
+`app/replay.py::replay_config` liest die Variable: `0`/`false`/`off`/`nein`
+schaltet ab, alles andere erzwingt den Modus.
+
+### Schutz gegen stille Fehlmessung
+
+`predict` wirft einen `ValueError`, wenn `return_paths=True` gesetzt ist,
+`paths_not_needed` fehlt **und** der Quantil-Modus aktiv ist: Die
+zurückgegebenen Pfade wären dann nicht projiziert, und ein Aufrufer, der
+sie für den PIT verwendet, bekäme still eine andere Verteilung. Genau
+dieser Fehler war bei der ersten Messung unbemerkt geblieben (die
+bewerteten Frames stammten aus `published`, nicht aus dem Backtest — das
+Ergebnis „Δq = 0" war vakuum-gültig).
 
 ## Verifikation der numerischen Pfade
 

@@ -3477,7 +3477,10 @@ def predict(
         diagnostics["level_stages"]["q50_raw"] = _fast_path_quantiles(
             raw_paths, (0.5,)
         )[:, 0]
-    _q_levels = tuple(getattr(cfg, "quantile_projection_levels", QUANTILES))
+    # Leere Staffel = die veroeffentlichten Leitern selbst (Default). Ohne
+    # diesen Rueckfall waere ``np.interp`` mit leerem ``xp`` ein Absturz --
+    # und ``Config(quantiles_before_projection=True)`` allein soll genuegen.
+    _q_levels = tuple(getattr(cfg, "quantile_projection_levels", QUANTILES) or QUANTILES)
     # S2 (Replay-Beschleunigung): Projektion der **Quantil-Kurven** statt
     # jedes einzelnen Pfads. Nur wenn die Config es verlangt (Default aus,
     # die veröffentlichten Pfade bleiben bitgleich) und niemand die Pfade
