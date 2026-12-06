@@ -209,15 +209,21 @@ export function PriceHistoryChart({ overview, stations = [], loading = false }: 
   }, [horizon, preferredStationId, stationCity, fuel, refreshKey]);
 
   const daySeries: DaySeriesResponse | null = overview?.day ?? null;
+  // P0: Auch der 24-h-Bestand aus `/overview` nennt seit dem Fix seine Station.
+  // Weicht sie von der gewählten ab (Top-Liste, Atlas oder `decide.primary`),
+  // gehört diese Kurve nicht unter diesen Namen — sie bleibt ausgeblendet,
+  // statt einen fremden Preis als „aktuellen Ist-Preis“ zu zeigen.
+  const dayStation = typeof daySeries?.station_id === "string" ? daySeries.station_id : "";
+  const dayMismatch = Boolean(preferredStationId && dayStation && dayStation !== preferredStationId);
 
   const activeActualPoints = useMemo(
     () =>
       actualPointsFor(
         horizon,
-        daySeries?.points,
-        horizon === "today" ? null : extendedSeries?.points,
+        dayMismatch ? null : daySeries?.points,
+        horizon === "today" || dayMismatch ? null : extendedSeries?.points,
       ),
-    [horizon, daySeries?.points, extendedSeries?.points],
+    [horizon, dayMismatch, daySeries?.points, extendedSeries?.points],
   );
 
   const forecastHorizon = FORECAST_HORIZON_HOURS[horizon];
@@ -651,6 +657,34 @@ export function PriceHistoryChart({ overview, stations = [], loading = false }: 
         }.`
       : null;
 
+  /**
+   * Verworfene Einzelzeilen der Serie (fremde Station, Zeitfenster, unlesbar).
+   *
+   * Sie erscheinen **nicht** als `y: null`, sondern als Abwesenheit. Genau
+   * deshalb muss dieser Hinweis unabhängig von `gapHint` stehen: Liegen die
+   * verworfenen Zeilen am Rand des Fensters, entsteht keine Lücke *zwischen*
+   * zwei Punkten — die Kurve beginnt einfach später. Ohne diesen Satz wäre die
+   * fehlende Messung unsichtbar, und der Chart sähe vollständig aus.
+   */
+  const skippedSeries = horizon === "today" ? null : extendedSeries?.skipped_points;
+  const skippedTotal = skippedSeries
+    ? (skippedSeries.foreign_station ?? 0) +
+      (skippedSeries.out_of_window ?? 0) +
+      (skippedSeries.unreadable ?? 0)
+    : 0;
+  const skippedHint =
+    skippedTotal > 0 && skippedSeries
+      ? `Unlesbare Messzeilen ausgeblendet: ${skippedTotal} (${
+          [
+            skippedSeries.foreign_station ? `${skippedSeries.foreign_station} fremde Station` : null,
+            skippedSeries.out_of_window ? `${skippedSeries.out_of_window} außerhalb des Zeitfensters` : null,
+            skippedSeries.unreadable ? `${skippedSeries.unreadable} ohne gültigen Zeitstempel` : null,
+          ]
+            .filter(Boolean)
+            .join(" · ")
+        }).`
+      : null;
+
   return (
     <M3Card
       eyebrow="Preisverlauf"
@@ -751,6 +785,11 @@ export function PriceHistoryChart({ overview, stations = [], loading = false }: 
                 {gapHint}
               </p>
             )}
+            {skippedHint && (
+              <p className="muted-line" data-testid="price-history-skipped-hint">
+                {skippedHint}
+              </p>
+            )}
           </>
         ) : historyLoading || (loading && !overview) ? (
           <div className="empty-state price-curve-empty" aria-busy="true">
@@ -764,7 +803,11 @@ export function PriceHistoryChart({ overview, stations = [], loading = false }: 
             </span>
           </div>
         ) : (
-          <div className="empty-state price-curve-empty">{HORIZON_EMPTY_HINT[horizon]}</div>
+          <div className="empty-state price-curve-empty" role="status">
+            {dayMismatch
+              ? `Der Tagesverlauf gehört zu einer anderen Station — für diese Auswahl wird keine Ist-Kurve gezeichnet.`
+              : HORIZON_EMPTY_HINT[horizon]}
+          </div>
         )}
       </div>
     </M3Card>

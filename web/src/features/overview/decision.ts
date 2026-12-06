@@ -381,19 +381,18 @@ export function validityLabel(validUntil: string | null | undefined, now = Date.
 }
 
 /**
- * Alter des Preises, auf dem die Empfehlung beruht.
+ * Alter der Messung, auf der der angezeigte Preis beruht.
  *
- * Bevorzugt der Beobachtungszeitpunkt der gelisteten Station (also der echte
- * Messwert); fehlt er, bleibt `—` statt einer erfundenen Frische. Ein
- * `fresh: false` wird zusätzlich ausgewiesen, weil „vor 3 Minuten“ und
- * „vor 3 Minuten, aber als veraltet markiert“ nicht dasselbe sind.
+ * Grundlage ist ausschließlich der Beobachtungszeitpunkt der gelisteten
+ * Station — der echte Messwert aus `/stations`. Fehlt er, bleibt `—` statt
+ * einer erfundenen Frische. Ein früherer Entwurf las zusätzlich
+ * `decide.primary.station.fresh`; dieses Feld sendet der Server **nicht**,
+ * der „nicht frisch“-Zweig wäre also in der App nie sichtbar gewesen (nur der
+ * Unit-Test konnte ihn herstellen) und ist deshalb entfernt.
  */
 export function priceAgeLabel(
-  primary: { station?: { fresh?: boolean } } | null | undefined,
   station: { observed_at?: string | null } | null | undefined,
   now = Date.now(),
 ): string {
-  const age = ageLabel(station?.observed_at ?? null, now);
-  if (age === "—") return "—";
-  return primary?.station?.fresh === false ? `${age} (nicht frisch)` : age;
+  return ageLabel(station?.observed_at ?? null, now);
 }

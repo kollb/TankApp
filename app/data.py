@@ -1112,6 +1112,13 @@ def public_job(settings, name):
             "run_id",
             "from_date",
             "to_date",
+            # P1-3 (seit 0.89.0): Diagnose der Früh-Kalibrierung. Der
+            # Abrechnungslauf bleibt bei einem Kalibrierungsfehler `success`,
+            # aber ohne diese beiden Felder wäre die Warnung nur im Log —
+            # `GET /api/v1/jobs` ist die Stelle, an der der Betrieb nachsieht.
+            # Beide Werte sind typisierte Codes/Zähler, keine Fehlertexte.
+            "warnings",
+            "early_calibration",
         )
     }
     if name == "replay":

@@ -148,3 +148,48 @@ def test_already_calibrated_today_does_not_rebuild(settings, monkeypatch):
 
     monkeypatch.setattr(calibration_job, "run_calibration", must_not_run)
     assert settlement._calibrate_once_a_day(settings) is None
+
+
+def test_job_status_delivers_the_diagnosis_to_the_api(tmp_path):
+    """Die Warnung muss in `GET /api/v1/jobs` ankommen, nicht nur im Objekt.
+
+    ``public_job`` ist eine **Whitelist**: Was der Settlement-Lauf zusätzlich
+    zurückgibt, steht nur dann in der API, wenn der Schlüssel dort aufgeführt
+    ist. Vorher fehlten ``warnings``/``early_calibration`` in der Liste — die
+    Diagnose existierte, war aber für den Betrieb unsichtbar.
+    """
+    import json
+
+    from app.data import public_job
+
+    settings = Settings(data=tmp_path)
+    state_path = settings.runtime / "jobs" / "settlement.json"
+    state_path.parent.mkdir(parents=True, exist_ok=True)
+    state_path.write_text(
+        json.dumps(
+            {
+                "state": "success",
+                "finished_at": "2026-12-06T06:10:00Z",
+                "early_calibration": None,
+                "warnings": [
+                    {
+                        "component": "early_calibration",
+                        "error_code": "early_calibration_failed",
+                        "detail": "compute:ValueError",
+                    }
+                ],
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    payload = public_job(settings, "settlement")
+    assert payload["state"] == "success"
+    assert payload["early_calibration"] is None
+    assert payload["warnings"] == [
+        {
+            "component": "early_calibration",
+            "error_code": "early_calibration_failed",
+            "detail": "compute:ValueError",
+        }
+    ]

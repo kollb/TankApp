@@ -47,15 +47,17 @@ ehrlicher Lückenvertrag in den Charts**
   (Güte, Stationen, Prognose, Verlauf) und holt Tagebuch, Heatmap, Selektion
   und Diagnose erst beim Scrollen unter den ersten Bildschirm oder über einen
   Anker; Heatmap-Modus und Auswertungsfilter laden ihre Daten sofort, sobald
-  der Nutzer sie wählt. Die Stationen-Seite stellt keinen doppelten
-  `/decide`-Request mehr. ApexCharts, Labor-, System-, Einstellungs-, Glossar-
+  der Nutzer sie wählt. In einem versteckten Tab pollt das Labor nicht weiter
+  und lädt beim Zurückkehren sofort neu (NAS-Entlastung, P2-1). Die
+  Stationen-Seite stellt keinen doppelten `/decide`-Request mehr. ApexCharts, Labor-, System-, Einstellungs-, Glossar-
   und Stationen-Seite sind per `React.lazy` abgespalten: Das Hauptbundle
   schrumpft von ~1,3 MB auf ~290 KB, das Chart-Paket (~940 KB) lädt erst mit
   dem ersten Diagramm.
 - **Mobile-UX (390 × 844).** Die Übersicht ist eine flache Grid-Reihenfolge
   (Empfehlung → Top-Stationen → Verlauf → Marktkontext statt zweier
   Spalten-Wrapper), die Empfehlungskarte nennt das Preisalter der Messung
-  („Preis vor 12 Minuten“, bei `fresh: false` ausdrücklich markiert), die
+  („Preis vor 12 Minuten“ — ausschließlich aus dem Beobachtungszeitpunkt der
+  gelisteten Station; ein `fresh`-Feld sendet `decide.primary.station` nicht), die
   Top-Liste blendet „Δ Best“ und „Vorteil“ unter 600 px aus. Doppelte
   Offline-/Prognosehinweise sind zusammengeführt: Das Statusbanner schweigt,
   wenn die Entscheidungskarte denselben Satz schon trägt.
@@ -66,6 +68,19 @@ ehrlicher Lückenvertrag in den Charts**
   Fixture (`tests/fixtures/rp2_station_order.json`) gegen
   `rp2/read_model.py::rank_stations` abgesichert — Lesemodus und Vollversion
   können nicht mehr auseinanderlaufen.
+- **Nachbesserungen aus dem kritischen Selbst-Audit dieser Änderung.** Vier
+  Lücken waren trotz grüner Suiten offen und sind jetzt geschlossen:
+  (a) `warnings`/`early_calibration` fehlten in der Whitelist von
+  `public_job` — die Diagnose der Früh-Kalibrierung wäre im Betrieb nie
+  sichtbar geworden (`GET /api/v1/jobs`); (b) der Chart verschwieg verworfene
+  Einzelzeilen, wenn daraus keine Lücke *zwischen* zwei Punkten entstand
+  (Kurve beginnt nur später) — jetzt eigener Satz mit den Zählern;
+  (c) der 24-h-Bestand aus `/overview` wurde nicht gegen die gewählte Station
+  geprüft (der Mismatch-Fix deckte nur 3/7 Tage) — jetzt beide Horizonte;
+  (d) ein toter `UTC`-Alias und eine falsche Rückgabetyp-Angabe in
+  `settlement.py`. Zusätzlich entfernt: ein „nicht frisch“-Zweig im
+  Preisalter, der ein Feld (`decide.primary.station.fresh`) las, das der
+  Server nicht sendet — also nie sichtbar gewesen wäre.
 
 ## [0.88.0] – 2026-12-04
 

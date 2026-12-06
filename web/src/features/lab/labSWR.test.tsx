@@ -274,3 +274,39 @@ describe("Job polling ordering", () => {
     root = createRoot(host);
   });
 });
+
+describe("Polling bei verstecktem Tab", () => {
+  it("fordert im Hintergrund nichts an und lädt beim Zurückkehren sofort", async () => {
+    const paths: string[] = [];
+    vi.spyOn(api, "get").mockImplementation(<T,>(path: string) => {
+      paths.push(path);
+      return Promise.resolve({ stations: [], cities: [] } as T);
+    });
+    function Harness() {
+      const { data } = useLabResource<{ stations: unknown[] }>(
+        "stations?fuel=e10",
+        "0",
+        5000,
+      );
+      return <span data-testid="state">{data ? "geladen" : "leer"}</span>;
+    }
+    await act(async () => root.render(<Harness />));
+    await flush();
+    expect(paths).toHaveLength(1);
+
+    // Tab wird versteckt: der nächste Takt darf keinen Request auslösen.
+    Object.defineProperty(document, "visibilityState", { configurable: true, value: "hidden" });
+    await tick(5000);
+    await tick(5000);
+    expect(paths).toHaveLength(1);
+
+    // Zurück im Vordergrund: sofort laden, nicht erst nach dem Intervall.
+    Object.defineProperty(document, "visibilityState", { configurable: true, value: "visible" });
+    await act(async () => {
+      document.dispatchEvent(new Event("visibilitychange"));
+    });
+    await flush();
+    expect(paths).toHaveLength(2);
+    Object.defineProperty(document, "visibilityState", { configurable: true, value: "visible" });
+  });
+});

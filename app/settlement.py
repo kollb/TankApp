@@ -9,8 +9,6 @@ from __future__ import annotations
 import sys
 from .feedback import settle_snapshots
 
-UTC = __import__("datetime").timezone.utc
-
 
 def _calibrate_once_a_day(settings) -> dict | None:
     """Früh-Kalibrierung höchstens einmal je lokalem Tag nachrechnen.
@@ -68,7 +66,7 @@ class CalibrationUnavailable(RuntimeError):
         self.code = code
 
 
-def run_settlement_job(settings, progress=None) -> dict[str, str | None]:
+def run_settlement_job(settings, progress=None) -> dict[str, object]:
     try:
         from .data import LiveData
         from .feedback import ArchiveCorrupted, StoreCorrupted, StoreTooLarge

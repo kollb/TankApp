@@ -187,7 +187,7 @@ function HeroDecisionCard({
             {state.stationName ?? "Station —"}
             {distKm != null && Number.isFinite(distKm) ? ` · ${kilometers(distKm)}` : ""}
             {!initialLoading && state.stationName
-              ? ` · Preis ${priceAgeLabel(primary, matchedStation)}`
+              ? ` · Preis ${priceAgeLabel(matchedStation)}`
               : ""}
           </span>
         )}

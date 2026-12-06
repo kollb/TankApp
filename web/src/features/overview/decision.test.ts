@@ -207,18 +207,14 @@ describe("Chart-Gate des Empfehlungsfensters", () => {
 describe("priceAgeLabel", () => {
   it("nennt das Alter der Messung, auf der der Preis beruht", () => {
     const now = Date.parse("2026-12-06T10:00:00Z");
-    expect(
-      priceAgeLabel({ station: { fresh: true } }, { observed_at: "2026-12-06T09:48:00Z" }, now),
-    ).toBe("vor 12 Minuten");
+    expect(priceAgeLabel({ observed_at: "2026-12-06T09:48:00Z" }, now)).toBe("vor 12 Minuten");
   });
-  it("markiert eine nicht frische Meldung, statt sie wie eine aktuelle zu lesen", () => {
+  it("nennt auch ein älteres Messalter, statt es zu beschönigen", () => {
     const now = Date.parse("2026-12-06T10:00:00Z");
-    expect(
-      priceAgeLabel({ station: { fresh: false } }, { observed_at: "2026-12-06T08:00:00Z" }, now),
-    ).toBe("vor 2 Stunden (nicht frisch)");
+    expect(priceAgeLabel({ observed_at: "2026-12-06T08:00:00Z" }, now)).toBe("vor 2 Stunden");
   });
   it("erfindet ohne Messzeitpunkt kein Alter", () => {
-    expect(priceAgeLabel({ station: { fresh: true } }, null)).toBe("—");
-    expect(priceAgeLabel(undefined, { observed_at: "kein-datum" })).toBe("—");
+    expect(priceAgeLabel(null)).toBe("—");
+    expect(priceAgeLabel({ observed_at: "kein-datum" })).toBe("—");
   });
 });

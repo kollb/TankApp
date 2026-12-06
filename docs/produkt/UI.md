@@ -151,8 +151,8 @@ werden über `web/src/utils/format.ts` mit deutscher Formatierung ausgegeben.
 Marktkontext — als eine flache Grid-Reihenfolge, nicht mehr als zwei
 Spalten-Wrapper. Auf 390 × 844 entscheidet damit der DOM-Fluss, was im ersten
 Bildschirm steht: Handlungsempfehlung mit Preisvorteil und **Preisalter der
-Messung** („Preis vor 12 Minuten“; bei `fresh: false` ausdrücklich als
-„nicht frisch“ markiert) und darunter die fünf günstigsten frischen Stationen.
+Messung** („Preis vor 12 Minuten“, aus `observed_at` der gelisteten Station)
+und darunter die fünf günstigsten frischen Stationen.
 Auf großen Bildschirmen stellen Grid-Areas die frühere Zwei-Spalten-Anordnung
 wieder her: Die Top-Liste steht rechts neben Empfehlung und Verlauf. Die
 Top-Tabelle blendet „Δ Best“ und „Vorteil“ unter 600 px aus; Station, Distanz
