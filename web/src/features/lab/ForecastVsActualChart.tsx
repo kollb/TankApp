@@ -38,11 +38,6 @@ function sliceHorizon(points: ForecastPoint[] | undefined, hours: number, origin
   });
 }
 
-function downsample<T>(items: T[], maxPoints = 96): T[] {
-  if (items.length <= maxPoints) return items;
-  const step = Math.ceil(items.length / maxPoints);
-  return items.filter((_, idx) => idx % step === 0 || idx === items.length - 1);
-}
 
 export function ForecastVsActualChart({
   forecast,
@@ -60,7 +55,7 @@ export function ForecastVsActualChart({
         : horizon === "7d"
           ? forecast?.points_7d
           : sliceHorizon(forecast?.points, 24, forecast?.origin);
-    return downsample(raw ?? [])
+    return (raw ?? [])
       .map((pt) => {
         const x = Date.parse(pt.timestamp);
         if (!Number.isFinite(x)) return null;
@@ -118,29 +113,31 @@ export function ForecastVsActualChart({
     const inlineActual = points
       .filter((p): p is typeof p & { actual: number } => p.actual != null)
       .map((p) => ({ x: p.x, y: p.actual as number | null }));
-    const actualData =
-      inlineActual.length > 0
-        ? inlineActual
-        : observedPoints.map((p) => ({ x: p.x, y: p.y }));
+    // Keep historical observations even when forecasts contain inline actuals.
+    // A measured history value wins over an inline value at the same instant.
+    const actualByTime = new Map(inlineActual.map((p) => [p.x, p.y]));
+    for (const p of observedPoints) {
+      if (p.y != null || !actualByTime.has(p.x)) actualByTime.set(p.x, p.y);
+    }
+    const actualData = Array.from(actualByTime, ([x, y]) => ({ x, y }))
+      .sort((a, b) => a.x - b.x);
     if (actualData.length > 0) {
       list.push({ name: "Ist-Preis", type: "line", data: actualData });
       colors.push(M3_CHART_COLORS.go);
       widths.push(2);
       dashes.push(0);
-      fillOpacity.push(0);
+      fillOpacity.push(1);
     }
 
-    const medianData = points
-      .filter((p): p is typeof p & { q50: number } => p.q50 != null)
-      .map((p) => ({ x: p.x, y: p.q50 as number | null }));
-    if (medianData.length > 0) {
+    const medianData = points.map((p) => ({ x: p.x, y: p.q50 }));
+    if (medianData.some((p) => p.y != null)) {
       // Zuletzt = oben: die blaue Median-Linie bleibt über Band und Ist-Linie
       // sichtbar, auch wenn die Kurven deckungsgleich laufen (gestrichelt + dicker).
       list.push({ name: "Prognose (Median)", type: "line", data: medianData });
       colors.push(M3_CHART_COLORS.wait);
       widths.push(3);
       dashes.push(5);
-      fillOpacity.push(0);
+      fillOpacity.push(1);
     }
 
     return { list, colors, widths, dashes, fillOpacity, medianData };
@@ -166,13 +163,12 @@ export function ForecastVsActualChart({
 
   const options = useMemo<ApexOptions>(() => {
     const forecastIndex = chartSeries.findIndex((s) => s.name === "Prognose (Median)");
-    const originPointIndex =
-      Number.isFinite(originMs) && chartModel.medianData.length
-        ? chartModel.medianData.reduce((best, pt, idx) => {
-            const bestDelta = Math.abs(chartModel.medianData[best].x - originMs);
-            return Math.abs(pt.x - originMs) < bestDelta ? idx : best;
-          }, 0)
-        : 0;
+    const originPointIndex = chartModel.medianData.reduce((best, pt, idx) => {
+      if (pt.y == null) return best;
+      if (best < 0 || (Number.isFinite(originMs) &&
+        Math.abs(pt.x - originMs) < Math.abs(chartModel.medianData[best].x - originMs))) return idx;
+      return best;
+    }, -1);
     const originY =
       forecastIndex >= 0 && chartModel.medianData[originPointIndex]
         ? chartModel.medianData[originPointIndex].y
@@ -211,7 +207,7 @@ export function ForecastVsActualChart({
         size: chartSeries.map(() => 0),
         hover: { size: 4 },
         discrete:
-          forecastIndex >= 0 && chartModel.medianData.length > 0
+          forecastIndex >= 0 && originPointIndex >= 0
             ? [
                 {
                   seriesIndex: forecastIndex,

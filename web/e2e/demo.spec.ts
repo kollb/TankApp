@@ -61,16 +61,35 @@ test("refresh revalidates the real overview ETag with a 304", async ({ page }) =
   await page.goto("/");
   await expect(page.locator(".decision-card")).toBeVisible();
   await expect.poll(() => responses.some((response) => response.status() === 200)).toBe(true);
-  const initial = responses.find((response) => response.status() === 200)!;
-  await initial.finished();
   await expect(page.locator(".day-curve-card .empty-state")).toHaveCount(0);
-  const etag = initial.headers()["etag"];
-  expect(etag, "Demo-Server liefert kein ETag.").toBeTruthy();
 
-  await page.getByRole("button", { name: "Daten aktualisieren" }).click();
-  await expect.poll(() => responses.some((response) => response.status() === 304)).toBe(true);
-  const revalidated = responses.find((response) => response.status() === 304)!;
-  expect(revalidated.request().headers()["if-none-match"]).toBe(etag);
+  // The live version changes on minute boundaries, profile changes and store
+  // writes. A 200 after refresh can therefore be correct; retry with the new
+  // cached response, but still require a genuine conditional 304.
+  let revalidated: Response | undefined;
+  for (let attempt = 0; attempt < 4 && !revalidated; attempt++) {
+    const start = responses.length;
+    const responsePromise = page.waitForResponse((response) =>
+      response.url().includes("/api/v1/overview") && [200, 304].includes(response.status()),
+    );
+    await page.getByRole("button", { name: "Daten aktualisieren" }).click();
+    const response = await responsePromise;
+    await response.finished();
+    if (response.status() === 304) {
+      revalidated = response;
+      break;
+    }
+    // Wait for the successful response to reach the UI and its client cache.
+    await expect(page.locator(".decision-card")).toBeVisible();
+    expect(responses.length).toBeGreaterThan(start);
+  }
+  expect(revalidated, "Kein bedingter 304 nach Stabilisierung des Datenstands.").toBeTruthy();
+  const sent = revalidated!.request().headers()["if-none-match"];
+  expect(sent).toBeTruthy();
+  const earlier = responses.slice(0, responses.indexOf(revalidated!));
+  expect(earlier.some((response) =>
+    response.status() === 200 && response.url() === revalidated!.url() && response.headers()["etag"] === sent,
+  ), "304 muss das ETag einer vorherigen 200-Antwort derselben URL bestätigen.").toBe(true);
   await expect(page.locator(".decision-card")).toBeVisible();
   await expect(page.getByRole("alert")).toHaveCount(0);
 });

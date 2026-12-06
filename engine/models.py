@@ -951,6 +951,53 @@ def isotonic_decreasing(values: np.ndarray) -> np.ndarray:
     return np.repeat(np.array(b_vals, dtype=float), b_cnts)
 
 
+def _isotonic_decreasing_rows(values: np.ndarray) -> np.ndarray:
+    """PAVA for finite rows, preserving the scalar kernel's operation order."""
+    values = np.asarray(values, dtype=float)
+    result = values.copy()
+    if values.shape[0] == 0 or values.shape[1] < 2:
+        return result
+    changed = np.flatnonzero(np.any(values[:, 1:] > values[:, :-1], axis=1))
+    if not len(changed):
+        return result
+    # Small batches are faster in the scalar kernel than in NumPy's masked
+    # block machinery; duplicate-day keys frequently yield only a few rows.
+    if len(changed) < 512:
+        for row in changed:
+            result[row] = isotonic_decreasing(values[row])
+        return result
+    work = values[changed]
+    n, width = work.shape
+    blocks = np.empty((n, width), dtype=float)
+    counts = np.zeros((n, width), dtype=np.int64)
+    top = np.zeros(n, dtype=np.int64)
+    rows = np.arange(n)
+    for column in range(width):
+        blocks[rows, top] = work[:, column]
+        counts[rows, top] = 1
+        top += 1
+        active = rows[top > 1]
+        while len(active):
+            right = top[active] - 1
+            active = active[blocks[active, right - 1] < blocks[active, right]]
+            if not len(active):
+                break
+            right = top[active] - 1
+            left = right - 1
+            lc = counts[active, left]
+            rc = counts[active, right]
+            total = lc + rc
+            blocks[active, left] = (
+                blocks[active, left] * lc + blocks[active, right] * rc
+            ) / total
+            counts[active, left] = total
+            top[active] -= 1
+            active = active[top[active] > 1]
+    for row, dest in enumerate(changed):
+        result[dest] = np.repeat(blocks[row, : top[row]], counts[row, : top[row]])
+    return result
+
+
 def wall_clock_hour(times, hour: int = 12, days_back=0):
     """Wanduhr-``hour``:00 des lokalen Kalendertags von ``times`` (M3).
 
@@ -1290,17 +1337,15 @@ def project_paths(
                 unique_rows = chunk[first_idx].copy()
                 finite_mask = np.isfinite(unique_rows[0])
                 if finite_mask.all():
-                    for row in range(len(unique_rows)):
-                        unique_rows[row] = isotonic_decreasing(unique_rows[row])
+                    unique_rows = _isotonic_decreasing_rows(unique_rows)
                 elif np.array_equal(
                     np.isfinite(unique_rows),
                     np.broadcast_to(finite_mask, unique_rows.shape),
                 ):
                     if finite_mask.any():
-                        for row in range(len(unique_rows)):
-                            unique_rows[row, finite_mask] = isotonic_decreasing(
-                                unique_rows[row, finite_mask]
-                            )
+                        unique_rows[:, finite_mask] = _isotonic_decreasing_rows(
+                            unique_rows[:, finite_mask]
+                        )
                 else:
                     for row in range(len(unique_rows)):
                         fm = np.isfinite(unique_rows[row])
@@ -1318,12 +1363,16 @@ def project_paths(
         # Projektion wieder zu NaN.
         dedup_input = np.where(np.isnan(chunk), np.inf, chunk)
         unique, inverse = np.unique(dedup_input, axis=0, return_inverse=True)
-        for row in range(len(unique)):
-            row_values = np.where(unique[row] == np.inf, np.nan, unique[row])
-            fm = np.isfinite(row_values)
-            if fm.any():
-                row_values[fm] = isotonic_decreasing(row_values[fm])
-            unique[row] = row_values
+        unique[unique == np.inf] = np.nan
+        if len(unique):
+            mask = np.isfinite(unique)
+            if np.all(mask == mask[0]):
+                if mask[0].any():
+                    unique[:, mask[0]] = _isotonic_decreasing_rows(unique[:, mask[0]])
+            else:
+                for row, fm in enumerate(mask):
+                    if fm.any():
+                        unique[row, fm] = isotonic_decreasing(unique[row, fm])
         paths[:, start:stop] = unique[inverse]
     return paths
 

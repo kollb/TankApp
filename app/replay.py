@@ -644,6 +644,8 @@ def run_fold(
     legacy_history_rows: int = 0,
     fuel: str = "e10",
     research_callback: Callable[..., dict[str, Any]] | None = None,
+    _prepared_dataset: bool = False,
+    _backtest_cache_dir: Path | None = None,
 ) -> ReplayFold:
     """Ein Fold: echte Produktionskette ab ``origin`` + Bewertung.
 
@@ -656,9 +658,10 @@ def run_fold(
     from app.refresh import refresh
 
     workdir.mkdir(parents=True, exist_ok=True)
-    dataset = dataset.copy()
-    dataset["timestamp"] = pd.to_datetime(dataset["timestamp"], utc=True)
-    dataset = dataset.sort_values("timestamp", kind="stable")
+    if not _prepared_dataset:
+        dataset = dataset.copy()
+        dataset["timestamp"] = pd.to_datetime(dataset["timestamp"], utc=True)
+        dataset = dataset.sort_values("timestamp", kind="stable")
     before = dataset.loc[dataset["timestamp"] < origin]
     after = dataset.loc[dataset["timestamp"] >= origin]
     stations = sorted(before["station_id"].unique())
@@ -707,6 +710,11 @@ def run_fold(
             offline_dataset=before,
             offline_history_csv=history_csv,
             offline_config=cfg,
+            **(
+                {"offline_backtest_cache_dir": _backtest_cache_dir}
+                if _backtest_cache_dir is not None
+                else {}
+            ),
         )
         if not isinstance(refresh_result, dict) or refresh_result.get("state") not in (
             "success",
@@ -899,6 +907,9 @@ def run_replay(
     horizons: tuple[int, ...] = (24, 72, 168),
 ) -> dict[str, Any]:
     """Walk-forward über alle Ursprünge + maschinenlesbarer Gesamtbericht."""
+    dataset = dataset.copy()
+    dataset["timestamp"] = pd.to_datetime(dataset["timestamp"], utc=True)
+    dataset = dataset.sort_values("timestamp", kind="stable")
     folds: list[ReplayFold] = []
     for i, origin in enumerate(origins):
         fold = run_fold(
@@ -911,6 +922,8 @@ def run_replay(
             params=params,
             legacy_history_rows=legacy_history_rows,
             fuel=fuel,
+            _prepared_dataset=True,
+            _backtest_cache_dir=workdir / "backtest-cache",
         )
         folds.append(fold)
     scored = [f for f in folds if not f.error and f.gate_new_calibrated is not None]
