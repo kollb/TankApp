@@ -2,10 +2,15 @@ import { lazy, Suspense, useCallback, useEffect, useState } from "react";
 import { api, withQuery } from "../../api/client";
 import type { Station, StationsResponse } from "../../api/types";
 import { useAppContext } from "../../state/AppContext";
+// Belege & Bilanz bleibt bewusst **eager**: React plant das Nachladen einer
+// lazy-Grenze über einen Timer. `failover.spec.ts` friert die Uhr per
+// `page.clock.pauseAt()` ein — eine lazy-Grenze käme dort nie aus dem Fallback
+// (gemessen: 20 s Timeout auf "Beleg erfassen"). Die Seite ist klein; das
+// Hauptbündel bleibt trotzdem schlank, weil Labor/System/Einstellungen lazy sind.
+import { FillsPage } from "../../features/fills/FillsPage";
 import { OverviewPage } from "../../features/overview/OverviewPage";
 
 const LabPage = lazy(() => import("../../features/lab/LabPage").then((m) => ({ default: m.LabPage })));
-const FillsPage = lazy(() => import("../../features/fills/FillsPage").then((m) => ({ default: m.FillsPage })));
 const SettingsPage = lazy(() => import("../../features/settings/SettingsPage").then((m) => ({ default: m.SettingsPage })));
 const SystemPage = lazy(() => import("../../features/system/SystemPage").then((m) => ({ default: m.SystemPage })));
 const GlossaryPage = lazy(() => import("../../features/glossary/GlossaryPage").then((m) => ({ default: m.GlossaryPage })));

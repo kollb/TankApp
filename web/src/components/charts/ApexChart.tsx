@@ -4,17 +4,28 @@ import type { ApexOptions } from "apexcharts";
 import { createM3ApexOptions } from "./apexTheme";
 
 /**
- * ApexCharts ist mit Abstand der größte Brocken im Hauptbundle. Es wird erst
+ * Die Diagramm-Komponente für den Lazy-Load.
+ *
+ * ApexCharts ist mit Abstand der größte Brocken im Hauptbundle; es wird erst
  * geholt, wenn wirklich ein Diagramm gerendert wird — Übersicht und Labor
  * bleiben dadurch ohne Chart-Code bedienbar (Mobile, NAS-Bandbreite).
+ *
+ *
+ * Eigene Funktion statt Inline-Closure: Vitest friert dynamische Importe nach
+ * dem ersten Laden ein. Ein Test, der mit `vi.mock` eine Attrappe einsetzt,
+ * landet dann je nach Reihenfolge der Testdateien in **einem** Worker mal bei
+ * der Attrappe und mal beim echten ApexCharts — genau so war ein Test lokal
+ * grün und in CI rot. Exportiert, damit der Vertrag „wir rendern die
+ * aufgelöste Komponente, nicht das Modulobjekt“ direkt prüfbar ist.
  */
-const ResolvedChart = lazy(async () => {
+export async function loadApexChart() {
   const mod = await import("react-apexcharts");
-  const resolved = (
+  return (
     mod as unknown as { default?: ComponentType<ReactApexChartProps> }
   ).default ?? (mod as unknown as ComponentType<ReactApexChartProps>);
-  return { default: resolved };
-});
+}
+
+const ResolvedChart = lazy(async () => ({ default: await loadApexChart() }));
 
 function canRenderSvgCharts(): boolean {
   return (
@@ -71,13 +82,20 @@ export function ApexChart({
       role={ariaLabel ? "img" : undefined}
       aria-label={ariaLabel}
     >
+      {/*
+        Der Platzhalter ist bewusst **kein** `role="img"` mit derselben
+        Beschriftung: Sonst fänden Screenreader und `getByRole('img', {name})`
+        zwei Bilder desselben Diagramms (gemessen: strict-mode violation im
+        Browser-Test). Ein sichtbarer Ladezustand braucht kein zweites Bild —
+        der Rahmen trägt die Beschriftung.
+      */}
       <Suspense
         fallback={
           <div
             className="m3-chart-frame m3-chart-fallback"
             style={frameStyle}
-            role="img"
-            aria-label={ariaLabel ?? "Diagramm lädt"}
+            aria-hidden="true"
+            data-testid="chart-loading"
           />
         }
       >
