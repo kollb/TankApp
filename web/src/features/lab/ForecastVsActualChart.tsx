@@ -116,7 +116,9 @@ export function ForecastVsActualChart({
     // Keep historical observations even when forecasts contain inline actuals.
     // A measured history value wins over an inline value at the same instant.
     const actualByTime = new Map(inlineActual.map((p) => [p.x, p.y]));
-    for (const p of observedPoints) actualByTime.set(p.x, p.y);
+    for (const p of observedPoints) {
+      if (p.y != null || !actualByTime.has(p.x)) actualByTime.set(p.x, p.y);
+    }
     const actualData = Array.from(actualByTime, ([x, y]) => ({ x, y }))
       .sort((a, b) => a.x - b.x);
     if (actualData.length > 0) {
@@ -127,10 +129,8 @@ export function ForecastVsActualChart({
       fillOpacity.push(1);
     }
 
-    const medianData = points
-      .filter((p): p is typeof p & { q50: number } => p.q50 != null)
-      .map((p) => ({ x: p.x, y: p.q50 as number | null }));
-    if (medianData.length > 0) {
+    const medianData = points.map((p) => ({ x: p.x, y: p.q50 }));
+    if (medianData.some((p) => p.y != null)) {
       // Zuletzt = oben: die blaue Median-Linie bleibt über Band und Ist-Linie
       // sichtbar, auch wenn die Kurven deckungsgleich laufen (gestrichelt + dicker).
       list.push({ name: "Prognose (Median)", type: "line", data: medianData });
@@ -163,13 +163,12 @@ export function ForecastVsActualChart({
 
   const options = useMemo<ApexOptions>(() => {
     const forecastIndex = chartSeries.findIndex((s) => s.name === "Prognose (Median)");
-    const originPointIndex =
-      Number.isFinite(originMs) && chartModel.medianData.length
-        ? chartModel.medianData.reduce((best, pt, idx) => {
-            const bestDelta = Math.abs(chartModel.medianData[best].x - originMs);
-            return Math.abs(pt.x - originMs) < bestDelta ? idx : best;
-          }, 0)
-        : 0;
+    const originPointIndex = chartModel.medianData.reduce((best, pt, idx) => {
+      if (pt.y == null) return best;
+      if (best < 0 || (Number.isFinite(originMs) &&
+        Math.abs(pt.x - originMs) < Math.abs(chartModel.medianData[best].x - originMs))) return idx;
+      return best;
+    }, -1);
     const originY =
       forecastIndex >= 0 && chartModel.medianData[originPointIndex]
         ? chartModel.medianData[originPointIndex].y
@@ -208,7 +207,7 @@ export function ForecastVsActualChart({
         size: chartSeries.map(() => 0),
         hover: { size: 4 },
         discrete:
-          forecastIndex >= 0 && chartModel.medianData.length > 0
+          forecastIndex >= 0 && originPointIndex >= 0
             ? [
                 {
                   seriesIndex: forecastIndex,

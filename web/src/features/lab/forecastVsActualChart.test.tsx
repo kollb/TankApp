@@ -115,3 +115,28 @@ it("zeigt historische und spätere Messungen sowie alle Medianpunkte in jedem Ho
     capture.props = null;
   }
 });
+
+it("bewahrt Inline-Istwert und unterbricht den Median bei nicht unterstützten Punkten", async () => {
+  const host = document.createElement("div");
+  document.body.append(host);
+  const root = createRoot(host);
+  (globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+  try {
+    await act(async () => root.render(<ForecastVsActualChart
+      forecast={{ origin, points: [
+        { timestamp: origin, q50: 1.80, actual: 1.70 },
+        { timestamp: iso(1), q50: null },
+        { timestamp: iso(2), q50: 1.75 },
+      ] }}
+      series={{ points: [{ timestamp: origin, price: null, status: "stale" }], n_points: 1, range_from: null, range_to: null, error_code: null }}
+    />));
+    const series = capture.props!.series as Array<{ name: string; data: Array<{ x: number; y: number | null }> }>;
+    expect(series.find((s) => s.name === "Ist-Preis")!.data[0].y).toBe(1.70);
+    expect(series.find((s) => s.name === "Prognose (Median)")!.data.map((p) => p.y)).toEqual([1.80, null, 1.75]);
+  } finally {
+    await act(async () => root.unmount());
+    host.remove();
+    delete (globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT;
+    capture.props = null;
+  }
+});

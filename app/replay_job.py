@@ -362,9 +362,14 @@ def replay_gate_summary(
 _REPLAY_WORKER_DATA: dict[str, Any] = {}
 
 
-def _init_replay_worker(dataset, settings, cfg, params, fuel):
+def _init_replay_worker(dataset, settings, cfg, params, fuel, backtest_cache_dir):
     _REPLAY_WORKER_DATA.update(
-        dataset=dataset, settings=settings, cfg=cfg, params=params, fuel=fuel
+        dataset=dataset,
+        settings=settings,
+        cfg=cfg,
+        params=params,
+        fuel=fuel,
+        backtest_cache_dir=backtest_cache_dir,
     )
 
 
@@ -379,6 +384,7 @@ def _run_replay_worker(origin, workdir):
         workdir=workdir,
         params=state["params"],
         fuel=state["fuel"],
+        _backtest_cache_dir=state["backtest_cache_dir"],
     )
 
 
@@ -452,6 +458,9 @@ def run_replay_job(
     run_id = uuid.uuid4().hex[:12]
     factory = settings_factory or (lambda workdir: _scratch_settings(settings, workdir))
     workdir = settings.runtime / "replay" / "folds" / run_id
+    # Shared only within this run. Fingerprints guard cache hits, while atomic
+    # file replacement makes concurrent writers safe (misses may still race).
+    backtest_cache_dir = workdir / "backtest-cache"
 
     export_summary: dict[str, Any] = {}
     if dataset is None:
@@ -614,6 +623,7 @@ def run_replay_job(
                 workdir=workdir / f"fold-{index:04d}",
                 params=params or DECISION_PARAMS,
                 fuel=fuel,
+                _backtest_cache_dir=backtest_cache_dir,
             )
             collect(index, fold)
     else:
@@ -621,7 +631,14 @@ def run_replay_job(
             max_workers=workers,
             mp_context=mp.get_context("spawn"),
             initializer=_init_replay_worker,
-            initargs=(dataset, settings, cfg, params or DECISION_PARAMS, fuel),
+            initargs=(
+                dataset,
+                settings,
+                cfg,
+                params or DECISION_PARAMS,
+                fuel,
+                backtest_cache_dir,
+            ),
         )
         try:
             futures = {
@@ -652,6 +669,7 @@ def run_replay_job(
                 collect(index, fold)
         finally:
             pool.shutdown(wait=True, cancel_futures=True)
+    shutil.rmtree(backtest_cache_dir, ignore_errors=True)
     entries.sort(
         key=lambda entry: (entry.get("replay_origin") or "", entry.get("id") or "")
     )

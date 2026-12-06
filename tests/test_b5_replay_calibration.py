@@ -1281,3 +1281,29 @@ def test_replay_defaults_to_yesterday_and_allows_single_settled_day():
     )
     with pytest.raises(ValueError, match="vor heute"):
         replay_window("2026-11-28", to_date="2026-11-29", today=today)
+
+
+def test_spawn_worker_passes_shared_backtest_cache(tmp_path, monkeypatch):
+    from app import replay_job
+    from engine.config import Config
+
+    settings = _settings(tmp_path)
+    dataset = pd.DataFrame({"timestamp": ["2026-10-01T00:00Z"]})
+    cache = tmp_path / "shared-cache"
+    monkeypatch.setattr(replay_job, "_REPLAY_WORKER_DATA", {})
+    replay_job._init_replay_worker(dataset, settings, Config(), {}, "e10", cache)
+    captured = {}
+
+    def fake_run_fold(**kwargs):
+        captured.update(kwargs)
+        return "fold"
+
+    monkeypatch.setattr(replay_job, "run_fold", fake_run_fold)
+    assert (
+        replay_job._run_replay_worker(
+            pd.Timestamp("2026-10-02T00:00Z"), tmp_path / "fold"
+        )
+        == "fold"
+    )
+    assert captured["_backtest_cache_dir"] == cache
+    assert captured["settings_factory"](tmp_path / "other").model_workers == 1
