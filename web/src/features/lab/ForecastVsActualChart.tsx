@@ -38,11 +38,6 @@ function sliceHorizon(points: ForecastPoint[] | undefined, hours: number, origin
   });
 }
 
-function downsample<T>(items: T[], maxPoints = 96): T[] {
-  if (items.length <= maxPoints) return items;
-  const step = Math.ceil(items.length / maxPoints);
-  return items.filter((_, idx) => idx % step === 0 || idx === items.length - 1);
-}
 
 export function ForecastVsActualChart({
   forecast,
@@ -60,7 +55,7 @@ export function ForecastVsActualChart({
         : horizon === "7d"
           ? forecast?.points_7d
           : sliceHorizon(forecast?.points, 24, forecast?.origin);
-    return downsample(raw ?? [])
+    return (raw ?? [])
       .map((pt) => {
         const x = Date.parse(pt.timestamp);
         if (!Number.isFinite(x)) return null;
@@ -118,16 +113,18 @@ export function ForecastVsActualChart({
     const inlineActual = points
       .filter((p): p is typeof p & { actual: number } => p.actual != null)
       .map((p) => ({ x: p.x, y: p.actual as number | null }));
-    const actualData =
-      inlineActual.length > 0
-        ? inlineActual
-        : observedPoints.map((p) => ({ x: p.x, y: p.y }));
+    // Keep historical observations even when forecasts contain inline actuals.
+    // A measured history value wins over an inline value at the same instant.
+    const actualByTime = new Map(inlineActual.map((p) => [p.x, p.y]));
+    for (const p of observedPoints) actualByTime.set(p.x, p.y);
+    const actualData = Array.from(actualByTime, ([x, y]) => ({ x, y }))
+      .sort((a, b) => a.x - b.x);
     if (actualData.length > 0) {
       list.push({ name: "Ist-Preis", type: "line", data: actualData });
       colors.push(M3_CHART_COLORS.go);
       widths.push(2);
       dashes.push(0);
-      fillOpacity.push(0);
+      fillOpacity.push(1);
     }
 
     const medianData = points
@@ -140,7 +137,7 @@ export function ForecastVsActualChart({
       colors.push(M3_CHART_COLORS.wait);
       widths.push(3);
       dashes.push(5);
-      fillOpacity.push(0);
+      fillOpacity.push(1);
     }
 
     return { list, colors, widths, dashes, fillOpacity, medianData };

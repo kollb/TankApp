@@ -944,3 +944,38 @@ def test_offset_noon_events_do_not_create_false_station_gate(cfg):
     afternoon = fit(prepare_series(rows, cfg)[0], "2026-08-01", cfg)
     assert afternoon["law_rise_outside_noon"] >= 10
     assert station_blocked(afternoon)
+
+
+def test_vector_pava_matches_scalar_exactly_on_large_path_matrix():
+    from engine.models import _isotonic_decreasing_rows, isotonic_decreasing
+
+    rng = np.random.default_rng(2026)
+    paths = rng.normal(1.7, 0.04, (2000, 288))
+    paths[0] = np.linspace(2.0, 1.0, 288)
+    paths[1] = 1.7
+    paths[2, :4] = [1.0, 1.79, 1.0, 1.79]
+    paths[3, ::2] = 2.49
+    expected = np.stack([isotonic_decreasing(row) for row in paths])
+    actual = _isotonic_decreasing_rows(paths)
+    np.testing.assert_array_equal(actual, expected)
+    assert _isotonic_decreasing_rows(np.empty((0, 288))).shape == (0, 288)
+
+
+def test_project_paths_exact_with_common_nan_mask_and_duplicate_rows():
+    from engine.models import isotonic_decreasing, project_paths
+
+    rng = np.random.default_rng(57)
+    paths = rng.normal(1.7, 0.1, (2000, 288))
+    paths[0, :4] = [1.0, 1.79, 1.0, 1.79]
+    paths[1] = paths[0]
+    paths[:, 22:28] = np.nan
+    paths[2, :] = 1.7
+    index = pd.date_range("2026-10-05 12:00", periods=288, freq="5min", tz="UTC")
+    cfg = Config()
+    segments = [(0, 288, index[0].tz_convert(cfg.timezone))]
+    expected = paths.copy()
+    for row in expected:
+        finite = np.isfinite(row)
+        row[finite] = isotonic_decreasing(row[finite])
+    actual = project_paths(paths.copy(), index, cfg, segments=segments)
+    np.testing.assert_array_equal(actual, expected)

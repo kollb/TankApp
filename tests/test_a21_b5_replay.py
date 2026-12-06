@@ -368,3 +368,76 @@ def test_replay_report_manifest_line_trennt_beleg_von_ersatz():
     )
     assert "abc123" in acceptance
     assert "42 Bytes" in acceptance
+
+
+def test_replay_prepares_timestamps_once_and_shares_fingerprinted_cache(
+    tmp_path, monkeypatch
+):
+    from app import replay
+    from engine.config import Config
+
+    origins = fold_origins("2026-10-05", "2026-10-06", Config(), origin_hours=(0, 6))
+    data = pd.DataFrame({"timestamp": ["2026-10-05T05:00:00Z", "2026-10-04T22:00:00Z"]})
+    seen = []
+
+    def fake_fold(**kwargs):
+        frame = kwargs["dataset"]
+        seen.append((id(frame), kwargs["_backtest_cache_dir"]))
+        assert kwargs["_prepared_dataset"] is True
+        assert frame.timestamp.is_monotonic_increasing
+        assert str(frame.timestamp.dt.tz) == "UTC"
+        assert (
+            frame.loc[frame.timestamp < kwargs["origin"], "timestamp"]
+            .lt(kwargs["origin"])
+            .all()
+        )
+        return replay.ReplayFold(
+            origin=kwargs["origin"].isoformat(),
+            day="2026-10-05",
+            origin_hour=0,
+            fuel="e10",
+            pooling="shared",
+            model_contract="test",
+            horizon_hours=168,
+            data_quality="test",
+            regime_ref=None,
+        )
+
+    monkeypatch.setattr(replay, "run_fold", fake_fold)
+    replay.run_replay(
+        dataset=data,
+        settings_factory=lambda _: None,
+        cfg=Config(),
+        workdir=tmp_path,
+        origins=origins,
+        role="test",
+    )
+    assert len(seen) == 2
+    assert seen[0] == seen[1] == (seen[0][0], tmp_path / "backtest-cache")
+    assert isinstance(data.timestamp.iloc[0], str)
+
+
+def test_replay_reuses_same_day_backtest_cache(tmp_path):
+    from app.data import publication
+    from engine.config import Config
+
+    cfg = Config(train_days=35, min_train_days=28, bootstrap_samples=100, seed=11)
+    dataset = synthetic_holdout(days=40, stations=2, seed=3, start="2026-06-01")
+    factory = _settings_factory(dataset)
+    origins = fold_origins("2026-07-05", "2026-07-06", cfg, origin_hours=(6, 12))
+    result = run_replay(
+        dataset=dataset,
+        settings_factory=factory,
+        cfg=cfg,
+        workdir=tmp_path / "work",
+        origins=origins,
+        role="synthetic",
+    )
+    assert all(not fold["error"] for fold in result["folds"])
+    forecasts = [
+        publication(factory(tmp_path / "work" / f"fold-{i:03d}"))["forecasts"]
+        for i in range(2)
+    ]
+    assert len(forecasts[0]) == len(forecasts[1]) == 2
+    assert all(not row["backtest_cached"] for row in forecasts[0])
+    assert all(row["backtest_cached"] for row in forecasts[1])

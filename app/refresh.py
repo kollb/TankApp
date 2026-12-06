@@ -159,6 +159,7 @@ def refresh(
     offline_dataset=None,
     offline_history_csv=None,
     offline_config=None,
+    offline_backtest_cache_dir=None,
 ):
     # Heavy numerical dependencies are confined to this worker, not the live API.
     import pandas as pd
@@ -203,6 +204,8 @@ def refresh(
     # (Konzept §3.2 Feiertags-Dummy, §5.5 Schicht-A-Anker aus den Settings).
     if offline_config is not None and offline_dataset is None:
         raise ValueError("offline_config benötigt offline_dataset")
+    if offline_backtest_cache_dir is not None and offline_dataset is None:
+        raise ValueError("offline_backtest_cache_dir benötigt offline_dataset")
     cfg = offline_config if offline_config is not None else engine_config(settings)
     origin = (
         (pd.Timestamp(now) if now is not None else pd.Timestamp.now(tz="UTC"))
@@ -230,7 +233,9 @@ def refresh(
     # B17: Tages-Cache des 21-Tage-Backtests (app/backtest_cache.py).
     # TANKAPP_BACKTEST_CACHE=0 rechnet jeden Lauf neu (Gegenprobe).
     backtest_cache_dir = (
-        output / "backtest-cache" if getattr(settings, "backtest_cache", True) else None
+        (offline_backtest_cache_dir or output / "backtest-cache")
+        if getattr(settings, "backtest_cache", True)
+        else None
     )
     ids = {uid for _, uid in metas}
     if progress:
