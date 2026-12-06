@@ -1,6 +1,6 @@
 # Notwendige nächste Schritte
 
-> Stand: 04.12.2026 · App-Version 0.88.0
+> Stand: 06.12.2026 · App-Version 0.89.0
 
 ## Inhaltsverzeichnis
 
@@ -76,11 +76,16 @@ Gegenproben des Befunds laufen als dauerhafte Regressionstests.
   demselben Schutz unterstellen (S1). **Abnahme:** Negative Tests für
   `/stats/summary`, persönliche `/decide`-Felder und `POST /fills` mit
   bekannter ID; berechtigte Reads funktionieren direkt und über Pi.
-- [ ] Service-Worker-Response korrekt klonen; persönliche Cache-Antworten bei
-  fehlender/geänderter Berechtigung ausschließen und die Altersgrenze
-  tatsächlich durchsetzen (S2). **Abnahme:** Cold-cache-Erstabruf,
-  Tokenentzug und 24-h-Offline-Cache mit aktivem Worker im echten Browser
-  testen; keine Abschaltung des Workers nur für diese Zusicherungen.
+- [ ] Den Read-Token auch für den Service-Worker-Pfad prüfen, nachdem der
+  Worker seit 0.89.0 **keine** API-Antworten mehr cacht (nur die Shell;
+  `/api/` geht immer ans Netz, `tankapp-api-v1` wird beim Activate gelöscht,
+  Vertrag in `web/src/sw-contract.test.ts`). Offen ist damit nicht mehr der
+  Cache-Ausschluss, sondern der Cold-Start ohne Token: Bei fehlender
+  Berechtigung muss die Shell sichtbar bleiben und die App den
+  Berechtigungsfehler zeigen. **Abnahme:** Browser-Lauf mit aktivem Worker —
+  Erstabruf mit gültigem Token, dann Tokenentzug und Reload: keine
+  persönlichen Daten aus dem Cache, sichtbarer Hinweis statt leerer Seite.
+  Keine Abschaltung des Workers nur für diese Zusicherung.
 
 ### B54: Replay-Evidenz im Betrieb erzeugen
 

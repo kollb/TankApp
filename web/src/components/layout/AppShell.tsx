@@ -3,11 +3,11 @@ import { api, withQuery } from "../../api/client";
 import type { Station, StationsResponse } from "../../api/types";
 import { useAppContext } from "../../state/AppContext";
 import { OverviewPage } from "../../features/overview/OverviewPage";
-import { LabPage } from "../../features/lab/LabPage";
-import { FillsPage } from "../../features/fills/FillsPage";
-import { SettingsPage } from "../../features/settings/SettingsPage";
-import { SystemPage } from "../../features/system/SystemPage";
 
+const LabPage = lazy(() => import("../../features/lab/LabPage").then((m) => ({ default: m.LabPage })));
+const FillsPage = lazy(() => import("../../features/fills/FillsPage").then((m) => ({ default: m.FillsPage })));
+const SettingsPage = lazy(() => import("../../features/settings/SettingsPage").then((m) => ({ default: m.SettingsPage })));
+const SystemPage = lazy(() => import("../../features/system/SystemPage").then((m) => ({ default: m.SystemPage })));
 const GlossaryPage = lazy(() => import("../../features/glossary/GlossaryPage").then((m) => ({ default: m.GlossaryPage })));
 const StationsPage = lazy(() => import("../../features/stations/StationsPage").then((m) => ({ default: m.StationsPage })));
 import "../../features/overview/overview.css";
@@ -171,7 +171,7 @@ export function AppShell() {
               {overview.error}
             </div>
           )}
-          <Suspense fallback={null}>
+          <Suspense fallback={<div className="panel" role="status">Bereich wird geladen …</div>}>
             {tab === "overview" ? (
               <OverviewPage data={overview} stations={stations} stationsLoading={stationsLoading} navigate={(next, anchor) => go(next, anchor)} />
             ) : tab === "stationen" ? (

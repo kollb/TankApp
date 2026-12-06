@@ -9,6 +9,21 @@ import { LabDiagnosis } from "./LabDiagnosis";
 import { LabPage } from "./LabPage";
 import { useLabResource } from "./useLabResource";
 
+/**
+ * Das Labor lädt Tagebuch, Heatmap und Diagnose erst, wenn der Nutzer über den
+ * ersten Bildschirm hinaus gescrollt hat. In jsdom gibt es kein echtes
+ * Scrollen, deshalb wird die Position gesetzt und das Event ausgelöst — genau
+ * der Weg, den `useLabStage` beobachtet.
+ */
+function openLateLabStage() {
+  Object.defineProperty(window, "scrollY", { configurable: true, value: 900 });
+  window.dispatchEvent(new Event("scroll"));
+}
+
+function resetLateLabStage() {
+  Object.defineProperty(window, "scrollY", { configurable: true, value: 0 });
+}
+
 function deferred<T>() {
   let resolve!: (value: T) => void;
   let reject!: (reason: unknown) => void;
@@ -30,6 +45,7 @@ beforeEach(() => {
   root = createRoot(host);
 });
 afterEach(() => {
+  resetLateLabStage();
   act(() => root.unmount());
   host.remove();
   vi.useRealTimers();
@@ -178,6 +194,7 @@ describe("Lab scoped revalidation", () => {
       return Promise.resolve({} as T);
     });
     await act(async () => root.render(<AppProvider><LabPage /></AppProvider>));
+    await act(async () => openLateLabStage());
     await flush();
     expect(host.textContent).toContain("DIARY_OLD");
     expect(host.textContent).toContain("FORECAST_OLD");

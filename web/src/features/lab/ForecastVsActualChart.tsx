@@ -76,8 +76,23 @@ export function ForecastVsActualChart({
 
   const observedPoints = useMemo(() => {
     const hours = horizon === "24h" ? 24 : horizon === "3d" ? 72 : 168;
+    // P0 (IST-Preise): Nach einem Stationswechsel liefert die Seite die
+    // Serie der **neuen** Station erst im nächsten Request. Der alte Stand
+    // wird nicht weitergezeichnet — sonst sähe man die Ist-Kurve der alten
+    // Station unter dem Prognosekopf der neuen (Preis stimmt nicht, Verlauf
+    // „steht“ scheinbar still). Eine Antwort ohne Identität gilt als
+    // zugehörig (ältere Server, Lab-Direktaufrufe); mit Identität muss sie
+    // zur gewählten Station passen.
+    if (
+      selectedStationId &&
+      typeof observedSeries?.station_id === "string" &&
+      observedSeries.station_id &&
+      observedSeries.station_id !== selectedStationId
+    ) {
+      return [];
+    }
     return mapHistoryPoints(observedSeries?.points, hours);
-  }, [observedSeries, horizon]);
+  }, [observedSeries, horizon, selectedStationId]);
 
   const observedStats = useMemo(() => computeHistoryStats(observedPoints), [observedPoints]);
 
@@ -326,6 +341,16 @@ export function ForecastVsActualChart({
           <p className="muted-line lab-chart-empty">Für diesen Horizont keine Prognose verfügbar.</p>
         )}
       </div>
+      {observedPoints.length === 0 && (
+        <p className="muted-line lab-chart-empty" data-testid="lab-observed-empty">
+          {observedSeries?.error_code
+            ? `Ist-Preis für diese Station nicht lesbar — Code: ${observedSeries.error_code}.`
+            : selectedStationId && observedSeries?.station_id &&
+                observedSeries.station_id !== selectedStationId
+              ? "Ist-Preis der gewählten Station wird geladen; die Kurve der vorigen Station bleibt ausgeblendet."
+              : "Für diese Station liegen im Fenster keine Ist-Messungen vor."}
+        </p>
+      )}
       <div className="chart-legend">
         <span>
           Aktueller Ist-Preis <b className="numeric">{euroPerLiter(observedStats.current)}</b>
@@ -339,7 +364,10 @@ export function ForecastVsActualChart({
           </span>
         )}
       </div>
-      <p className="muted-line">Ist-Werte werden nur bei vorhandenen Messungen gezeigt.</p>
+      <p className="muted-line">
+        Ist-Preise sind echte Messungen je Station; Lücken über 16 h bleiben als
+        Unterbrechung sichtbar und werden nicht überbrückt.
+      </p>
     </M3Card>
   );
 }

@@ -315,3 +315,36 @@ def test_sanitize_forecasts_passes_empty_valid_list():
     clean, stats = read_model.sanitize_forecasts({"forecasts": []})
     assert clean["forecasts"] == []
     assert stats == {"dropped": 0, "kept": 0}
+
+
+# --- Parität zur Web-Implementierung (eine Fixture, zwei Leser) --------------
+
+ORDER_FIXTURE = Path(__file__).parent / "fixtures" / "rp2_station_order.json"
+
+
+def test_reihenfolge_stimmt_mit_der_geteilten_fixture_ueberein():
+    """Dieselbe Fixture liest `web/src/rp2/readModel.test.ts`.
+
+    Weicht die Python-Seite (``rank_stations``) von der Web-Seite
+    (``splitStations``) ab, zeigen Lesemodus und Vollversion unterschiedliche
+    Reihenfolgen — genau das soll dieser Test verhindern.
+    """
+    import json
+
+    data = json.loads(ORDER_FIXTURE.read_text(encoding="utf-8"))
+    rows = [dict(station) for station in data["stations"]]
+    ranked = read_model.rank_stations(rows, data["fuel"])
+    assert [row["station_id"] for row in ranked] == [
+        "j-grenze-30",  # 30 min ist noch frisch, günstigster frischer Preis
+        "f-frisch-guensig",
+        "b-frisch-teuer",  # Gleichstand: Name entscheidet
+        "h-frisch-teuer-2",
+        "g-ohne-alter",  # ohne Alter nie frisch, aber offen
+        "a-alt-billig",
+        "i-gleichstand-alt",
+        "c-amber",
+        "e-ohne-preis",
+        "d-zu",  # geschlossen zuletzt
+    ]
+    assert [row["rank_group"] for row in ranked] == ["fresh"] * 4 + ["older_closed"] * 6
+    assert read_model.group_counts(ranked) == {"fresh": 4, "older_closed": 6}

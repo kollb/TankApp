@@ -49,8 +49,10 @@ export function TopStationsCard({
                   <th>Station</th>
                   <th>Distanz</th>
                   <th>Preis</th>
-                  <th>Δ Best</th>
-                  <th title="Vorteil nach Fahrtkosten">Vorteil</th>
+                  {/* Sekundärspalten: auf schmalen Viewports ausgeblendet,
+                      damit Station + Preis + Distanz ohne Scrollen passen. */}
+                  <th className="col-secondary">Δ Best</th>
+                  <th className="col-secondary" title="Vorteil nach Fahrtkosten">Vorteil</th>
                 </tr>
               </thead>
               <tbody>
@@ -91,8 +93,8 @@ export function TopStationsCard({
                       </td>
                       <td className="numeric">{kilometers(station.dist_km)}</td>
                       <td className="numeric">{euroPerLiter(station.price)}</td>
-                      <td className="numeric">{centsPerLiter(delta)}</td>
-                      <td className="numeric">{net}</td>
+                      <td className="numeric col-secondary">{centsPerLiter(delta)}</td>
+                      <td className="numeric col-secondary">{net}</td>
                     </tr>
                   );
                 })}

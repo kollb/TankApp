@@ -1,5 +1,14 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { api, ApiError, buildQuery, request, withQuery } from "./client";
+import {
+  api,
+  ApiError,
+  buildQuery,
+  request,
+  RESPONSE_CACHE_MAX_ENTRIES,
+  RESPONSE_CACHE_TTL_MS,
+  responseCacheSize,
+  withQuery,
+} from "./client";
 import { setReadToken } from "../readToken";
 
 const fetchMock = vi.fn<typeof fetch>();
@@ -94,5 +103,52 @@ describe("API client", () => {
     expect(withQuery("heatmap", { city: "Frankfurt", fuel: "e10", station_id: "" }))
       .toBe("heatmap?city=Frankfurt&fuel=e10");
     expect(withQuery("health", { city: "" })).toBe("health");
+  });
+});
+
+describe("ETag-Ablage bleibt begrenzt (NAS-RAM)", () => {
+  beforeEach(() => {
+    fetchMock.mockReset();
+    setReadToken(null);
+  });
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    vi.restoreAllMocks();
+    vi.useRealTimers();
+  });
+
+  it("verdrängt alte Einträge, statt unbegrenzt zu wachsen", async () => {
+    vi.stubGlobal("fetch", fetchMock);
+    const total = RESPONSE_CACHE_MAX_ENTRIES + 6;
+    for (let index = 0; index < total; index += 1) {
+      fetchMock.mockResolvedValueOnce(
+        jsonResponse({ city: `c${index}` }, 200, { ETag: `"e${index}"` }),
+      );
+      await api.get(`overview?city=c${index}`);
+    }
+    expect(responseCacheSize()).toBe(RESPONSE_CACHE_MAX_ENTRIES);
+
+    // Der jüngste Eintrag bestätigt sich weiter per 304 …
+    fetchMock.mockResolvedValueOnce(new Response(null, { status: 304 }));
+    await api.get(`overview?city=c${total - 1}`);
+    expect(new Headers(fetchMock.mock.calls.at(-1)![1]?.headers).get("If-None-Match"))
+      .toBe(`"e${total - 1}"`);
+
+    // … der älteste wurde verdrängt und geht ohne If-None-Match ans Netz.
+    fetchMock.mockResolvedValueOnce(jsonResponse({ city: "c0" }, 200, { ETag: '"e0"' }));
+    await api.get("overview?city=c0");
+    expect(new Headers(fetchMock.mock.calls.at(-1)![1]?.headers).get("If-None-Match")).toBeNull();
+  });
+
+  it("vergisst abgelaufene ETags, damit kein 304 auf alten Bestand passt", async () => {
+    vi.stubGlobal("fetch", fetchMock);
+    fetchMock.mockResolvedValueOnce(jsonResponse({ v: 1 }, 200, { ETag: '"alt"' }));
+    await api.get("overview?fuel=e5"); // alter Bestand aus einer früheren Filterung
+
+    vi.useFakeTimers();
+    vi.setSystemTime(Date.now() + RESPONSE_CACHE_TTL_MS + 1000);
+    fetchMock.mockResolvedValueOnce(jsonResponse({ v: 2 }, 200, { ETag: '"neu"' }));
+    await expect(api.get("overview?fuel=e5")).resolves.toEqual({ v: 2 });
+    expect(new Headers(fetchMock.mock.calls.at(-1)![1]?.headers).get("If-None-Match")).toBeNull();
   });
 });

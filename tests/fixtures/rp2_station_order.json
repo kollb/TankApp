@@ -1,0 +1,16 @@
+{
+  "_comment": "RP2: Eine Quelle für die Fresh-first-Sortierung. Gelesen von tests/test_rp2_read_model.py und web/src/rp2/readModel.test.ts. Wer Frische-Grenzen oder Sortierregeln ändert, ändert beide Implementierungen (rp2/read_model.py::rank_stations, web/src/rp2/readModel.ts::splitStations) — sonst fällt eine der Suiten.",
+  "fuel": "price",
+  "stations": [
+    { "station_id": "a-alt-billig", "name": "Alpha", "status": "open", "price": 1.589, "age_minutes": 120 },
+    { "station_id": "b-frisch-teuer", "name": "Bravo", "status": "open", "price": 1.799, "age_minutes": 3 },
+    { "station_id": "c-amber", "name": "Charlie", "status": "open", "price": 1.649, "age_minutes": 45 },
+    { "station_id": "d-zu", "name": "Delta", "status": "closed", "price": 1.559, "age_minutes": 2 },
+    { "station_id": "e-ohne-preis", "name": "Echo", "status": "open", "price": null, "age_minutes": 4 },
+    { "station_id": "f-frisch-guensig", "name": "Foxtrot", "status": "open", "price": 1.629, "age_minutes": 29 },
+    { "station_id": "g-ohne-alter", "name": "Golf", "status": "open", "price": 1.579, "age_minutes": null },
+    { "station_id": "h-frisch-teuer-2", "name": "Hotel", "status": "open", "price": 1.799, "age_minutes": 12 },
+    { "station_id": "i-gleichstand-alt", "name": "India", "status": "open", "price": 1.589, "age_minutes": 300 },
+    { "station_id": "j-grenze-30", "name": "Juliett", "status": "open", "price": 1.609, "age_minutes": 30 }
+  ]
+}

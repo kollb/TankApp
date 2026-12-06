@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { ApiError, withQuery } from "../../api/client";
 import type {
   AdviceDiaryResponse,
@@ -18,6 +18,11 @@ import { CalibrationChart } from "./CalibrationChart";
 import { DecisionLogTable } from "./DecisionLogTable";
 import { LabDiagnosis } from "./LabDiagnosis";
 import { useLabResource } from "./useLabResource";
+import {
+  labStageKeys,
+  shouldLoadLabResource,
+  type LabResourceKey,
+} from "./loadPlan";
 import "../feature-pages.css";
 
 type Obj = Record<string, unknown>;
@@ -34,19 +39,78 @@ const hasDiary = (value: AdviceDiaryResponse) => Array.isArray(value.entries);
 const hasPoints = (value: SeriesResponse | ForecastResponse) => Array.isArray(value.points);
 const hasHeat = (value: HeatmapResponse) => Array.isArray(value.matrix);
 
+/**
+ * Anker des Labor-Links (`#lab-heatmap` usw.) und einmaliges „weiter als der
+ * erste Bildschirm gescrollt“. Zusammen steuern sie, welche Ressourcen
+ * geladen werden; ohne beides bleibt es beim Kern-Paket.
+ */
+function useLabStage(): { stageKeys: Set<LabResourceKey>; unlocked: boolean } {
+  const [anchor, setAnchor] = useState(() =>
+    typeof window === "undefined" ? "" : window.location.hash.replace(/^#/, ""),
+  );
+  const [unlocked, setUnlocked] = useState(false);
+  useEffect(() => {
+    const onHash = () => setAnchor(window.location.hash.replace(/^#/, ""));
+    window.addEventListener("hashchange", onHash);
+    return () => window.removeEventListener("hashchange", onHash);
+  }, []);
+  useEffect(() => {
+    if (unlocked || typeof window === "undefined") return;
+    const onScroll = () => {
+      if (window.scrollY > 480) {
+        setUnlocked(true);
+        window.removeEventListener("scroll", onScroll);
+      }
+    };
+    window.addEventListener("scroll", onScroll, { passive: true });
+    return () => window.removeEventListener("scroll", onScroll);
+  }, [unlocked]);
+  return { stageKeys: labStageKeys(anchor), unlocked };
+}
+
 export function LabPage() {
   const { city, fuel, refreshKey, pollingInterval } = useAppContext();
   const [heatKind, setHeatKind] = useState<"level" | "probability">("level");
+  const [heatModeChosen, setHeatModeChosen] = useState(false);
   const [chosenStation, setChosenStation] = useState<{ scope: string; id: string } | null>(null);
   const [outcome, setOutcome] = useState("");
   const [jobRefreshTick, setJobRefreshTick] = useState(0);
   const filterScope = JSON.stringify([city, fuel]);
   const refresh = String(refreshKey);
   const summaryRefresh = JSON.stringify([refreshKey, jobRefreshTick]);
-  const statsResource = useLabResource<StatsSummaryResponse>(withQuery("stats/summary", { fuel, city }), summaryRefresh, pollingInterval);
-  const diaryResource = useLabResource<AdviceDiaryResponse>(withQuery("advice/diary", { limit: 50, outcome }), summaryRefresh, pollingInterval, hasDiary, JSON.stringify([city, fuel, outcome]));
-  const selectionResource = useLabResource<SelectionResponse>(withQuery("selection", { fuel, city }), summaryRefresh, pollingInterval, hasSelection);
-  const stationsResource = useLabResource<StationsResponse>(withQuery("stations", { fuel, city }), refresh, pollingInterval, hasStations);
+  // Bedarfsgerecht: Kern (Güte, Prognose vs. Ist) sofort; Heatmap, Tagebuch,
+  // Selektion und Diagnose erst, wenn der Bereich sichtbar wird oder ein
+  // Anker sie verlangt. `null`-Pfad = kein Request, kein Polling.
+  const { stageKeys, unlocked } = useLabStage();
+  const load = (key: LabResourceKey) => shouldLoadLabResource(key, stageKeys, unlocked);
+  const statsResource = useLabResource<StatsSummaryResponse>(
+    load("stats") ? withQuery("stats/summary", { fuel, city }) : null,
+    summaryRefresh,
+    pollingInterval,
+  );
+  const diaryResource = useLabResource<AdviceDiaryResponse>(
+    // Ein gewählter Auswertungsfilter ist eine Nutzeraktion: ab dann gehört
+    // das Tagebuch zu den gebrauchten Daten, unabhängig vom Scrollstand.
+    load("diary") || Boolean(outcome)
+      ? withQuery("advice/diary", { limit: 50, outcome })
+      : null,
+    summaryRefresh,
+    pollingInterval,
+    hasDiary,
+    JSON.stringify([city, fuel, outcome]),
+  );
+  const selectionResource = useLabResource<SelectionResponse>(
+    load("selection") ? withQuery("selection", { fuel, city }) : null,
+    summaryRefresh,
+    pollingInterval,
+    hasSelection,
+  );
+  const stationsResource = useLabResource<StationsResponse>(
+    load("stations") ? withQuery("stations", { fuel, city }) : null,
+    refresh,
+    pollingInterval,
+    hasStations,
+  );
   const stationsList = stationsResource.data?.stations ?? [];
   const preferred = stationsList.find((station) => chosenStation?.scope === filterScope && station.station_id === chosenStation.id)
     ?? stationsList.find((station) => station.fresh) ?? stationsList[0];
@@ -56,7 +120,22 @@ export function LabPage() {
   const detail = selectedStationId && stationCity ? { city: stationCity, station_id: selectedStationId, fuel } : null;
   const forecastResource = useLabResource<ForecastResponse>(detail ? withQuery("forecast", detail) : null, refresh, pollingInterval, hasPoints);
   const seriesResource = useLabResource<SeriesResponse>(detail ? withQuery("series", { ...detail, hours: 168 }) : null, refresh, pollingInterval, hasPoints);
-  const heatResource = useLabResource<HeatmapResponse>(effectiveCity ? withQuery("heatmap", { city: effectiveCity, fuel, kind: heatKind, weeks: 6, basis: heatKind === "probability" ? "hour" : undefined }) : null, refresh, pollingInterval, hasHeat);
+  const heatResource = useLabResource<HeatmapResponse>(
+    // Ein Moduswechsel im Chart ist eine Aktion: ab dann wird die Heatmap
+    // wirklich gebraucht (vorher wird nur das Nötigste geladen).
+    effectiveCity && (load("heatmap") || heatModeChosen)
+      ? withQuery("heatmap", {
+          city: effectiveCity,
+          fuel,
+          kind: heatKind,
+          weeks: 6,
+          basis: heatKind === "probability" ? "hour" : undefined,
+        })
+      : null,
+    refresh,
+    pollingInterval,
+    hasHeat,
+  );
   const { data: stats } = statsResource;
   const { data: diary } = diaryResource;
   const { data: selection } = selectionResource;
@@ -261,7 +340,10 @@ export function LabPage() {
           heat={heat}
           loadErrorCode={heatLoadError}
           kind={heatKind}
-          onKindChange={setHeatKind}
+          onKindChange={(next) => {
+            setHeatModeChosen(true);
+            setHeatKind(next);
+          }}
         />
         <CalibrationChart id="lab-calibration" bins={bins} />
         <M3Card eyebrow="Bilanz" title="Ergebnis-Aufschlüsselung">

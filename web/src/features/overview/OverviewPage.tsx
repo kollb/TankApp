@@ -1,13 +1,20 @@
 import { useState } from "react";
 import { ArrowUpRight, CalendarClock, Clock3, FlaskConical, HelpCircle, Info, Loader2, MapPin, ShieldCheck, WifiOff } from "lucide-react";
 import type { OverviewResponse, Station } from "../../api/types";
-import { clockLabel, ageLabel, centsPerLiter, euroPerLiter, euros, kilometers } from "../../utils/format";
+import { clockLabel, centsPerLiter, euroPerLiter, euros, kilometers } from "../../utils/format";
 import { M3Card, M3Chip } from "../../components/ui/index";
 import type { OverviewState } from "../../state/useOverview";
-import { formatBlockingReason, getDecisionView, priceBias, validityLabel } from "./decision";
+import {
+  formatBlockingReason,
+  getDecisionView,
+  priceAgeLabel,
+  priceBias,
+  validityLabel,
+} from "./decision";
 import { PriceHistoryChart } from "./PriceHistoryChart";
 import { TopStationsCard } from "./TopStationsCard";
 import { MarketContextCard } from "./MarketContextCard";
+import { writeSelectedStationId } from "../stations/selection";
 
 function StatusBanner({
   overview,
@@ -31,15 +38,17 @@ function StatusBanner({
   const decision = overview?.decide;
   const blocked = decision?.decision_ready === false || decision?.primary?.action === "no_advice";
   const regime = decision?.regime_notice?.active ? decision.regime_notice.message : null;
+  // Eine Aussage pro Lage: Offline, gesperrte Freigabe und Regimehinweis
+  // stehen hier. Gibt es gar keine Entscheidung, sagt das die Karte selbst
+  // („Keine Prognose“) — das Banner bleibt dann stiller Platzhalter, statt
+  // denselben Satz ein zweites Mal zu zeigen.
   const text = offline
     ? `Backend offline — ${error ?? "angezeigte Daten können veraltet sein."}`
     : blocked
       ? formatBlockingReason(decision?.blocking_reasons?.[0])
       : regime
         ? regime
-        : !decision?.primary
-          ? "Keine Prognose verfügbar."
-          : null;
+        : null;
   if (!text) {
     // Keep the status slot stable after the initial loading banner disappears;
     // collapsing it shifts the overview grid and contributes to Lighthouse CLS.
@@ -177,7 +186,9 @@ function HeroDecisionCard({
             <MapPin size={14} />
             {state.stationName ?? "Station —"}
             {distKm != null && Number.isFinite(distKm) ? ` · ${kilometers(distKm)}` : ""}
-            {!initialLoading && state.stationName ? ` · Preis ${ageLabel(matchedStation?.observed_at)}` : ""}
+            {!initialLoading && state.stationName
+              ? ` · Preis ${priceAgeLabel(primary, matchedStation)}`
+              : ""}
           </span>
         )}
         {!initialLoading &&
@@ -261,11 +272,8 @@ export function OverviewPage({
 }) {
   const decision = getDecisionView(data.overview, data.offline, stations);
   const selectStation = (stationId: string) => {
-    try {
-      localStorage.setItem("tankapp.v2.stations.selected", stationId);
-    } catch {
-      // selection still switches tab
-    }
+    // selection still switches tab; the chart reads the same key.
+    writeSelectedStationId(stationId);
   };
 
   return (
@@ -276,28 +284,32 @@ export function OverviewPage({
         offline={data.offline}
         error={data.error}
       />
+      {/*
+        Eine flache Grid-Ebene statt zweier Spalten-Wrapper: Auf 390×844
+        entscheidet die Flussreihenfolge, was im ersten Bildschirm steht.
+        Empfehlung → Top-Stationen → Verlauf → Marktkontext, damit Preis,
+        Vorteil, Preisalter und die günstigsten Stationen ohne Scrollen
+        sichtbar sind; auf großen Bildschirmen setzen die Grid-Areas die
+        bisherige Zwei-Spalten-Anordnung wiederher.
+      */}
       <div className="overview-grid">
-        <div className="overview-primary">
-          <HeroDecisionCard
-            overview={data}
-            state={decision}
-            offline={data.offline}
-            stations={stations}
-            stationsLoading={stationsLoading}
-            onOpenLab={(anchor) => navigate("labor", anchor)}
-          />
-          <PriceHistoryChart overview={data.overview} stations={stations} loading={data.loading} />
-        </div>
-        <div className="overview-secondary">
-          <TopStationsCard
-            stations={stations}
-            decision={data.overview?.decide}
-            loading={stationsLoading}
-            navigate={navigate}
-            onSelectStation={selectStation}
-          />
-          <MarketContextCard overview={data.overview} stations={stations} />
-        </div>
+        <HeroDecisionCard
+          overview={data}
+          state={decision}
+          offline={data.offline}
+          stations={stations}
+          stationsLoading={stationsLoading}
+          onOpenLab={(anchor) => navigate("labor", anchor)}
+        />
+        <TopStationsCard
+          stations={stations}
+          decision={data.overview?.decide}
+          loading={stationsLoading}
+          navigate={navigate}
+          onSelectStation={selectStation}
+        />
+        <PriceHistoryChart overview={data.overview} stations={stations} loading={data.loading} />
+        <MarketContextCard overview={data.overview} stations={stations} />
       </div>
     </div>
   );

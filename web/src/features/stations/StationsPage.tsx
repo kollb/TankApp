@@ -16,6 +16,7 @@ import {
 } from "../../utils/format";
 import { StationLeafletMap } from "./StationLeafletMap";
 import { referenceStationId } from "./logic";
+import { readSelectedStationId, SELECTED_STATION_KEY, writeSelectedStationId } from "./selection";
 
 type NearbyAlternative = NonNullable<DecisionResponse["alternatives_nearby"]>[number];
 type SortMode = "price" | "dist" | "net";
@@ -31,7 +32,7 @@ function freshnessTier(station: Station): number {
   return station.fresh && station.status !== "closed" ? 0 : 1;
 }
 
-const selectedKey = "tankapp.v2.stations.selected";
+const selectedKey = SELECTED_STATION_KEY;
 const pinnedKey = "tankapp.v2.stations.pinned";
 const stored = (key: string) => {
   try {
@@ -51,7 +52,7 @@ export function StationsPage() {
   const liters = active?.liters ?? 40;
   const [payload, setPayload] = useState<StationsResponse | null>(null);
   const [decision, setDecision] = useState<DecisionResponse | null>(null);
-  const [selected, setSelected] = useState(() => stored(selectedKey));
+  const [selected, setSelected] = useState(() => readSelectedStationId() || stored(selectedKey));
   const [pinned, setPinned] = useState(() => stored(pinnedKey));
   const [busy, setBusy] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -62,35 +63,29 @@ export function StationsPage() {
   const [compareA, setCompareA] = useState("");
   const [compareB, setCompareB] = useState("");
 
+  // Nur die Stationsliste laden. Den Vorteil nach Fahrtkosten holt der
+  // Effekt unten **stationsbezogen** (Referenzstation); ein allgemeiner
+  // `/decide` hier wäre ein doppelter, sofort veralteter Request je
+  // Filter-/Ortswechsel — auf dem NAS zwei Influx-Reads statt einem.
   useEffect(() => {
     const controller = new AbortController();
     setBusy(true);
     setError(null);
-    setDecisionError(null);
     setPayload(null);
-    setDecision(null);
-    const query = queryString(city, fuel);
-    void Promise.allSettled([
-      api.get<StationsResponse>(`stations?${query}`, controller.signal),
-      api.get<DecisionResponse>(`decide?${query}`, controller.signal),
-    ]).then(([stationsResult, decisionResult]) => {
-      if (controller.signal.aborted) return;
-      if (stationsResult.status === "fulfilled") {
-        setPayload(stationsResult.value);
-      } else {
+    api
+      .get<StationsResponse>(`stations?${queryString(city, fuel)}`, controller.signal)
+      .then((value) => {
+        if (!controller.signal.aborted) setPayload(value);
+      })
+      .catch((reason: unknown) => {
+        if (controller.signal.aborted) return;
         setError(
-          stationsResult.reason instanceof Error
-            ? stationsResult.reason.message
-            : "Stationen konnten nicht geladen werden",
+          reason instanceof Error ? reason.message : "Stationen konnten nicht geladen werden",
         );
-      }
-      if (decisionResult.status === "fulfilled") {
-        setDecision(decisionResult.value);
-      } else {
-        setDecisionError("Vorteil nach Fahrtkosten gerade nicht verfügbar.");
-      }
-      setBusy(false);
-    });
+      })
+      .finally(() => {
+        if (!controller.signal.aborted) setBusy(false);
+      });
     return () => controller.abort();
   }, [city, fuel, refreshKey]);
 
@@ -140,11 +135,7 @@ export function StationsPage() {
 
   const onSelect = useCallback((id: string) => {
     setSelected(id);
-    try {
-      localStorage.setItem(selectedKey, id);
-    } catch {
-      /* memory only */
-    }
+    writeSelectedStationId(id);
   }, []);
 
   const togglePin = () => {
@@ -157,6 +148,10 @@ export function StationsPage() {
     }
   };
 
+  // Stationsbezogener Vorteil: erst mit bekannter Referenzstation — und dann
+  // auch nur diese eine Anfrage. Der frühere, allgemeine `/decide` beim Mount
+  // entfällt: Er lief zusätzlich zu diesem und verwarf seine Antwort, sobald
+  // die Referenzstation stand (zwei Influx-Reads je Seitenaufruf).
   useEffect(() => {
     if (!referenceId) {
       setDecision(null);
@@ -164,9 +159,11 @@ export function StationsPage() {
       return;
     }
     const controller = new AbortController();
+    setDecisionError(null);
     void api
       .get<DecisionResponse>(`decide?${queryString(city, fuel, referenceId, liters)}`, controller.signal)
       .then((result) => {
+        if (controller.signal.aborted) return;
         setDecision(result);
         setDecisionError(null);
       })

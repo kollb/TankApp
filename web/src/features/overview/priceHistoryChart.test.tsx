@@ -234,3 +234,46 @@ describe("Treppenlinie, Datenlücken und Detailzustand", () => {
     }
   });
 });
+
+describe("Messlücken-Hinweis und Alter der letzten Beobachtung", () => {
+  async function renderText(overview: OverviewResponse): Promise<string> {
+    const host = document.createElement("div");
+    document.body.append(host);
+    const root = createRoot(host);
+    (globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+    vi.spyOn(Date, "now").mockReturnValue(now);
+    vi.spyOn(api, "get").mockImplementation(async <T,>() => ({ points: [] }) as T);
+    try {
+      await act(async () => { root.render(<AppProvider><PriceHistoryChart overview={overview} /></AppProvider>); });
+      await act(async () => { await new Promise((resolve) => setTimeout(resolve, 0)); });
+      return host.textContent ?? "";
+    } finally {
+      await act(async () => root.unmount());
+      host.remove();
+      delete (globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT;
+      vi.restoreAllMocks();
+    }
+  }
+
+  it("nennt das Alter der letzten Messung, wenn der Verlauf nicht mehr bis jetzt reicht", async () => {
+    // Letzte echte Messung 4 h vor „jetzt“ — der Chart darf sie nicht als
+    // aktuellen Stand ausgeben.
+    const points = [
+      { timestamp: iso(-420), price: 1.709, status: "open" },
+      { timestamp: iso(-390), price: 1.699, status: "open" },
+      { timestamp: iso(-240), price: 1.689, status: "open" },
+    ];
+    const text = await renderText({ day: { points } } as unknown as OverviewResponse);
+    expect(text).toContain("letzte Messung vor 4 Stunden");
+  });
+
+  it("zeigt den Lücken-Hinweis ausdrücklich im Text, nicht nur als Diagrammband", async () => {
+    const points = [
+      { timestamp: iso(-900), price: 1.709, status: "open" },
+      { timestamp: iso(-300), price: 1.689, status: "open" },
+    ];
+    const text = await renderText({ day: { points } } as unknown as OverviewResponse);
+    expect(text).toContain("Bestandslücke im Verlauf");
+    expect(text).toContain("ohne Messung");
+  });
+});

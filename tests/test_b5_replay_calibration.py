@@ -401,21 +401,32 @@ def test_settlement_job_runs_the_calibration_hook(tmp_path, monkeypatch):
         "_calibrate_once_a_day",
         lambda settings: seen.append(1) or {"status": "insufficient_evidence"},
     )
-    assert settlement.run_settlement_job(_settings(tmp_path)) == {
-        "state": "success",
-        "error_code": None,
-    }
+    # Der Lauf bleibt erfolgreich; der Jobstatus trägt zusätzlich die
+    # Früh-Kalibrierung und ihre Warnungen (P1-3: Diagnose statt Schlucken).
+    result = settlement.run_settlement_job(_settings(tmp_path))
+    assert result["state"] == "success"
+    assert result["error_code"] is None
+    assert result["early_calibration"] == "insufficient_evidence"
+    assert result["warnings"] == []
     assert seen == [1]
 
-    # Ein Kalibrierungsfehler ist kein Abrechnungsfehler.
+    # Ein Kalibrierungsfehler ist kein Abrechnungsfehler — aber er steht im
+    # Jobstatus, statt spurlos zu verschwinden.
     def boom(settings):
         raise RuntimeError("kaputt")
 
     monkeypatch.setattr(settlement, "_calibrate_once_a_day", boom)
-    assert settlement.run_settlement_job(_settings(tmp_path)) == {
-        "state": "success",
-        "error_code": None,
-    }
+    result = settlement.run_settlement_job(_settings(tmp_path))
+    assert result["state"] == "success"
+    assert result["error_code"] is None
+    assert result["early_calibration"] is None
+    assert result["warnings"] == [
+        {
+            "component": "early_calibration",
+            "error_code": "early_calibration_failed",
+            "detail": "RuntimeError",
+        }
+    ]
 
 
 def test_replay_entry_reaches_the_gate_row(tmp_path):

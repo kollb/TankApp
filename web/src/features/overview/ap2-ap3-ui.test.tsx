@@ -540,3 +540,77 @@ describe("AP3 — Lernphase statt „kaum einschätzbar“", () => {
     expect(host!.textContent).not.toContain("Basis-Prognose (Lernphase)");
   });
 });
+
+describe("Mobile-Dichte der Übersicht (390×844, erster Viewport)", () => {
+  it("stellt Empfehlung, Top-Stationen und Verlauf in dieser Flussreihenfolge", async () => {
+    vi.spyOn(api, "get").mockResolvedValue({ points: [] });
+    await render(
+      <OverviewPage
+        data={{
+          overview: overviewWith({
+            decision_ready: true,
+            primary: {
+              action: "refuel_now",
+              station: { id: "s-1", name: "Demo-Tank Nord", price_now: 1.689, dist_km: 1.4 },
+              recommended_window: null,
+              expected_saving_eur: 1.2,
+              p_correct: 0.7,
+              confidence_badge: "high",
+              reason_short: "Günstig im Tagesvergleich.",
+            },
+            tank: { tank_percent: 22, tank_capacity_l: 50, range_km: 140, blocks_wait: false },
+          }),
+          health: null,
+          loading: false,
+          offline: false,
+          error: null,
+        }}
+        stations={stations}
+        navigate={vi.fn()}
+      />,
+    );
+    await settle();
+    const grid = host!.querySelector(".overview-grid")!;
+    const order = Array.from(grid.children).map((node) => node.className);
+    // Reihenfolge im DOM bestimmt mobil die Sichtbarkeit ohne Scrollen.
+    expect(order[0]).toContain("decision-card");
+    expect(order[1]).toContain("top-stations-card");
+    expect(order[2]).toContain("day-curve-card");
+    expect(order[3]).toContain("tank-status-card");
+  });
+
+  it("nennt das Preisalter an der Empfehlung und blendet sekundäre Tabellenspalten mobil aus", async () => {
+    vi.spyOn(api, "get").mockResolvedValue({ points: [] });
+    await render(
+      <OverviewPage
+        data={{
+          overview: overviewWith({
+            decision_ready: true,
+            primary: {
+              action: "refuel_now",
+              station: { id: "s-1", name: "Demo-Tank Nord", price_now: 1.689, dist_km: 1.4 },
+              recommended_window: null,
+              expected_saving_eur: 1.2,
+              p_correct: 0.7,
+              confidence_badge: "high",
+              reason_short: "Günstig im Tagesvergleich.",
+            },
+          }),
+          health: null,
+          loading: false,
+          offline: false,
+          error: null,
+        }}
+        stations={stations}
+        navigate={vi.fn()}
+      />,
+    );
+    await settle();
+    expect(host!.textContent).toContain("Preis vor 1 Stunde");
+    // Die beiden Zusatzspalten tragen die Klasse, die unter 600 px ausblendet.
+    const header = host!.querySelectorAll(".top-stations-card thead th");
+    expect(Array.from(header).filter((th) => th.classList.contains("col-secondary"))).toHaveLength(2);
+    const secondaryCells = host!.querySelectorAll(".top-stations-card tbody td.col-secondary");
+    expect(secondaryCells).toHaveLength(2);
+  });
+});

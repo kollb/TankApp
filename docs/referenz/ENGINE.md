@@ -1130,8 +1130,10 @@ Fenster-Prognose. Die Technik dazu:
   `/v1/health` trägt `decision_availability` mit `ready_share`,
   `m7_blocked_share` und `technical_blocked_share`.
 - **Datenqualität der Veröffentlichung (M3):** Jede Publikation trägt
-  `data_quality` (Stationen voll/lückig/dünn, `weak_share`);
-  `THIN_TRAIN_DAYS = 35` unter den 42 Trainingstagen heißt dünn.
+  `data_quality` (Stationen voll/lückig/dünn/unbekannt, `weak_share`);
+  `THIN_TRAIN_DAYS = 35` unter den 42 Trainingstagen heißt dünn, ein
+  fehlendes oder ungültiges `n_days` heißt `unbekannt` und zählt in
+  `weak_share` mit (seit 0.89.0; vorher fiel es als `voll` durch).
   Die Ablation kennt `--seeds` und `--gap-pattern-from` (`real_gaps`
   aus echten Lücken-CSVs); Details in
   [MISSINGNESS.md](MISSINGNESS.md#lücken-ablation-seit-0700).

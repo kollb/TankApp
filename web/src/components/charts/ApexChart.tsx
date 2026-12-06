@@ -1,11 +1,20 @@
-import { useMemo } from "react";
-import ReactApexChart, { type Props as ReactApexChartProps } from "react-apexcharts";
+import { Suspense, lazy, useMemo, type ComponentType } from "react";
+import type { Props as ReactApexChartProps } from "react-apexcharts";
 import type { ApexOptions } from "apexcharts";
 import { createM3ApexOptions } from "./apexTheme";
 
-const ResolvedChart = (
-  ReactApexChart as unknown as { default?: typeof ReactApexChart }
-).default ?? ReactApexChart;
+/**
+ * ApexCharts ist mit Abstand der größte Brocken im Hauptbundle. Es wird erst
+ * geholt, wenn wirklich ein Diagramm gerendert wird — Übersicht und Labor
+ * bleiben dadurch ohne Chart-Code bedienbar (Mobile, NAS-Bandbreite).
+ */
+const ResolvedChart = lazy(async () => {
+  const mod = await import("react-apexcharts");
+  const resolved = (
+    mod as unknown as { default?: ComponentType<ReactApexChartProps> }
+  ).default ?? (mod as unknown as ComponentType<ReactApexChartProps>);
+  return { default: resolved };
+});
 
 function canRenderSvgCharts(): boolean {
   return (
@@ -62,13 +71,24 @@ export function ApexChart({
       role={ariaLabel ? "img" : undefined}
       aria-label={ariaLabel}
     >
-      <ResolvedChart
-        type={type}
-        series={series}
-        options={merged}
-        height={height}
-        width={width}
-      />
+      <Suspense
+        fallback={
+          <div
+            className="m3-chart-frame m3-chart-fallback"
+            style={frameStyle}
+            role="img"
+            aria-label={ariaLabel ?? "Diagramm lädt"}
+          />
+        }
+      >
+        <ResolvedChart
+          type={type}
+          series={series}
+          options={merged}
+          height={height}
+          width={width}
+        />
+      </Suspense>
     </div>
   );
 }

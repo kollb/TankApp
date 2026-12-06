@@ -204,12 +204,18 @@ def save_windows_state(settings, state: dict) -> bool:
 def in_quiet_hours(
     stamp: dt.datetime, quiet: tuple[float, float] = WINDOW_QUIET_HOURS
 ) -> bool:
-    """Ruhezeit in Europe/Berlin (Default 22–7 Uhr) — nur für Fenster-Meldungen."""
+    """Ruhezeit in Europe/Berlin (Default 22–7 Uhr) — nur für Fenster-Meldungen.
+
+    Ein Zeitstempel **ohne** Zeitzone wird ausdrücklich als UTC gelesen.
+    Vorher ging er über ``astimezone()`` durch die Systemzeitzone: Auf einem
+    NAS mit ``TZ=Europe/Berlin`` begann die Ruhezeit damit eine Stunde später
+    als unter ``TZ=UTC`` — dieselbe Meldung war je Prozess anders leise.
+    """
+    if stamp.tzinfo is None:
+        stamp = stamp.replace(tzinfo=dt.timezone.utc)
     try:
-        hour = (
-            stamp.astimezone(_BERLIN_TZ).hour
-            + stamp.astimezone(_BERLIN_TZ).minute / 60.0
-        )
+        berlin = stamp.astimezone(_BERLIN_TZ)
+        hour = berlin.hour + berlin.minute / 60.0
     except (ValueError, OverflowError, OSError):
         return False
     start, end = quiet

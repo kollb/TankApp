@@ -1,5 +1,5 @@
 import type { DecisionResponse, OverviewResponse, Station } from "../../api/types";
-import { deNumber } from "../../utils/format";
+import { ageLabel, deNumber } from "../../utils/format";
 
 export type DecisionState =
   | "refuel"
@@ -378,4 +378,22 @@ export function validityLabel(validUntil: string | null | undefined, now = Date.
   return minutes <= 30
     ? `${minutes} Min. verbleibend`
     : `bis ${new Intl.DateTimeFormat("de-DE", { timeZone: "Europe/Berlin", hour: "2-digit", minute: "2-digit" }).format(new Date(validUntil))}`;
+}
+
+/**
+ * Alter des Preises, auf dem die Empfehlung beruht.
+ *
+ * Bevorzugt der Beobachtungszeitpunkt der gelisteten Station (also der echte
+ * Messwert); fehlt er, bleibt `—` statt einer erfundenen Frische. Ein
+ * `fresh: false` wird zusätzlich ausgewiesen, weil „vor 3 Minuten“ und
+ * „vor 3 Minuten, aber als veraltet markiert“ nicht dasselbe sind.
+ */
+export function priceAgeLabel(
+  primary: { station?: { fresh?: boolean } } | null | undefined,
+  station: { observed_at?: string | null } | null | undefined,
+  now = Date.now(),
+): string {
+  const age = ageLabel(station?.observed_at ?? null, now);
+  if (age === "—") return "—";
+  return primary?.station?.fresh === false ? `${age} (nicht frisch)` : age;
 }

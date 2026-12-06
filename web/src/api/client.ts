@@ -21,12 +21,53 @@ export interface RequestOptions extends Omit<RequestInit, "body"> {
 interface CachedResponse {
   etag: string;
   payload: unknown;
+  /** Zeitpunkt der Ablage (ms) — Grundlage der TTL. */
+  storedAt: number;
 }
 
-// Keep only the last response in memory. This enables conditional polling
-// without persisting private ledger data or relying on the browser's HTTP cache.
+/**
+ * ETag-Ablage: bedingtes Pollen ohne Persistenz privater Ledger-Daten.
+ *
+ * Begrenzt (LRU + TTL): Jeder Filter-/Ortswechsel erzeugt eine eigene URL
+ * (`?city=…&fuel=…&liters=…`), und die Ablage wuchs vorher unbegrenzt mit —
+ * auf dem NAS ein langsames Leck im Browser-Tab, das am Ende jeden 304 in
+ * einen erneuten Voll-Read verwandelt. Höchstens
+ * {@link RESPONSE_CACHE_MAX_ENTRIES} Einträge, ältere als
+ * {@link RESPONSE_CACHE_TTL_MS} gelten als vergessen (dann 200 statt 304).
+ */
+export const RESPONSE_CACHE_MAX_ENTRIES = 24;
+export const RESPONSE_CACHE_TTL_MS = 10 * 60 * 1000;
+
 const responseCache = new Map<string, CachedResponse>();
 onReadTokenChange(() => responseCache.clear());
+
+function cachedResponse(key: string): CachedResponse | undefined {
+  const entry = responseCache.get(key);
+  if (!entry) return undefined;
+  if (Date.now() - entry.storedAt > RESPONSE_CACHE_TTL_MS) {
+    responseCache.delete(key);
+    return undefined;
+  }
+  // LRU: ein Treffer rückt den Eintrag ans Ende.
+  responseCache.delete(key);
+  responseCache.set(key, entry);
+  return entry;
+}
+
+function storeResponse(key: string, etag: string, payload: unknown): void {
+  responseCache.delete(key);
+  responseCache.set(key, { etag, payload, storedAt: Date.now() });
+  while (responseCache.size > RESPONSE_CACHE_MAX_ENTRIES) {
+    const oldest = responseCache.keys().next().value;
+    if (oldest === undefined) break;
+    responseCache.delete(oldest);
+  }
+}
+
+/** Für Tests/Diagnose: aktuelle Einträge der ETag-Ablage. */
+export function responseCacheSize(): number {
+  return responseCache.size;
+}
 
 function cacheKey(url: string, headers: Headers): string {
   return `GET ${url} ${headers.get("Authorization") ?? ""} ${headers.get("X-TankApp-UI") ?? ""}`;
@@ -53,7 +94,7 @@ export async function request<T>(path: string, options: RequestOptions = {}): Pr
   }
 
   const key = method === "GET" ? cacheKey(url, headers) : null;
-  const cached = key ? responseCache.get(key) : undefined;
+  const cached = key ? cachedResponse(key) : undefined;
   if (cached?.etag && !headers.has("If-None-Match")) {
     headers.set("If-None-Match", cached.etag);
   }
@@ -78,7 +119,7 @@ export async function request<T>(path: string, options: RequestOptions = {}): Pr
       throw new ApiError("Die bestätigten Daten sind nicht mehr im Speicher", 304, "cache_miss");
     }
     const etag = response.headers.get("ETag") ?? cached.etag;
-    if (key) responseCache.set(key, { ...cached, etag });
+    if (key) storeResponse(key, etag, cached.payload);
     return cached.payload as T;
   }
 
@@ -101,7 +142,7 @@ export async function request<T>(path: string, options: RequestOptions = {}): Pr
 
   if (key) {
     const etag = response.headers.get("ETag");
-    if (etag && raw) responseCache.set(key, { etag, payload });
+    if (etag && raw) storeResponse(key, etag, payload);
     else responseCache.delete(key);
   }
   if (!raw) return undefined as T;

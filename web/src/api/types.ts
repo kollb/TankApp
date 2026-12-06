@@ -184,6 +184,13 @@ export interface PriceBand {
   [key: string]: unknown;
 }
 
+/** Zähler der Zeilen, die der Server beim Verlaufs-Read verworfen hat. */
+export interface SkippedPoints {
+  foreign_station?: number;
+  out_of_window?: number;
+  unreadable?: number;
+}
+
 export interface DaySeriesResponse {
   points: DayPoint[];
   n_points?: number;
@@ -194,12 +201,25 @@ export interface DaySeriesResponse {
   [key: string]: unknown;
 }
 
+/**
+ * Antwort von `/api/v1/series` (bzw. `overview.day`).
+ *
+ * P0: `station_id`/`city` nennen die Station, deren Preise diese Antwort
+ * wirklich zeigt. Ohne Angabe löst der Server die Identität selbst auf
+ * (erste Station des Polling-Sets) — das Chart darf die Kurve dann nicht
+ * unter dem Namen einer anderen Station zeichnen. `skipped_points` zählt
+ * verworfene Einzelzeilen (fremde Station, Zeitfenster, unlesbar): eine
+ * solche Zeile kostet nicht mehr die ganze Ist-Kurve.
+ */
 export interface SeriesResponse {
   points: DayPoint[];
   n_points: number;
   range_from: string | null;
   range_to: string | null;
   error_code: string | null;
+  station_id?: string | null;
+  city?: string | null;
+  skipped_points?: SkippedPoints | null;
 }
 
 export interface OverviewResponse {

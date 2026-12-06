@@ -4,6 +4,69 @@ Alle nennenswerten Änderungen ab jetzt. Format lose an
 [Keep a Changelog](https://keepachangelog.com/de/1.1.0/) angelehnt;
 Version folgt [Semantic Versioning](https://semver.org/lang/de/).
 
+## [0.89.0] – 2026-12-06
+
+**Ist-Preise wieder echt, Einheit für Zeitstempel, ruhigeres NAS — und ein
+ehrlicher Lückenvertrag in den Charts**
+
+- **P0 — falsche/fehlende/flache Ist-Preise in den Diagrammen.** Drei
+  Ursachen, alle im Datenpfad, alle drei behoben:
+  1. **Eine einzige fremde oder unparsebare Influx-Zeile kippte den ganzen
+     Read** in `influx_read_failed`; der Chart verlor den Ist-Verlauf, obwohl
+     dutzende gültige Messungen vorlagen. Jetzt fällt nur die betroffene Zeile
+     weg, die Quote steht als `skipped_points {foreign_station, out_of_window,
+     unreadable}` in der Antwort, und erst wenn *nichts* verwendbar bleibt,
+     gilt der Read als gescheitert ([API](../referenz/API.md#series)).
+  2. **Die Antwort nannte ihre Station nicht.** `series` löst eine fehlende
+     Auswahl still auf die erste Station des Sets auf — das Chart zeichnete
+     dann die Kurve einer anderen Station unter dem Prognosekopf. Die Antwort
+     trägt jetzt `station_id`/`city` (auch im Overview-Pfad über `band`), und
+     die Oberfläche bindet Ist-Verlauf und Prognose an diese Identität.
+  3. **Lücken blieben unsichtbar.** `null`-Preise erscheinen weiterhin als
+     Unterbrechung (nie als flache Fortschreibung); zusätzlich nennt der
+     Verlaufs-Chart die größte Bestandslücke im Text und das Alter der letzten
+     echten Messung, sobald sie über zwei Stunden zurückliegt.
+- **P1 — Datenqualität, Zeitvertrag, Abrechnung, Replay-Prozessbudget.**
+  Fehlende/ungültige Läufe und `n_days < 35` heißen nicht mehr `"voll"`
+  (Klasse `"unbekannt"`, in `weak_share` enthalten). Einheitlicher
+  UTC-Vertrag in `read_state`, `notify` und `settlement`: naive Zeitstempel
+  gelten ausdrücklich als UTC, nie als Prozess-Zeitzone (Tests mit
+  abweichender `TZ` und DST-Wechsel). Die Früh-Kalibrierung des
+  Abrechnungslaufs bleibt nicht ausfallend, aber **benennt** ihren Fehler im
+  Jobstatus (`warnings`, `early_calibration`) statt ihn zu schlucken. Der
+  Replay-Job startet standardmäßig höchstens zwei Fold-Prozesse (halbe
+  CPU-Zahl, hartes Maximum 4 per `TANKAPP_REPLAY_WORKERS`) — vier gleichzeitige
+  Spawn-Prozesse waren auf dem 4-GB-NAS die OOM-Grenze
+  ([REPLAY](../referenz/REPLAY.md#labor-replay-kohorte-und-prozessbudget)).
+- **Service Worker und Browser-Cache.** Der SW cacht nur noch die Shell;
+  `/api/`-Antworten gehen immer ans Netz, die Altlast `tankapp-api-v1` wird
+  beim Activate gelöscht. Der ETag-Ablage im API-Client sind Grenzen gesetzt
+  (24 Einträge, 10 Minuten TTL, LRU-Verdrängung) — ältere Stände erzeugen
+  wieder einen echten 200 statt eines 304 auf veraltete Daten.
+- **Weniger Last beim Öffnen.** Das Labor lädt beim Mount nur noch den Kern
+  (Güte, Stationen, Prognose, Verlauf) und holt Tagebuch, Heatmap, Selektion
+  und Diagnose erst beim Scrollen unter den ersten Bildschirm oder über einen
+  Anker; Heatmap-Modus und Auswertungsfilter laden ihre Daten sofort, sobald
+  der Nutzer sie wählt. Die Stationen-Seite stellt keinen doppelten
+  `/decide`-Request mehr. ApexCharts, Labor-, System-, Einstellungs-, Glossar-
+  und Stationen-Seite sind per `React.lazy` abgespalten: Das Hauptbundle
+  schrumpft von ~1,3 MB auf ~290 KB, das Chart-Paket (~940 KB) lädt erst mit
+  dem ersten Diagramm.
+- **Mobile-UX (390 × 844).** Die Übersicht ist eine flache Grid-Reihenfolge
+  (Empfehlung → Top-Stationen → Verlauf → Marktkontext statt zweier
+  Spalten-Wrapper), die Empfehlungskarte nennt das Preisalter der Messung
+  („Preis vor 12 Minuten“, bei `fresh: false` ausdrücklich markiert), die
+  Top-Liste blendet „Δ Best“ und „Vorteil“ unter 600 px aus. Doppelte
+  Offline-/Prognosehinweise sind zusammengeführt: Das Statusbanner schweigt,
+  wenn die Entscheidungskarte denselben Satz schon trägt.
+- **RP2-Lesemodus.** Kopfzeile bündelt Verbindung, Preisstand und Alter der
+  letzten Meldung in einer Zeile; „Nur Preisvergleich — keine Empfehlung“
+  bleibt die Überschrift des Preisbereichs, ohne den Satz ein zweites Mal zu
+  wiederholen. Sortierung und Frische-Grenzen sind über eine gemeinsame
+  Fixture (`tests/fixtures/rp2_station_order.json`) gegen
+  `rp2/read_model.py::rank_stations` abgesichert — Lesemodus und Vollversion
+  können nicht mehr auseinanderlaufen.
+
 ## [0.88.0] – 2026-12-04
 
 **RP2-Leseausgabe v6.0: eine Oberfläche, gemeinsame Kernlogik, gehärteter Cache**
