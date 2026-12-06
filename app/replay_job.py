@@ -388,14 +388,34 @@ def _run_replay_worker(origin, workdir):
     )
 
 
+# RAM-Deckel für den NAS-Betrieb. Jeder Fold lädt den vorbereiteten Datensatz
+# (Spawn: eigener Prozess, keine geteilte copy-on-write-Seite) und schreibt
+# ~8 MB Zwischenstand; vier gleichzeitige Folds waren auf einem NAS mit 4 GB
+# die Grenze, ab der der OOM-Killer den Job abräumte. Zwei Prozesse halten den
+# Speicherbedarf klein und bringen gegenüber seriell noch den Cache-Gewinn.
+REPLAY_WORKERS_DEFAULT_CAP = 2
+REPLAY_WORKERS_HARD_CAP = 4
+
+
 def replay_workers() -> int:
+    """Worker-Zahl des Replay-Jobs — konservativ für den NAS (RAM-Schutz).
+
+    Ohne Überschreibung höchstens :data:`REPLAY_WORKERS_DEFAULT_CAP` Prozesse
+    und nie mehr als die halbe CPU-Zahl (mindestens einer). Ein explizites
+    ``TANKAPP_REPLAY_WORKERS`` gilt bis :data:`REPLAY_WORKERS_HARD_CAP`:
+    Mehr Prozesse als das bringen gegenüber dem Tages-Cache keinen Laufzeit-
+    Gewinn, kosten aber RAM pro Fold.
+    """
     from .model_jobs import available_cpu_count
 
     try:
         value = int(os.environ.get("TANKAPP_REPLAY_WORKERS", "0"))
     except ValueError:
         value = 0
-    return min(64, value) if value > 0 else min(4, available_cpu_count())
+    cpus = available_cpu_count()
+    if value > 0:
+        return max(1, min(REPLAY_WORKERS_HARD_CAP, value))
+    return max(1, min(REPLAY_WORKERS_DEFAULT_CAP, max(1, cpus // 2)))
 
 
 def active_regime_start(settings, fuel: str, now: dt.datetime):

@@ -1023,7 +1023,7 @@ Antwort:
                            "contracts": {"profile_ar2": {"status": "productive", "decision_release": true},
                                          "harmonic_ar2": {"status": "research", "decision_release": false},
                                          "ensemble": {"status": "holdout", "decision_release": false}}},
-             "data_quality": {"stations_total": 20, "stations_voll": 18, "stations_lueckig": 1, "stations_duenn": 1, "weak_share": 0.1},
+             "data_quality": {"stations_total": 20, "stations_voll": 17, "stations_lueckig": 1, "stations_duenn": 1, "stations_unbekannt": 1, "weak_share": 0.15},
              "regime_monitor": {"status": "ok", "stations_affected": 0}},
   "decision_availability": {"count": 500, "ready_count": 0, "ready_share": 0.0, "m7_blocked_share": 0.86, "technical_blocked_share": 0.14,
                             "by_reason": {"m7_pending": 430}},
@@ -1114,7 +1114,10 @@ auf dem es hängt.
 Sperre messbar. `contracts` spiegelt die normative Vertragsmatrix
 (`app/model_contracts.py`): den Produktivvertrag und je Pfad Status und
 `decision_release`. `data_quality` zählt die Veröffentlichung nach
-`voll`/`lueckig`/`duenn` und nennt `weak_share` (lückig+dünn durch alle).
+`voll`/`lueckig`/`duenn`/`unbekannt` und nennt `weak_share` (lückig+dünn+
+unbekannt durch alle). Ein fehlendes oder ungültiges `n_days` gilt als
+`unbekannt` — seit 0.89.0 **nicht** mehr als `voll`, denn eine nicht gemessene
+Trainingsbasis ist keine volle Stütze.
 `regime_monitor` meldet `ok`/`warn`/`blocked` mit der Zahl betroffener
 Stationen (12-Uhr-Regel). `decision_availability` zählt über die letzten
 **500** `/v1/decide`-Antworten: `ready_share` sowie die Trennung
@@ -1305,10 +1308,29 @@ konfigurierten oder bei ungültigem Anker entfällt der Eintrag.
 Antwort:
 
 ```json
-{"points": [{"timestamp": "...", "status": "open", "price": 1.729}, ...], "n_points": 118, "range_from": "2026-09-11T06:00:00+00:00", "range_to": "2026-09-12T06:00:00+00:00", "error_code": null}
+{"points": [{"timestamp": "...", "status": "open", "price": 1.729}, ...], "n_points": 118, "range_from": "2026-09-11T06:00:00+00:00", "range_to": "2026-09-12T06:00:00+00:00", "error_code": null, "station_id": "uuid", "city": "Frankfurt", "skipped_points": {"foreign_station": 0, "out_of_window": 0, "unreadable": 0}}
 ```
 
 Geschlossen/fehlend trennt Linie, offener Preis bleibt als Stufe stehen.
+
+- `station_id`/`city` (P0, IST-Preise in Charts): die **tatsächlich gelieferte**
+  Identität. Ohne `station_id` löst `series` die fehlende Auswahl still auf die
+  erste Station des Sets auf — richtig für einen Client ohne Auswahl, falsch für
+  ein Chart, das die Kurve unter dem Namen einer anderen Station zeichnet. Die
+  Oberfläche bindet Ist-Verlauf und Prognose an diese Felder; fehlen sie (ältere
+  Zwischenstände), gilt die angefragte Identität. Im Overview-Pfad vererbt
+  `band` dieselben Felder.
+- `skipped_points` (P0): warum einzelne Influx-Zeilen nicht in der Kurve stehen —
+  `foreign_station` (andere Station als die angefragte), `out_of_window`
+  (Zeitstempel außerhalb des `hours`-Fensters, z. B. Uhrenversatz) und
+  `unreadable` (Zeile ohne parsebaren Zeitstempel/Preis). Verworfen wird **nur
+  die betroffene Zeile**; vorher kippte eine einzige solche Zeile den ganzen
+  Read in `influx_read_failed`, und der Chart verlor den Ist-Preis, obwohl
+  dutzende gültige Messungen vorlagen. Bleibt nach dem Filtern **keine**
+  verwendbare Zeile, ist das weiterhin `error_code: "influx_read_failed"` — ein
+  Lesefehler, kein leerer Bestand.
+- Der Antwortvertrag bleibt sonst unverändert; `null`-Preise bleiben `null`
+  (Messlücke), werden nie durch den letzten Preis ersetzt.
 
 - `range_from`/`range_to`/`n_points` (0.18.0, C11): tatsächliche Reichweite der
   gelieferten Preise und ihre Anzahl, oder `null` bei leerem Bestand. Gezählt

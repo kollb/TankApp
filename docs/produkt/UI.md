@@ -147,6 +147,17 @@ der Browserfall „gesperrt“ ist zusätzlich in `web/e2e/app.spec.ts` sichtbar
 Die Ablaufzeit wird als Berliner Uhrzeit oder Countdown dargestellt. Zahlen
 werden über `web/src/utils/format.ts` mit deutscher Formatierung ausgegeben.
 
+**Reihenfolge (seit 0.89.0):** Empfehlung, Top-Stationen, Verlauf,
+Marktkontext — als eine flache Grid-Reihenfolge, nicht mehr als zwei
+Spalten-Wrapper. Auf 390 × 844 entscheidet damit der DOM-Fluss, was im ersten
+Bildschirm steht: Handlungsempfehlung mit Preisvorteil und **Preisalter der
+Messung** („Preis vor 12 Minuten“, aus `observed_at` der gelisteten Station)
+und darunter die fünf günstigsten frischen Stationen.
+Auf großen Bildschirmen stellen Grid-Areas die frühere Zwei-Spalten-Anordnung
+wieder her: Die Top-Liste steht rechts neben Empfehlung und Verlauf. Die
+Top-Tabelle blendet „Δ Best“ und „Vorteil“ unter 600 px aus; Station, Distanz
+und Preis bleiben stehen.
+
 Der Tagesverlauf steht als eigene Karte direkt auf der Übersicht. Die
 Umschaltung „Heute · 3 Tage · 7 Tage“ lädt den Ist-Verlauf über die ganze
 Spannweite (24 h / 72 h / 168 h über `/api/v1/series`), nicht nur die letzten
@@ -154,7 +165,10 @@ Spannweite (24 h / 72 h / 168 h über `/api/v1/series`), nicht nur die letzten
 48 h (3/7 Tage) ab „jetzt“ begrenzt. Ist oder Prognose fehlen, benennt die
 Karte das mit Fehlercode („Verlauf nicht lesbar — Code: …“) und zeichnet keine
 Ersatzlinie. Eine Lücke von mehr als sechs Stunden im Verlauf wird als Satz
-ausgewiesen („Bestandslücke im Verlauf: 9 h ohne Messung“). „Jetzt“,
+ausgewiesen („Bestandslücke im Verlauf: 9 h ohne Messung“). Liegt die letzte
+echte Messung über zwei Stunden zurück, nennt die Legende zusätzlich ihr Alter
+(„Stand 09:00 · letzte Messung vor 4 Stunden“) — der gezeichnete Stand ist dann
+eine Beobachtung, keine Fortschreibung bis „jetzt“. „Jetzt“,
 12:00-Marken je sichtbarem Tag und das Empfehlungsfenster sitzen exakt auf
 ihrer Zeit und werden am Rand nicht abgeschnitten. Wenn keine Punkte vorhanden
 sind, zeigt sie „Noch kein Tagesverlauf vorhanden.“; sie erfindet weder Stunden

@@ -66,7 +66,8 @@ mit Zukunftswissen bestimmt, derzeit über den gesamten nach dem Ursprung
 erzielbaren Nutzen noch sind sie ein gepaarter Policy-A/B-Freigabetest. Unsicherheit als
 Block-Bootstrap-KI über Tagesblöcke. Slices: Fuel, Pooling, Modellvertrag
 (`profile_ar2+day_pair=1+shared=1`), Horizont (24/72/168 h), Datenqualität
-(voll/lueckig/duenn am Trainingsfenster).
+(voll/lueckig/duenn/unbekannt am Trainingsfenster; `unbekannt` = keine
+belastbare Tageszahl, seit 0.89.0 nicht mehr als `voll` gezählt).
 
 ## Akzeptanzmargen
 
@@ -211,11 +212,15 @@ Stationen sind zulässig: Der Vertrag und die Quantilgüte des Folds beziehen
 sich auf die gewählte Station, nicht auf einen Mischwert aller Stationen.
 
 Die Tages-Folds laufen in isolierten Prozessen und Scratch-Verzeichnissen;
-Fortschritt und Ledger-Ablage erfolgen im Hauptprozess. Standardmäßig werden
-höchstens vier und nicht mehr als die verfügbaren CPUs genutzt.
-`TANKAPP_REPLAY_WORKERS` überschreibt diese Zahl (1 = seriell, Maximum 64).
-Bei parallelem Replay rechnet jeder Fold seine internen Modellaufgaben seriell,
-um verschachtelte Worker-Pools zu vermeiden. Die tatsächliche Beschleunigung
+Fortschritt und Ledger-Ablage erfolgen im Hauptprozess. Standardmäßig laufen
+höchstens **zwei** Folds gleichzeitig und nie mehr als die halbe CPU-Zahl
+(mindestens einer): Jeder Fold lädt den vorbereiteten Datensatz im eigenen
+Spawn-Prozess (keine geteilte Copy-on-write-Seite) und schreibt ~8 MB
+Zwischenstand — vier gleichzeitige Folds waren auf dem 4-GB-NAS die Grenze,
+ab der der OOM-Killer den Job abräumte. `TANKAPP_REPLAY_WORKERS` überschreibt
+diese Zahl (1 = seriell, hartes Maximum 4). Bei parallelem Replay rechnet jeder
+Fold seine internen Modellaufgaben seriell, um verschachtelte Worker-Pools zu
+vermeiden. Die tatsächliche Beschleunigung
 hängt von CPU-Quote, Speicher und Datenträger ab. Eigene Settings-Factories
 laufen aus Kompatibilitätsgründen seriell.
 

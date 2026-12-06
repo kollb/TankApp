@@ -9,6 +9,21 @@ import { LabDiagnosis } from "./LabDiagnosis";
 import { LabPage } from "./LabPage";
 import { useLabResource } from "./useLabResource";
 
+/**
+ * Das Labor lädt Tagebuch, Heatmap und Diagnose erst, wenn der Nutzer über den
+ * ersten Bildschirm hinaus gescrollt hat. In jsdom gibt es kein echtes
+ * Scrollen, deshalb wird die Position gesetzt und das Event ausgelöst — genau
+ * der Weg, den `useLabStage` beobachtet.
+ */
+function openLateLabStage() {
+  Object.defineProperty(window, "scrollY", { configurable: true, value: 900 });
+  window.dispatchEvent(new Event("scroll"));
+}
+
+function resetLateLabStage() {
+  Object.defineProperty(window, "scrollY", { configurable: true, value: 0 });
+}
+
 function deferred<T>() {
   let resolve!: (value: T) => void;
   let reject!: (reason: unknown) => void;
@@ -30,6 +45,7 @@ beforeEach(() => {
   root = createRoot(host);
 });
 afterEach(() => {
+  resetLateLabStage();
   act(() => root.unmount());
   host.remove();
   vi.useRealTimers();
@@ -178,6 +194,7 @@ describe("Lab scoped revalidation", () => {
       return Promise.resolve({} as T);
     });
     await act(async () => root.render(<AppProvider><LabPage /></AppProvider>));
+    await act(async () => openLateLabStage());
     await flush();
     expect(host.textContent).toContain("DIARY_OLD");
     expect(host.textContent).toContain("FORECAST_OLD");
@@ -255,5 +272,41 @@ describe("Job polling ordering", () => {
     await act(async () => pending.resolve({ jobs: { replay: { state: "running" } } }));
     expect(complete).not.toHaveBeenCalled();
     root = createRoot(host);
+  });
+});
+
+describe("Polling bei verstecktem Tab", () => {
+  it("fordert im Hintergrund nichts an und lädt beim Zurückkehren sofort", async () => {
+    const paths: string[] = [];
+    vi.spyOn(api, "get").mockImplementation(<T,>(path: string) => {
+      paths.push(path);
+      return Promise.resolve({ stations: [], cities: [] } as T);
+    });
+    function Harness() {
+      const { data } = useLabResource<{ stations: unknown[] }>(
+        "stations?fuel=e10",
+        "0",
+        5000,
+      );
+      return <span data-testid="state">{data ? "geladen" : "leer"}</span>;
+    }
+    await act(async () => root.render(<Harness />));
+    await flush();
+    expect(paths).toHaveLength(1);
+
+    // Tab wird versteckt: der nächste Takt darf keinen Request auslösen.
+    Object.defineProperty(document, "visibilityState", { configurable: true, value: "hidden" });
+    await tick(5000);
+    await tick(5000);
+    expect(paths).toHaveLength(1);
+
+    // Zurück im Vordergrund: sofort laden, nicht erst nach dem Intervall.
+    Object.defineProperty(document, "visibilityState", { configurable: true, value: "visible" });
+    await act(async () => {
+      document.dispatchEvent(new Event("visibilitychange"));
+    });
+    await flush();
+    expect(paths).toHaveLength(2);
+    Object.defineProperty(document, "visibilityState", { configurable: true, value: "visible" });
   });
 });

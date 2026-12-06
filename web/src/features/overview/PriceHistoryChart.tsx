@@ -17,7 +17,7 @@ import {
 } from "../../components/charts";
 import { M3Card, SegmentedButton } from "../../components/ui/index";
 import { useAppContext } from "../../state/AppContext";
-import { centsPerLiter, clockLabel, euroPerLiter, percentLabel } from "../../utils/format";
+import { ageLabel, centsPerLiter, clockLabel, euroPerLiter, percentLabel } from "../../utils/format";
 import {
   actualPointsFor,
   berlinNoonsBetween,
@@ -35,6 +35,7 @@ import {
   type Horizon,
 } from "./priceHorizon";
 import { recommendationWindowMode } from "./decision";
+import { readSelectedStationId } from "../stations/selection";
 
 const HORIZON_OPTIONS: Array<{ value: Horizon; label: string }> = [
   { value: "today", label: "Heute" },
@@ -52,6 +53,9 @@ type LoadState = "idle" | "loading" | "ready" | "error";
 
 export function PriceHistoryChart({ overview, stations = [], loading = false }: PriceHistoryChartProps) {
   const { city, fuel, refreshKey } = useAppContext();
+  // Auswahl aus dem Atlas/der Top-Liste: Der Ist-Verlauf zeigt die Station,
+  // die der Nutzer gewählt hat — nicht stillschweigend die erste des Sets.
+  const [selectedStationId] = useState(() => readSelectedStationId());
   const [horizon, setHorizon] = useState<Horizon>("today");
   const [todayFull24h, setTodayFull24h] = useState(false);
   const [showDetails, setShowDetails] = useState(false);
@@ -104,22 +108,32 @@ export function PriceHistoryChart({ overview, stations = [], loading = false }: 
     }
   }, []);
 
-  const stationId = overview?.decide?.primary?.station?.id || stations[0]?.station_id;
-  const matchedStationCity = stationId
-    ? stations.find((item) => item.station_id === stationId)?.city
-    : undefined;
+  // P0 (IST-Preise in Charts): Ist-Verlauf und Prognose gehören zur
+  // **selben** Station. Vorher fiel der Identitäts-Lookup still auf
+  // `stations[0]` zurück; lag `decide.primary` noch nicht vor (erster
+  // Request, Offline, gesperrte Freigabe), zeichnete das Chart die Kurve der
+  // erstbesten Station — oder gar keine — unter dem Prognosekopf einer
+  // anderen. Jetzt gilt: die Station des sichtbaren Entscheids, sonst die
+  // in den Einstellungen gewählte, sonst die erste des Sets — und die
+  // Antwort der Serie muss zu dieser Identität passen.
+  const decisionStationId = overview?.decide?.primary?.station?.id || undefined;
+  const preferredStationId = decisionStationId || selectedStationId || stations[0]?.station_id;
   const stationCity =
-    overview?.decide?.primary?.station?.city || matchedStationCity || city || stations[0]?.city || "";
+    overview?.decide?.primary?.station?.city ||
+    stations.find((item) => item.station_id === preferredStationId)?.city ||
+    city ||
+    stations[0]?.city ||
+    "";
 
   useEffect(() => {
-    if (!stationId && !stationCity && !overview) {
+    if (!preferredStationId && !stationCity && !overview) {
       setForecast(null);
       return;
     }
     const controller = new AbortController();
     api
       .get<ForecastResponse>(
-        withQuery("forecast", { city: stationCity || undefined, station_id: stationId || undefined, fuel }),
+        withQuery("forecast", { city: stationCity || undefined, station_id: preferredStationId || undefined, fuel }),
         controller.signal,
       )
       .then((res) => {
@@ -131,7 +145,7 @@ export function PriceHistoryChart({ overview, stations = [], loading = false }: 
         if (!controller.signal.aborted) setForecast(null);
       });
     return () => controller.abort();
-  }, [stationId, stationCity, fuel, refreshKey, Boolean(overview)]);
+  }, [preferredStationId, stationCity, fuel, refreshKey, Boolean(overview)]);
 
   useEffect(() => {
     if (horizon === "today") {
@@ -140,7 +154,7 @@ export function PriceHistoryChart({ overview, stations = [], loading = false }: 
       setSeriesError(null);
       return;
     }
-    if (!stationId && !stationCity && !overview) {
+    if (!preferredStationId && !stationCity && !overview) {
       setExtendedSeries(null);
       setSeriesState("idle");
       setSeriesError("unknown_station");
@@ -155,19 +169,35 @@ export function PriceHistoryChart({ overview, stations = [], loading = false }: 
     const hours = HISTORY_HORIZON_HOURS[horizon];
     api
       .get<SeriesResponse>(
-        withQuery("series", { city: stationCity || undefined, station_id: stationId || undefined, fuel, hours }),
+        withQuery("series", {
+          city: stationCity || undefined,
+          station_id: preferredStationId || undefined,
+          fuel,
+          hours,
+        }),
         controller.signal,
       )
       .then((res) => {
         if (controller.signal.aborted) return;
-        if (Array.isArray(res?.points) && !res.error_code) {
-          setExtendedSeries(res);
-          setSeriesState("ready");
-        } else {
+        if (!Array.isArray(res?.points) || res.error_code) {
           setExtendedSeries(null);
           setSeriesError(res?.error_code ?? "influx_read_failed");
           setSeriesState("error");
+          return;
         }
+        // Identitätsvergleich: Der Server löst eine fehlende Station selbst
+        // auf. Weicht die Antwort von der gewünschten Station ab, wird sie
+        // nicht als Ist-Kurve dieser Station gezeichnet (sonst stimmte der
+        // Preis nicht mit dem realen Stationspreis überein).
+        const answered = typeof res.station_id === "string" ? res.station_id : "";
+        if (preferredStationId && answered && answered !== preferredStationId) {
+          setExtendedSeries(null);
+          setSeriesError("station_mismatch");
+          setSeriesState("error");
+          return;
+        }
+        setExtendedSeries(res);
+        setSeriesState("ready");
       })
       .catch((error: unknown) => {
         if (controller.signal.aborted) return;
@@ -176,18 +206,24 @@ export function PriceHistoryChart({ overview, stations = [], loading = false }: 
         setSeriesState("error");
       });
     return () => controller.abort();
-  }, [horizon, stationId, stationCity, fuel, refreshKey]);
+  }, [horizon, preferredStationId, stationCity, fuel, refreshKey]);
 
   const daySeries: DaySeriesResponse | null = overview?.day ?? null;
+  // P0: Auch der 24-h-Bestand aus `/overview` nennt seit dem Fix seine Station.
+  // Weicht sie von der gewählten ab (Top-Liste, Atlas oder `decide.primary`),
+  // gehört diese Kurve nicht unter diesen Namen — sie bleibt ausgeblendet,
+  // statt einen fremden Preis als „aktuellen Ist-Preis“ zu zeigen.
+  const dayStation = typeof daySeries?.station_id === "string" ? daySeries.station_id : "";
+  const dayMismatch = Boolean(preferredStationId && dayStation && dayStation !== preferredStationId);
 
   const activeActualPoints = useMemo(
     () =>
       actualPointsFor(
         horizon,
-        daySeries?.points,
-        horizon === "today" ? null : extendedSeries?.points,
+        dayMismatch ? null : daySeries?.points,
+        horizon === "today" || dayMismatch ? null : extendedSeries?.points,
       ),
-    [horizon, daySeries?.points, extendedSeries?.points],
+    [horizon, dayMismatch, daySeries?.points, extendedSeries?.points],
   );
 
   const forecastHorizon = FORECAST_HORIZON_HOURS[horizon];
@@ -601,11 +637,52 @@ export function PriceHistoryChart({ overview, stations = [], loading = false }: 
     subtitle
   );
 
+  /**
+   * P0-Lückenvertrag im Text: Liegt die letzte echte Messung lange zurück,
+   * sagt das Chart das ausdrücklich — der gezeichnete Stand ist dann eine
+   * alte Beobachtung, keine flache Fortschreibung bis „jetzt“.
+   */
+  const lastObservation = (() => {
+    const last = activeActualPoints.at(-1);
+    if (!last) return null;
+    const ageMinutes = Math.max(0, Math.round((nowMs - last.x) / 60_000));
+    if (ageMinutes < 120) return null;
+    return `letzte Messung ${ageLabel(new Date(last.x).toISOString(), nowMs)}`;
+  })();
+
   const gapHint =
     gaps.largestGapHours >= 6 && gaps.between
       ? `Bestandslücke im Verlauf: ${Math.round(gaps.largestGapHours)} h ohne Messung${
           gaps.between === "ist" ? " (Ist-Linie)" : " (Prognose)"
         }.`
+      : null;
+
+  /**
+   * Verworfene Einzelzeilen der Serie (fremde Station, Zeitfenster, unlesbar).
+   *
+   * Sie erscheinen **nicht** als `y: null`, sondern als Abwesenheit. Genau
+   * deshalb muss dieser Hinweis unabhängig von `gapHint` stehen: Liegen die
+   * verworfenen Zeilen am Rand des Fensters, entsteht keine Lücke *zwischen*
+   * zwei Punkten — die Kurve beginnt einfach später. Ohne diesen Satz wäre die
+   * fehlende Messung unsichtbar, und der Chart sähe vollständig aus.
+   */
+  const skippedSeries = horizon === "today" ? null : extendedSeries?.skipped_points;
+  const skippedTotal = skippedSeries
+    ? (skippedSeries.foreign_station ?? 0) +
+      (skippedSeries.out_of_window ?? 0) +
+      (skippedSeries.unreadable ?? 0)
+    : 0;
+  const skippedHint =
+    skippedTotal > 0 && skippedSeries
+      ? `Unlesbare Messzeilen ausgeblendet: ${skippedTotal} (${
+          [
+            skippedSeries.foreign_station ? `${skippedSeries.foreign_station} fremde Station` : null,
+            skippedSeries.out_of_window ? `${skippedSeries.out_of_window} außerhalb des Zeitfensters` : null,
+            skippedSeries.unreadable ? `${skippedSeries.unreadable} ohne gültigen Zeitstempel` : null,
+          ]
+            .filter(Boolean)
+            .join(" · ")
+        }).`
       : null;
 
   return (
@@ -695,6 +772,7 @@ export function PriceHistoryChart({ overview, stations = [], loading = false }: 
               )}
               <span>
                 Stand <b className="numeric">{clockLabel(activeActualPoints.at(-1)?.timestamp)}</b>
+                {lastObservation ? ` · ${lastObservation}` : ""}
               </span>
               {activeActualPoints.length > 0 && stats.validCount < activeActualPoints.length && (
                 <span title="Geschlossene Meldungen tragen keinen Preis und erscheinen als Lücke">
@@ -702,7 +780,16 @@ export function PriceHistoryChart({ overview, stations = [], loading = false }: 
                 </span>
               )}
             </div>
-            {gapHint && <p className="muted-line">{gapHint}</p>}
+            {gapHint && (
+              <p className="muted-line" data-testid="price-history-gap-hint">
+                {gapHint}
+              </p>
+            )}
+            {skippedHint && (
+              <p className="muted-line" data-testid="price-history-skipped-hint">
+                {skippedHint}
+              </p>
+            )}
           </>
         ) : historyLoading || (loading && !overview) ? (
           <div className="empty-state price-curve-empty" aria-busy="true">
@@ -716,7 +803,11 @@ export function PriceHistoryChart({ overview, stations = [], loading = false }: 
             </span>
           </div>
         ) : (
-          <div className="empty-state price-curve-empty">{HORIZON_EMPTY_HINT[horizon]}</div>
+          <div className="empty-state price-curve-empty" role="status">
+            {dayMismatch
+              ? `Der Tagesverlauf gehört zu einer anderen Station — für diese Auswahl wird keine Ist-Kurve gezeichnet.`
+              : HORIZON_EMPTY_HINT[horizon]}
+          </div>
         )}
       </div>
     </M3Card>

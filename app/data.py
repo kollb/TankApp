@@ -1112,6 +1112,13 @@ def public_job(settings, name):
             "run_id",
             "from_date",
             "to_date",
+            # P1-3 (seit 0.89.0): Diagnose der Früh-Kalibrierung. Der
+            # Abrechnungslauf bleibt bei einem Kalibrierungsfehler `success`,
+            # aber ohne diese beiden Felder wäre die Warnung nur im Log —
+            # `GET /api/v1/jobs` ist die Stelle, an der der Betrieb nachsieht.
+            # Beide Werte sind typisierte Codes/Zähler, keine Fehlertexte.
+            "warnings",
+            "early_calibration",
         )
     }
     if name == "replay":
@@ -1880,6 +1887,28 @@ class LiveData:
             raise ValueError("unknown_station")
         return first
 
+    def resolve_series_identity(self, uid, city) -> dict | None:
+        """P0: Welche Station zeigt die Verlaufs-Antwort wirklich?
+
+        ``series`` löst eine fehlende Station still auf (erste Station des
+        Sets) — richtig für einen Client ohne Auswahl, falsch für das Chart,
+        das die Kurve unter dem Namen der **gewählten** Station zeichnet.
+        Diese Funktion liefert dieselbe Auflösung als Payload-Felder
+        (``station_id``/``city``), damit die Oberfläche den Ist-Verlauf an
+        die angezeigte Station binden kann. Sie liest nur Metadaten (memoi-
+        siert) und rechnet nie neu; ohne Polling-Set bleibt sie ``None``.
+        """
+        try:
+            metas, problem = metadata(self.settings)
+            if problem:
+                return None
+            resolved_uid, resolved_city = self._resolve_station_identity(
+                metas, uid, city
+            )
+        except (ValueError, TypeError):
+            return None
+        return {"station_id": resolved_uid, "city": resolved_city}
+
     def series(self, uid, city, fuel, hours=24):
         if fuel not in FUELS or not 1 <= hours <= 168:
             raise ValueError("invalid_query")
@@ -1894,6 +1923,8 @@ class LiveData:
                 "range_from": None,
                 "range_to": None,
                 "error_code": problem or "influx_not_configured",
+                "station_id": uid,
+                "city": city,
             }
         key = (uid, city, fuel, hours, self._series_revision())
         cached = self._series_cached(key)
@@ -1952,31 +1983,67 @@ class LiveData:
                 {city: [uid]},
             )
             points = []
+            # P0 (IST-Preise in Charts): Einzelne unbrauchbare Zeilen dürfen
+            # nicht die **ganze** Ist-Kurve kosten. Vorher kippte eine einzige
+            # fremde Station, ein Zeitstempel außerhalb des Fensters (Uhren-
+            # versatz zwischen Collector und NAS) oder eine nicht parsebare
+            # Zeile den kompletten Read in ``influx_read_failed`` — im Chart
+            # fehlte dann der Ist-Preis, obwohl dutzende gültige Messungen
+            # vorlagen. Verworfen wird jetzt nur die betroffene Zeile; die
+            # Quote wird als ``skipped_points`` ehrlich mitgeliefert, und erst
+            # wenn *nichts* mehr übrig bleibt, gilt der Read als gescheitert.
+            skipped = {"foreign_station": 0, "out_of_window": 0, "unreadable": 0}
             # A21-B2.1: Der Influx-Read ist ein eigener Span. Auf dem NAS
             # hängt er an Netz/DB und ist keine Rechenzeit des Requests.
             with metrics.measure("history"):
                 rows = list(self.query(cfg, query))
+            horizon_start = now - dt.timedelta(hours=hours)
             for raw in rows:
                 # station_id is the UUID selected from polling.json. `city` is
-                # an Influx field and may be absent in older points; trust the
-                # scoped UUID query, but never accept a different station.
+                # an Influx field and may be absent in older points. A row of
+                # another station is not part of this curve — but it is also
+                # no reason to empty it.
                 if str(raw.get("station_id") or "").strip() != uid:
-                    raise ValueError("Wrong identity")
-                raw = dict(raw)
-                raw["city"] = city
-                row = influx.normalized_row(raw, lookup, fuel)
-                stamp = influx.instant(row["timestamp"])
-                if not now - dt.timedelta(hours=hours) <= stamp <= now:
-                    raise ValueError("Wrong time")
+                    skipped["foreign_station"] += 1
+                    continue
+                try:
+                    raw = dict(raw)
+                    raw["city"] = city
+                    row = influx.normalized_row(raw, lookup, fuel)
+                    stamp = influx.instant(row["timestamp"])
+                    price = float(row["price"]) if row["price"] else None
+                except (ValueError, OSError, KeyError, TypeError):
+                    skipped["unreadable"] += 1
+                    continue
+                # Ein Randfall (Meldung wenige Sekunden nach ``now`` wegen
+                # Uhrenversatz) ist kein Bestandsverlust: er wird verworfen,
+                # gezählt und der Rest der Kurve bleibt sichtbar.
+                if not horizon_start <= stamp <= now:
+                    skipped["out_of_window"] += 1
+                    continue
                 points.append(
                     {
                         "timestamp": stamp.isoformat(),
                         "status": row["status"],
-                        "price": float(row["price"]) if row["price"] else None,
+                        "price": price,
                     }
                 )
                 if len(points) > 20_000:
                     raise ValueError("Too many points")
+            if rows and not points:
+                # Keine einzige verwendbare Zeile: Das ist ein Lesefehler,
+                # kein leerer Bestand. Die Gründe (nur Zähler, keine Werte)
+                # stehen im Payload, damit die Ursache im GUI benannt ist.
+                return {
+                    "points": [],
+                    "n_points": 0,
+                    "range_from": None,
+                    "range_to": None,
+                    "error_code": "influx_read_failed",
+                    "skipped_points": skipped,
+                    "station_id": uid,
+                    "city": city,
+                }
             ordered = sorted(points, key=lambda p: p["timestamp"])
             # C11: echte Reichweite des Bestands — das angefragte Fenster
             # (``hours``) ist oft größer als das, was wirklich vorliegt. Ohne
@@ -1990,14 +2057,25 @@ class LiveData:
                 "range_from": priced[0]["timestamp"] if priced else None,
                 "range_to": priced[-1]["timestamp"] if priced else None,
                 "error_code": None,
+                "skipped_points": skipped,
+                # P0: Die Antwort nennt die Station, deren Preise sie zeigt
+                # (auch wenn der Client keine genannt hat). Der Server ergänzt
+                # dieselben Felder am Rand — ``day_with_band`` vererbt sie.
+                "station_id": uid,
+                "city": city,
             }
-        except (ValueError, OSError, KeyError, TypeError):
+        except (ValueError, OSError, KeyError, TypeError) as exc:
+            print(
+                f"series: read failed ({type(exc).__name__}); kein Bestand.", flush=True
+            )
             return {
                 "points": [],
                 "n_points": 0,
                 "range_from": None,
                 "range_to": None,
                 "error_code": "influx_read_failed",
+                "station_id": uid,
+                "city": city,
             }
 
     def job_log(self, name: str, lines: int = 200):
@@ -3504,7 +3582,9 @@ class LiveData:
         ``STRIP_BAND_HOURS``, aus der die Tageskurve geschnitten und das Band
         gerechnet wird. Die Antwortform von ``series`` bleibt erhalten
         (``points``/``n_points``/``range_from``/``range_to``/``error_code``,
-        jetzt über die 24 h), neu ist ``band``.
+        jetzt über die 24 h), neu ist ``band`` und — seit dem IST-Preis-Fix —
+        ``station_id``/``city``: Die Kurve gehört unter den Namen der Station,
+        die sie wirklich zeigt.
         """
         result = self.series(station_id, city, fuel, STRIP_BAND_HOURS)
         points = result.get("points") or []
@@ -3530,6 +3610,13 @@ class LiveData:
         result["range_from"] = priced[0]["timestamp"] if priced else None
         result["range_to"] = priced[-1]["timestamp"] if priced else None
         result["band"] = price_band(band_prices, days=len(band_days))
+        # P0: Die Tageskurve nennt ihre Station. Vorher löste ``series`` eine
+        # fehlende Identität selbst auf; ``/overview`` reichte das nie weiter,
+        # und das Chart zeichnete die Kurve unter dem Namen der Station aus
+        # ``decide`` — auch wenn es eine andere war.
+        identity = self.resolve_series_identity(station_id, city) or {}
+        result["station_id"] = identity.get("station_id", station_id or None)
+        result["city"] = identity.get("city", city or None)
         return result
 
     def day_series(self, station_id: str, day: str):

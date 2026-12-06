@@ -44,6 +44,18 @@ const stations: Station[] = [
 let root: Root | null = null;
 let host: HTMLDivElement | null = null;
 
+/**
+ * Labor lädt Tagebuch/Heatmap/Parameterkarte erst nach dem ersten Bildschirm
+ * (RAM-/Request-Schutz). In happy-dom wird die Scrollposition gesetzt und das
+ * Event ausgelöst, statt die Ladestrategie im Test zu umgehen.
+ */
+async function openLateLabStage(): Promise<void> {
+  Object.defineProperty(window, "scrollY", { configurable: true, value: 900 });
+  await act(async () => {
+    window.dispatchEvent(new Event("scroll"));
+  });
+}
+
 async function settle(): Promise<void> {
   await act(async () => {
     await new Promise((resolve) => window.setTimeout(resolve, 0));
@@ -64,6 +76,7 @@ describe("Paket 1–5 M3 UI & Payload-Verträge", () => {
   });
 
   afterEach(() => {
+    Object.defineProperty(window, "scrollY", { configurable: true, value: 0 });
     if (root) act(() => root?.unmount());
     root = null;
     host?.remove();
@@ -272,6 +285,7 @@ describe("Paket 1–5 M3 UI & Payload-Verträge", () => {
     document.body.append(host);
     root = createRoot(host);
     await act(async () => root?.render(<AppProvider><LabPage /></AppProvider>));
+    await openLateLabStage();
     await settle();
 
     expect(host.textContent).toContain("Gate 16 / 100");

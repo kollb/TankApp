@@ -344,3 +344,44 @@ def test_health_carries_new_transparency_fields(settings):
     assert health["models"]["regime_monitor"]["status"] in {"ok", "warn", "blocked"}
     assert "decision_availability" in health
     assert health["decision_availability"]["count"] >= 0
+
+
+def test_data_quality_counts_missing_or_invalid_n_days_as_unknown():
+    """M3: Eine nicht gemessene Trainingsbasis ist keine volle Stütze.
+
+    ``n_days=None``, ``n_days="kaputt"`` und ``n_days=0`` fielen vorher durch
+    die Schwelle und galten als ``voll`` — die Veröffentlichung behauptete
+    damit eine Datenqualität, die sie nie gemessen hatte.
+    """
+    rows = [
+        {"points": [{"supported": True}], "n_days": None},
+        {"points": [{"supported": True}], "n_days": "kaputt"},
+        {"points": [{"supported": True}], "n_days": 0},
+        {"points": [{"supported": True}]},  # Schlüssel fehlt ganz
+    ]
+    assert [data_quality.classify_forecast(row) for row in rows] == ["unbekannt"] * 4
+    result = data_quality.exposure(rows)
+    assert result["stations_unbekannt"] == 4
+    assert result["stations_voll"] == 0
+    # Unbekannt zählt zur schwachen Quote — sonst wäre weak_share 0 bei 0 % voll.
+    assert result["weak_share"] == pytest.approx(1.0)
+
+
+def test_data_quality_keeps_the_three_measured_classes_apart():
+    """Voll / dünn / lückig bleiben unterscheidbar (Regression zur Klassifikation)."""
+    rows = [
+        {"points": [{"supported": True}], "n_days": 42},
+        {"points": [{"supported": True}], "n_days": 34},  # < THIN_TRAIN_DAYS
+        {"points": [{"supported": True}], "n_days": 42, "stale_data_at_origin": True},
+        {"points": [{"supported": False}], "n_days": 42},
+    ]
+    classes = [data_quality.classify_forecast(row) for row in rows]
+    assert classes == ["voll", "duenn", "lueckig", "lueckig"]
+    result = data_quality.exposure(rows)
+    assert (
+        result["stations_voll"],
+        result["stations_duenn"],
+        result["stations_lueckig"],
+    ) == (1, 1, 2)
+    assert result["stations_unbekannt"] == 0
+    assert result["weak_share"] == pytest.approx(0.75)

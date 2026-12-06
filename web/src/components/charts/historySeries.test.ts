@@ -90,3 +90,38 @@ describe("historySeries mapping", () => {
     expect(mapped[3].y).toBe(1.709);
   });
 });
+
+describe("Zeitstempel-Vertrag (P0: s vs. ms, UTC ohne Angabe)", () => {
+  const sameInstant = {
+    iso: "2026-07-10T09:00:00Z",
+    seconds: Math.floor(Date.parse("2026-07-10T09:00:00Z") / 1000),
+    millis: Date.parse("2026-07-10T09:00:00Z"),
+  };
+
+  it("liest numerische Stempel in Sekunden und Millisekunden als denselben Moment", () => {
+    const mapped = mapHistoryPoints([
+      { timestamp: sameInstant.seconds as unknown as string, price: 1.729 },
+      { timestamp: sameInstant.millis as unknown as string, price: 1.739 },
+      { timestamp: sameInstant.iso, price: 1.749 },
+    ]);
+    // Alle drei bezeichnen 09:00 UTC — kein Punkt darf auf 1970 oder ins
+    // Jahr 56000 rutschen, kein Punkt darf verschwinden.
+    expect(mapped).toHaveLength(3);
+    expect(new Set(mapped.map((p) => p.x))).toEqual(new Set([sameInstant.millis]));
+    expect(mapped.map((p) => p.y)).toEqual([1.729, 1.739, 1.749]);
+  });
+
+  it("hält einen Stempel ohne Zeitzone unverändert, statt ihn still umzurechnen", () => {
+    const mapped = mapHistoryPoints([{ timestamp: "2026-07-10T09:00:00", price: 1.729 }]);
+    expect(mapped).toHaveLength(1);
+    expect(mapped[0].timestamp).toBe("2026-07-10T09:00:00");
+  });
+
+  it("verwirft unlesbare Stempel, ohne die übrigen Punkte zu verlieren", () => {
+    const mapped = mapHistoryPoints([
+      { timestamp: "kein-datum", price: 1.0 },
+      { timestamp: sameInstant.iso, price: 1.729 },
+    ]);
+    expect(mapped.map((p) => p.y)).toEqual([1.729]);
+  });
+});

@@ -234,3 +234,147 @@ describe("Treppenlinie, Datenlücken und Detailzustand", () => {
     }
   });
 });
+
+describe("Messlücken-Hinweis und Alter der letzten Beobachtung", () => {
+  async function renderText(overview: OverviewResponse): Promise<string> {
+    const host = document.createElement("div");
+    document.body.append(host);
+    const root = createRoot(host);
+    (globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+    vi.spyOn(Date, "now").mockReturnValue(now);
+    vi.spyOn(api, "get").mockImplementation(async <T,>() => ({ points: [] }) as T);
+    try {
+      await act(async () => { root.render(<AppProvider><PriceHistoryChart overview={overview} /></AppProvider>); });
+      await act(async () => { await new Promise((resolve) => setTimeout(resolve, 0)); });
+      return host.textContent ?? "";
+    } finally {
+      await act(async () => root.unmount());
+      host.remove();
+      delete (globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT;
+      vi.restoreAllMocks();
+    }
+  }
+
+  it("nennt das Alter der letzten Messung, wenn der Verlauf nicht mehr bis jetzt reicht", async () => {
+    // Letzte echte Messung 4 h vor „jetzt“ — der Chart darf sie nicht als
+    // aktuellen Stand ausgeben.
+    const points = [
+      { timestamp: iso(-420), price: 1.709, status: "open" },
+      { timestamp: iso(-390), price: 1.699, status: "open" },
+      { timestamp: iso(-240), price: 1.689, status: "open" },
+    ];
+    const text = await renderText({ day: { points } } as unknown as OverviewResponse);
+    expect(text).toContain("letzte Messung vor 4 Stunden");
+  });
+
+  it("zeigt den Lücken-Hinweis ausdrücklich im Text, nicht nur als Diagrammband", async () => {
+    const points = [
+      { timestamp: iso(-900), price: 1.709, status: "open" },
+      { timestamp: iso(-300), price: 1.689, status: "open" },
+    ];
+    const text = await renderText({ day: { points } } as unknown as OverviewResponse);
+    expect(text).toContain("Bestandslücke im Verlauf");
+    expect(text).toContain("ohne Messung");
+  });
+});
+
+describe("Verworfene Einzelzeilen der Serie", () => {
+  async function renderWithSeries(series: Record<string, unknown>): Promise<string> {
+    const host = document.createElement("div");
+    document.body.append(host);
+    const root = createRoot(host);
+    (globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+    vi.spyOn(Date, "now").mockReturnValue(now);
+    vi.spyOn(api, "get").mockImplementation(async <T,>(path: string) => {
+      if (path.startsWith("series")) return series as T;
+      return { points: [] } as T;
+    });
+    try {
+      await act(async () => { root.render(<AppProvider><PriceHistoryChart overview={readyOverview()} /></AppProvider>); });
+      await act(async () => { await new Promise((resolve) => setTimeout(resolve, 0)); });
+      const button = Array.from(host.querySelectorAll("button")).find((b) => b.textContent?.trim() === "3 Tage");
+      await act(async () => { button?.click(); });
+      await act(async () => { await new Promise((resolve) => setTimeout(resolve, 0)); });
+      return host.textContent ?? "";
+    } finally {
+      await act(async () => root.unmount());
+      host.remove();
+      delete (globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT;
+      vi.restoreAllMocks();
+    }
+  }
+
+  it("nennt verworfene Zeilen, auch wenn daraus keine Lücke zwischen zwei Punkten wird", async () => {
+    // Zwei verworfene Zeilen am Fensterrand: Die Kurve beginnt nur später,
+    // `largestGap` findet keine Lücke — ohne eigenen Hinweis bliebe die
+    // fehlende Messung unsichtbar.
+    const text = await renderWithSeries({
+      station_id: "s1",
+      error_code: null,
+      points: [
+        { timestamp: iso(-600), price: 1.4, status: "open" },
+        { timestamp: iso(-590), price: 1.709, status: "open" },
+        { timestamp: iso(-30), price: 1.712, status: "open" },
+      ],
+      skipped_points: { foreign_station: 1, out_of_window: 1, unreadable: 0 },
+    });
+    expect(text).toContain("Unlesbare Messzeilen ausgeblendet: 2");
+    expect(text).toContain("1 fremde Station");
+    expect(text).toContain("1 außerhalb des Zeitfensters");
+  });
+
+  it("schweigt, wenn der Server nichts verworfen hat", async () => {
+    const text = await renderWithSeries({
+      station_id: "s1",
+      error_code: null,
+      points: [{ timestamp: iso(-60), price: 1.709, status: "open" }],
+      skipped_points: { foreign_station: 0, out_of_window: 0, unreadable: 0 },
+    });
+    expect(text).not.toContain("Unlesbare Messzeilen");
+  });
+});
+
+describe("Tagesverlauf und Stationsidentität (Heute-Modus)", () => {
+  async function renderText(overview: OverviewResponse): Promise<string> {
+    const host = document.createElement("div");
+    document.body.append(host);
+    const root = createRoot(host);
+    (globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+    vi.spyOn(Date, "now").mockReturnValue(now);
+    vi.spyOn(api, "get").mockImplementation(async <T,>() => ({ points: [] }) as T);
+    try {
+      await act(async () => { root.render(<AppProvider><PriceHistoryChart overview={overview} /></AppProvider>); });
+      await act(async () => { await new Promise((resolve) => setTimeout(resolve, 0)); });
+      return host.textContent ?? "";
+    } finally {
+      await act(async () => root.unmount());
+      host.remove();
+      delete (globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT;
+      vi.restoreAllMocks();
+    }
+  }
+
+  it("zeichnet den Tagesverlauf nur, wenn er zur gewählten Station gehört", async () => {
+    const overview = readyOverview({
+      day: {
+        station_id: "andere-station",
+        points: [{ timestamp: iso(-120), price: 1.709, status: "open" }],
+      },
+    });
+    // `readyOverview` wählt `s1` (decide.primary) — die Tageskurve gehört zu
+    // einer anderen Station und darf nicht als Ist-Preis von `s1` erscheinen.
+    const text = await renderText(overview);
+    expect(text).toContain("gehört zu einer anderen Station");
+  });
+
+  it("zeichnet den Tagesverlauf bei passender Station", async () => {
+    const overview = readyOverview({
+      day: {
+        station_id: "s1",
+        points: [{ timestamp: iso(-120), price: 1.709, status: "open" }],
+      },
+    });
+    const text = await renderText(overview);
+    expect(text).not.toContain("gehört zu einer anderen Station");
+  });
+});

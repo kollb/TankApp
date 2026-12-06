@@ -1061,9 +1061,21 @@ class Handler(SimpleHTTPRequestHandler):
         if norm_path == "/api/v1/stations":
             return self.data.stations(fuel, city)
         if norm_path in ("/api/v1/series", "/api/series"):
-            return self.data.series(
+            # P0 (IST-Preise in Charts): Die Antwort nennt die Station, deren
+            # Preise sie tatsächlich zeigt. Ohne ``station_id``/``city`` wählt
+            # ``series`` selbst die erste Station des Sets — vorher erfuhr das
+            # GUI das nie und zeichnete diese Kurve unter dem Namen einer
+            # anderen (z. B. der günstigsten) Station. Die Auflösung liest nur
+            # Metadaten; ist sie nicht möglich (kein Polling-Set), bleiben die
+            # Felder der Antwort unverändert.
+            result = self.data.series(
                 value("station_id"), city, fuel, int(value("hours", "24"))
             )
+            if isinstance(result, dict):
+                resolved = self.data.resolve_series_identity(value("station_id"), city)
+                if resolved is not None:
+                    result = {**result, **resolved}
+            return result
         if norm_path in ("/api/v1/forecast", "/api/forecast"):
             return self.data.forecast(value("station_id"), city, fuel)
         if norm_path == "/api/v1/last_forecasts":

@@ -503,3 +503,108 @@ def test_replay_job_reuses_daily_cache_for_multiple_intraday_origins(
         [points for _, points in fold] for fold in uncached
     ]
     assert runs[0][1]["actions"] == runs[1][1]["actions"]
+
+
+def test_replay_workers_are_capped_for_the_nas(monkeypatch):
+    """RAM-Schutz: der Replay startet konservativ wenige Spawn-Prozesse.
+
+    Jeder Fold lädt den Datensatz im eigenen Prozess (``spawn``). Vier
+    gleichzeitige Folds waren auf einem 4-GB-NAS die Grenze, ab der der
+    OOM-Killer den Job abräumte; ein Tages-Cache macht mehr Prozesse auch
+    nicht schneller. Default: höchstens zwei und nie mehr als die halbe
+    CPU-Zahl. Eine Überschreibung gilt bis zur harten Grenze.
+    """
+    from app import replay_job
+
+    monkeypatch.delenv("TANKAPP_REPLAY_WORKERS", raising=False)
+    assert replay_job.REPLAY_WORKERS_DEFAULT_CAP <= 2
+    assert replay_job.REPLAY_WORKERS_HARD_CAP <= 4
+
+    for cpus in (1, 4, 8, 64):
+        monkeypatch.setattr(
+            "app.model_jobs.available_cpu_count", lambda value=cpus: value
+        )
+        assert replay_job.replay_workers() == max(
+            1, min(replay_job.REPLAY_WORKERS_DEFAULT_CAP, max(1, cpus // 2))
+        ), f"{cpus} CPUs"
+        assert replay_job.replay_workers() <= replay_job.REPLAY_WORKERS_DEFAULT_CAP
+
+    monkeypatch.setenv("TANKAPP_REPLAY_WORKERS", "1")
+    assert replay_job.replay_workers() == 1
+    monkeypatch.setenv("TANKAPP_REPLAY_WORKERS", "32")
+    assert replay_job.replay_workers() == replay_job.REPLAY_WORKERS_HARD_CAP
+    monkeypatch.setenv("TANKAPP_REPLAY_WORKERS", "0")
+    assert replay_job.replay_workers() <= replay_job.REPLAY_WORKERS_DEFAULT_CAP
+    monkeypatch.setenv("TANKAPP_REPLAY_WORKERS", "kaputt")
+    assert replay_job.replay_workers() <= replay_job.REPLAY_WORKERS_DEFAULT_CAP
+
+
+def _cache_flags(result: dict) -> dict[int, bool]:
+    """Je Fold-Index, ob der Tages-Backtest aus dem Cache kam."""
+    return {
+        fold["index"]: bool(fold.get("backtest_cached")) for fold in result["folds"]
+    }
+
+
+def _replay_cache_publication(tmp_path, cache_enabled: bool, label: str):
+    """Lauf über zwei Tage bei 06:00 Berlin; liefert die Publikation je Tag.
+
+    Der Tages-Cache greift innerhalb eines Fold-Laufs; in dieser Suite läuft
+    ein Fold je Prozess, deshalb sind die zwei Ursprünge desselben Tages der
+    Nachweis. Konvention: der erste Ursprung rechnet, jeder weitere findet
+    den Eintrag im fingerprint-geprüften Tages-Cache.
+    """
+    from dataclasses import replace
+
+    from app.data import publication
+    from engine.config import Config
+
+    cfg = Config(train_days=35, min_train_days=28, bootstrap_samples=100, seed=11)
+    dataset = synthetic_holdout(days=40, stations=2, seed=3, start="2026-06-01")
+    base = _settings_factory(dataset)
+    factory = lambda path: replace(base(path), backtest_cache=cache_enabled)  # noqa: E731
+    origins = fold_origins("2026-07-05", "2026-07-06", cfg, origin_hours=(6, 12))
+    result = run_replay(
+        dataset=dataset,
+        settings_factory=factory,
+        cfg=cfg,
+        workdir=tmp_path / label,
+        origins=origins,
+        role="synthetic",
+    )
+    assert all(not fold["error"] for fold in result["folds"]), result["folds"]
+    rows = [
+        [
+            (row["backtest_cached"], row["points_7d"])
+            for row in publication(factory(tmp_path / label / f"fold-{index:03d}"))[
+                "forecasts"
+            ]
+        ]
+        for index in range(len(origins))
+    ]
+    return rows, result
+
+
+def test_replay_cache_is_proven_by_hits_and_numeric_identity(tmp_path):
+    """Cache-Nachweis: ``cache_hits > 0`` **und** identische Zahlen ohne Cache.
+
+    Ein Lauf, in dem kein Backtest aus dem Cache kommt, beweist den Cache
+    nicht. Hier muss der zweite Ursprung desselben Tages den Eintrag
+    treffen (``backtest_cached=True``) — und zwar mit exakt denselben
+    Prognosepunkten und Aktionen wie derselbe Lauf mit abgeschaltetem Cache.
+    """
+    cached, cached_result = _replay_cache_publication(tmp_path, True, "cached")
+    uncached, uncached_result = _replay_cache_publication(tmp_path, False, "uncached")
+
+    assert all(not flag for flag, _ in cached[0]), "erster Lauf rechnet selbst"
+    assert all(flag for flag, _ in cached[1]), "kein einziger Cache-Treffer"
+    cache_hits = sum(1 for fold in cached for flag, _ in fold if flag)
+    assert cache_hits > 0
+    assert all(not flag for fold in uncached for flag, _ in fold), "Cache lief weiter"
+
+    assert [[points for _, points in fold] for fold in cached] == [
+        [points for _, points in fold] for fold in uncached
+    ]
+    assert [fold["action"] for fold in cached_result["folds"]] == [
+        fold["action"] for fold in uncached_result["folds"]
+    ]

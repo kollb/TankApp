@@ -13,9 +13,14 @@ Dieses Modul fasst sie zu einer Health-Kennzahl zusammen — ohne
 Influx, ohne Parse über das Leselimit hinaus (liest nur das bereits
 geparste Bundle). Klassen (M3: Güte getrennt nach Datenqualität):
 
-* ``voll`` — frische Herkunft, volle Stütze.
+* ``voll`` — frische Herkunft, volle Stütze **und bekannte** Trainingsbasis
+  von mindestens :data:`THIN_TRAIN_DAYS` Tagen.
 * ``lueckig`` — veraltete Herkunft oder Punkte ohne Stütze.
 * ``duenn`` — schmale Trainingsbasis (``n_days`` unter der Schwelle).
+* ``unbekannt`` — ``n_days`` fehlt oder ist ungültig (Altbestand, unfertiger
+  Lauf). Eine fehlende Angabe ist **keine** volle Stütze: vorher fiel sie
+  durch die Schwelle und galt als ``voll`` — eine Datenqualität, die niemand
+  gemessen hatte.
 
 Nur Standardbibliothek.
 """
@@ -31,7 +36,12 @@ THIN_TRAIN_DAYS = 35
 
 
 def classify_forecast(row: Any) -> str:
-    """Datenqualitätsklasse einer Veröffentlichungszeile."""
+    """Datenqualitätsklasse einer Veröffentlichungszeile.
+
+    Reihenfolge: unlesbare Zeile → ``lueckig``; fehlende/ungültige
+    Trainingsbasis → ``unbekannt``; zu kurze Basis → ``duenn``; veraltete
+    Herkunft oder ungestützte Punkte → ``lueckig``; sonst ``voll``.
+    """
     if not isinstance(row, dict):
         return "lueckig"
     try:
@@ -39,7 +49,11 @@ def classify_forecast(row: Any) -> str:
         n_days_f = float(n_days) if n_days is not None else None
     except (TypeError, ValueError):
         n_days_f = None
-    if n_days_f is not None and n_days_f < THIN_TRAIN_DAYS:
+    if n_days_f is None or not (n_days_f > 0) or not (n_days_f == n_days_f):
+        # Fehlt (``None``) oder ist unbrauchbar (0, negativ, NaN, Text):
+        # nicht als volle Stütze zählen — die Basis ist unbekannt.
+        return "unbekannt"
+    if n_days_f < THIN_TRAIN_DAYS:
         return "duenn"
     if row.get("stale_data_at_origin") is True:
         return "lueckig"
@@ -60,7 +74,7 @@ def exposure(forecasts: Any) -> dict[str, Any]:
     zwei Stationen nicht wie eine Quote aus zwanzig aussieht.
     """
     rows = forecasts if isinstance(forecasts, list) else []
-    counts = {"voll": 0, "lueckig": 0, "duenn": 0}
+    counts = {"voll": 0, "lueckig": 0, "duenn": 0, "unbekannt": 0}
     stale_origins = 0
     unsupported_points = 0
     unsupported_stations = 0
@@ -79,12 +93,15 @@ def exposure(forecasts: Any) -> dict[str, Any]:
                 unsupported_stations += 1
                 unsupported_points += bad
     total = len(rows)
-    weak = counts["lueckig"] + counts["duenn"]
+    # ``unbekannt`` zählt mit: eine nicht gemessene Qualität ist keine volle
+    # Stütze. ``stations_unbekannt`` macht den Anteil nachvollziehbar.
+    weak = counts["lueckig"] + counts["duenn"] + counts["unbekannt"]
     return {
         "stations_total": total,
         "stations_voll": counts["voll"],
         "stations_lueckig": counts["lueckig"],
         "stations_duenn": counts["duenn"],
+        "stations_unbekannt": counts["unbekannt"],
         "weak_share": (round(weak / total, 4) if total else None),
         "stale_origin_stations": stale_origins,
         "unsupported_point_stations": unsupported_stations,

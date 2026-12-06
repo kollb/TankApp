@@ -249,17 +249,37 @@ export function ReadEdition() {
           </span>
         </button>
       </header>
+      {/*
+        Ein einziger Kopfhinweis statt dreier Stellen: NAS-Verbindung,
+        Preisstand und Alter der letzten Meldung stehen gebündelt hier. Der
+        strenge Satz „Nur Preisvergleich — keine Empfehlung“ bleibt die
+        Überschrift der Preisbereich-Karte darunter.
+      */}
       <p
         role="status"
-        className="my-4 rounded-xl border border-amber-500/30 bg-amber-500/10 p-4 text-sm"
+        className="my-3 flex flex-wrap items-center gap-x-3 gap-y-1 rounded-xl border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-xs"
       >
-        {!health
-          ? "Lokaler Status wird geladen — noch keine Aussage zur NAS-Verbindung."
-          : ready
-            ? "Die vollständige Ansicht ist verfügbar — der Lesemodus bleibt bis zum Ansichtswechsel erhalten."
-            : configured
-              ? "NAS ist gerade nicht erreichbar — die Preise zeigen den letzten gemeldeten Stand. Zur Orientierung, nicht zur Entscheidung."
-              : "NAS ist nicht konfiguriert — diese Ansicht zeigt lokale Preise. Zur Orientierung, nicht zur Entscheidung."}
+        <strong className="font-semibold">
+          {!health
+            ? "NAS-Status wird geladen"
+            : ready
+              ? "Vollversion verfügbar"
+              : configured
+                ? "NAS nicht erreichbar"
+                : "NAS nicht konfiguriert"}
+        </strong>
+        <span className="text-amber-200/80">
+          {ready
+            ? "Lesemodus bleibt bis zum Ansichtswechsel."
+            : "Anzeige aus lokalem Puffer — keine Bewertung."}
+        </span>
+        <span className="text-amber-200/80">
+          {health?.prices.fetched_at
+            ? `Preisstand ${ageLabel(health.prices.fetched_at, now)}`
+            : health
+              ? "Kein Preisstand gemeldet"
+              : "Preisstand —"}
+        </span>
       </p>
       <div className="mb-4 flex flex-wrap items-center gap-3">
         <label className="min-w-0 text-sm">
@@ -329,7 +349,9 @@ export function ReadEdition() {
       {tab === "Übersicht" && (
         <>
           <section className={`${card} shadow-lg`} aria-busy={pending}>
-            <h1 id="answer-title" className="text-2xl font-black">
+            {/* Der strenge Satz bleibt die Überschrift dieses Bereichs; der
+                Kopf darüber bündelt nur Verbindung, Preisstand und Alter. */}
+            <h1 id="answer-title" className="text-xl font-black">
               Nur Preisvergleich — keine Empfehlung
             </h1>
             <p className="mt-3 text-3xl font-bold">
@@ -343,17 +365,20 @@ export function ReadEdition() {
               {cheapest?.name ??
                 "Mit der nächsten offenen Preismeldung füllt sich der Vergleich."}
             </p>
-            <p className="mt-3 text-sm text-slate-400">
-              Tank- und Warteentscheidungen benötigen die geprüfte
-              NAS-Entscheidung und das persönliche Profil.
+            {/* Ein Hinweis, drei Fakten: Alter der Meldung, ob sie als frisch
+                gilt und dass daraus keine Freigabe folgt. Vorher standen hier
+                zwei Absätze mit derselben Aussage. */}
+            <p className="mt-3 text-sm text-amber-400">
+              {cheapest
+                ? `${
+                    cheapestIsFresh ? "Frische Preismeldung" : "Kein frischer Preis — letzte Meldung"
+                  } ${ageLabel(cheapest.last_seen_ts ?? cheapest.observed_at, now)} · keine Freigabe`
+                : "Ohne Preismeldung keine Freigabe."}
             </p>
-            {cheapest && (
-              <p className="mt-2 text-sm text-amber-400">
-                {cheapestIsFresh
-                  ? `Frische Preismeldung ${ageLabel(cheapest.last_seen_ts ?? cheapest.observed_at, now)} — keine Freigabe`
-                  : `Kein frischer Preis — letzte Meldung ${ageLabel(cheapest.last_seen_ts ?? cheapest.observed_at, now)} — keine Freigabe`}
-              </p>
-            )}
+            <p className="mt-1 text-xs text-slate-400">
+              Tank- und Warteentscheidungen nur in der Vollversion (geprüfte
+              NAS-Entscheidung + Profil).
+            </p>
           </section>
           <dl className={`${card} mt-4 grid gap-4 sm:grid-cols-3`}>
             <div>

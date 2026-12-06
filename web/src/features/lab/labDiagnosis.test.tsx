@@ -12,6 +12,17 @@ import { LabPage } from "./LabPage";
 let root: Root | null = null;
 let host: HTMLDivElement | null = null;
 
+/**
+ * Das Labor lädt Heatmap/Tagebuch erst nach dem ersten Bildschirm; hier wird
+ * die späte Stufe bewusst geöffnet, damit der 503-Pfad auch die Heatmap trifft.
+ */
+async function openLateLabStage(): Promise<void> {
+  Object.defineProperty(window, "scrollY", { configurable: true, value: 900 });
+  await act(async () => {
+    window.dispatchEvent(new Event("scroll"));
+  });
+}
+
 async function settle(): Promise<void> {
   for (let round = 0; round < 3; round += 1) {
     await act(async () => {
@@ -28,6 +39,7 @@ describe("AP4 — Gate-Status & Pipeline im Labor", () => {
     delete (globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT;
   });
   afterEach(() => {
+    Object.defineProperty(window, "scrollY", { configurable: true, value: 0 });
     if (root) act(() => root?.unmount());
     root = null;
     host?.remove();
@@ -213,6 +225,7 @@ describe("A21-B5.4 — Historie nachrechnen im Labor", () => {
     delete (globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT;
   });
   afterEach(() => {
+    Object.defineProperty(window, "scrollY", { configurable: true, value: 0 });
     if (root) act(() => root?.unmount());
     root = null;
     host?.remove();
@@ -378,6 +391,7 @@ describe("Stale-While-Revalidate Polling im Labor", () => {
     delete (globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT;
   });
   afterEach(() => {
+    Object.defineProperty(window, "scrollY", { configurable: true, value: 0 });
     if (root) act(() => root?.unmount());
     root = null;
     host?.remove();
@@ -563,6 +577,7 @@ describe("Stale-While-Revalidate Polling im Labor", () => {
         </AppProvider>,
       );
     });
+    await openLateLabStage();
     await settle();
 
     expect(host.textContent).toContain("34 / 45");

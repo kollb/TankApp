@@ -1,13 +1,21 @@
-/* TankApp Service Worker: App-Shell offline, API-Antworten max. 30 Min. als
-   gekennzeichneter Notstand. Niemals Preise erfinden — nur cachen.
-   Die Shell-Version ist die **App-Version** (beim Build gestempelt, B10): Ein
+/* TankApp Service Worker: nur die App-Shell offline (B10).
+   Die Shell-Version ist die **App-Version** (beim Build gestempelt): Ein
    GUI-Update bekommt damit einen neuen Cache-Namen und meldet sich beim
    wartenden Worker an die Ansicht („Neue Version verfügbar“) — statt eines
-   festen „…-v1“, das eine alte Shell unsichtbar weiterlaufen ließ. */
+   festen „…-v1“, das eine alte Shell unsichtbar weiterlaufen ließ.
+
+   **Kein API-Cache.** Antworten unter `/api/` werden nie in CacheStorage
+   abgelegt: Sie können Belege, `personal_stats` oder `live_advice` enthalten,
+   und CacheStorage kennt weder Bearer-Token noch dessen Entzug. Ein
+   abgelaufener persönlicher Stand darf nicht als aktuell erscheinen; die
+   Ansicht zeigt Offline ehrlich das Alter, sie erfindet keine Preise. Ein
+   früherer `tankapp-api-v1`-Cache wird beim Aktivieren abgeräumt. */
 const VERSION = "__APP_VERSION__";
 const SHELL = `tankapp-shell-${VERSION}`;
-const API = "tankapp-api-v1";
-const API_MAX_AGE_MS = 30 * 60 * 1000;
+// Altlast aus Versionen mit API-Cache: beim Aktivieren löschen. Ohne diese
+// Liste bliebe ein alter `tankapp-api-v1`-Stand liegen und `caches.match`
+// könnte ihn weiter bedienen, obwohl hier bewusst nichts mehr abgelegt wird.
+const LEGACY_API_CACHES = ["tankapp-api-v1"];
 
 self.addEventListener("install", (event) => {
   // Kein automatisches skipWaiting (B10): Die neue Shell wartet, bis die
@@ -39,8 +47,13 @@ self.addEventListener("activate", (event) => {
       .keys()
       .then((keys) =>
         Promise.all(
-          keys.filter((k) => k !== SHELL && k !== API).map((k) => caches.delete(k)),
+          keys
+            .filter((k) => k !== SHELL && !LEGACY_API_CACHES.includes(k))
+            .map((k) => caches.delete(k)),
         ),
+      )
+      .then(() =>
+        Promise.all(LEGACY_API_CACHES.map((name) => caches.delete(name))),
       )
       .then(() => self.clients.claim()),
   );

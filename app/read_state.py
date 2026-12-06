@@ -112,11 +112,19 @@ class ReadBundle:
 def clock_bucket(now: dt.datetime) -> int:
     """Uhrfenster eines Zeitpunkts — dieselbe Zahl für dieselben 5 Minuten.
 
-    Bewusst aus dem Datum gerechnet (nicht aus ``timestamp()``): naive und
-    zeitzonenbehaftete Uhren (Tests) liefern so denselben, monotonen Wert.
+    Ein naiver Zeitstempel wird **ausdrücklich als UTC** gelesen. Vorher lief
+    er über ``.timestamp()`` durch die Systemzeitzone: Auf einem NAS mit
+    ``TZ=Europe/Berlin`` lag derselbe Moment damit in einem anderen Fenster
+    als unter ``TZ=UTC`` — zwei Prozesse (Job und API) sahen verschiedene
+    Revisionen und rechneten denselben Stand doppelt.
     """
+    if now.tzinfo is None:
+        now = now.replace(tzinfo=dt.timezone.utc)
+    else:
+        now = now.astimezone(dt.timezone.utc)
     floor = now.replace(second=0, microsecond=0)
-    return int(floor.timestamp() // CLOCK_BUCKET_SECONDS)
+    epoch = dt.datetime(1970, 1, 1, tzinfo=dt.timezone.utc)
+    return int((floor - epoch).total_seconds() // CLOCK_BUCKET_SECONDS)
 
 
 def _data_version(settings, now: dt.datetime) -> str:

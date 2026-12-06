@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import orderFixture from "../../../tests/fixtures/rp2_station_order.json";
 import {
   FRESH_MAX_MIN,
   freshnessOf,
@@ -72,5 +73,33 @@ describe("validityReasonLabel", () => {
   });
   it("gibt bei unbekanntem Code eine ehrliche Zeile statt Fantasie", () => {
     expect(validityReasonLabel("was_auch_immer")).toContain("nicht erfasst");
+  });
+});
+
+describe("Parität zum Lesemodus (eine geteilte Fixture)", () => {
+  it("sortiert wie rp2/read_model.py::rank_stations", () => {
+    const rows: ReadStation[] = orderFixture.stations.map((row) => ({
+      station_id: row.station_id,
+      name: row.name,
+      status: row.status,
+      price: row.price,
+      age_minutes: row.age_minutes,
+    }));
+    const { fresh, olderClosed } = splitStations(rows);
+    // Dieselbe Erwartung prüft tests/test_rp2_read_model.py auf der Python-Seite.
+    expect(fresh.map((s) => s.station_id)).toEqual([
+      "j-grenze-30",
+      "f-frisch-guensig",
+      "b-frisch-teuer",
+      "h-frisch-teuer-2",
+    ]);
+    expect(olderClosed.map((s) => s.station_id)).toEqual([
+      "g-ohne-alter",
+      "a-alt-billig",
+      "i-gleichstand-alt",
+      "c-amber",
+      "e-ohne-preis",
+      "d-zu",
+    ]);
   });
 });

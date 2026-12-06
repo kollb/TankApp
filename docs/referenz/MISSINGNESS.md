@@ -105,9 +105,10 @@ der Datenqualität:
   (Seed-Spalte im Report). Ohne Muster bleibt der Report 15-zeilig
   (Kompat-Beleg `tests/test_a21_b5_missingness.py` bleibt gültig).
 - **Veröffentlichte Qualität:** Jede Publikation trägt `data_quality`
-  (`app/data_quality.py`): je Station `voll`/`lueckig`/`duenn`,
-  `THIN_TRAIN_DAYS = 35` (unter 35 von 42 Trainingstagen = dünn), dazu
-  `weak_share` (Anteil lückig+dünn) in `/v1/health` unter
+  (`app/data_quality.py`): je Station `voll`/`lueckig`/`duenn`/`unbekannt`,
+  `THIN_TRAIN_DAYS = 35` (unter 35 von 42 Trainingstagen = dünn; fehlendes oder
+  ungültiges `n_days` = `unbekannt`), dazu `weak_share` (Anteil
+  lückig+dünn+unbekannt) in `/v1/health` unter
   `models.data_quality`. Die Hampel-Ablation bleibt Messung, keine
   Modellkomplexität (Priorität 6).
 

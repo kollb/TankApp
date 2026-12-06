@@ -298,21 +298,23 @@ Watermark bleibt gemerkt).
 Das GUI ist eine PWA; der Service Worker (`web/public/sw.js`, im Build nach
 `web/dist/sw.js` gestempelt) sitzt zwischen Browser und NAS:
 
-- **Zwei Caches.** `tankapp-shell-<App-Version>` hält die Shell (`/`,
-  `manifest.json`, `icon.svg` beim Install) plus die statischen Assets, die beim
-  ersten Laden anfallen — Dokumente unter anderen Pfaden werden nicht abgelegt.
-  `tankapp-api-v1` hält GET-Antworten unter `/api/` mit einem
-  `x-tankapp-cached-at`-Stempel: ausgeliefert wird der letzte Stand höchstens
-  **30 Minuten** (stale-while-revalidate), danach entscheidet das Netz, und ohne
-  Netz bleibt nur der alte Stand — die GUI zeigt das Alter, sie erfindet keine
-  Preise.
+- **Ein Cache: nur die Shell.** `tankapp-shell-<App-Version>` hält die Shell
+  (`/`, `manifest.json`, `icon.svg` beim Install) plus die statischen Assets, die
+  beim ersten Laden anfallen — Dokumente unter anderen Pfaden werden nicht
+  abgelegt. **Antworten unter `/api/` werden nie gespeichert** (network-only):
+  Sie können Belege, `personal_stats` oder `live_advice` enthalten, und
+  CacheStorage kennt weder Bearer-Token noch dessen Entzug. Offline zeigt die
+  GUI das Alter des letzten Stands, sie erfindet keine Preise. Ein alter
+  `tankapp-api-v1`-Cache aus Versionen mit API-Cache wird beim Aktivieren
+  gelöscht (`LEGACY_API_CACHES` in `web/public/sw.js`, geprüft von
+  `web/src/sw-contract.test.ts`).
 - **Update statt Austausch.** Die Shell trägt die App-Version; der neue Worker
   ruft **kein** `skipWaiting()`, sondern wartet. Die Ansicht fragt die Version
   ab und zeigt „Neue Version verfügbar“; „Jetzt neu laden“ fordert die Übernahme
   an. Damit ist sichtbar, welcher Stand läuft.
 - **Schreiben.** Belege und Vorsätze landen ohne Verbindung in einer Queue
-  (`localStorage`, siehe [LUECKEN.md](../planung/LUECKEN.md) zur bewussten Abweichung von
-  IndexedDB) und gehen nach, sobald die Verbindung steht. Die Beleg-`id`
+  (`web/src/api/outbox.ts`, **IndexedDB**; ältere Stände nutzten `localStorage`)
+  und gehen nach, sobald die Verbindung steht. Die Beleg-`id`
   entsteht beim Tanken, der Server ist darüber idempotent; 4xx wird gemeldet,
   nicht wiederholt. Betrieb und Fehlersuche:
   [BETRIEB.md](../betrieb/BETRIEB.md#gui-update-und-offline-queue-b10-seit-0380).

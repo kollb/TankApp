@@ -27,6 +27,19 @@ export function requestLab<T>(path: string, controller: AbortController): Promis
   return timedLabRequest(() => api.get<T>(path, controller.signal), controller);
 }
 
+/**
+ * Ist die Ansicht gerade wirklich sichtbar? (P2-1, seit 0.89.0)
+ *
+ * Ein Tab im Hintergrund — und ein Handy mit ausgeschaltetem Display — pollt
+ * sonst weiter: Auf dem NAS sind das pro Poll-Takt fünf bis sieben
+ * Influx-/Ledger-Pfade für Daten, die niemand ansieht. Kein Timer-Umbau: Der
+ * nächste Ladevorgang wird einfach nicht geplant, solange `document.hidden`
+ * gilt; beim Zurückkehren lädt `visibilitychange` sofort neu.
+ */
+function visibleNow(): boolean {
+  return typeof document === "undefined" || document.visibilityState !== "hidden";
+}
+
 interface Resource<T> {
   path: string;
   data: T | null;
@@ -54,6 +67,11 @@ export function useLabResource<T>(
     let timer: ReturnType<typeof setTimeout> | undefined;
     let controller: AbortController | null = null;
     const load = async () => {
+      if (!visibleNow()) {
+        // Nicht laden, sondern nur neu prüfen, bis der Tab wieder sichtbar ist.
+        timer = setTimeout(load, 5_000);
+        return;
+      }
       controller = new AbortController();
       let retrySoon = false;
       try {
@@ -77,11 +95,20 @@ export function useLabResource<T>(
         if (!stopped) timer = setTimeout(load, retrySoon ? 5_000 : Math.max(5_000, interval));
       }
     };
+    // Zurück im Vordergrund: sofort einmal laden, statt auf den nächsten
+    // Takt zu warten (die Daten könnten lange alt sein).
+    const onVisible = () => {
+      if (stopped || document.visibilityState === "hidden") return;
+      if (timer !== undefined) clearTimeout(timer);
+      void load();
+    };
+    document.addEventListener("visibilitychange", onVisible);
     void load();
     return () => {
       stopped = true;
       controller?.abort();
       if (timer !== undefined) clearTimeout(timer);
+      document.removeEventListener("visibilitychange", onVisible);
     };
   }, [path, refreshKey, interval, validate, scope]);
 

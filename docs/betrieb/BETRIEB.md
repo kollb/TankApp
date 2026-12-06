@@ -1630,14 +1630,18 @@ wäre genau die stille Lüge, die B10 beseitigt hat.
   statt einer Zahl, die nur der Server kennt.
 - **Offline-Queue für Belege und Vorsätze:** Reißt die Verbindung ab oder
   antwortet der Server mit 502/503/504, merkt die GUI den Schreibvorgang lokal
-  vor (`localStorage`, Schlüssel `tankapp.offline.queue.v1`) und reicht ihn beim
-  nächsten Kontakt nach — bei App-Start und beim `online`-Ereignis. Sichtbar
-  als Zeile über den Tabs („… sind lokal vorgemerkt und gehen raus, sobald die
-  Verbindung steht“). Ablage in `localStorage` statt IndexedDB: winzige
-  JSON-Objekte, kein Binärinhalt, keine Transaktionen nötig (Abweichung vom
-  Konzept §5.4, in [LUECKEN.md](../planung/LUECKEN.md) vermerkt).
+  vor (`web/src/api/outbox.ts`, **IndexedDB**-Datenbank `tankapp-outbox-v2`,
+  Store `entries`) und reicht ihn beim nächsten Kontakt nach — bei App-Start
+  und beim `online`-Ereignis. Sichtbar als Zeile über den Tabs („… sind lokal
+  vorgemerkt und gehen raus, sobald die Verbindung steht“). Der alte
+  `localStorage`-Bestand (`tankapp.offline.queue.v1`) wird nicht mehr
+  fortgeschrieben; ein dort verbliebener Eintrag muss über die Maske erneut
+  erfasst werden, statt unbemerkt zu verschwinden.
   - Ober­grenzen: 50 Einträge, älter als 7 Tage wird verworfen (die Ansicht
     sagt das nicht als Fehler, sondern lässt die Zeile verschwinden).
+- **Kein API-Cache im Service Worker.** Antworten unter `/api/` gehen immer
+  ans Netz; der Worker legt nur die Shell ab. Ein `tankapp-api-v1`-Cache aus
+  älteren Versionen wird beim Aktivieren gelöscht (`LEGACY_API_CACHES`).
   - Beleg-`id` und `tanked_at` entstehen **beim Tanken**, nicht beim
     Nachreichen; der Server ist über `id` idempotent — ein doppelt gesendeter
     Beleg landet nicht zweimal im Ledger.

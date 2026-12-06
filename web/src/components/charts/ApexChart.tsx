@@ -1,11 +1,31 @@
-import { useMemo } from "react";
-import ReactApexChart, { type Props as ReactApexChartProps } from "react-apexcharts";
+import { Suspense, lazy, useMemo, type ComponentType } from "react";
+import type { Props as ReactApexChartProps } from "react-apexcharts";
 import type { ApexOptions } from "apexcharts";
 import { createM3ApexOptions } from "./apexTheme";
 
-const ResolvedChart = (
-  ReactApexChart as unknown as { default?: typeof ReactApexChart }
-).default ?? ReactApexChart;
+/**
+ * Die Diagramm-Komponente für den Lazy-Load.
+ *
+ * ApexCharts ist mit Abstand der größte Brocken im Hauptbundle; es wird erst
+ * geholt, wenn wirklich ein Diagramm gerendert wird — Übersicht und Labor
+ * bleiben dadurch ohne Chart-Code bedienbar (Mobile, NAS-Bandbreite).
+ *
+ *
+ * Eigene Funktion statt Inline-Closure: Vitest friert dynamische Importe nach
+ * dem ersten Laden ein. Ein Test, der mit `vi.mock` eine Attrappe einsetzt,
+ * landet dann je nach Reihenfolge der Testdateien in **einem** Worker mal bei
+ * der Attrappe und mal beim echten ApexCharts — genau so war ein Test lokal
+ * grün und in CI rot. Exportiert, damit der Vertrag „wir rendern die
+ * aufgelöste Komponente, nicht das Modulobjekt“ direkt prüfbar ist.
+ */
+export async function loadApexChart() {
+  const mod = await import("react-apexcharts");
+  return (
+    mod as unknown as { default?: ComponentType<ReactApexChartProps> }
+  ).default ?? (mod as unknown as ComponentType<ReactApexChartProps>);
+}
+
+const ResolvedChart = lazy(async () => ({ default: await loadApexChart() }));
 
 function canRenderSvgCharts(): boolean {
   return (
@@ -62,13 +82,31 @@ export function ApexChart({
       role={ariaLabel ? "img" : undefined}
       aria-label={ariaLabel}
     >
-      <ResolvedChart
-        type={type}
-        series={series}
-        options={merged}
-        height={height}
-        width={width}
-      />
+      {/*
+        Der Platzhalter ist bewusst **kein** `role="img"` mit derselben
+        Beschriftung: Sonst fänden Screenreader und `getByRole('img', {name})`
+        zwei Bilder desselben Diagramms (gemessen: strict-mode violation im
+        Browser-Test). Ein sichtbarer Ladezustand braucht kein zweites Bild —
+        der Rahmen trägt die Beschriftung.
+      */}
+      <Suspense
+        fallback={
+          <div
+            className="m3-chart-frame m3-chart-fallback"
+            style={frameStyle}
+            aria-hidden="true"
+            data-testid="chart-loading"
+          />
+        }
+      >
+        <ResolvedChart
+          type={type}
+          series={series}
+          options={merged}
+          height={height}
+          width={width}
+        />
+      </Suspense>
     </div>
   );
 }

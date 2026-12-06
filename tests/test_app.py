@@ -1096,7 +1096,12 @@ def test_overview_bundles_the_daily_payload_in_one_call(app_settings):
     # ausschließlich die feste Farbskala (`band`), die nur das Bundle trägt.
     day = overview["day"]
     single = data.series(UID, "Frankfurt", "e10", 24)
+    # P0 (IST-Preise): ``band`` (O20-Farbskala) ist der einzige Zusatz des
+    # Bundles — die Identität der Kurve (``station_id``/``city``) steht jetzt
+    # in **beiden** Antworten und muss zur Station gehören.
     assert set(day) - set(single) == {"band"}
+    assert (day["station_id"], day["city"]) == (UID, "Frankfurt")
+    assert (single["station_id"], single["city"]) == (UID, "Frankfurt")
     assert {key: value for key, value in day.items() if key != "band"} == single
 
 
@@ -1634,3 +1639,103 @@ def test_series_and_forecast_fall_back_to_polling_reference_when_station_or_city
             assert decide["primary"]["station"]["city"] == "Frankfurt"
     finally:
         _stop_server(server, thread)
+
+
+# ---------------------------------------------------------------------------
+# P0: IST-Preise in Charts — eine schlechte Zeile kostet nicht die Kurve
+# ---------------------------------------------------------------------------
+
+
+def _priced(stamp, price, uid=UID, city="Frankfurt"):
+    return {
+        "_time": stamp.isoformat(),
+        "city": city,
+        "station_id": uid,
+        "station": "Station",
+        "status": "open",
+        "e10": f"{price:.3f}",
+    }
+
+
+def test_series_keeps_valid_prices_when_a_single_row_is_foreign_or_out_of_window(
+    app_settings,
+):
+    """P0: Fremde Station / Uhrenversatz verwirft **eine** Zeile, nicht alles.
+
+    Vorher kippte jede solche Zeile den ganzen Read in
+    ``influx_read_failed``; im Chart fehlte dann der komplette Ist-Preis,
+    obwohl dutzende gültige Messungen vorlagen (Symptom „IST-Preis nicht
+    angezeigt“ bei korrekter Datenlage). Jetzt bleibt die Kurve stehen, die
+    verworfene Zeile wird gezählt.
+    """
+    rows = [
+        _priced(NOW - dt.timedelta(hours=3), 1.641),
+        _priced(NOW - dt.timedelta(hours=2), 1.659),
+        # Fremde Station im Ergebnis derselben Query.
+        _priced(NOW - dt.timedelta(hours=1), 1.812, uid=OTHER),
+        # Meldung drei Minuten in der Zukunft (Uhrenversatz Collector/NAS).
+        _priced(NOW + dt.timedelta(minutes=3), 1.700),
+        _priced(NOW - dt.timedelta(minutes=5), 1.669),
+    ]
+    live = LiveData(app_settings, query=lambda *_: rows, clock=lambda: NOW)
+    result = live.series(UID, "Frankfurt", "e10", 24)
+
+    assert result["error_code"] is None
+    assert [point["price"] for point in result["points"]] == [1.641, 1.659, 1.669]
+    assert result["n_points"] == 3
+    assert result["skipped_points"] == {
+        "foreign_station": 1,
+        "out_of_window": 1,
+        "unreadable": 0,
+    }
+    # Die Station der Antwort ist die angefragte — nicht die erste des Sets.
+    assert live.series(UID, "Frankfurt", "e10", 24)["points"][0]["price"] == 1.641
+
+
+def test_series_reports_read_failure_only_when_no_row_is_usable(app_settings):
+    """Alle Zeilen fremd/unlesbar bleibt ein Lesefehler — kein leerer Bestand."""
+    live = LiveData(
+        app_settings,
+        query=lambda *_: [
+            _priced(NOW - dt.timedelta(hours=1), 1.812, uid=OTHER),
+            {"_time": "kaputt", "station_id": UID, "status": "open", "e10": "1.7"},
+        ],
+        clock=lambda: NOW,
+    )
+    result = live.series(UID, "Frankfurt", "e10", 24)
+    assert result["error_code"] == "influx_read_failed"
+    assert result["points"] == []
+    assert result["skipped_points"]["foreign_station"] == 1
+    assert result["skipped_points"]["unreadable"] == 1
+
+
+def test_series_and_day_curve_name_the_station_they_really_show(app_settings):
+    """P0: Kurve und Identität gehören zusammen — gleiche Station wie die Punkte.
+
+    Ohne ``station_id`` im Request löst der Server selbst auf. Diese Auflösung
+    wird jetzt als Feld mitgeliefert (Einzelpfad und ``/overview.day``), damit
+    die Oberfläche den Ist-Verlauf an die angezeigte Station binden kann,
+    statt ihn still unter dem Namen einer anderen zu zeichnen.
+    """
+    rows = [_priced(NOW - dt.timedelta(hours=2), 1.659)]
+    live = LiveData(app_settings, query=lambda *_: rows, clock=lambda: NOW)
+
+    resolved = live.series("", "Frankfurt", "e10", 24)
+    assert resolved["station_id"] == UID and resolved["city"] == "Frankfurt"
+    assert live.resolve_series_identity("", "Frankfurt") == {
+        "station_id": UID,
+        "city": "Frankfurt",
+    }
+
+    day = live.day_with_band("", "Frankfurt", "e10")
+    assert day["station_id"] == UID and day["city"] == "Frankfurt"
+    assert [point["price"] for point in day["points"]] == [1.659]
+
+
+def test_series_identity_is_not_invented_without_metadata(app_settings):
+    """Ohne Polling-Set gibt es keine erfundene Identität — nur ``None``."""
+    live = LiveData(app_settings, query=lambda *_: [], clock=lambda: NOW)
+    app_settings.polling.unlink()
+    metadata(app_settings)  # Memo neu aufbauen (Datei ist weg)
+    metadata(app_settings)
+    assert live.resolve_series_identity("", "Frankfurt") is None

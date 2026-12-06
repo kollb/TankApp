@@ -4,6 +4,7 @@ import {
   biasLine,
   formatBlockingReason,
   getDecisionView,
+  priceAgeLabel,
   recommendationWindowMode,
   validityLabel,
 } from "./decision";
@@ -200,5 +201,20 @@ describe("Chart-Gate des Empfehlungsfensters", () => {
         }).decide,
       ),
     ).toBe("hidden");
+  });
+});
+
+describe("priceAgeLabel", () => {
+  it("nennt das Alter der Messung, auf der der Preis beruht", () => {
+    const now = Date.parse("2026-12-06T10:00:00Z");
+    expect(priceAgeLabel({ observed_at: "2026-12-06T09:48:00Z" }, now)).toBe("vor 12 Minuten");
+  });
+  it("nennt auch ein älteres Messalter, statt es zu beschönigen", () => {
+    const now = Date.parse("2026-12-06T10:00:00Z");
+    expect(priceAgeLabel({ observed_at: "2026-12-06T08:00:00Z" }, now)).toBe("vor 2 Stunden");
+  });
+  it("erfindet ohne Messzeitpunkt kein Alter", () => {
+    expect(priceAgeLabel(null)).toBe("—");
+    expect(priceAgeLabel({ observed_at: "kein-datum" })).toBe("—");
   });
 });

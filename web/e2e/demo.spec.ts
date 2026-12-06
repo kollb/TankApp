@@ -54,6 +54,10 @@ test("stations shows names from the real demo API", async ({ page }) => {
 });
 
 test("refresh revalidates the real overview ETag with a 304", async ({ page }) => {
+  // Die Abnahme hat eine harte Frist: Nach dem ersten gerenderten Stand muss
+  // der bedingte 304 innerhalb von 20 Sekunden kommen. Ohne Frist hing die
+  // Suite an einem Server, der die Revalidierung nur zufällig beantwortete.
+  test.setTimeout(20_000);
   const responses: Response[] = [];
   page.on("response", (response) => {
     if (response.url().includes("/api/v1/overview")) responses.push(response);
@@ -65,9 +69,12 @@ test("refresh revalidates the real overview ETag with a 304", async ({ page }) =
 
   // The live version changes on minute boundaries, profile changes and store
   // writes. A 200 after refresh can therefore be correct; retry with the new
-  // cached response, but still require a genuine conditional 304.
+  // cached response, but still require a genuine conditional 304 — inside the
+  // 20-second acceptance window declared above.
+  const deadline = Date.now() + 20_000;
   let revalidated: Response | undefined;
   for (let attempt = 0; attempt < 4 && !revalidated; attempt++) {
+    expect(Date.now(), "304-Frist von 20 s überschritten").toBeLessThan(deadline);
     const start = responses.length;
     const responsePromise = page.waitForResponse((response) =>
       response.url().includes("/api/v1/overview") && [200, 304].includes(response.status()),
