@@ -49,10 +49,12 @@ ehrlicher Lückenvertrag in den Charts**
   Anker; Heatmap-Modus und Auswertungsfilter laden ihre Daten sofort, sobald
   der Nutzer sie wählt. In einem versteckten Tab pollt das Labor nicht weiter
   und lädt beim Zurückkehren sofort neu (NAS-Entlastung, P2-1). Die
-  Stationen-Seite stellt keinen doppelten `/decide`-Request mehr. ApexCharts, Labor-, System-, Einstellungs-, Glossar-
-  und Stationen-Seite sind per `React.lazy` abgespalten: Das Hauptbundle
-  schrumpft von ~1,3 MB auf ~290 KB, das Chart-Paket (~940 KB) lädt erst mit
-  dem ersten Diagramm.
+  Stationen-Seite stellt keinen doppelten `/decide`-Request mehr. ApexCharts, Labor-, Einstellungs-,
+  Glossar- und Stationen-Seite sind per `React.lazy` abgespalten: Das
+  Hauptbundle schrumpft von ~1,3 MB auf ~290 KB, das Chart-Paket (~940 KB)
+  lädt erst mit dem ersten Diagramm. Belege & Bilanz und System bleiben eager —
+  das sind die Pfade, die man bei einer Störung braucht — und ihr Nachladen
+  darf nicht an Reacts Timer für lazy-Grenzen hängen.
 - **Mobile-UX (390 × 844).** Die Übersicht ist eine flache Grid-Reihenfolge
   (Empfehlung → Top-Stationen → Verlauf → Marktkontext statt zweier
   Spalten-Wrapper), die Empfehlungskarte nennt das Preisalter der Messung
