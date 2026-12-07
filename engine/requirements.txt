@@ -5,6 +5,6 @@
 # Die CI fährt nur 3.12 (Matrix seit O27 einstufig); der 3.11-Zweig ist der
 # Pi-Collector, lokal über tests/o27_py311_suite.txt geprüft.
 numpy>=1.26,<3; python_version < "3.12"
-numpy>=2.5.4,<3; python_version >= "3.12"
+numpy>=2.5.5,<3; python_version >= "3.12"
 holidays>=0.109
 pandas>=3.1.1,<4
