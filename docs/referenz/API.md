@@ -1046,7 +1046,7 @@ Antwort:
              "verified": true, "verified_count": 13, "unverified_count": 1,
              "verified_newest_at": "2026-09-17T01:30:04+00:00"},
   "selection": {"published_at": "...", "count": 20},
-  "model_history": {"ok": true, "generation": "1781642400000-ab12cd",
+  "model_history": {"ok": true, "generation": "001797027600000-7debdcd7",
                     "last_attempt_at": "2026-09-18T10:00:03+00:00",
                     "last_ok_at": "2026-09-18T10:00:03+00:00",
                     "error_code": null},
