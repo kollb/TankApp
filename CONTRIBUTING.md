@@ -41,7 +41,7 @@ npm --prefix web run test:e2e:demo
 Die Browser-Suiten starten ihre Server selbst. Die Demo-Suite benötigt auch
 die Python-Abhängigkeiten und prüft echte Serverantworten ohne API-Mocks.
 Details und Messbudgets: [Qualität](docs/entwicklung/QUALITAET.md).
-Arbeitsregeln für Agenten: [AGENTS.md](AGENTS.md).
+Arbeitsregeln für Agenten: [AGENTS.md](AGENTS.md), Projektüberblick: [CLAUDE.md](CLAUDE.md).
 
 Bei Dokumentationsänderungen zusätzlich gezielt prüfen:
 

@@ -42,7 +42,7 @@ vorbehalten, der Server-Teil liegt als `tests/test_e2e_demo.py` bei.
 
 - Fachliche Dokumente liegen in thematischen `docs/`-Unterordnern;
   `docs/README.md` ist der einzige Gesamtindex. Im Root bleiben `README.md`,
-  `CONTRIBUTING.md`, `AGENTS.md` und technisch erforderliche Dateien.
+  `CONTRIBUTING.md`, `AGENTS.md`, `CLAUDE.md` und technisch erforderliche Dateien.
 - Ein Dokument = eine Aufgabe, Dateinamen in ASCII-Großbuchstaben (ADRs mit
   Nummernpräfix). Stand-Zeile und klickbares Inhaltsverzeichnis oben.
 - Aktuelle Dokumente enthalten nur gültige Regeln; Aufgaben, Release-Historie

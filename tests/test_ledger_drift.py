@@ -157,7 +157,7 @@ def test_veraltete_stand_zeilen_stehen_in_der_liste() -> None:
 
 
 def test_root_bleibt_frei_von_fachdokumenten() -> None:
-    allowed = {"README.md", "CONTRIBUTING.md", "AGENTS.md"}
+    allowed = {"README.md", "CONTRIBUTING.md", "AGENTS.md", "CLAUDE.md"}
     assert {path.name for path in ROOT.glob("*.md")} == allowed
     assert not list(ROOT.glob("*.docx"))
     assert {path.name for path in (ROOT / "docs").glob("*.md")} == {"README.md"}
