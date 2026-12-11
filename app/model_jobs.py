@@ -80,6 +80,15 @@ PUBLICATION_DECIMALS = 4
 # die Karten zeigten durchweg „Kein Beta-Vektor im Forecast-Payload“ /
 # „Kein AR(2) im Payload“. Diese Felder sind Anzeige-Diagnose (klein,
 # einige hundert Byte je Station), keine Prognosezahl.
+#
+# A2 (0.90.0): Die Modellstand-Identität gehört in dieselbe Veröffentlichung
+# — Fit-ID, Format-Generation und Trainingszeitpunkt des Fits, den diese
+# Zeile zeigt. Ohne sie bliebe ``model_identity`` im Advice-Ledger
+# (``app/decide.py::snapshot_input``) in Produktion für die drei
+# Kernfelder dauerhaft ``None``, obwohl die Prognose einen Fit hat; die
+# Historie müsste die Identität nur über den Fit-Lookup erraten. Anzeige-
+# Provenienz wie die Parameter oben — eine Quelle für NAS-Lauf **und**
+# Demo-Stack (``ops/quality/demo_data.py`` nutzt denselben Helfer).
 MODEL_PARAMETER_FIELDS = (
     "beta",
     "ar_phi",
@@ -93,6 +102,9 @@ MODEL_PARAMETER_FIELDS = (
     "ar_state_reset",
     "ar_detail",
     "ensemble",
+    "model_id",
+    "model_version",
+    "trained_at",
 )
 
 

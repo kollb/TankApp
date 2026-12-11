@@ -307,6 +307,19 @@ def test_schema_too_new_is_refused(settings):
     assert index["error_code"] == "history_schema_too_new"
 
 
+def test_model_runs_metrics_kommen_aus_der_publikationszeile(settings):
+    """A3: Die Index-Kennzahlen sind die der Publikationszeile (Backtest).
+
+    Der Fit selbst trägt kein ``metrics``-Feld — läge die Quelle am Fit,
+    stünde im Index dauerhaft ``null``, obwohl die Zeile den Backtest
+    ihres Origin mitbringt.
+    """
+    _record(settings, "gen1", [_row()], models=[_model()])
+    index = history.read_index(settings)
+    assert index["error_code"] is None
+    assert index["models"][0]["metrics"] == {"mae_ct": 1.2}
+
+
 def test_legacy_row_without_model_id_is_recorded_once(settings):
     legacy = _row(
         model_id=None,

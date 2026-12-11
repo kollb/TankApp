@@ -327,7 +327,10 @@ def _write_rows(
         input_fingerprint = row.get("input_fingerprint")
         model_kind = row.get("model_kind")
         if model_id:
-            metrics_source = fit if fit is not None else row
+            # Kennzahlen der Publikationszeile (Backtest je Origin) — der
+            # Fit selbst trägt keine ``metrics``; nur falls die Zeile keine
+            # hat, greift der Fit als Rückfall (künftige Artefakte).
+            metrics_source = row if row.get("metrics") is not None else (fit or {})
             conn.execute(
                 """
                 INSERT OR IGNORE INTO model_runs (

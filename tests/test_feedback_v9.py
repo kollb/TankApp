@@ -20,7 +20,8 @@ import json
 import pytest
 
 from app.config import Settings
-from app.decide import _same_decision_context
+from app.data import LiveData
+from app.decide import _same_decision_context, evaluate_decide
 from app.feedback import (
     FEEDBACK_SCHEMA_VERSION,
     _migrate_store_v8_to_v9,
@@ -305,3 +306,106 @@ def test_record_snapshot_speichert_model_identity(settings):
     assert store["schema_version"] == 9
     for snap in store["episodes"][0]["snapshots"]:
         assert "model_identity" in snap
+
+
+def test_evaluate_decide_schreibt_publikations_modellstand_ins_ledger(settings):
+    """A2 produktiv: Die Publikationszeile fließt ungekürzt ins Ledger.
+
+    Vor dem Fix trugen Veröffentlichungszeilen keine Fit-ID — selbst bei
+    vorhandenem Fit blieb ``model_identity.model_id`` dauerhaft ``None``,
+    weil ``snapshot_input`` nur liest, was die Zeile mitbringt. Hier wird
+    der ganze Weg geprüft: Zeile → ``evaluate_decide`` → ``record_snapshot``
+    → ``last_snapshot``.
+    """
+    # Echte Uhrzeit: der Retention-Schnitt (90 Tage) würde eine Episode mit
+    # fixem Stichtag (2026-09-12) beim Schreiben gleich wieder archivieren.
+    now = dt.datetime.now(dt.timezone.utc).replace(microsecond=0)
+    settings.influx_env.write_text(
+        "TANKAPP_INFLUX_URL=http://nas:8086\nTANKAPP_INFLUX_ORG=local\n"
+        "TANKAPP_INFLUX_BUCKET=tankapp\nTANKAPP_INFLUX_TOKEN=dummy\n",
+        encoding="utf-8",
+    )
+    model_id = "mid_dec1de000000000000001"
+    trained_at = now.isoformat()
+    hour = dt.timedelta(hours=1)
+    row = {
+        "station_id": UID,
+        "city": "Frankfurt",
+        "fuel": "e10",
+        "origin": now.isoformat(),
+        "points": [
+            {"timestamp": (now + 2 * hour).isoformat(), "q50": 1.60},
+            {"timestamp": (now + 3 * hour).isoformat(), "q50": 1.61},
+            {"timestamp": (now + 4 * hour).isoformat(), "q50": 1.62},
+        ],
+        "model_kind": "profile_ar2",
+        "day_pair": True,
+        "shared_draws": True,
+        "level_anchor": "adaptive",
+        "bootstrap_mode": "default",
+        "draws_24h": {
+            "n": 4,
+            "block_minutes": 120,
+            "blocks": [
+                {"start": now.isoformat(), "end": (now + 2 * hour).isoformat()},
+                {
+                    "start": (now + 2 * hour).isoformat(),
+                    "end": (now + 4 * hour).isoformat(),
+                },
+            ],
+            "minima": [[1.61, 1.70, 1.71], [1.60, 1.71, 1.72]],
+            "nowcast": [1.68, 1.69, 1.70],
+            "shared": True,
+        },
+        "rolling_picp_7d": {
+            "current": {"badge": "green", "picp_pct": 95.0, "points": 144, "n_days": 7}
+        },
+        "stale_data_at_origin": False,
+        "calibrated": False,
+        "calibration": None,
+        "law_rise_outside_noon": 0,
+        # A2: Identität des Fits, den diese Zeile zeigt (seit 0.90.0
+        # über ``model_parameter_fields`` Teil der Publikation).
+        "model_id": model_id,
+        "model_version": "harmonic_ar2-schema3",
+        "trained_at": trained_at,
+        "forecast_version": 1,
+        "calibration_fingerprint": "fp-abc",
+    }
+    index = settings.runtime / "engine" / "current.json"
+    index.parent.mkdir(parents=True, exist_ok=True)
+    index.write_text(
+        json.dumps({"published_at": now.isoformat(), "forecasts": [row]}),
+        encoding="utf-8",
+    )
+
+    def query(cfg, flux):
+        return [
+            {
+                "_time": (now - dt.timedelta(minutes=5)).isoformat(),
+                "city": "Frankfurt",
+                "station_id": UID,
+                "station": "Station Alpha",
+                "status": "open",
+                "e10": "1.689",
+            }
+        ]
+
+    live = LiveData(settings, query=query, clock=lambda: now)
+    evaluate_decide(
+        live, {"city": "Frankfurt", "fuel": "e10", "liters": 40, "station_id": UID}
+    )
+
+    from app.feedback import load_store
+
+    store = load_store(settings)
+    assert store["episodes"], "der produktive Pfad muss eine Episode schreiben"
+    snap = store["episodes"][-1]["last_snapshot"]
+    identity = snap["model_identity"]
+    assert identity is not None
+    assert identity["model_id"] == model_id
+    assert identity["model_version"] == "harmonic_ar2-schema3"
+    assert identity["trained_at"] == trained_at
+    assert identity["forecast_version"] == 1
+    assert identity["origin"] == now.isoformat()
+    assert identity["calibration_fingerprint"] == "fp-abc"

@@ -1916,6 +1916,14 @@ def test_refresh_publishes_model_parameters_for_labor_cards(model_setup):
     assert "law_rise_outside_noon" in row
     assert "holiday_beta" in row and "holiday_source" in row
     assert row["ensemble"] is not None
+    # A2 (0.90.0): Die Zeile trägt die Identität des Fits, den sie zeigt —
+    # sonst bleibt ``model_identity`` im Advice-Ledger in Produktion für
+    # Fit-ID, Format und Trainingszeitpunkt dauerhaft None, obwohl der Fit
+    # existiert. Eine Quelle für NAS-Lauf und Demo-Stack.
+    assert row["model_id"].startswith("mid_")
+    assert len(row["model_id"]) == len("mid_") + 24
+    assert row["model_version"].startswith("harmonic_ar2-schema")
+    assert row["trained_at"]
     # Ziehungsvertrag des Laufs, wie die Bootstrap-Karte ihn zeigt.
     assert row["shared_draws"] is True
     assert row["draws_24h"]["shared"] is True
