@@ -120,3 +120,34 @@ def exporter():
     sys.modules[spec.name] = module
     spec.loader.exec_module(module)
     return module
+
+
+@pytest.fixture(autouse=True)
+def _fixture_retention_clock(request, monkeypatch):
+    """Historische Szenarien nicht von der echten 90-Tage-Uhr abschneiden.
+
+    Nur Tests mit festem Szenario-Zeitpunkt verwenden diesen auch für die
+    Retention. Der explizite Retention-Test prüft weiterhin die echte Uhr.
+    """
+    modules = {
+        "test_feedback": "NOW",
+        "test_decide_tank": "NOW",
+        "test_app": "NOW",
+        "test_a21_action_release": "NOW",
+        "test_a21_b5_gate_context": "NOW",
+        "test_b4": "NOW",
+        "test_o29_window_push": "DAY",
+    }
+    name = request.module.__name__.rsplit(".", 1)[-1]
+    clock_name = modules.get(name)
+    if clock_name is None or request.node.name == "test_retention_prunes_and_archives":
+        return
+    import app.feedback as feedback
+
+    original = feedback._prune_and_archive
+    now = getattr(request.module, clock_name)
+    monkeypatch.setattr(
+        feedback,
+        "_prune_and_archive",
+        lambda store, *, now=now: original(store, now=now),
+    )

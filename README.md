@@ -70,7 +70,7 @@ Die früheren `sample/`-GUI-Prototypen wurden in 0.78.0 entfernt; die
 Entscheidung dazu steht in den bewussten Grenzen des
 [Projektstands](docs/planung/LUECKEN.md#bewusste-grenzen).
 
-`AGENTS.md`, `tankapp.py`, `pyproject.toml`, `requirements-dev.txt` und die
+`AGENTS.md`, `CLAUDE.md`, `tankapp.py`, `pyproject.toml`, `requirements-dev.txt` und die
 Git-/Docker-Konfiguration bleiben wegen ihrer technischen Funktion im Root.
 Fachliche Dokumente und Release-Historie liegen ausschließlich in `docs/`.
 

@@ -17,6 +17,7 @@
 README.md                 Projekteinstieg
 CONTRIBUTING.md            Entwicklungsumgebung und Prüfsequenz
 AGENTS.md                 Agenten-Arbeitsregeln (technisch im Root erforderlich)
+CLAUDE.md                 Agenten-Projektüberblick (technisch im Root erforderlich)
 docs/
 ├── README.md              einziger Gesamtindex
 ├── betrieb/               INSTALL, BETRIEB, RP2, SPEICHER, STATIONEN-TAUSCH
