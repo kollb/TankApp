@@ -624,6 +624,10 @@ _METRIC_KNOWN_ROUTES = frozenset(
         "/api/v1/forecast",
         "/api/forecast",
         "/api/v1/last_forecasts",
+        # A5: Modellstand-Historie (drei Leserouten; nicht revalidiert).
+        "/api/v1/model_history",
+        "/api/v1/model_history/points",
+        "/api/v1/model_history/compare",
         "/api/v1/heatmap",
         "/api/v1/selection",
         "/api/v1/collector/status",
@@ -1080,6 +1084,82 @@ class Handler(SimpleHTTPRequestHandler):
             return self.data.forecast(value("station_id"), city, fuel)
         if norm_path == "/api/v1/last_forecasts":
             return self.data.last_forecasts()
+
+        # --- A5 (0.90.0): Modellstand-Historie ---
+        # Drei reine Leserouten auf data/runtime/model-history.sqlite3.
+        # Bewusst NICHT in REVALIDATED_ROUTES: Die DB ist kein Teil von
+        # data_version() — ein falsches 304 wäre schlimmer als eine frische
+        # Antwort.
+        if norm_path == "/api/v1/model_history":
+            from .model_history import read_index
+
+            limit_raw = value("limit", "200")
+            try:
+                limit = int(limit_raw)
+            except (TypeError, ValueError):
+                raise ValueError("invalid_query")
+            if not 1 <= limit <= 500:
+                raise ValueError("invalid_query")
+            return read_index(
+                self.data.settings,
+                limit=limit,
+                fuel=value("fuel", None),
+                city=value("city", None),
+                station_id=value("station_id", None),
+            )
+        if norm_path == "/api/v1/model_history/points":
+            from .model_history import read_points
+
+            model_id = value("model_id")
+            generation = value("generation")
+            city = value("city")
+            station_id = value("station_id")
+            fuel = value("fuel")
+            if not city or not station_id or not fuel:
+                raise ValueError("invalid_query")
+            if not model_id and not generation:
+                raise ValueError("invalid_query")
+            return read_points(
+                self.data.settings,
+                model_id=model_id or None,
+                generation=generation or None,
+                city=city,
+                station_id=station_id,
+                fuel=fuel,
+            )
+        if norm_path == "/api/v1/model_history/compare":
+            from .model_history import compare_models
+
+            hours_raw = value("hours", "24")
+            try:
+                hours = int(hours_raw)
+            except (TypeError, ValueError):
+                raise ValueError("invalid_query")
+            if hours not in (24, 72, 168):
+                raise ValueError("invalid_query")
+            model_id_a = value("model_id_a")
+            model_id_b = value("model_id_b")
+            city = value("city")
+            station_id = value("station_id")
+            fuel = value("fuel")
+            if (
+                not model_id_a
+                or not model_id_b
+                or not city
+                or not station_id
+                or not fuel
+            ):
+                raise ValueError("invalid_query")
+            return compare_models(
+                self.data.settings,
+                self.data,
+                model_id_a=model_id_a,
+                model_id_b=model_id_b,
+                city=city,
+                station_id=station_id,
+                fuel=fuel,
+                hours=hours,
+            )
 
         # --- B3 neue Endpunkte ---
         if norm_path == "/api/v1/heatmap":

@@ -242,6 +242,29 @@ Watermark bleibt gemerkt).
 - Veröffentlichung atomar nach `runtime/engine/current.json`, alte Ergebnisse bleiben bei Fehler erhalten
 - `calibrated=false`, `decision_ready=false` bis M7
 
+### Modellstand-Historie (seit 0.90.0)
+
+- Ablage: `data/runtime/model-history.sqlite3` — SQLite mit
+  `journal_mode=WAL`, `synchronous=NORMAL`, `busy_timeout=5000`; Schema 1 in
+  `meta`, vier Fachtabellen (`model_runs`, `forecast_generations`,
+  `forecast_snapshots`, `write_log`) plus zwei Indizes.
+- **Append-only:** `forecast_snapshots` ausschließlich `INSERT OR IGNORE`,
+  keine Aktualisierung, keine Löschroutine — alte Generationen bleiben
+  byte-lesbar. Eine Transaktion (`BEGIN IMMEDIATE` … `COMMIT`) je
+  `generation`, idempotent; bei Fehler `ROLLBACK` und
+  `HistoryWriteError`, die Publikation (`current.json`) bleibt unberührt.
+- Schreib-Hook in `app/refresh.py` **nach** dem Publikations-Commit und
+  **vor** dem Pruning der Modell-Dateien; Fehler landen in
+  `runtime/engine/model-history-state.json` und in `/v1/health`
+  (`model_history`, `history_write_failed`) — die Historie ist Beobachtung,
+  keine Publikationsbedingung.
+- Lesen nur read-only (`file:…?mode=ro`); ein Lesepfad legt die Datei nie
+  an (Antwort `history_not_available`). Routen:
+  [API](../referenz/API.md#model-history-a-seit-0900).
+- Die DB wächst unbegrenzt (eine Zeile je Station/Kraftstoff/Generation);
+  Löschen ist bewusst nicht vorgesehen, eine externe Archivierung bleibt
+  offener Punkt ([LUECKEN](../planung/LUECKEN.md)).
+
 ### Selektion (B3.10)
 
 - Job `selection` täglich, nach Modell-Job best-effort

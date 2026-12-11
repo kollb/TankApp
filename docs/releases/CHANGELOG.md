@@ -4,6 +4,49 @@ Alle nennenswerten Änderungen ab jetzt. Format lose an
 [Keep a Changelog](https://keepachangelog.com/de/1.1.0/) angelehnt;
 Version folgt [Semantic Versioning](https://semver.org/lang/de/).
 
+## [0.90.0] – 2026-12-11
+
+**Modellstand nachvollziehbar — Herkunft statt Behauptung (Paket A;
+Paket B „Rechenpfad“ und C „GUI/RP2“ folgen in eigenen Schritten)**
+
+- **A1 — Modellidentität im Fit.** `engine.models.fit` liefert
+  `model_id` (deterministische Inhalts-ID: `mid_` + sha256 über
+  `MODEL_ID_FIELDS` + numpy/pandas-Version, **ohne** Wall-Clock),
+  `model_version` (`harmonic_ar2-schema3`) und `trained_at` (UTC,
+  Sekunden). `predict` bleibt bitgleich; `validate_model` kennt weiterhin
+  keine Pflichtfelder für Altmodelle. Die `model_id` ist reine
+  Provenienz — die einzige Kohorten-Identität für Gate und Kalibrierung
+  bleibt `contract_id` ([ENGINE](../referenz/ENGINE.md#modellstand-identität-seit-0900)).
+- **A2 — Ledger-Schema 9.** Jeder Advice-Snapshot trägt `model_identity`
+  (Fit-ID, Format, Trainingszeitpunkt, Kurvenversion, Herkunft,
+  Kalibrierungs-Fingerprint) der wirklich verwendeten Prognose; ohne
+  Prognose `None`. Die Migration 8 → 9 ist rein additiv (`setdefault`),
+  ändert keine bestehenden Werte, und `_same_decision_context`/der
+  Gate-Kontext bleiben unverändert — `model_id` rutscht nicht in
+  `gate_context_key`.
+- **A3 — Modellstand-Historie.** Neuer Append-only-Store
+  `data/runtime/model-history.sqlite3` (vier Fachtabellen + `meta`, WAL,
+  eine idempotente Transaktion je `generation`, keine Löschroutine):
+  Fits, Veröffentlichungs-Generationen und gespeicherte Kurven bleiben
+  dauerhaft lesbar, alte Generationen byte-identisch
+  ([Architektur](../architektur/ARCHITEKTUR.md)).
+- **A4/A6 — Schreib-Hook und Health.** Die Historie wird nach dem
+  Publikations-Commit angehängt; ein History-Fehler macht den Lauf nicht
+  rot und lässt `current.json` unberührt — der Zustand steht sichtbar in
+  `runtime/engine/model-history-state.json` und in `/v1/health`
+  (`model_history`, `history_write_failed`).
+- **A5 — Drei Leserouten.** `/api/v1/model_history` (Index mit
+  Stationsfilter), `…/points` (gespeicherte Kurven, exakter Roundtrip)
+  und `…/compare`: Alt gegen Neu gegen IST auf **demselben Zeitraum** mit
+  ΔMAE/ΔRMSE in ct/L — nur gemeinsame Zeitstempel mit endlichem
+  Ist-Preis, `delta = B − A`, und bei zu wenig Overlap
+  `insufficient_overlap` statt einer geschätzten Zahl
+  ([API](../referenz/API.md#model-history-a-seit-0900)).
+- **Kein Lernstand angefasst:** Kalibrierung, Conformal, Settlement,
+  Personalisierung, Profile und die Entscheidungslogik sind unverändert;
+  die Historie ist Provenienz, keine Modellgüte und keine Freigabe
+  ([LUECKEN](../planung/LUECKEN.md)).
+
 ## [0.89.0] – 2026-12-06
 
 **Ist-Preise wieder echt, Einheit für Zeitstempel, ruhigeres NAS — und ein

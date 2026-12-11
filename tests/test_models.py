@@ -61,7 +61,12 @@ def test_no_future_leakage_in_fit(observations, cfg):
     ] = 3.1
     changed, _ = normalize_observations(raw, cfg)
     modified = fit(prepare_series(changed, cfg)[0], "2026-08-01", cfg)
-    assert json_safe(original) == json_safe(modified)
+    # A1: ``trained_at`` ist die Wanduhr des Fits und darf zwischen zwei
+    # Aufrufen differieren — geprüft wird der Fit-Inhalt (inklusive der
+    # deterministischen ``model_id``), nicht der Stempel.
+    before = {k: v for k, v in original.items() if k != "trained_at"}
+    after = {k: v for k, v in modified.items() if k != "trained_at"}
+    assert json_safe(before) == json_safe(after)
     assert_frame_equal(predict(original), predict(modified))
 
 

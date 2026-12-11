@@ -52,6 +52,17 @@ export interface HealthResponse {
   };
   selection?: { published_at?: string | null; count?: number; error_code?: string | null };
   publication?: Record<string, unknown>;
+  // A6 (0.90.0): Schreibzustand der Modell-Historie. `ok: null` = noch kein
+  // Versuch; `history_write_failed` genau dann true, wenn `ok === false`.
+  model_history?: {
+    ok?: boolean | null;
+    generation?: string | null;
+    last_attempt_at?: string | null;
+    last_ok_at?: string | null;
+    error_code?: string | null;
+    [key: string]: unknown;
+  };
+  history_write_failed?: boolean;
   [key: string]: unknown;
 }
 
@@ -726,4 +737,61 @@ export interface JobRunResponse {
   job?: string;
   retry_after?: number;
   error_code?: string;
+}
+
+// --- A5/C1 (0.90.0): Modellstand-Historie -----------------------------------
+
+export interface ModelHistoryEntry {
+  model_id: string | null;
+  model_version: string | null;
+  trained_at: string | null;
+  origin: string;
+  model_kind?: string | null;
+  contract_id?: string | null;
+  app_version?: string | null;
+  legacy: boolean;
+  metrics?: Record<string, unknown> | null;
+}
+
+export interface ModelHistoryGeneration {
+  generation: string;
+  published_at: string;
+  origin: string;
+  forecast_version?: number | null;
+  calibrated?: boolean;
+  decision_ready?: boolean;
+  row_count: number;
+}
+
+export interface ModelHistoryResponse {
+  generated_at?: string;
+  models: ModelHistoryEntry[];
+  generations: ModelHistoryGeneration[];
+  error_code?: string | null;
+}
+
+export interface ModelHistoryPointsResponse {
+  model_id?: string | null;
+  generation?: string | null;
+  points: ForecastPoint[];
+  points_3d?: ForecastPoint[];
+  points_7d?: ForecastPoint[];
+  provenance?: Record<string, unknown>;
+  error_code?: string | null;
+}
+
+export interface ModelHistoryCompareResponse {
+  window: { from: string; to: string; n: number } | null;
+  models: Array<{
+    model_id: string;
+    model_version?: string | null;
+    trained_at?: string | null;
+    origin?: string | null;
+    mae_ct: number | null;
+    rmse_ct: number | null;
+    n: number;
+  }>;
+  delta: { mae_ct: number | null; rmse_ct: number | null };
+  actual_source?: string;
+  error_code?: string | null;
 }

@@ -2582,6 +2582,23 @@ def _evaluate_decide(
         # 24-h-Verteilung fest. Ohne Forecast bleibt die Messgruppe unbekannt,
         # statt einen alten Ledger-Eintrag nachträglich „roh\" zu nennen.
         "forecast_calibration_state": _forecast_calibration_state(forecast_data),
+        # A2 (0.90.0): Modellstand der im Entscheid wirklich verwendeten
+        # Prognose — reine Provenienz (Historie, Alt/Neu-Vergleich). Ohne
+        # Prognose bleibt das Feld ``None``; es verändert weder die Kohorte
+        # (``gate_context``/``contract_id``) noch die Entscheidungslogik.
+        "model_identity": (
+            {
+                "model_id": forecast_data.get("model_id"),
+                "model_version": forecast_data.get("model_version"),
+                "trained_at": forecast_data.get("trained_at"),
+                "forecast_version": forecast_data.get("forecast_version"),
+                "origin": forecast_data.get("origin"),
+                "model_kind": forecast_data.get("model_kind"),
+                "calibration_fingerprint": forecast_data.get("calibration_fingerprint"),
+            }
+            if forecast_data
+            else None
+        ),
         "liters_assumed": liters,
         "liters_requested": quantity["requested_liters"],
         "quantity_mode": quantity_mode,

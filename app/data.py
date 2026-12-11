@@ -1495,6 +1495,25 @@ def selection_publication(settings):
     return value
 
 
+def _model_history_state(settings) -> dict[str, Any]:
+    """Schreibzustand der Modell-Historie (A6) — eine Datei, kein Stat-Lauf.
+
+    Fehlt die Datei, gab es noch keinen Versuch: ``{"ok": None}``. Ein
+    defekter Inhalt zählt ebenfalls als „kein Versuch“ (ehrlich statt
+    Alarm bei unbekanntem Stand).
+    """
+    state = read_json(settings.runtime / "engine" / "model-history-state.json", None)
+    if not isinstance(state, dict) or not isinstance(state.get("ok"), bool):
+        return {"ok": None}
+    return {
+        "ok": state.get("ok"),
+        "generation": state.get("generation"),
+        "last_attempt_at": state.get("last_attempt_at"),
+        "last_ok_at": state.get("last_ok_at"),
+        "error_code": state.get("error_code"),
+    }
+
+
 class LiveData:
     """Bounded cache, re-evaluate age on EVERY request; never call statusless last(price)."""
 
@@ -2321,6 +2340,7 @@ class LiveData:
             else:
                 sel_count = sel.get("count", 0)
 
+        model_history_state = _model_history_state(self.settings)
         return {
             "app": "online",
             "generated_at": self.clock().isoformat(),
@@ -2372,6 +2392,13 @@ class LiveData:
             # Erfolg meldet. ``bytes``/``budget_bytes``/``max_bytes`` sagen,
             # wie nah der Betrieb daran ist (``alarms[]`` schlägt an).
             "publication": publication_status(self.settings),
+            # A6 (0.90.0): Schreibzustand der Modell-Historie
+            # (app/refresh.py::_write_history_state). Fehlt die Datei, gab es
+            # noch keinen Versuch — ``ok: null`` und kein Alarm. Ein
+            # History-Fehler macht die Publikation nie rot, deshalb steht er
+            # hier sichtbar, statt nur im Job-Log zu verschwinden.
+            "model_history": model_history_state,
+            "history_write_failed": model_history_state.get("ok") is False,
             # O37: Selbstmessung — Latenz-Fenster der letzten Antworten
             # (``app/metrics.py``, dasselbe, was ``X-Process-Time`` je Antwort
             # sagt) plus Sperren-Zähler des persönlichen Speichers (O26).
