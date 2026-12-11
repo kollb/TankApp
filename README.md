@@ -64,7 +64,15 @@ rp2/          NAS-Proxy, Prognose-Cache und Leseausgabe (einzige RP2-Oberfläche
 ops/          Deployment, Backup und Qualitätsmessung
 tests/        Python-Tests
 docs/         Thematische Dokumentation; Einstieg: docs/README.md
+.agents/      Agent-Skills für wiederkehrende Abläufe; Verweise in .claude/
 ```
+
+Für KI-Agenten gilt eine Regelquelle: [AGENTS.md](AGENTS.md) enthält die
+dauerhaften Arbeitsregeln, mehrschrittige Abläufe liegen als
+[Agent Skill](.agents/skills/tankapp-release/SKILL.md) unter `.agents/skills/`
+(offener Standard, auch von Codex, Copilot und Cursor gelesen). `CLAUDE.md`
+ist nur ein Zeiger dorthin, damit keine zweite, driftende Regelsammlung
+entsteht.
 
 Die früheren `sample/`-GUI-Prototypen wurden in 0.78.0 entfernt; die
 Entscheidung dazu steht in den bewussten Grenzen des

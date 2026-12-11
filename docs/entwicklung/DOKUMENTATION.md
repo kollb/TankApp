@@ -16,8 +16,10 @@
 ```text
 README.md                 Projekteinstieg
 CONTRIBUTING.md            Entwicklungsumgebung und Prüfsequenz
-AGENTS.md                 Agenten-Arbeitsregeln (technisch im Root erforderlich)
-CLAUDE.md                 Agenten-Projektüberblick (technisch im Root erforderlich)
+AGENTS.md                 Agenten-Regeln und Projektüberblick (eine Quelle, Root erforderlich)
+CLAUDE.md                 Zeiger auf AGENTS.md für Werkzeuge, die nur CLAUDE.md lesen
+.agents/skills/           Agent Skills für Task-Abläufe (offener SKILL.md-Standard)
+.claude/skills/           Verweise auf .agents/skills für Claude Code
 docs/
 ├── README.md              einziger Gesamtindex
 ├── betrieb/               INSTALL, BETRIEB, RP2, SPEICHER, STATIONEN-TAUSCH

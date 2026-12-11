@@ -1,9 +1,9 @@
-# CLAUDE.md — TankApp: Kurzanleitung für KI-Agenten
+# AGENTS.md — TankApp: Kurzanleitung für KI-Agenten
 
 > Stand: 11.12.2026 · App-Version **0.89.0**
-> Diese Datei ist der Projektüberblick für Agenten (z. B. Claude Code).
-> Verbindliche Arbeitsregeln stehen in [AGENTS.md](AGENTS.md) — bei
-> Widerspruch gelten die Arbeitsregeln in `AGENTS.md`. Menschlicher Einstieg:
+> Diese Datei ist der Projektüberblick und die verbindliche
+> Arbeitsanleitung für Agenten. Werkzeuge, die nur `CLAUDE.md` lesen,
+> finden dort einen Zeiger hierher. Menschlicher Einstieg:
 > [README.md](README.md), Gesamtindex der Doku: [docs/README.md](docs/README.md).
 
 ## Was ist TankApp?
@@ -146,6 +146,13 @@ und tatsächlichen Push-Status nennen. Kein Force-Push.
   technisch erforderliche Dateien. Dateinamen in ASCII-Großbuchstaben,
   Stand-Zeile und Inhaltsverzeichnis oben. Offene Aufgaben nur in
   `docs/planung/TODO.md`, Grenzen in `docs/planung/LUECKEN.md`.
+- **Skills: Regeln hier, Abläufe dort.** Dauerhaft geltende Fakten und
+  Regeln stehen in dieser Datei. Mehrschrittige Task-Abläufe liegen als
+  Skill in `.agents/skills/<name>/SKILL.md` (offener Agent-Skills-Standard,
+  `name` und `description` im Frontmatter). `CLAUDE.md` bleibt ein
+  Zeiger auf diese Datei; Claude Code findet die Skills über Verweise in
+  `.claude/skills/`. `tests/test_agent_skills.py` prüft Form, Größe und
+  Erreichbarkeit beider Pfade.
 - **Nutzertexte** folgen [MICROCOPY](docs/produkt/MICROCOPY.md):
   „ehrlich, knapp, handlungsleitend“, `„…“`, Zahlen/Einheiten nur über
   `web/src/utils/format.ts` (€/L, ct/L, Europe/Berlin).
@@ -156,6 +163,8 @@ und tatsächlichen Push-Status nennen. Kein Force-Push.
   sonst wird die CI rot.
 - **Release:** `app/version.py` und `docs/releases/CHANGELOG.md`
   gemeinsam pflegen. Redaktionelle Änderungen sind kein App-Release.
+  Den Ablauf führt der Skill
+  [`tankapp-release`](.agents/skills/tankapp-release/SKILL.md).
 - **Kein „fertig“ ohne Abnahme:** Ein Softwaretest ist weder Nachweis
   für Modellgüte noch Geräteabnahme.
 
@@ -174,3 +183,15 @@ und tatsächlichen Push-Status nennen. Kein Force-Push.
 | Offene Aufgaben | [TODO](docs/planung/TODO.md) |
 | Test- und Qualitätsstandards | [Qualität](docs/entwicklung/QUALITAET.md) |
 | Release-Historie | [Changelog](docs/releases/CHANGELOG.md) |
+
+## Skills für wiederkehrende Abläufe
+
+Dauerhaftes Wissen steht in dieser Datei; nur echte Task-Abläufe werden
+Skills. Sie liegen unter `.agents/skills/` (Codex, Copilot, Cursor und
+viele weitere lesen diesen Pfad direkt) und sind für Claude Code über
+`.claude/skills/` verlinkt.
+
+| Skill | Wann laden |
+|---|---|
+| [tankapp-release](.agents/skills/tankapp-release/SKILL.md) | Release: `app/version.py`, Changelog, Stand-Zeilen, Bundle, CI-Spiegel, Push |
+| [tankapp-doku-pflege](.agents/skills/tankapp-doku-pflege/SKILL.md) | Dokument anlegen, verschieben, umbenennen oder archivieren |

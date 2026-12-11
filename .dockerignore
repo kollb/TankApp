@@ -11,6 +11,8 @@ results
 docs
 tests
 .github
+.agents
+.claude
 **/.env
 **/.env.*
 **/*netrc*

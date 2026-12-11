@@ -78,6 +78,7 @@ netrc
 
 # Lokale virtuelle Umgebung
 .venv/
+.venv-check/
 
 # React-Leseausgabe: vor dem RP2-Deployment lokal bauen
 .venv-demo/

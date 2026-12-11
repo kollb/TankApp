@@ -41,7 +41,11 @@ npm --prefix web run test:e2e:demo
 Die Browser-Suiten starten ihre Server selbst. Die Demo-Suite benötigt auch
 die Python-Abhängigkeiten und prüft echte Serverantworten ohne API-Mocks.
 Details und Messbudgets: [Qualität](docs/entwicklung/QUALITAET.md).
-Arbeitsregeln für Agenten: [AGENTS.md](AGENTS.md), Projektüberblick: [CLAUDE.md](CLAUDE.md).
+Arbeitsregeln und Projektüberblick für Agenten: [AGENTS.md](AGENTS.md).
+Wiederkehrende Task-Abläufe (Release, Dokumentationspflege) liegen als
+Agent Skills unter `.agents/skills/`; `CLAUDE.md` ist nur ein Zeiger und
+verweist dorthin. Neue Skills folgen dem offenen Standard und werden im
+Kopf von `AGENTS.md` gelistet.
 
 Bei Dokumentationsänderungen zusätzlich gezielt prüfen:
 
@@ -50,8 +54,8 @@ python -m pytest -q tests/test_operations.py
 ```
 
 Das umfasst lokale Markdown-Links und Anker. Umbenennungen müssen außerdem
-Verweise in CLI-Hilfen, Fehlermeldungen, Kommentaren und Betriebsdateien
-nachziehen.
+Verweise in CLI-Hilfen, Fehlermeldungen, Kommentaren, Betriebsdateien und
+Agent-Skills (`.agents/`, `.claude/`) nachziehen.
 
 ## Dokumentation
 
