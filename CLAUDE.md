@@ -3,7 +3,7 @@
 > Stand: 11.12.2026 · App-Version **0.89.0**
 > Diese Datei ist der Projektüberblick für Agenten (z. B. Claude Code).
 > Verbindliche Arbeitsregeln stehen in [AGENTS.md](AGENTS.md) — bei
-> Widerspruch gilt: Code > `AGENTS.md` > diese Datei. Menschlicher Einstieg:
+> Widerspruch gelten die Arbeitsregeln in `AGENTS.md`. Menschlicher Einstieg:
 > [README.md](README.md), Gesamtindex der Doku: [docs/README.md](docs/README.md).
 
 ## Was ist TankApp?
@@ -23,14 +23,59 @@ Budget von einem Request pro 300 Sekunden.
   auf Port 1355. Persönliche Belege und Jobzustände liegen in `runtime/`.
 - **PC/Handy:** nur Browser; der PC ist kein Dauerdienst.
 
-Modell-Default ist `profile_ar2` (gemeinsame Bootstrap-Ziehung,
-Day-Pair-Blöcke). Empfehlungen brauchen das M7-Ledger-Gate und die
-Freigabekette (frische Preise, gültiger Prognosezeitraum, produktiver
-Modellvertrag, Regime-Prüfung, vollständige Pfade, veröffentlichte
-Güte). Ohne diese Evidenz bleibt `decision_ready=false` — messbar in
-`/v1/health`, Sperrgründe in `blocking_reasons`. Eine freigegebene
-Handlung ist befristet (`valid_until`). Details:
-[Konzept](docs/produkt/KONZEPT.md), [Projektstand](docs/planung/LUECKEN.md).
+## Produkt und Entscheidungen
+
+- **Jetzt oder warten:** aktueller Preis gegen mögliche Minima im zulässigen
+  Zeitraum bis `latest_by`; Draws liefern Ereigniswahrscheinlichkeit und
+  ein mit Tankmenge skaliertes Potenzial. Dieses ist keine garantierte oder
+  arithmetisch erwartete Ersparnis.
+- **Hier oder woanders:** Preisvorteil abzüglich Sprit- und Zeitkosten des
+  Umwegs; gemeinsame Draws modellieren Abhängigkeiten zwischen Stationen.
+  Bei frischer Referenz kann deren beobachteter Preis konstant eingehen.
+- **Heute oder später:** verfügbare Zeitfenster bis zum Tankbedarf; längere
+  Prognosebänder sind nicht automatisch kalibriert. Ein physischer Tankstand
+  begrenzt die nutzbare Menge; `what_if` ist keine ausführbare Empfehlung.
+- **Feedback:** Markt-Backtest, abgerechnete Advice-Snapshots und tatsächliche
+  Tankbelege/Wallet sind getrennt. Ein Intent oder guter Advice beweist keine
+  persönliche Ersparnis. Episoden bündeln Snapshots bis Beleg oder Verfall.
+
+## Statistisches Modell und Freigabe
+
+1. **Daten:** Der Pi pollt Stadtsets im Round-Robin; ein Request pro 300 s
+   ist ein gemeinsames Budget, keine Frischegarantie pro Stadt. NAS-Archiv
+   und Live-Polls sind getrennte Bezugswege; Archiv ersetzt verlorene eigene
+   Polls nicht. Das Training nutzt standardmäßig die letzten 42 Tage.
+2. **Modell:** Default `profile_ar2`: zeitliches Preisprofil plus AR(2) für
+   Residuen und adaptiver Niveauanker. `harmonic_ar2` und `ensemble` sind
+   Alternativen, nicht der Default. Für Modell und publizierte Pfade gilt die
+   implementierte 12-Uhr-Regel; die Projektion ist keine Datenkorrektur.
+3. **Unsicherheit:** Block-Bootstrap erzeugt gemeinsame Pfade über Stationen;
+   Day-Pair zieht benachbarte Tage und fällt ohne zulässige Paare auf
+   unabhängige Tage zurück. 24-, 72- und 168-h-Quantile und Fensterereignisse
+   entstehen aus Pfaden, nicht aus einer angenommenen Normalverteilung um
+   den Median. Fehlende Bootstrap-Residuen werden aktuell mit 0 imputiert.
+4. **Kalibrierung:** Optionale monotone PIT-Rekalibrierung gilt nur für 24 h,
+   nach zeitgetrennter Prüfung und frühestens im Folgelauf; Herkunft und
+   Regime-Blackout zählen. 72/168 h bleiben unkalibriert; ACI ist nicht aktiv.
+   Technische `calibrated`-Pfade allein erlauben noch keine Handlung.
+5. **Güte und Handlung:** Das Ledger-Gate trennt Vertragskohorten nach
+   Kraftstoff, Modell, Kalibrierungsmodus, Entscheidungsvertrag und Regime.
+   Live und zulässiger Point-in-Time-Replay zählen als Gate-Evidenz, werden
+   aber getrennt ausgewiesen; Wallet und 30-Tage-Bilanz bleiben live. Ab
+   30 Fällen ist eine **vorläufige**, gesondert validierte Kalibrierung
+   möglich, ab 100 die volle Gate-Prüfung — Stückzahlen allein geben nichts
+   frei. Brier-Referenzen, Unsicherheit und weitere Prüfungen sind relevant.
+   Zusätzlich braucht die Handlung aktuelle Evidenz (u. a. frischer Preis,
+   offene Station, gültiges Modell, vollständige Pfade, veröffentlichte
+   Güte). Sonst `decision_ready=false` mit `blocking_reasons`; freigegebene
+   Handlungen enden mit `valid_until`. Physische Tankwarnungen bleiben möglich.
+
+**Grenzen:** Keine Modellgüte oder Betriebsabnahme aus Softwaretests ableiten;
+für reale Freigabe und offene Nachweise [Projektstand](docs/planung/LUECKEN.md)
+prüfen. Methodik und Details: [Konzept](docs/produkt/KONZEPT.md),
+[Engine](docs/referenz/ENGINE.md), [Replay](docs/referenz/REPLAY.md),
+[Modell-ADR](docs/adr/0003-MODELL-UND-FREIGABE.md). Bei Änderungen gilt der
+Code und die jeweilige Fachreferenz; dieser Überblick ersetzt sie nicht.
 
 ## Repository-Struktur
 

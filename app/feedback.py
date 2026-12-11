@@ -1038,13 +1038,15 @@ def _store_digest(store: dict[str, Any]) -> bytes:
     return hashlib.sha256(payload.encode("utf-8")).digest()
 
 
-def _prune_and_archive(store: dict[str, Any]) -> list[dict[str, Any]]:
+def _prune_and_archive(
+    store: dict[str, Any], *, now: dt.datetime | None = None
+) -> list[dict[str, Any]]:
     """Retention: Einträge älter als ``FEEDBACK_RETENTION_DAYS`` auslagern.
 
     Gibt die ausgelagerten Einträge zurück (der Aufrufer archiviert sie als
     JSONL). Felder ohne parsebaren Zeitstempel bleiben erhalten (Altdaten).
     """
-    cutoff = dt.datetime.now(UTC) - dt.timedelta(days=FEEDBACK_RETENTION_DAYS)
+    cutoff = (now or dt.datetime.now(UTC)) - dt.timedelta(days=FEEDBACK_RETENTION_DAYS)
     archived: list[dict[str, Any]] = []
     for key, field in (
         ("episodes", "opened_at"),

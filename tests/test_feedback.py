@@ -356,3 +356,22 @@ def test_write_budget_blocks_flood_but_never_reads(settings_with_station):
         server.shutdown()
         server.server_close()
         thread.join(timeout=2)
+
+
+def test_retention_cutoff_with_injected_clock():
+    """Die Retention behält die Grenze und archiviert nur ältere Einträge."""
+    from app.feedback import FEEDBACK_RETENTION_DAYS, _prune_and_archive
+
+    cutoff = NOW - dt.timedelta(days=FEEDBACK_RETENTION_DAYS)
+    store = {
+        "episodes": [
+            {"id": "old", "opened_at": (cutoff - dt.timedelta(seconds=1)).isoformat()},
+            {"id": "boundary", "opened_at": cutoff.isoformat()},
+            {"id": "unknown", "opened_at": None},
+        ],
+        "fills": [],
+        "settlements": [],
+    }
+    archived = _prune_and_archive(store, now=NOW)
+    assert [item["id"] for item in archived] == ["old"]
+    assert [item["id"] for item in store["episodes"]] == ["boundary", "unknown"]

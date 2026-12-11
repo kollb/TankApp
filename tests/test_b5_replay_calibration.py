@@ -510,7 +510,10 @@ def test_all_time_brier_includes_replay_and_ab_block_stays_live(tmp_path):
     """
     live_days = ("2026-11-10", "2026-11-11", "2026-11-12", "2026-11-13")
     settings = _mixed_store(tmp_path, replay_n=30, live_days=live_days)
-    stats = compute_advice_stats(store=load_store(settings))
+    stats = compute_advice_stats(
+        store=load_store(settings),
+        now=dt.datetime(2026, 11, 14, tzinfo=dt.timezone.utc),
+    )
 
     assert stats["gate_n"] == 34
     assert stats["gate_n_replay"] == 30
