@@ -4,6 +4,9 @@ Residual day blocks provide explicitly *uncalibrated* bootstrap intervals.
 These are not ACI, not live probabilities, and never an automatic release gate.
 """
 
+import datetime as dt
+import hashlib
+import json
 import math
 import warnings
 
@@ -13,6 +16,7 @@ import pandas as pd
 from .config import Config
 from .data import PriceSeries
 from .holidays import holiday_flags
+from .storage import json_safe
 
 QUANTILES = (0.025, 0.10, 0.50, 0.90, 0.975)
 Q_COLUMNS = ("q025", "q10", "q50", "q90", "q975")
@@ -24,6 +28,58 @@ VALIDATION_WINDOW_DAYS = 14
 # beta wächst damit von 12 auf 13 Spalten (Feiertag läuft als eigener,
 # gepoolt geschätzter Koeffizient nebenher); alte Artefakte werden neu gefittet.
 SCHEMA_VERSION = 3
+
+# A1 (0.90.0): Modellstand-Identität. ``model_version`` benennt das
+# Artefakt-/Modellformat (Schema-Generation), ``model_id`` ist die
+# deterministische Inhalts-ID eines Fits — ohne Wall-Clock, ohne
+# ``trained_at``. Beides ist reine Provenienz für Historie und Alt/Neu-
+# Vergleich; die einzige Kohorten-Identität für Gate und Kalibrierung
+# bleibt ``app.gate_context.model_contract_id``.
+MODEL_VERSION = f"harmonic_ar2-schema{SCHEMA_VERSION}"
+
+# Felder, die in die Fit-ID einfließen. Enthalten sind der Fit-Inhalt
+# selbst (Parameter, Residuen, Profile), das Trainingsfenster
+# (``training_start``/``training_end_exclusive``/``last_observation``) und
+# die gelernten Holiday-/Sprung-Felder — was sich darin unterscheidet,
+# bekommt eine eigene ID. Bewusst draußen: ``trained_at``/Wall-Clock und
+# ``model_version`` (Anzeige), die nach dem Fit veränderbaren
+# Kalibrier-Felder ``calibration``/``calibrated``/``decision_ready``
+# (das Modell bleibt bis zum Refit dieselbe Fit-ID) sowie die reinen
+# Diagnosen und das konstante Methoden-Label (``training_days``,
+# ``training_points``, ``status_known_fraction``, ``law_rise_outside_noon``,
+# ``pre_law_points_excluded``, ``ar_shrink_events``, ``ar_state_reset``,
+# ``ar_detail``, ``mase_scale_detail``, ``interval_method``).
+MODEL_ID_FIELDS = (
+    "schema_version",
+    "model",
+    "identity",
+    "origin",
+    "config",
+    "training_start",
+    "training_end_exclusive",
+    "last_observation",
+    "beta",
+    "holiday_beta",
+    "holiday_subdiv",
+    "holiday_source",
+    "holiday_pool_days",
+    "ar_phi",
+    "ar_state",
+    "residual_blocks",
+    "profile_level",
+    "profile_phi",
+    "profile_state",
+    "profile_blocks",
+    "ensemble",
+    "naive_profile",
+    "mase_scale",
+    "market_drift",
+    "jump_age_hours",
+    "jump_age_cap_hours",
+    "jump_threshold_eur",
+    "law_floor",
+    "law_floor_active",
+)
 
 # Sprung-Hazard-Feature: Preissprung = |Δp| ≥ 1 ct zwischen zwei beobachteten
 # Punkten (dieselbe Zählschwelle wie die 12-Uhr-Regel). Die Zeit seit dem
@@ -1822,7 +1878,50 @@ def mask_count(mask: np.ndarray) -> int:
     return int(np.count_nonzero(mask))
 
 
+def compute_model_id(parts: dict) -> str:
+    """Deterministische Fit-ID. Keine Wall-Clock, kein ``trained_at``.
+
+    Kanonisches JSON (sortierte Schlüssel, ASCII, ``default=str``) über
+    :data:`MODEL_ID_FIELDS`, mit :func:`engine.storage.json_safe` normalisiert
+    plus den Interpreter-Versionen von numpy/pandas; Ausgabe ist
+    ``"mid_" + sha256(...)[:24]``. Zwei Fits auf identischen Daten und
+    identischem Cutoff liefern dieselbe ID — auch wenn ``trained_at``
+    differiert.
+    """
+    bucket: dict = {}
+    for field in MODEL_ID_FIELDS:
+        if field == "identity":
+            # Die Identität liegt im Fit als flache Felder (``series.identity()``).
+            bucket[field] = {
+                key: parts.get(key)
+                for key in ("city", "station_id", "station_name", "fuel")
+            }
+        else:
+            bucket[field] = parts.get(field)
+    bucket["numpy_version"] = np.__version__
+    bucket["pandas_version"] = pd.__version__
+    payload = json.dumps(
+        json_safe(bucket), sort_keys=True, ensure_ascii=True, default=str
+    )
+    return "mid_" + hashlib.sha256(payload.encode("utf-8")).hexdigest()[:24]
+
+
+def model_identity(model: dict) -> dict:
+    """Liest ``model_id``/``model_version``/``trained_at``; Altbestand -> alle ``None``."""
+    if not isinstance(model, dict):
+        return {"model_id": None, "model_version": None, "trained_at": None}
+    return {
+        "model_id": model.get("model_id"),
+        "model_version": model.get("model_version"),
+        "trained_at": model.get("trained_at"),
+    }
+
+
 def fit(series: PriceSeries, origin, cfg: Config) -> dict:
+    # A1: Einmal pro Fit, ausschließlich zur Anzeige — nie Teil der
+    # ``model_id`` (die wäre sonst bei jedem Lauf anders) und nie Teil
+    # des Gate-Kontextes.
+    trained_at = dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds")
     origin = utc_time(origin, cfg.timezone)
     if origin != origin.floor(f"{cfg.step_minutes}min"):
         raise ValueError("Fit-Cutoff muss auf dem 5-Minuten-Raster liegen.")
@@ -2099,7 +2198,7 @@ def fit(series: PriceSeries, origin, cfg: Config) -> dict:
     # Zeitumstellungen sind das Wanduhr-Fälle (``anchors_nat``) — sie bleiben
     # aus dem Mittel, statt still die Stichprobe zu verkleinern.
     scale_detail = seasonal_scale_detail(price, cfg)
-    return {
+    model = {
         "schema_version": SCHEMA_VERSION,
         "model": "harmonic_ar2",
         **series.identity(),
@@ -2173,13 +2272,23 @@ def fit(series: PriceSeries, origin, cfg: Config) -> dict:
         },
         "calibrated": False,
         "decision_ready": False,
+        # A1: Modellstand-Identität für Historie/Anzeige. ``model_id`` wird
+        # aus dem Fit-Inhalt gerechnet (ohne diese drei Felder selbst);
+        # ``contract_id`` bleibt die einzige Kohorten-Identität.
+        "model_version": MODEL_VERSION,
+        "trained_at": trained_at,
     }
+    model["model_id"] = compute_model_id(model)
+    return model
 
 
 def validate_model(model: dict) -> Config:
     # Schema 3 ergänzt ausschließlich die optionale, aus früheren PITs
     # gelernte Kalibrierung. Schema-2-Artefakte bleiben lesbar und sind per
     # Definition unkalibriert — ein Refit ist dafür nicht nötig.
+    # A1: ``model_id``/``model_version``/``trained_at`` sind reine
+    # Zusatzfelder (Anzeige/Historie) — Altmodelle ohne sie bleiben gültig,
+    # unbekannte Zusatzfelder werden toleriert.
     schema = model.get("schema_version")
     if schema not in (2, SCHEMA_VERSION) or model.get("model") != "harmonic_ar2":
         raise ValueError("Unbekannte Modell-/Artefakt-Version; neu fitten.")

@@ -151,6 +151,46 @@ def _report_publication_size(
     return text
 
 
+_HISTORY_STATE_NAME = "model-history-state.json"
+
+
+def _history_state_path(settings: Settings):
+    return settings.runtime / "engine" / _HISTORY_STATE_NAME
+
+
+def _write_history_state(
+    settings: Settings,
+    *,
+    ok: bool,
+    generation: str | None = None,
+    error_code: str | None = None,
+) -> None:
+    """Atomarer Schreib-Zustand der Modell-Historie (A4) für ``/v1/health``.
+
+    ``last_ok_at`` überlebt jeden Fehler — die Datei sagt, wann zuletzt
+    erfolgreich geschrieben wurde, nicht nur, was zuletzt schiefging.
+    Best effort: Ein Defekt dieser Beobachtungsdatei darf den Job nicht
+    kosten.
+    """
+    from engine.storage import write_json
+
+    from .data import read_json
+
+    path = _history_state_path(settings)
+    previous = read_json(path, None)
+    if not isinstance(previous, dict):
+        previous = {}
+    now = dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds")
+    state = {
+        "ok": bool(ok),
+        "generation": generation,
+        "last_attempt_at": now,
+        "last_ok_at": now if ok else previous.get("last_ok_at"),
+        "error_code": None if ok else (error_code or "unknown"),
+    }
+    write_json(path, state)
+
+
 def refresh(
     settings: Settings,
     now=None,
@@ -1028,6 +1068,40 @@ def refresh(
                 "forecast_version": FORECAST_VERSION,
             },
         )
+        # A4: Modell-Historie nach dem Publikations-Commit anhängen, vor dem
+        # Pruning der Modell-Dateien. Die Veröffentlichung (current.json) ist
+        # bereits committet — ein History-Fehler darf den Job nicht rot
+        # machen und keine Datei zurückrollen: Die Historie ist Beobachtung,
+        # keine Publikationsbedingung.
+        try:
+            from .model_history import record_publication
+            from .version import VERSION as APP_VERSION
+
+            record_publication(
+                settings,
+                generation=sizes["generation"],
+                published_at=origin.isoformat(),
+                origin=origin.isoformat(),
+                forecasts=forecasts,
+                models=models,
+                model_file=model_name,
+                app_version=APP_VERSION,
+            )
+            _write_history_state(settings, ok=True, generation=sizes["generation"])
+        except Exception as exc:  # History ist Beobachtung, nicht Publikationsbedingung
+            try:
+                _write_history_state(
+                    settings,
+                    ok=False,
+                    generation=sizes.get("generation"),
+                    error_code=type(exc).__name__,
+                )
+            except Exception:
+                pass  # Zustandsdatei ist selbst nur Beobachtung.
+            print(
+                f"models: Modell-Historie nicht geschrieben: {type(exc).__name__}",
+                flush=True,
+            )
         _report_publication_size(
             sizes["total_bytes"],
             progress,

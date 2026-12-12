@@ -22,6 +22,7 @@
 - [Datenqualität & Backtest](#4-datenqualität-und-backtest-auf-dem-pc)
 - [Modell fitten](#5-modell-fitten-und-prognose-erzeugen)
 - [Messgrundlagen B0](#messgrundlagen-b0-seit-0560)
+- [Modellstand-Identität (seit 0.90.0)](#modellstand-identität-seit-0900)
 - [Modell-Vertragsmatrix M1](#modell-vertragsmatrix-m1-seit-0700)
 - [Signierter Nutzen (Phase 3, WP1)](#signierter-nutzen-phase-3-wp1-seit-0860)
 - [Erreichbares Fenster-Quantil (Phase 3, WP2)](#erreichbares-fenster-quantil-phase-3-wp2-seit-0860)
@@ -969,6 +970,31 @@ auch `--once` erneut versuchen; bei Bedarf mit **Strg+C** abbrechen.
 Der produktive Uploader darf diesen Testpuffer nicht einlesen. Ein einzelner
 Snapshot ist außerdem noch keine Trainingshistorie; die M3-Engine liest die
 Analyse-CSVs aus §3, nicht direkt diese JSONL-Datei.
+
+## Modellstand-Identität (seit 0.90.0)
+
+`engine.models.fit` liefert drei Anzeigefelder zusätzlich zum Artefakt —
+reine Provenienz, keine Rechenänderung (`predict` liest sie nicht):
+
+| Feld | Definition |
+|---|---|
+| `model_version` | Artefakt-/Modellformat-Generation: `"harmonic_ar2-schema{SCHEMA_VERSION}"` (`MODEL_VERSION`, heute Schema 3) |
+| `model_id` | Deterministische Inhalts-ID eines Fits: `"mid_" + sha256(kanonisches JSON über `MODEL_ID_FIELDS` + numpy/pandas-Version)[:24]` (`compute_model_id`) — **ohne** `trained_at`, **ohne** Wall-Clock. Zwei Fits auf identischen Daten und identischem Cutoff tragen dieselbe ID |
+| `trained_at` | UTC-Zeitpunkt des Fits (ISO 8601, Sekunden); nie Teil der `model_id` |
+
+`model_identity(model)` liest die drei Felder; Altmodelle (Bestand vor
+0.90.0) liefern alle drei `None` — `validate_model` kennt keine
+Pflichtfelder für sie und toleriert die Zusatzfelder bei Schema 2 wie 3.
+
+**Abgrenzung zu `contract_id`:** `app.gate_context.model_contract_id`
+bleibt die **einzige** Kohorten-Identität für Gate und Kalibrierung —
+Modellkern, Ziehungsmodi und Niveau-Verfahren, aber keine Fit-ID, keinen
+Origin, keine Parameter eines einzelnen Fits. `model_id` darf nie in
+`gate_context_key`/`normalize_gate_context` rutschen (sonst fragmentiert
+jeder Refit die Kohorte und vernichtet die Lernstand-Evidenz); sie ist
+Anzeige-/Vergleichs-Provenienz für die Modellstand-Historie
+(`data/runtime/model-history.sqlite3`, [API](API.md#model-history-a-seit-0900))
+und steht zusätzlich im Ledger-Snapshot (`model_identity`, Schema 9).
 
 ## Modell-Vertragsmatrix (M1, seit 0.70.0)
 

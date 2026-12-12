@@ -1,6 +1,6 @@
 # Prüfstände der technischen Referenzen
 
-> Stand: 06.12.2026 · App-Version 0.89.0
+> Stand: 11.12.2026 · App-Version 0.90.0
 
 ## Inhaltsverzeichnis
 
@@ -11,7 +11,7 @@
 
 Diese Dokumente behalten ihre ursprüngliche fachliche Stand-Zeile. Umzug,
 Linkreparatur oder redaktionelle Neuordnung sind keine Vollabnahme gegen
-0.89.0. Einzelne neuere Abschnitte können zusätzlich gekennzeichnet sein
+0.90.0. Einzelne neuere Abschnitte können zusätzlich gekennzeichnet sein
 (so die Legacy-Audit-Korrekturen vom 30.11.2026 in API, ANALYSE, MICROCOPY,
 ENGINE, QUALITAET, BETRIEB und DATENWERKZEUGE: punktuelle Fehler korrigiert,
 keine Vollabnahme; ebenso die mit „seit 0.83.0“ gekennzeichneten
@@ -25,6 +25,7 @@ spätere Versionen nachgeführt.
 | Dokument | Letzter angegebener Prüfstand |
 |---|---|
 | [0003-MODELL-UND-FREIGABE.md](../adr/0003-MODELL-UND-FREIGABE.md) | 0.70.0 |
+| [AB-NIVEAU.md](../referenz/AB-NIVEAU.md) | 0.89.0 |
 | [ANALYSE.md](../referenz/ANALYSE.md) | 0.80.0 |
 | [API.md](../referenz/API.md) | 0.78.0 |
 | [ARCHITEKTUR.md](../architektur/ARCHITEKTUR.md) | 0.65.0 |
@@ -36,6 +37,7 @@ spätere Versionen nachgeführt.
 | [INSTALL.md](../betrieb/INSTALL.md) | 0.78.0 |
 | [KONZEPT.md](../produkt/KONZEPT.md) | 0.68.0 |
 | [LEGACY-AUDIT-REPORT.md](../planung/LEGACY-AUDIT-REPORT.md) | 0.82.0 |
+| [LEVEL-ENTKOPPLUNG.md](../referenz/LEVEL-ENTKOPPLUNG.md) | 0.89.0 |
 | [MICROCOPY.md](../produkt/MICROCOPY.md) | 0.78.0 |
 | [QS-PRUEFUNG-A21-B5-4.md](QS-PRUEFUNG-A21-B5-4.md) | 0.81.0 |
 | [QUALITAET.md](QUALITAET.md) | 0.80.0 |

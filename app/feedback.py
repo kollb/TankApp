@@ -117,9 +117,16 @@ MAX_SOURCE_CHARS = 40
 #       rekonstruiert (sonst None → zählt als ``unknown``),
 #       ``blocking_reasons`` bleibt None (unbekannt, nicht „leer“),
 #       ``profile_id`` None.
+#   9 = A2 (0.90.0): Modellstand je Advice-Snapshot
+#       (``model_identity``: ``model_id``/``model_version``/``trained_at``/
+#       ``forecast_version``/``origin``/``model_kind``/
+#       ``calibration_fingerprint``) — reine Provenienz für Historie und
+#       Alt/Neu-Vergleich, nie Teil der Kohorte. Rein additiv: Altzeilen
+#       erhalten ``model_identity: None``, alle übrigen Werte bleiben
+#       unverändert.
 # Jeder weitere Sprung: ``FEEDBACK_SCHEMA_VERSION`` anheben und eine
 # Schritt-Funktion in ``_STORE_MIGRATIONS`` ergänzen — nie wieder still.
-FEEDBACK_SCHEMA_VERSION = 8
+FEEDBACK_SCHEMA_VERSION = 9
 
 # Phase 0: Ablehnungscodes der €/P-Tabelle (``app/decide.py::_table_action``)
 # und ihre stabilen Text-Anker. Die Anker dienen ausschließlich der
@@ -583,6 +590,31 @@ def _migrate_store_v7_to_v8(store: dict[str, Any]) -> dict[str, Any]:
     return store
 
 
+def _migrate_store_v8_to_v9(store: dict[str, Any]) -> dict[str, Any]:
+    """8 → 9 (A2): Modellidentität je Snapshot — rein additiv.
+
+    Altzeilen kennen den Modellstand nicht; ihn aus heutigen Artefakten zu
+    erraten wäre eine rückwirkende Behauptung. Jeder Snapshot (inklusive
+    ``first_snapshot``/``last_snapshot``) erhält deshalb exakt
+    ``model_identity: None``, falls das Feld fehlt — keine Werte geändert,
+    keine Zeilen zusammengefasst, keine Reihenfolge angefasst.
+    """
+    for ep in store.get("episodes", []) or []:
+        if not isinstance(ep, dict):
+            continue
+        seen: list[dict[str, Any]] = []
+        for snap in ep.get("snapshots", []) or []:
+            if isinstance(snap, dict):
+                seen.append(snap)
+        for key in ("first_snapshot", "last_snapshot"):
+            snap = ep.get(key)
+            if isinstance(snap, dict) and all(snap is not prior for prior in seen):
+                seen.append(snap)
+        for snap in seen:
+            snap.setdefault("model_identity", None)
+    return store
+
+
 # Jeder Versionssprung genau eine Funktion; ``migrate_store`` läuft sie der
 # Reihe nach ab. Schlüssel = Version, **von der** die Funktion hochführt.
 _STORE_MIGRATIONS = {
@@ -593,6 +625,7 @@ _STORE_MIGRATIONS = {
     5: _migrate_store_v5_to_v6,
     6: _migrate_store_v6_to_v7,
     7: _migrate_store_v7_to_v8,
+    8: _migrate_store_v8_to_v9,
 }
 
 
@@ -1899,6 +1932,16 @@ def record_snapshot(
             "gate_context": gate_context,
             "regime_scenario_pending": bool(
                 snapshot_data.get("regime_scenario_pending")
+            ),
+            # A2 (Schema 9): Modellstand der wirklich verwendeten Prognose —
+            # reine Provenienz für Historie/Alt-Neu-Vergleich. Kein Bestandteil
+            # des Entscheidungskontextes: ``_same_decision_context`` hängt
+            # weiter nur an Aktion/Station/Fenster/Profil, und die Kohorte
+            # bleibt ``contract_id``.
+            "model_identity": (
+                dict(snapshot_data["model_identity"])
+                if isinstance(snapshot_data.get("model_identity"), dict)
+                else None
             ),
             # P4: strukturierte Begründung (dieselben Codes wie Web und Push).
             "reason_codes": [

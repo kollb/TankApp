@@ -321,7 +321,7 @@ def test_store_migration_v7_to_v8_reconstructs_codes_without_guessing():
         "fills": [],
     }
     store = migrate_store(legacy)
-    assert store["schema_version"] == FEEDBACK_SCHEMA_VERSION == 8
+    assert store["schema_version"] == FEEDBACK_SCHEMA_VERSION
     a, b, c = store["episodes"][0]["snapshots"]
     assert a["decline_code"] == "no_anchor"
     assert b["decline_code"] is None

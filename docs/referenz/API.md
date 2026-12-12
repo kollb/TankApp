@@ -94,6 +94,7 @@
 - [Forecast](#forecast)
   - [Forecast-Messfelder (B0, seit 0.56.0)](#forecast-messfelder-b0-seit-0560)
 - [Last Forecasts (RP2)](#last-forecasts-rp2)
+- [Model History (A, seit 0.90.0)](#model-history-a-seit-0900)
 - [Heatmap (B3.9)](#heatmap-b39)
 - [Selection / Meine Stationen (B3.10)](#selection--meine-stationen-b310)
 - [Collector Status (B3.11)](#collector-status-b311)
@@ -1045,6 +1046,11 @@ Antwort:
              "verified": true, "verified_count": 13, "unverified_count": 1,
              "verified_newest_at": "2026-09-17T01:30:04+00:00"},
   "selection": {"published_at": "...", "count": 20},
+  "model_history": {"ok": true, "generation": "001797027600000-7debdcd7",
+                    "last_attempt_at": "2026-09-18T10:00:03+00:00",
+                    "last_ok_at": "2026-09-18T10:00:03+00:00",
+                    "error_code": null},
+  "history_write_failed": false,
   "collector": {
     "available": true,
     "source": "nas",
@@ -1066,6 +1072,15 @@ Antwort:
 `ops/nas/app/compose.yml` reicht die Variable als Build-Argument durch, der
 CI-Job `nas-image` setzt `$GITHUB_SHA`. Beide Werte stehen im GUI-Footer; sie beantworten bei drei
 Oberflächen (NAS, RP2-Proxy/Fallback, Pi) die Frage „was läuft hier?“.
+
+**`model_history` / `history_write_failed`** (A, 0.90.0): Schreibzustand der
+Modellstand-Historie (`data/runtime/model-history.sqlite3`). Die Historie ist
+Beobachtung, keine Publikationsbedingung — ein Fehler lässt `current.json`
+unberührt und den Lauf grün, steht aber hier sichtbar statt nur im Job-Log.
+Fehlt die Zustandsdatei (noch kein Versuch): `model_history = {"ok": null}`
+und `history_write_failed: false`. `history_write_failed` ist genau dann
+`true`, wenn `ok == false`; `last_ok_at` überlebt Fehler und nennt den
+zuletzt erfolgreichen Schreibversuch.
 
 **`publication`** (O22, 0.44.0; aufgeteilt seit 0.49.0): Größe und Lesbarkeit
 der Veröffentlichung der Prognosen (`data/runtime/engine/`) — die Stations-
@@ -1451,6 +1466,57 @@ Anzeige-Gründe, keine Entscheidungsfreigabe — `decision_ready` bleibt
 Einträge (fehlende `station_id`/`fuel`) bereits vor dem Schreiben und
 begrenzt die Antwortgröße. Details:
 [RP2.md](../betrieb/RP2.md#fallback-api-und-umschaltzeiten).
+
+## Model History (A, seit 0.90.0)
+
+Drei reine Leserouten auf `data/runtime/model-history.sqlite3`
+(Append-only, WAL; siehe [Architektur](../architektur/ARCHITEKTUR.md)).
+Die Historie ist **Provenienz** — welches Modell wann trainiert wurde und
+welche Prognose wann veröffentlicht wurde — und die Grundlage für den
+Alt/Neu/Ist-Vergleich im Labor. Sie ist **keine** Modellgüte-Aussage und
+keine Freigabe; die Kohorte für Gate und Kalibrierung bleibt
+`contract_id` ([ENGINE](ENGINE.md#modellstand-identität-seit-0900)).
+Keine dieser Routen ist revalidiert (kein 304 aus `data_version()`).
+
+`GET /api/v1/model_history?fuel=e10&city=Frankfurt&station_id=uuid&limit=12`
+
+- Filter `fuel`/`city`/`station_id` selektieren die Modellzeilen über ihre
+  Stationsidentität (Kraftstoff groß-/kleinschreibungsunabhängig);
+  Generationen sind laufweit und werden nicht gefiltert.
+- `limit`: 1–500, Default 200 (je Liste).
+- Antwort:
+  `{"generated_at", "models": [{model_id, model_version, trained_at, origin, model_kind, contract_id, app_version, legacy, metrics}], "generations": [{generation, published_at, origin, forecast_version, calibrated, decision_ready, row_count}], "error_code": null}`
+- `model_id: null` + `legacy: true` kennzeichnet Altbestand vor 0.90.0
+  (kein Fit-ID-Feld) — ehrlich benannt, nicht nachträglich erfunden.
+
+`GET /api/v1/model_history/points?model_id=mid_…|generation=…&city=…&station_id=…&fuel=…`
+
+- Pflicht: `city`, `station_id`, `fuel` sowie **entweder** `model_id`
+  (jüngste Generation dieses Fits) **oder** `generation`.
+- Antwort:
+  `{"model_id", "generation", "points", "points_3d", "points_7d", "provenance": {…}, "error_code": null}`
+  — gespeicherte JSON-Roundtrips, exakt wie geschrieben; fehlende Horizonte
+  sind `[]`, `provenance` kommt als Objekt.
+- Fehler: `invalid_query` (400), `history_not_available` (keine DB),
+  `snapshot_not_found` (kein Eintrag für diese Station), `history_schema_too_new`.
+
+`GET /api/v1/model_history/compare?model_id_a=mid_…&model_id_b=mid_…&city=…&station_id=…&fuel=…&hours=24`
+
+- `hours`: 24|72|168 (Default 24) — wählt die gespeicherte Kurve.
+- Vertrag: nur **gemeinsame** Zeitstempel mit endlichem `q50` beider Kurven
+  **und** endlichem Ist-Preis (`series`, letzte 168 h) zählen;
+  `mae_ct`/`rmse_ct` in ct/L mit voller Genauigkeit (Rundung erst in der
+  GUI); `delta = B − A` (positiv = B schlechter, Vorzeichen nie versteckt).
+  Unter zwei gemeinsamen Punkten gibt es keine Zahl, sondern
+  `error_code: "insufficient_overlap"` mit allen Kennzahlen `null` und
+  `window: null` — nichts geschätzt, nichts aufgefüllt. Bei leerer
+  Schnittmenge wird `series` **nicht** abgefragt.
+- Antwort (Erfolg):
+  `{"window": {from, to, n}, "models": [{model_id, model_version, trained_at, origin, mae_ct, rmse_ct, n}, …], "delta": {mae_ct, rmse_ct}, "actual_source": "series", "error_code": null}`
+- Weitere Codes (HTTP 200): `same_model` (`model_id_a == model_id_b`),
+  `model_not_found` (beide Modelle müssen in der DB existieren),
+  `insufficient_overlap`, `history_not_available`, `history_schema_too_new`.
+  `invalid_query` (fehlende Pflichtfelder, unbekanntes `hours`) liefert 400.
 
 ## Heatmap (B3.9)
 
