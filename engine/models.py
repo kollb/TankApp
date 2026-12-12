@@ -613,7 +613,7 @@ def level_drift_sigma(
     return detail
 
 
-def _path_median(paths: np.ndarray) -> np.ndarray:
+def _path_median(paths: np.ndarray, *, overwrite_input: bool = False) -> np.ndarray:
     """Spaltenweise Median der Pfade; ungestützte (All-NaN-)Spalten bleiben NaN.
 
     ``np.nanmedian`` kostet auf dem Vollraster (2000 Pfade × 7 Tage) ein
@@ -621,20 +621,35 @@ def _path_median(paths: np.ndarray) -> np.ndarray:
     Gemischte Spalten sind selten (Lücken entstehen spaltenweise), deshalb
     läuft der schnelle Weg über die vollständig endlichen Spalten und nur der
     Rest über ``np.nanmedian`` — gleiches Ergebnis, ein Bruchteil der Zeit.
+
+    ``overwrite_input=True`` erlaubt NumPy, die Eingabe zu verbrauchen (nur
+    für wegwerfbare Zwischenpuffer wie ``paths + level_drift``); das spart
+    die Kopie vor dem Partitionieren. Das Ergebnis ist bitgleich — dieselben
+    Ordnungsstatistiken, nur ohne Kopie. Die Eingabe darf danach nicht mehr
+    verwendet werden.
     """
     if paths.size == 0:
         return np.array([], dtype=float)
     pure = np.isfinite(paths).all(axis=0)
     medians = np.full(paths.shape[1], np.nan, dtype=float)
+    if pure.all():
+        # B3: Kein gemischtes Schema nötig — ohne ``paths[:, pure]``-Kopie
+        # direkt auf dem (ggf. wegwerfbaren) Puffer rechnen.
+        medians[:] = np.median(paths, axis=0, overwrite_input=overwrite_input)
+        return medians
     if pure.any():
-        medians[pure] = np.median(paths[:, pure], axis=0)
+        block = paths[:, pure]
+        medians[pure] = np.median(block, axis=0, overwrite_input=overwrite_input)
     mixed = ~pure
     if mixed.any():
+        block = paths[:, mixed]
         with warnings.catch_warnings():
             warnings.filterwarnings(
                 "ignore", message="All-NaN slice encountered", category=RuntimeWarning
             )
-            medians[mixed] = np.nanmedian(paths[:, mixed], axis=0)
+            medians[mixed] = np.nanmedian(
+                block, axis=0, overwrite_input=overwrite_input
+            )
     return medians
 
 
@@ -2994,7 +3009,14 @@ def _fast_path_quantiles(
     pure_finite = np.isfinite(paths).all(axis=0)
     mixed |= ~any_nan & ~pure_finite
     if pure_finite.any():
-        sub = np.sort(paths[:, pure_finite], axis=0)
+        # B3: Bei vollständig endlichen Spalten (Normalfall) direkt sortieren
+        # — die ``paths[:, pure_finite]``-Kopie entfällt; dieselben
+        # Spalten-Werte, nur ohne Zwischenpuffer.
+        sub = (
+            np.sort(paths, axis=0)
+            if pure_finite.all()
+            else np.sort(paths[:, pure_finite], axis=0)
+        )
         v_idx = qs * (n_samples - 1)
         lo = np.floor(v_idx).astype(np.intp)
         hi = np.ceil(v_idx).astype(np.intp)
@@ -3296,7 +3318,21 @@ def predict(
             "adaptive_level_eur": level,
         }
     supported = (counts[slot] >= cfg.min_slot_days) & ~rare_outlier[slot]
-    paths = np.full((cfg.bootstrap_samples, len(index)), np.nan)
+    policy_norm = (missingness_policy or MISSINGNESS_POLICY_DEFAULT).strip().lower()
+    if policy_norm not in MISSINGNESS_POLICIES:
+        raise ValueError(
+            f"Unbekannte Missingness-Policy {missingness_policy!r}; erlaubt: {MISSINGNESS_POLICIES}."
+        )
+    # B3: Der NaN-Vorbelegungs-Puffer (bootstrap_samples × index, float64)
+    # ist nur im ``coherent_block``-Zweig nötig. ``zero_fill``/``no_release``
+    # bauen die Pfade weiter unten direkt im ``drawn_all``-Block auf — das
+    # spart den zweiten gleich großen Puffer im Peak (Parität: dieselben
+    # Rechenoperationen, nur ohne die tote Vorbelegung).
+    paths = (
+        np.full((cfg.bootstrap_samples, len(index)), np.nan)
+        if policy_norm == "coherent_block"
+        else None
+    )
     # A21-B5.2 (#212): Wirkungsmessung der Residuen-Auffüllung je Zeitpunkt.
     effective_draws = np.full(len(index), int(cfg.bootstrap_samples), dtype=int)
     null_fill_share = np.zeros(len(index), dtype=float)
@@ -3345,11 +3381,6 @@ def predict(
         )
         if offset_values.size == len(block) and np.isfinite(offset_values).all():
             level_extra = offset_values[day_draws][:, day_codes]
-    policy_norm = (missingness_policy or MISSINGNESS_POLICY_DEFAULT).strip().lower()
-    if policy_norm not in MISSINGNESS_POLICIES:
-        raise ValueError(
-            f"Unbekannte Missingness-Policy {missingness_policy!r}; erlaubt: {MISSINGNESS_POLICIES}."
-        )
     if policy_norm != "coherent_block":
         # ``zero_fill`` und ``no_release`` füllen beide je Zelle mit 0 auf und
         # unterscheiden sich nur in der Freigabeschwelle — das lässt sich als
@@ -3369,7 +3400,17 @@ def predict(
             null_fills.astype(float) / n_samp if n_samp else null_fills.astype(float)
         )
         release_ok = effective_draws >= min_eff
-        paths = point[None, :] + np.where(missing_all, 0.0, drawn_all) + level_extra
+        # B3: Aufbau im ``drawn_all``-Puffer statt als Kette von
+        # Teil-Ergebnissen (``np.where`` + zwei Summen-Arrays à
+        # bootstrap_samples × index). ``0.0`` an den Lücken und die
+        # anschließenden In-Place-Summen liefern dieselben Bits wie
+        # ``point + np.where(...) + level_extra`` — IEEE-Addition ist
+        # kommutativ, die Klammerung (linksassoziiert) bleibt erhalten.
+        drawn_all[missing_all] = 0.0
+        del missing_all
+        drawn_all += point[None, :]
+        drawn_all += level_extra
+        paths = drawn_all
     else:
         # ``coherent_block`` verwirft gezogene Tage **zeilenweise** (ein Tag
         # mit irgendeiner Lücke wird ganz zu Struktur) — das ist keine
@@ -3387,6 +3428,10 @@ def predict(
             null_fill_share[positions] = miss_info["null_fill_share"]
             release_ok[positions] = miss_info["release_ok"]
             paths[:, positions] = point[positions] + drawn + level_extra[:, positions]
+    # B3: ``level_extra`` (bootstrap_samples × index) wird in keinem Zweig
+    # mehr gebraucht — vor Projektion/Quantilen freigeben, damit der Puffer
+    # nicht den Peak trägt.
+    del level_extra
     # Feinschliff Phase 2: horizontabhängige Niveau-Drift-Unsicherheit. Der
     # adaptive Anker misst das Niveau am Cutoff (ΔL_t); ob es bis +6 h noch
     # wandert, steckte bisher nur in den Tagesblöcken — und die sind
@@ -3441,14 +3486,18 @@ def predict(
         # Ziehung zentriert; die anschließende Projektion fängt auf, was der
         # (stetige) Versatz an Monotonie kostet.
         median_before = _path_median(paths)
-        median_after = _path_median(paths + level_drift)
+        # B3: Die Summe ist ein Wegwerf-Puffer — ``overwrite_input`` spart
+        # die Median-Kopie darauf (bitgleich, dieselben Ordnungsstatistiken).
+        median_after = _path_median(paths + level_drift, overwrite_input=True)
         center = np.where(
             np.isfinite(median_before) & np.isfinite(median_after),
             median_before - median_after,
             0.0,
         )
         level_drift = level_drift + center[None, :]
-        paths = paths + level_drift
+        # B3: In-Place — spart ein zweites volles Pfad-Array im Peak;
+        # dieselbe Elementweise-Addition, also bitgleich.
+        paths += level_drift
     if sparse_or_rare_slot.any():
         paths[:, sparse_or_rare_slot] = np.nan
     # Die 12-Uhr-Regel gilt für jedes Szenario, nicht nur für den Median.

@@ -137,6 +137,12 @@ def _fixture_retention_clock(request, monkeypatch):
         "test_a21_b5_gate_context": "NOW",
         "test_b4": "NOW",
         "test_o29_window_push": "DAY",
+        # O1: Die festen Belegdaten (13./14.09.2026) lagen beim Schreiben
+        # innerhalb der 90-Tage-Retention; ab dem 12.12.2026 archiviert die
+        # echte Uhr den Beleg sofort nach dem Schreiben, und ``void_fill``
+        # findet ihn nur noch im heißen Store nicht mehr. Dieselbe Uhr wie
+        # die übrigen Szenario-Tests, sonst ist diese Datei eine Zeitbombe.
+        "test_o1_clock_hour": "NOW",
     }
     name = request.module.__name__.rsplit(".", 1)[-1]
     clock_name = modules.get(name)

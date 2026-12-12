@@ -494,6 +494,7 @@ def run_backtest(
     shared_draws: bool = True,
     day_pair: bool = True,
     horizon_rows: bool = False,
+    fold_cache=None,
 ) -> tuple[dict, pd.DataFrame]:
     """Rolling-Origin-Backtest über ``days`` lokale Tage bis ``until`` (exklusiv).
 
@@ -513,6 +514,17 @@ def run_backtest(
     24-h-Zeilen tragen 0) — die PIT-Paare aller drei Horizonte landen so in
     ``predictions.csv.gz``. Der Bericht ist davon unabhängig; Default aus,
     damit ``rows`` für bestehende Aufrufer die 24-h-Zeilen bleiben.
+
+    ``fold_cache`` (B1): optionaler Duck-Typ mit ``get(origin)`` /
+    ``put(origin, payload)``; ein Store darf zusätzlich ``accepts(item)``
+    anbieten (Schutz bei mehreren Serien in einem Aufruf). Ein Treffer
+    rekonstruiert den Fold vollständig aus dem Cache (Fold-Dict,
+    Entscheidungszeile, bewertete Zeilen aller Horizonte mit gespeicherten
+    dtypes, Horizont-Zähler) statt ihn neu zu rechnen; ``fold["cached"] =
+    True`` weist das im Bericht aus. ``put`` läuft nur bei erfolgreicher
+    Fold-Berechnung, Schreibfehler (``OSError``) werden geschluckt — der
+    Cache ist Beschleunigung, keine Voraussetzung. Default ``None`` ist
+    exakt das heutige Verhalten.
     """
     kind = (kind or "harmonic_ar2").strip().lower()
     if kind not in ("harmonic_ar2", "profile_ar2", "ensemble"):
@@ -575,8 +587,69 @@ def run_backtest(
     for item in series:
         # B0: Kanten dieser Sorte (oder aller Sorten) — Marker je Fold/Zeile.
         station_breaks = regime_breaks_utc(cfg, item.fuel)
+        # B1: Ein Fold-Cache ist je Station gebaut (eine Ablage je
+        # Kraftstoff). ``accepts`` verhindert, dass ein Store einer anderen
+        # Serie Folds liest oder schreibt; ohne die Methode gilt der Store
+        # für jede Serie (Duck-Typ, produktiv immer stationsgleich).
+        item_cache = None
+        if fold_cache is not None:
+            accepts = getattr(fold_cache, "accepts", None)
+            if accepts is None or accepts(item):
+                item_cache = fold_cache
         for local_origin in origins:
             origin = local_origin.tz_convert("UTC")
+            if item_cache is not None:
+                cached = item_cache.get(origin)
+                if cached is not None:
+                    # Erst vollständig rekonstruieren, dann anhängen: ein
+                    # defekter Eintrag darf keinen halben Fold hinterlassen.
+                    try:
+                        cached_fold = {**cached["fold"], "cached": True}
+                        cached_decision_rows = list(cached.get("decision_rows") or [])
+                        cached_skipped = int(cached.get("decision_skipped") or 0)
+                        cached_records = cached.get("predictions") or []
+                        cached_dtypes = cached.get("predictions_dtypes") or {}
+                        cached_daily = (
+                            pd.DataFrame(cached_records).astype(cached_dtypes)
+                            if cached_records
+                            else None
+                        )
+                        cached_horizon_records = cached.get("horizon_predictions") or {}
+                        cached_horizon_dtypes = (
+                            cached.get("horizon_predictions_dtypes") or {}
+                        )
+                        cached_horizon_frames = {}
+                        for horizon_hours in HORIZON_HOURS:
+                            records_h = (
+                                cached_horizon_records.get(str(horizon_hours)) or []
+                            )
+                            cached_horizon_frames[horizon_hours] = (
+                                pd.DataFrame(records_h).astype(
+                                    cached_horizon_dtypes.get(str(horizon_hours)) or {}
+                                )
+                                if records_h
+                                else None
+                            )
+                        cached_counts = cached.get("horizon_folds") or {}
+                    except (KeyError, TypeError, ValueError):
+                        cached = None  # unbrauchbarer Eintrag: neu rechnen
+                    if cached is not None:
+                        folds.append(cached_fold)
+                        decision_rows.extend(cached_decision_rows)
+                        decision_skipped += cached_skipped
+                        if cached_daily is not None:
+                            predictions.append(cached_daily)
+                        for horizon_hours, frame_h in cached_horizon_frames.items():
+                            if frame_h is not None:
+                                horizon_predictions[horizon_hours].append(frame_h)
+                        for horizon_hours in HORIZON_HOURS:
+                            for key, value in (
+                                cached_counts.get(str(horizon_hours)) or {}
+                            ).items():
+                                horizon_folds[horizon_hours][key] = (
+                                    horizon_folds[horizon_hours].get(key, 0) + value
+                                )
+                        continue
             stop = (local_origin + pd.DateOffset(days=1)).tz_convert("UTC")
             target = pd.date_range(
                 origin, stop, freq=f"{cfg.step_minutes}min", inclusive="left"
@@ -631,8 +704,13 @@ def run_backtest(
             )
             if decision is None:
                 decision_skipped += 1
+                fold_decision_rows = []
+                fold_skipped = 1
             else:
-                decision_rows.append({**item.identity(), **decision})
+                decision_entry = {**item.identity(), **decision}
+                decision_rows.append(decision_entry)
+                fold_decision_rows = [decision_entry]
+                fold_skipped = 0
             # Same support for every comparison. Engine-added fill is never
             # scored as truth. Legacy inputs may already contain reconstructed
             # rows; keep that provenance explicit and block live-evidence gates.
@@ -696,6 +774,20 @@ def run_backtest(
             )
             if len(rows):
                 predictions.append(rows)
+            # B1: Vor den Mehrtage-Fenstern Stand merken — der Fold-Cache
+            # speichert die **Deltas** dieses Folds (Frames und Zähler),
+            # nicht den kumulierten Stand der Liste.
+            fold_h_lengths = None
+            fold_h_counts_before = None
+            if item_cache is not None:
+                fold_h_lengths = {
+                    horizon_hours: len(frames)
+                    for horizon_hours, frames in horizon_predictions.items()
+                }
+                fold_h_counts_before = {
+                    horizon_hours: dict(counts)
+                    for horizon_hours, counts in horizon_folds.items()
+                }
             # Selbes Modell für die Mehrtage-Fenster; die 12-Uhr-Projektion
             # und die AR-Fortsetzung laufen über dasselbe Raster wie live.
             for horizon_hours in HORIZON_HOURS:
@@ -754,6 +846,55 @@ def run_backtest(
                 )
                 horizon_predictions[horizon_hours].append(h_rows)
                 horizon_folds[horizon_hours]["evaluated"] += 1
+            # B1: Fold abschließen — nur bei erfolgreicher Berechnung
+            # speichern (der Skipped-Pfad oben hat schon ``continue``
+            # gemacht), Schreibfehler dürfen den Lauf nicht kippen.
+            if item_cache is not None:
+                horizon_records: dict[str, list] = {}
+                horizon_dtypes: dict[str, dict] = {}
+                horizon_counts: dict[str, dict] = {}
+                for horizon_hours in HORIZON_HOURS:
+                    frames_h = horizon_predictions[horizon_hours][
+                        (fold_h_lengths or {}).get(horizon_hours, 0) :
+                    ]
+                    horizon_records[str(horizon_hours)] = [
+                        record
+                        for frame_h in frames_h
+                        for record in frame_h.to_dict("records")
+                    ]
+                    horizon_dtypes[str(horizon_hours)] = (
+                        {
+                            column: str(dtype)
+                            for column, dtype in frames_h[0].dtypes.items()
+                        }
+                        if frames_h
+                        else {}
+                    )
+                    before_h = (fold_h_counts_before or {}).get(horizon_hours, {})
+                    horizon_counts[str(horizon_hours)] = {
+                        key: value - before_h.get(key, 0)
+                        for key, value in horizon_folds[horizon_hours].items()
+                    }
+                fold_payload = {
+                    "fold": folds[-1],
+                    "decision_rows": fold_decision_rows,
+                    "decision_skipped": fold_skipped,
+                    "predictions": rows.to_dict("records") if len(rows) else [],
+                    "predictions_dtypes": (
+                        {column: str(dtype) for column, dtype in rows.dtypes.items()}
+                        if len(rows)
+                        else {}
+                    ),
+                    "horizon_predictions": horizon_records,
+                    "horizon_predictions_dtypes": horizon_dtypes,
+                    "horizon_folds": horizon_counts,
+                }
+                try:
+                    item_cache.put(origin, fold_payload)
+                except OSError:
+                    # Cache ist Beschleunigung, keine Voraussetzung:
+                    # voller/readonly Datenträger darf den Lauf nicht kippen.
+                    pass
     rows = pd.concat(predictions, ignore_index=True) if predictions else pd.DataFrame()
     aggregate = metrics(rows)
     horizon_report = {}

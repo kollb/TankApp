@@ -23,6 +23,7 @@
 - [Modell fitten](#5-modell-fitten-und-prognose-erzeugen)
 - [Messgrundlagen B0](#messgrundlagen-b0-seit-0560)
 - [Modellstand-Identität (seit 0.90.0)](#modellstand-identität-seit-0900)
+- [Fold-Cache-Vertrag (seit 0.90.0)](#fold-cache-vertrag-seit-0900)
 - [Modell-Vertragsmatrix M1](#modell-vertragsmatrix-m1-seit-0700)
 - [Signierter Nutzen (Phase 3, WP1)](#signierter-nutzen-phase-3-wp1-seit-0860)
 - [Erreichbares Fenster-Quantil (Phase 3, WP2)](#erreichbares-fenster-quantil-phase-3-wp2-seit-0860)
@@ -995,6 +996,60 @@ jeder Refit die Kohorte und vernichtet die Lernstand-Evidenz); sie ist
 Anzeige-/Vergleichs-Provenienz für die Modellstand-Historie
 (`data/runtime/model-history.sqlite3`, [API](API.md#model-history-a-seit-0900))
 und steht zusätzlich im Ledger-Snapshot (`model_identity`, Schema 9).
+
+## Fold-Cache-Vertrag (seit 0.90.0)
+
+Der inkrementelle Fold-Cache beschleunigt den 21-Tage-Backtest: Folds, die
+unter **identischen Daten und identischem Fenster** schon gerechnet wurden,
+werden aus einer JSON-Datei je Station/Kraftstoff wiederverwendet. Er
+ändert **keine fachliche Zahl** — kalte und warme Läufe liefern denselben
+Bericht (bitweise, `fold["cached"]` ausgenommen), verifiziert durch
+`tests/test_backtest_fold_cache.py` und das Gate
+`bench_model_runtime.py --mode fold-cache`.
+
+### Vertragsfelder (`app/backtest_cache.py`)
+
+| Konstante/Funktion | Vertrag |
+|---|---|
+| `CACHE_SCHEMA_VERSION = 8` | Schema-Version des Gesamt-Caches; **jeder** Cache-Eintrag (Tages- und Fold-Cache) trägt sie. Einträge mit abweichender Zahl gelten als Miss — auch alte oder defekte Dateien. Die erste Speicherung nach einem Miss überschreibt die Datei |
+| `FOLD_CACHE_SUBDIR = "folds"` | Unterverzeichnis unter dem Cache-Verzeichnis; Datei `<fuel>-<sha24>.json` |
+| `FOLD_HORIZON_SPAN = timedelta(hours=192)` | Bewertungsfenster eines Folds: `scoring_end = min(end_utc, origin + 192 h)` — die Auswertung eines Folds endet frühestens 192 h nach dessen Origin, auch wenn der Lauf weiterläuft |
+| `fold_cache_path(directory, fuel, fingerprint)` | Pfad ohne `origin` — derselbe Speicherplatz für alle Folds eines Kraftstoffs; die Fingerprint-Prüfung trennt die Folds |
+| `fold_fingerprint(...)` | sha256 über den Header (`cache_schema`, `engine_schema`, numpy/pandas-Version, Item-Identität, `origin`, `scoring_end`, `config`, `model_kind`, `shared_draws`, `day_pair`) plus `fit_digest` (Frame bis `origin`) und `score_digest` (Frame bis `scoring_end`). Jede Vergangenheits- oder Fensteränderung erzeugt einen anderen Fingerprint → Neuberechnung |
+| `load_fold` / `store_fold` | Lesen/Schreiben eines Fold-Dateieintrags; Payload-Keys sind in `FOLD_PAYLOAD_KEYS` festgelegt — `fold`, `decision_rows`, `decision_skipped`, `predictions`, `predictions_dtypes`, `horizon_predictions`, `horizon_predictions_dtypes`, `horizon_folds`. Die `_dtypes`-Karten je Pfad stellen den JSON-Roundtrip bitgleich her; fehlt einer der acht Schlüssel, gilt der Eintrag als unbrauchbar |
+| `FoldStore` | Duck-typierter Store: `accepts(item)`, `get(key)`, `put(key, payload)`. Konstruktor `FoldStore(directory, item, cfg, *, end, model_kind, shared_draws, day_pair)` — **`end` ist Pflicht**: der Store gehört immer zu genau einem Lauf-Stand. `scoring_end = min(self.end, origin + FOLD_HORIZON_SPAN)` |
+
+### Nutzung in `run_backtest` (`engine/backtest.py`)
+
+- Parameter `fold_cache=None` (Default: unveränderte Rechnung ohne Cache);
+  `app/model_jobs.py::_backtest` baut je Lauf einen frischen `FoldStore`
+  mit `end=end_local` und reicht ihn weiter.
+- **Hit:** Der Fold-Block wird erst vollständig im `try` rekonstruiert und
+  erst danach angehängt (`continue`) — ein defekter Eintrag führt zur
+  Neuberechnung, nie zu einem halben Fold.
+- **Miss** (Schema ≠ 8, Fingerprint-Mismatch, unlesbare Datei): Rechnung wie
+  bisher; nur Erfolgsfolds werden gespeichert (Skip-Folds mit
+  `ValueError` laufen vorher `continue`).
+- **Put:** Am Fold-Ende, `OSError` wird geschluckt — ein voller/datensatz-
+  geschützter Speicher lässt den Lauf fehlschlagen-frei weiterrechnen.
+- `fold["cached"]` steht **nur** im Fold-Dict des Berichts; die Paritäts-
+  Prüfung im Bench strippt es (`_strip_report`), Produktionsvergleiche
+  achten darauf, es nicht mitzuführen.
+
+### Messstand (0.90.0, synthetik 4 Stationen × 21 Tage)
+
+Belege: `runtime/bench/fold-before.json` (Baseline) und
+`runtime/bench/fold-after.json` (Paket B).
+
+| Lauf | Dauer | Folds wiederverwendet |
+|---|---|---|
+| kalt (Store schreibt 84 Folds) | 49,3 s | 0 |
+| warm (+1 Tag) | **21,1 s** (0,43 × kalt ≤ 0,45) | 52 (13 von 21 je Station) |
+| Referenz ohne Store | 38,3 s (Baseline 36,76 s) | — |
+
+Parität warm == Referenz == kalt: `b09388d2…` (identisch zur Baseline).
+Details und Gates in
+[QUALITAET](../entwicklung/QUALITAET.md#rechenpfad-paket-b-0900-vorhernachher).
 
 ## Modell-Vertragsmatrix (M1, seit 0.70.0)
 

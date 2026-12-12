@@ -4,10 +4,11 @@ Alle nennenswerten Änderungen ab jetzt. Format lose an
 [Keep a Changelog](https://keepachangelog.com/de/1.1.0/) angelehnt;
 Version folgt [Semantic Versioning](https://semver.org/lang/de/).
 
-## [0.90.0] – 2026-12-11
+## [0.90.0] – 2026-12-12
 
-**Modellstand nachvollziehbar — Herkunft statt Behauptung (Paket A;
-Paket B „Rechenpfad“ und C „GUI/RP2“ folgen in eigenen Schritten)**
+**Modellstand nachvollziehbar — Herkunft statt Behauptung (Paket A);
+Rechenpfad-Paket B „Backtest/Prognose beschleunigen, RAM senken“;
+Paket C „GUI/RP2“ folgt in einem eigenen Schritt)**
 
 - **A1 — Modellidentität im Fit.** `engine.models.fit` liefert
   `model_id` (deterministische Inhalts-ID: `mid_` + sha256 über
@@ -42,10 +43,46 @@ Paket B „Rechenpfad“ und C „GUI/RP2“ folgen in eigenen Schritten)**
   Ist-Preis, `delta = B − A`, und bei zu wenig Overlap
   `insufficient_overlap` statt einer geschätzten Zahl
   ([API](../referenz/API.md#model-history-a-seit-0900)).
+- **B0 — Messbasis Rechenpfad.** Neues Tool
+  `ops/quality/bench_model_runtime.py` mit den Modi `pava`, `peak-ram`,
+  `read-path` und `fold-cache`; je Modus Paritäts-Hash, Golden-Artefakte
+  unter `runtime/bench/` (gitignored) und ausführbare Gates
+  (`--min-speedup`, `--max-peak-mb`, `--max-warm-ratio`), vor jeder
+  Messung gegen den Basis-Commit.
+- **B1 — Inkrementeller Fold-Cache.** `CACHE_SCHEMA_VERSION` 8,
+  Unterverzeichnis `folds/`, Bewertungsfenster
+  `scoring_end = min(end, origin + 192 h)`, `fold_fingerprint` mit
+  Fit-/Score-Digest und `FoldStore` (Duck-Typ, über
+  `run_backtest(fold_cache=…)`, in `app/model_jobs._backtest` je Lauf frisch
+  mit `end=end_local` gebaut). Gemessen (4 Stationen × 21 Tage): warm
+  **21,1 s** statt 49,3 s kalt (0,43 × kalt ≤ 0,45), 13 von 21 Folds am
+  Folgetag wiederverwendet (`reused_folds` 52), Bericht bitgleich
+  (`b09388d2…`); Schema-7-Einträge, defekte Dateien und Schreibfehler
+  fallen sicher auf Neuberechnung zurück. Vertrag in der
+  [ENGINE](../referenz/ENGINE.md#fold-cache-vertrag-seit-0900), Abnahme in
+  `tests/test_backtest_fold_cache.py`.
+- **B2 — verworfen.** Für die PAVA-Beschleunigung war genau einer von drei
+  Kandidaten erlaubt; kontrolliert interleaved gemessen erreichte keiner
+  die geforderten 1,3× (K1 0,90×, K2 1,03×, K3 1,15× — alle bitgleich).
+  `engine/models.py` ist unverändert, Zahlen und Messfalle in
+  [LUECKEN](../planung/LUECKEN.md#verworfene-performance-kandidaten-paket-b-0900).
+- **B3 — Peak-RAM der Prognose halbiert.** `predict()` baut die Pfade im
+  `drawn_all`-Puffer statt in einer Kette von Teil-Resultaten, gibt
+  `level_extra` vor Projektion/Quantilen frei, rechnet die Niveau-Drift
+  in-place und verzichtet auf Zwischenkopien in `_path_median`
+  (`overwrite_input` für Wegwerf-Puffer) und `_fast_path_quantiles`.
+  Gemessen (`fit()` + `predict(168 h)`, tracemalloc): **252,16 →
+  125,25 MiB** bei exakt gleicher Parität (`ae07ecbc…`); Gate < 150 MiB.
+- **B4 — nur Messung.** Read-Path kalt p50/p95 **26,50 / 43,98 ms**
+  (Baseline 27,47 / 48,50 ms), warm p50 0,047 ms — unter der
+  300-ms-Schwelle, also keine
+  Lücke und kein Code.
 - **Kein Lernstand angefasst:** Kalibrierung, Conformal, Settlement,
   Personalisierung, Profile und die Entscheidungslogik sind unverändert;
   die Historie ist Provenienz, keine Modellgüte und keine Freigabe
-  ([LUECKEN](../planung/LUECKEN.md)).
+  ([LUECKEN](../planung/LUECKEN.md)). Backtest- und Prognosezahlen sind
+  vor/nach Paket B bitgleich (Vorher/Nachher in
+  [QUALITAET](../entwicklung/QUALITAET.md#rechenpfad-paket-b-0900-vorhernachher)).
 
 ## [0.89.0] – 2026-12-06
 
