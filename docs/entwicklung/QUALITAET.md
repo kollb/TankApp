@@ -438,7 +438,28 @@ der Änderung.
 | Peak-RAM `fit()` + `predict(168 h)`, tracemalloc | 252,16 MiB · Parität `ae07ecbc…` (`peak-before.json`) | **125,25 MiB** · Parität `ae07ecbc…` (`peak-after.json`) | < 150 MiB ✓ |
 | Read-Path kalt (p50 / p95), warm (p50) | 27,47 / 48,50 ms · 0,048 ms · `5c11c0ba…` (`read-before.json`) | **26,50 / 43,98 ms** · 0,047 ms · `5c11c0ba…` (`read-after.json`) | B4 nur Messung: p95 ≤ 300 ms → kein LUECKEN-Eintrag |
 | 21-Tage-Backtest, kalt (Fold-Store schreibt) | 36,57 s, Referenz 36,76 s (`fold-before.json`) | 49,3 s (`fold-after.json`) | B1: Schreiblast des Stores |
-| 21-Tage-Backtest, warm (+1 Tag, 13/21 Folds wiederverwendet) | — (B0 ohne Fold-Cache) | **21,1 s** (0,43 × kalt) · `reused_folds` 52 (4 Stationen) · Parität `b09388d2…` | warm ≤ 0,45 × kalt ✓ + Parität ✓ |
+| 21-Tage-Backtest, warm (+1 Tag, 13/21 Folds wiederverwendet) | — (B0 ohne Fold-Cache) | **21,1 s** (0,43 × kalt, nur 0,55 × der ungecachten Referenz) · `reused_folds` 52 (4 Stationen) · Parität `b09388d2…` | warm ≤ 0,45 × kalt ✓ + Parität ✓ |
+
+**B1 nennt zwei Verhältnisse, nicht eins.** Das Gate `warm ≤ 0,45 × kalt`
+rechnet gegen den kalten Lauf **derselben** Cache-Implementierung — und der
+zahlt die Schreiblast des Fold-Stores (49,3 s kalt mit Schreiblast;
+Referenz ohne Store 38,3 s, s.
+[ENGINE](../referenz/ENGINE.md#fold-cache-vertrag-seit-0900); warm 21,1 s).
+Der tägliche Gewinn gegen den ungecachten Lauf ist deshalb **0,55 ×
+(1,8 ×)** — 21,1 s gegenüber 38,3 s —, nicht 0,43 ×; 0,43 × (21,1/49,3)
+gilt nur gegen kalt mit Schreiblast. Eine Nachmessung derselben Kette
+(numpy 2.5.5/pandas 3.1.2) bestätigt die Verhältnisse: 45,4 s kalt mit
+Schreiblast, 35,6 s ungecached, 19,5 s warm → 0,43 × kalt und 0,55 ×
+ungecached (1,8 ×). „0,43 × von ungecached" wäre eine Überzeichnung.
+
+**Umgebung der Messwerte:** Die Paritäts-Hashes der Tabelle gehören zur
+Umgebung der Ausgangsmessung; Python/numpy/pandas und die Thread-Limits
+stehen im `env`-Block der `-before`/`-after`-Artefakte unter
+`runtime/bench/` (gitignored). Golden-Hashes sind umgebungsabhängig: eine
+Nachmessung mit numpy 2.5.5/pandas 3.1.2 liefert für `peak-ram`
+`dd1b23b4…` statt des hier dokumentierten `ae07ecbc…`. Maßgeblich für die
+Abnahme ist daher die exakte Gleichheit von vor/nach **in derselben
+Umgebung**, nicht der dokumentierte Kurzhash.
 
 Wiederholung der Gates (aus dem Repository-Root, `.venv`). Die `-before-`/
 `-after.json` unter `runtime/bench/` sind die persistierten Belege der
@@ -459,8 +480,9 @@ python ops/quality/bench_model_runtime.py --mode read-path \
 
 Die Parität der PAVA-Messung deckt B2 ein: Der B2-Lauf (drei Kandidaten,
 kontrolliert interleaved gemessen — 0,90× / 1,03× / 1,15×)
-verfehlte die 1,3×-Schwelle; `engine/models.py` wurde auf den
-Basis-Zustand zurückgesetzt. Die Zahlen und die Methode stehen in
+verfehlte die 1,3×-Schwelle; der PAVA-Zweig (`_isotonic_decreasing_rows`)
+wurde auf den Basis-Zustand zurückgesetzt (`engine/models.py` selbst ändert
+in Paket B durch B3 `predict()`). Die Zahlen und die Methode stehen in
 [LUECKEN](../planung/LUECKEN.md#verworfene-performance-kandidaten-paket-b-0900).
 Der Fold-Cache-Vertrag steht in der
 [ENGINE](../referenz/ENGINE.md#fold-cache-vertrag-seit-0900); die

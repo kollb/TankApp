@@ -56,15 +56,20 @@ Paket C „GUI/RP2“ folgt in einem eigenen Schritt)**
   `run_backtest(fold_cache=…)`, in `app/model_jobs._backtest` je Lauf frisch
   mit `end=end_local` gebaut). Gemessen (4 Stationen × 21 Tage): warm
   **21,1 s** statt 49,3 s kalt (0,43 × kalt ≤ 0,45), 13 von 21 Folds am
-  Folgetag wiederverwendet (`reused_folds` 52), Bericht bitgleich
-  (`b09388d2…`); Schema-7-Einträge, defekte Dateien und Schreibfehler
+  Folgetag wiederverwendet (`reused_folds` 52), Bericht identisch
+  (`b09388d2…`; Reihen bitgleich, publizierte Form byte-identisch — nur im
+  In-Memory-Report-Dict kann aus einer NaN-Metrik durch den
+  Cache-JSON-Roundtrip `None` werden); Schema-7-Einträge, defekte Dateien und
+  Schreibfehler
   fallen sicher auf Neuberechnung zurück. Vertrag in der
   [ENGINE](../referenz/ENGINE.md#fold-cache-vertrag-seit-0900), Abnahme in
   `tests/test_backtest_fold_cache.py`.
 - **B2 — verworfen.** Für die PAVA-Beschleunigung war genau einer von drei
   Kandidaten erlaubt; kontrolliert interleaved gemessen erreichte keiner
   die geforderten 1,3× (K1 0,90×, K2 1,03×, K3 1,15× — alle bitgleich).
-  `engine/models.py` ist unverändert, Zahlen und Messfalle in
+  Der PAVA-Zweig (`_isotonic_decreasing_rows`) ist unverändert —
+  `engine/models.py` selbst enthält als Ganzes nur die B3-Änderung an
+  `predict()` (siehe unten), Zahlen und Messfalle in
   [LUECKEN](../planung/LUECKEN.md#verworfene-performance-kandidaten-paket-b-0900).
 - **B3 — Peak-RAM der Prognose halbiert.** `predict()` baut die Pfade im
   `drawn_all`-Puffer statt in einer Kette von Teil-Resultaten, gibt
