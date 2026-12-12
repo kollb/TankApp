@@ -14,6 +14,7 @@ tests/test_b3_daypair.py
 tests/test_b5_replay_calibration.py
 tests/test_backtest.py
 tests/test_backtest_cache.py
+tests/test_backtest_fold_cache.py
 tests/test_bootstrap.py
 tests/test_cli.py
 tests/test_data.py

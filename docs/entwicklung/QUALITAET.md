@@ -22,6 +22,7 @@ Serverantworten (siehe [Browser-Integration](#browser-integration-gemockt-und-oh
 - [Budgets](#budgets)
 - [Messwerte](#messwerte)
 - [B7-Rest: `route/evaluate` bleibt ein eigener Abruf](#b7-rest-routeevaluate-bleibt-ein-eigener-abruf)
+- [Rechenpfad-Paket B (0.90.0): Vorher/Nachher](#rechenpfad-paket-b-0900-vorhernachher)
 - [Offen](#offen)
 
 ---
@@ -419,6 +420,53 @@ eigene Abruf kostet dagegen fast nichts und fällt nur an, wenn überhaupt eine
 Route im Spiel ist. Deshalb: **lassen**, wie es ist. Das Last-Gate kann mit
 `TANKAPP_LOAD_QUERY=/api/v1/route/evaluate?…` auf den Pfad gerichtet werden,
 wenn sich die Rahmenbedingungen ändern.
+
+---
+
+## Rechenpfad-Paket B (0.90.0): Vorher/Nachher
+
+Paket B beschleunigt 21-Tage-Backtest und 168-h-Prognose und senkt deren
+RAM — **ohne eine fachliche Zahl zu ändern**. Messbasis ist das Tool
+`ops/quality/bench_model_runtime.py` (vier Modi, Golden-Artefakte unter
+`runtime/bench/`, gitignored; Baselines aus dem Basis-Commit `e026676`).
+Parität heißt: exakter SHA-256 über Bericht/Reihen/Prognose vor und nach
+der Änderung.
+
+| Messung | Vorher (Baseline) | Nachher (Paket B) | Gate |
+|---|---|---|---|
+| PAVA-Batch (2000 × 169, Median v. 9 Wdh.) | 53,28 ms · Parität `daf6fa8b…` (`pava-before.json`) | unverändert (B2 verworfen, Code auf HEAD) · Parität `daf6fa8b…` | B2: ≥ 1,3× **nicht** erreicht → Schritt verworfen |
+| Peak-RAM `fit()` + `predict(168 h)`, tracemalloc | 252,16 MiB · Parität `ae07ecbc…` (`peak-before.json`) | **125,25 MiB** · Parität `ae07ecbc…` (`peak-after.json`) | < 150 MiB ✓ |
+| Read-Path kalt (p50 / p95), warm (p50) | 27,47 / 48,50 ms · 0,048 ms · `5c11c0ba…` (`read-before.json`) | **26,50 / 43,98 ms** · 0,047 ms · `5c11c0ba…` (`read-after.json`) | B4 nur Messung: p95 ≤ 300 ms → kein LUECKEN-Eintrag |
+| 21-Tage-Backtest, kalt (Fold-Store schreibt) | 36,57 s, Referenz 36,76 s (`fold-before.json`) | 49,3 s (`fold-after.json`) | B1: Schreiblast des Stores |
+| 21-Tage-Backtest, warm (+1 Tag, 13/21 Folds wiederverwendet) | — (B0 ohne Fold-Cache) | **21,1 s** (0,43 × kalt) · `reused_folds` 52 (4 Stationen) · Parität `b09388d2…` | warm ≤ 0,45 × kalt ✓ + Parität ✓ |
+
+Wiederholung der Gates (aus dem Repository-Root, `.venv`). Die `-before-`/
+`-after.json` unter `runtime/bench/` sind die persistierten Belege der
+Tabelle; die Gates prüfen gegen die `-before`-Datei:
+
+```bash
+# B2 ist verworfen: dieser Lauf fällt absichtlich unter 1,3× und meldet
+# GOLDEN-VERLETZUNG — beabsichtigt, kein Defekt.
+python ops/quality/bench_model_runtime.py --mode pava \
+  --check-golden runtime/bench/pava-before.json --min-speedup 1.3
+python ops/quality/bench_model_runtime.py --mode peak-ram \
+  --check-golden runtime/bench/peak-before.json --max-peak-mb 150
+python ops/quality/bench_model_runtime.py --mode fold-cache \
+  --check-golden runtime/bench/fold-before.json --max-warm-ratio 0.45
+python ops/quality/bench_model_runtime.py --mode read-path \
+  --check-golden runtime/bench/read-before.json
+```
+
+Die Parität der PAVA-Messung deckt B2 ein: Der B2-Lauf (drei Kandidaten,
+kontrolliert interleaved gemessen — 0,90× / 1,03× / 1,15×)
+verfehlte die 1,3×-Schwelle; `engine/models.py` wurde auf den
+Basis-Zustand zurückgesetzt. Die Zahlen und die Methode stehen in
+[LUECKEN](../planung/LUECKEN.md#verworfene-performance-kandidaten-paket-b-0900).
+Der Fold-Cache-Vertrag steht in der
+[ENGINE](../referenz/ENGINE.md#fold-cache-vertrag-seit-0900); die
+Abnahme deckt `tests/test_backtest_fold_cache.py` (cold/warm identisch,
+Next-Day-`reused_folds` 11–14, Past-Change- und
+Horizon-Window-Invaliderung, Schema-7-Miss, Write-Error-Toleranz).
 
 ---
 

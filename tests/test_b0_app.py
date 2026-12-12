@@ -126,7 +126,8 @@ def _series_map(observations, cfg):
 def test_backtest_payload_traegt_die_messgrundlagen_und_ueberlebt_den_cache(
     observations, cfg, tmp_path
 ):
-    assert backtest_cache.CACHE_SCHEMA_VERSION == 7
+    # Schema 8 (0.90.0, B1): Fold-Cache + scoring_end im Fingerabdruck.
+    assert backtest_cache.CACHE_SCHEMA_VERSION == 8
     assert {
         "pit",
         "regime_breaks_in_window",
@@ -183,7 +184,7 @@ def test_backtest_payload_traegt_die_messgrundlagen_und_ueberlebt_den_cache(
     ):
         assert hit[field] == fresh[field], field
     stored = json.loads(next(cache_dir.glob("e10-*.json")).read_text(encoding="utf-8"))
-    assert stored["cache_schema"] == 7
+    assert stored["cache_schema"] == 8
     assert "pit" in stored["payload"] and "regime_breaks_in_window" in stored["payload"]
 
 

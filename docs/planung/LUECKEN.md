@@ -10,6 +10,7 @@
 - [Offene Arbeit](#offene-arbeit)
 - [Ausstehender Betriebsnachweis](#ausstehender-betriebsnachweis)
 - [Bewusste Grenzen](#bewusste-grenzen)
+- [Verworfene Performance-Kandidaten (Paket B)](#verworfene-performance-kandidaten-paket-b-0900)
 - [Belege und Zuständigkeiten](#belege-und-zuständigkeiten)
 
 ## Implementierter Stand
@@ -226,6 +227,41 @@ nicht zurück.
 | M7-Archiv je Gate-Schnitt | **Nicht umgesetzt, mit 0.82.0 entfernt.** `app/m7_release.py` (0.70.0) konnte Einträge bauen, anhängen und lesen, hatte aber keinen Produktions-Aufrufer — nur zwei Tests. Entscheidung des Maintainers am 30.11.2026 ([Legacy-Audit](LEGACY-AUDIT-REPORT.md)): entfernen, nicht verdrahten. Die Freigabe-Sperre selbst (`decision_ready=false` unter n < 100 je Kohorte) ist unberührt; Beleg der Gate-Schnitte ist der Advice-Ledger unter `runtime/feedback/`. ENGINE, TODO und diese Datei sagen das jetzt offen; der Changelog-Eintrag 0.70.0 bleibt als Historie |
 | Stabilitätsabschlag (P3) | **Berechnung nie in den Live-Pfad verdrahtet, mit 0.82.0 entfernt.** `LiveData.stations()` liefert kein `stability`; `decide` reicht `cand.get("stability")` (immer leer) an `stability_discount_eur` — der Abschlag war in Produktion stets 0. Die Berechnungsfunktionen (`price_stability`, `effective_price`, `closed_night_outlier_mask`) sind entfernt. Im Vertrag bleiben `stability` (derzeit `null`), `risk_discount_eur` (0,0) und `effective_net_eur` (= `net_eur`), siehe [API](../referenz/API.md#decide-b4-primär); der Schließzeit-Puffer (`closing_buffer_status`) ist unverändert aktiv. Hinweis für eine spätere Verdrahtung: `effective_net_eur` zieht den €/L-Abschlag direkt vom €-Nettobetrag ab, nicht mal Liter — vor einer Befüllung von `stability` zu klären |
 | ~~M3-Kartenflächen der Entscheidung~~ | **Erledigt 27.09.2026 (GUI v2):** Die Entscheidungskarte trägt `CARD_TONE` auf M3-Basis (`m3-now`/`m3-relaxed`/`m3-wait`/`m3-neutral` in styles.css), Buttons/Chips sind M3-Pills, die Shell (Kopf, Navigation) folgt der M3-Vorlage. Die Vorlage selbst ist mit 0.78.0 entfernt; die Token bleiben in `styles.css` |
+
+## Verworfene Performance-Kandidaten (Paket B, 0.90.0)
+
+Der Plan erlaubte für die PAVA-Beschleunigung (B2) **genau einen** der drei
+Kandidaten — und verwarf den Schritt, wenn die Messschwelle von 1,3× nicht
+erreicht wurde (ausdrücklich: nicht heimlich kombinieren). Erreicht wurde
+sie nicht; `engine/models.py` liegt unverändert auf dem Basis-Zustand.
+
+Kontrolliert gemessen (gemischt-reihenfolgige, interleaved A/B-Messung im
+selben Prozess, aufgewärmt, 15 Wiederholungen je Variante,
+`default_rng(7)`, `(2000, 169)`, Vergleich gegen die alte Implementierung
+aus dem Basis-Commit, alle Varianten bitgleich zur Referenz):
+
+| Kandidat | Idee | Median | Speedup |
+|---|---|---|---|
+| Referenz (Basis) | — | 54,75 ms | 1,00× |
+| K1 | `counts`/`top` als `int32` | 61,04 ms | **0,90×** (langsamer) |
+| K2 | gebatchte Expansion statt je Zeile `np.repeat` + Fancy-Zuweisung | 53,25 ms | **1,03×** |
+| K3 | flache Indizes (`base + pos`) in der Merge-Kernschleife | 47,50 ms | **1,15×** |
+
+Messfalle (dokumentiert, damit sie nicht erneut überrascht): naive
+Reihenfolge-Messungen (Variante für Variante, erst die alte Funktion)
+lieferten Schein-Speedups von 1,36–1,41× — die CPU-taktramppe am
+Prozessbeginn traf die zuerst gemessene Variante. Erst die verteilte
+interleaved-Messung zeigte die echten Werte; maßgeblich sind die obigen.
+Die Kombination K2+K3 (in der verfälschten Messung 1,38×) war durch den
+Plan untersagt und wurde nicht umgesetzt.
+
+Der Profiling-Befund dazu: Der Merge-Kern (≈ 47 ms) dominiert die alte
+PAVA-Funktion (≈ 55 ms); die Expansions-Schleife kostet nur ≈ 4,3 ms —
+K2 konnte die Schwelle rechnerisch nie erreichen. Offen bleibt die
+Schwelle als Messstand: `bench_model_runtime.py --mode pava` weiterhin bei
+≈ 53 ms (Baseline `daf6fa8b…`). Ein späterer Anlauf muss die
+1,3×-Messung zuerst im interleaved-Verfahren bestätigen, bevor Code
+eingesetzt wird.
 
 Betriebsentscheidungen (flüchtiger Cache, Speicher, Backup), zurückgestellte
 UI-/Laufzeitoptimierungen und Modellfreigabe sind in den

@@ -404,6 +404,21 @@ def _backtest(
                 "backtest_cached": True,
                 "backtest_computed_at": hit["computed_at"],
             }
+    # B1: Fold-Inkremental-Cache — der Tages-Cache hat nur noch den
+    # kompletten Bericht; die Einzelfolds überleben den neuen Endtag, wenn
+    # ihr Bewertungsfenster bereits vollständig in der Vergangenheit lag.
+    # Der Store trägt dasselbe ``end`` wie der Aufruf (siehe FoldStore).
+    fold_cache = None
+    if cache_dir is not None:
+        fold_cache = backtest_cache.FoldStore(
+            cache_dir,
+            cut,
+            cfg,
+            end=end_local,
+            model_kind=model_kind,
+            shared_draws=shared_draws,
+            day_pair=day_pair,
+        )
     report, rows = run_backtest(
         [cut],
         cfg,
@@ -413,6 +428,7 @@ def _backtest(
         kind=model_kind,
         shared_draws=shared_draws,
         day_pair=day_pair,
+        fold_cache=fold_cache,
     )
     # B2: Der Kandidat lernt ausschließlich aus diesem streng vergangenen
     # Backtest. ``origin`` trennt das frühere Trainingsdrittel zeitlich vom
