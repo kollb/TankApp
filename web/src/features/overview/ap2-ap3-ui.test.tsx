@@ -65,6 +65,10 @@ const stations: Station[] = [
   },
 ];
 
+function stationAtPrice(price: number): Station[] {
+  return stations.map((station) => ({ ...station, price, last_price: price }));
+}
+
 let root: Root | null = null;
 let host: HTMLDivElement | null = null;
 
@@ -345,7 +349,7 @@ describe("AP2 — Preisverlauf 3d/7d ohne Mehrtages-Lücke", () => {
     expect(host!.textContent).toContain("1,660 €/L");
   });
 
-  it("behält nach dem Laden einen Statusplatzhalter gegen Layoutverschiebung", async () => {
+  it("hält den Statusbanner beim Wechsel vom Laden in den neutralen Vergleich stabil", async () => {
     vi.spyOn(api, "get").mockResolvedValue({ profiles: [], active: "" });
     const node = (loading: boolean) => (
       <OverviewPage
@@ -367,12 +371,12 @@ describe("AP2 — Preisverlauf 3d/7d ohne Mehrtages-Lücke", () => {
       />
     );
     await render(node(true));
-    expect(host!.querySelector(".status-banner")).not.toBeNull();
+    expect(host!.querySelector('.scale-status-banner[data-scale-state="loading"]')).not.toBeNull();
 
     await act(async () => root?.render(<AppProvider>{node(false)}</AppProvider>));
     await settle();
-    expect(host!.querySelector(".status-banner-placeholder")).not.toBeNull();
-    expect(host!.querySelector(".status-banner-placeholder")?.getAttribute("aria-hidden")).toBe("true");
+    expect(host!.querySelector('.scale-status-banner[data-scale-state="neutral"]')).not.toBeNull();
+    expect(host!.querySelector(".status-banner-placeholder")).toBeNull();
   });
 
   it("zeigt beim initialen Laden auf der Übersichtsseite klare Ladeindikatoren", async () => {
@@ -441,7 +445,7 @@ describe("AP3 — Lernphase statt „kaum einschätzbar“", () => {
     await render(
       <OverviewPage
         data={{ overview, health: null, loading: false, offline: false, error: null }}
-        stations={stations}
+        stations={stationAtPrice(1.749)}
         navigate={vi.fn()}
       />,
     );
@@ -483,7 +487,7 @@ describe("AP3 — Lernphase statt „kaum einschätzbar“", () => {
         reason_short: "Jetzt tanken.",
       },
       alternatives_nearby: [],
-      valid_until: null,
+      valid_until: iso(2),
     });
 
     const view = getDecisionView(overview, false, stations);
@@ -494,7 +498,7 @@ describe("AP3 — Lernphase statt „kaum einschätzbar“", () => {
     await render(
       <OverviewPage
         data={{ overview, health: null, loading: false, offline: false, error: null }}
-        stations={stations}
+        stations={stationAtPrice(1.699)}
         navigate={vi.fn()}
       />,
     );
@@ -549,46 +553,58 @@ describe("AP3 — Lernphase statt „kaum einschätzbar“", () => {
   });
 });
 
-describe("Mobile-Dichte der Übersicht (390×844, erster Viewport)", () => {
-  it("stellt Empfehlung, Top-Stationen und Verlauf in dieser Flussreihenfolge", async () => {
-    vi.spyOn(api, "get").mockResolvedValue({ points: [] });
-    await render(
-      <OverviewPage
-        data={{
-          overview: overviewWith({
-            decision_ready: true,
-            primary: {
-              action: "refuel_now",
-              station: { id: "s-1", name: "Demo-Tank Nord", price_now: 1.689, dist_km: 1.4 },
-              recommended_window: null,
-              expected_saving_eur: 1.2,
-              p_correct: 0.7,
-              confidence_badge: "high",
-              reason_short: "Günstig im Tagesvergleich.",
-            },
-            tank: { tank_percent: 22, tank_capacity_l: 50, range_km: 140, blocks_wait: false },
-          }),
-          health: null,
-          loading: false,
-          offline: false,
-          error: null,
-        }}
-        stations={stations}
-        navigate={vi.fn()}
-      />,
-    );
-    await settle();
-    const grid = host!.querySelector(".overview-grid")!;
-    const order = Array.from(grid.children).map((node) => node.className);
-    // Reihenfolge im DOM bestimmt mobil die Sichtbarkeit ohne Scrollen.
-    expect(order[0]).toContain("decision-card");
-    expect(order[1]).toContain("top-stations-card");
-    expect(order[2]).toContain("day-curve-card");
-    expect(order[3]).toContain("tank-status-card");
+describe("Mobile-Dichte der Prüfstand-Waage (390×844)", () => {
+  beforeAll(() => {
+    (globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+  });
+  afterAll(() => {
+    delete (globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT;
+  });
+  afterEach(() => {
+    if (root) act(() => root?.unmount());
+    root = null;
+    host?.remove();
+    host = null;
+    vi.restoreAllMocks();
   });
 
-  it("nennt das Preisalter an der Empfehlung und blendet sekundäre Tabellenspalten mobil aus", async () => {
-    vi.spyOn(api, "get").mockResolvedValue({ points: [] });
+  it("ordnet Waage, Kontext und integriertes Labor ohne Karte oder Zeitachse", async () => {
+    vi.spyOn(api, "get").mockResolvedValue({ profiles: [], active: "" });
+    const overview = overviewWith({
+      decision_ready: true,
+      valid_until: iso(2),
+      primary: {
+        action: "wait",
+        station: { id: "s-1", name: "Demo-Tank Nord", price_now: 1.689, dist_km: 1.4 },
+        recommended_window: { start: iso(1), end: iso(3), expected_price: 1.659 },
+        expected_saving_eur: 1.2,
+        p_correct: 0.7,
+        confidence_badge: "high",
+        reason_short: "Fenster voraussichtlich günstiger.",
+      },
+      tank: { tank_percent: 22, tank_capacity_l: 50, range_km: 140, blocks_wait: false },
+    });
+    await render(
+      <OverviewPage
+        data={{ overview, health: null, loading: false, offline: false, error: null }}
+        stations={stations}
+        navigate={vi.fn()}
+      />,
+    );
+    await settle();
+    expect(host!.querySelector(".scale-contextbar")).not.toBeNull();
+    const layout = host!.querySelector(".balance-layout")!;
+    expect(layout.children[0].className).toContain("balance-scale-card");
+    expect(layout.children[0].classList.contains("m3-card")).toBe(false);
+    expect(layout.children[1].className).toContain("scale-context-card");
+    expect(layout.children[1].classList.contains("m3-card")).toBe(false);
+    expect(host!.querySelector("#lab-pruefstand")).not.toBeNull();
+    expect(host!.querySelector(".day-curve-card")).toBeNull();
+    expect(host!.querySelector(".station-leaflet-map")).toBeNull();
+  });
+
+  it("zeigt Alter und Uhrzeit der Beobachtung, ohne Tabellen- oder Kartenfläche", async () => {
+    vi.spyOn(api, "get").mockResolvedValue({ profiles: [], active: "" });
     await render(
       <OverviewPage
         data={{
@@ -614,11 +630,9 @@ describe("Mobile-Dichte der Übersicht (390×844, erster Viewport)", () => {
       />,
     );
     await settle();
-    expect(host!.textContent).toContain("Preis vor 1 Stunde");
-    // Die beiden Zusatzspalten tragen die Klasse, die unter 600 px ausblendet.
-    const header = host!.querySelectorAll(".top-stations-card thead th");
-    expect(Array.from(header).filter((th) => th.classList.contains("col-secondary"))).toHaveLength(2);
-    const secondaryCells = host!.querySelectorAll(".top-stations-card tbody td.col-secondary");
-    expect(secondaryCells).toHaveLength(2);
+    expect(host!.querySelector(".balance-price-age")?.textContent).toContain("vor 1 Stunde");
+    expect(host!.querySelector(".scale-last-report")?.textContent).toContain("Uhr");
+    expect(host!.querySelector(".overview-grid")).toBeNull();
+    expect(host!.querySelector(".top-stations-card")).toBeNull();
   });
 });

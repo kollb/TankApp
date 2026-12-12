@@ -32,7 +32,8 @@ const profiles = [
   },
 ];
 
-function stations(fuel: string) {
+function stations(fuel: string, generatedAt: string) {
+  const fetchedAt = Date.parse(generatedAt);
   return [
     {
       station_id: "station-nord",
@@ -45,7 +46,7 @@ function stations(fuel: string) {
       status: "open",
       fresh: true,
       age_minutes: 2,
-      observed_at: "2026-11-28T10:00:00Z",
+      observed_at: new Date(fetchedAt - 2 * 60_000).toISOString(),
       dist_km: 2.3,
       lat: null,
       lon: null,
@@ -62,7 +63,7 @@ function stations(fuel: string) {
       status: "open",
       fresh: true,
       age_minutes: 4,
-      observed_at: "2026-11-28T09:58:00Z",
+      observed_at: new Date(fetchedAt - 4 * 60_000).toISOString(),
       dist_km: 3.1,
       lat: null,
       lon: null,
@@ -71,15 +72,28 @@ function stations(fuel: string) {
   ];
 }
 
-function decision(blocked: boolean) {
+function decision(blocked: boolean, generatedAt: string) {
   const action = blocked ? "wait" : "refuel_now";
+  const base = Date.parse(generatedAt);
   return {
     primary: {
       action,
       // `city` gehört zum Vertrag: Ohne sie fällt die Verlaufs-Serie auf die
       // (leere) Präferenz zurück, und ein stationgebundener Abruf unterbleibt.
-      station: { id: "station-nord", name: "Test-Tankstelle Nord", city: "Frankfurt", price_now: 1.699, maps_url: null },
-      recommended_window: blocked ? null : { start: "2026-11-28T17:00:00Z", end: "2026-11-28T19:00:00Z", expected_price: 1.667 },
+      station: {
+        id: "station-nord",
+        name: "Test-Tankstelle Nord",
+        city: "Frankfurt",
+        price_now: 1.699,
+        observed_at: new Date(base - 2 * 60_000).toISOString(),
+        fresh: true,
+        maps_url: null,
+      },
+      recommended_window: blocked ? null : {
+        start: new Date(base + 60 * 60_000).toISOString(),
+        end: new Date(base + 120 * 60_000).toISOString(),
+        expected_price: 1.717,
+      },
       expected_saving_eur: 4.25,
       p_correct: 0.8,
       confidence_badge: "medium",
@@ -89,7 +103,7 @@ function decision(blocked: boolean) {
       { station_id: "station-nord", name: "Test-Tankstelle Nord", brand: "Test", price: 1.699, delta_ct: 0, detour_km: 0, net_eur: 1.2, ref_price_fresh: true, price_fresh: true },
       { station_id: "station-west", name: "Test-Tankstelle West", brand: "Test", price: 1.749, delta_ct: 5, detour_km: 0, net_eur: 2.1, ref_price_fresh: true, price_fresh: true },
     ],
-    valid_until: "2099-01-01T12:00:00Z",
+    valid_until: new Date(base + 180 * 60_000).toISOString(),
     decision_ready: !blocked,
     calibrated: false,
     gate_n: 13,
@@ -109,8 +123,8 @@ async function fulfillJson(route: Route, payload: unknown): Promise<void> {
 
 export async function mockApi(page: Page, options: MockOptions = {}): Promise<MockApiState> {
   const state: MockApiState = { requests: [], activeProfileId: "commuter" };
-  const decide = decision(options.blocked ?? false);
   const now = new Date().toISOString();
+  const decide = decision(options.blocked ?? false, now);
 
   await page.route("**/api/v1/**", async (route) => {
     const request = route.request();
@@ -167,7 +181,7 @@ export async function mockApi(page: Page, options: MockOptions = {}): Promise<Mo
         generated_at: now,
         cities: ["Frankfurt"],
         fuel,
-        stations: stations(fuel),
+        stations: stations(fuel, now),
         anchors: { Frankfurt: { lat: 50.1109, lon: 8.6821 } },
         connection_error: null,
         fresh_prices: 2,
@@ -228,7 +242,7 @@ export async function mockApi(page: Page, options: MockOptions = {}): Promise<Mo
           gate_reliability_bins: [{ lo: 0, hi: 0.2, p: 0.1, rate: 0.5, n: 2 }],
           void_reason_counts: { no_advice: 7, no_realized_price: 2 },
           void_reason_counts_all: { no_advice: 9 },
-          last_settled_at: "2026-11-28T06:10:00Z",
+          last_settled_at: new Date(Date.parse(now) - 12 * 60_000).toISOString(),
         },
       });
       return;
@@ -278,6 +292,14 @@ export async function mockApi(page: Page, options: MockOptions = {}): Promise<Mo
         jobs_enabled: true,
         jobs: {
           settlement: { state: "success", last_success_at: new Date(Date.parse(now) - 12 * 60_000).toISOString() },
+          replay: {
+            state: "success",
+            runs: [{
+              status: "success",
+              started_at: new Date(Date.parse(now) - 90 * 60_000).toISOString(),
+              finished_at: new Date(Date.parse(now) - 80 * 60_000).toISOString(),
+            }],
+          },
           models: { state: "success", last_success_at: new Date(Date.parse(now) - 300 * 60_000).toISOString() },
         },
       });

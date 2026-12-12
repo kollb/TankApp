@@ -118,7 +118,7 @@ export function AppShell() {
     null;
 
   return (
-    <div className="app-shell">
+    <div className={`app-shell ${tab === "overview" ? "app-shell-overview" : ""}`}>
       <aside className="sidebar" aria-label="Hauptnavigation">
         <a className="brand" href="/?tab=overview">
           <span className="brand-mark">T</span>
@@ -171,9 +171,9 @@ export function AppShell() {
           offline={overview.offline}
           refresh={overview.refresh}
         />
-        <main className="page-content">
+        <main className={`page-content ${tab === "overview" ? "page-content-overview" : ""}`}>
           <UpdateBanner />
-          <h1 className="page-heading">{selected.label}</h1>
+          {tab !== "overview" && <h1 className="page-heading">{selected.label}</h1>}
           {overview.error && tab !== "overview" && tab !== "stationen" && (
             <div className="panel" role="status" style={{ marginBottom: 14, color: "var(--accent-neutral)" }}>
               {overview.error}

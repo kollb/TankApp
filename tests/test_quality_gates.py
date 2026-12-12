@@ -195,8 +195,12 @@ def test_e2e_demo_suite_ist_keine_mock_suite():
     # was hier bewusst fehlt.
     assert "page.route(" not in spec, "die unmocked Suite darf keine Routen mocken"
     assert "/api/v1/overview" in spec
-    assert ".decision-card" in spec, "die aktuelle Entscheidungsansicht fehlt"
-    assert ".day-curve-card" in spec, "die aktuelle Tageskurve fehlt"
+    assert ".balance-scale-card" in spec, "die aktuelle Prüfstand-Waage fehlt"
+    assert ".scale-status-banner" in spec, "der Freigabestatus wird nicht geprüft"
+    assert "#lab-pruefstand" in spec, "der integrierte Labor-Prüfstand fehlt"
+    assert ".price-curve, .day-curve-card, .chart-legend" in spec, (
+        "die Live-Ansicht muss ohne Zeitachse bleiben"
+    )
     assert "paths_invalid" in spec
     assert "/api/v1/stations" in spec and ".station-row" in spec
     assert "payload.stations" in spec, (

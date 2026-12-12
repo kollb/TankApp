@@ -71,11 +71,9 @@ test("Pi-Tab bleibt beim Vertrag; Rückwechsel erhält Kraftstoff und Ort", asyn
   const response = await page.request.get(pi + "/api/v1/decide", { headers: { "X-TankApp-UI": "pi-v1" } });
   expect((await response.json()).f1.recommendation).toBe("no_advice");
   await page.locator("#nas-pill").click();
-  // Der Beleg „wir sind wieder in der Vollversion“ ist die
-  // Bereichs-Überschrift „Übersicht“ — `#jetzt-headline` gibt es nur, wenn eine Antwort
-  // steht; der Rückwechsel kann noch im Laden sein (Stand 0.73.0).
+  // Der Rückwechsel ist die Hauptüberschrift der neuen Waage.
   await expect(
-    page.getByRole("heading", { name: "Übersicht", exact: true }),
+    page.getByRole("heading", { level: 1, name: "TankApp · Prüfstand-Waage" }),
   ).toBeVisible();
   await expect(page.locator("#answer-title")).toHaveCount(0);
   // Die Vollversion liest ihren Stand aus `tankapp.v2.*` (AppContext) —
@@ -96,7 +94,7 @@ test("the offline fill queue flushes once after NAS recovery", async ({ page }, 
   await page.clock.install();
   await page.clock.pauseAt(new Date());
   await page.goto(pi);
-  await expect(page.locator(".decision-card")).toBeVisible();
+  await expect(page.locator(".overview-page")).toBeVisible();
   const timeOrigin = await page.evaluate(() => performance.timeOrigin);
   await clickArea(page, "Einstellungen");
   await openReceipts(page);

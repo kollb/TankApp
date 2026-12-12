@@ -1,5 +1,5 @@
 import type { DecisionResponse, OverviewResponse, Station } from "../../api/types";
-import { ageLabel, deNumber } from "../../utils/format";
+import { ageLabel, clockLabel, countLabel, deNumber } from "../../utils/format";
 
 export type DecisionState =
   | "refuel"
@@ -112,11 +112,11 @@ export function learningLine(decide: DecisionResponse | undefined): string | nul
   if (!decide) return null;
   const target = calibrationTarget(decide);
   if (decide.calibrated === true) {
-    return `Kalibriert (${calibrationSample(decide) ?? target} / ${target} Tage) — Prognose gilt als belastbar.`;
+    return `Kalibriert (${countLabel(calibrationSample(decide) ?? target)} / ${countLabel(target)} Tage) — Prognose gilt als belastbar.`;
   }
   const sample = calibrationSample(decide);
   if (sample == null) return null;
-  return `Vorhersage wird noch anhand echter Tankdaten verfeinert (${sample} von ${target} Tagen gesammelt).`;
+  return `Vorhersage wird noch anhand echter Tankdaten verfeinert (${countLabel(sample)} von ${countLabel(target)} Tagen gesammelt).`;
 }
 
 /**
@@ -139,7 +139,7 @@ export function confidenceLabel(
   return badge === "high" ? "sehr sicher" : "ziemlich sicher";
 }
 
-const BIAS_TOLERANCE_CT = 0.5;
+export const BIAS_TOLERANCE_CT = 0.5;
 
 /**
  * Preisvorteil gegenüber *jetzt* in ct/L — eine Aussage mit Richtung.
@@ -177,14 +177,7 @@ export function priceBias(
 export function biasLine(
   decide: DecisionResponse | undefined,
   fallbackDetail: string,
-  formatClock: (iso: string | null | undefined) => string = (iso) =>
-    iso && Number.isFinite(Date.parse(iso))
-      ? new Intl.DateTimeFormat("de-DE", {
-          timeZone: "Europe/Berlin",
-          hour: "2-digit",
-          minute: "2-digit",
-        }).format(new Date(iso))
-      : "—",
+  formatClock: (iso: string | null | undefined) => string = clockLabel,
 ): string | null {
   const primary = decide?.primary;
   if (!primary) return null;
@@ -376,8 +369,8 @@ export function validityLabel(validUntil: string | null | undefined, now = Date.
   if (left <= 0) return "abgelaufen";
   const minutes = Math.ceil(left / 60_000);
   return minutes <= 30
-    ? `${minutes} Min. verbleibend`
-    : `bis ${new Intl.DateTimeFormat("de-DE", { timeZone: "Europe/Berlin", hour: "2-digit", minute: "2-digit" }).format(new Date(validUntil))}`;
+    ? `${countLabel(minutes)} Min. verbleibend`
+    : `bis ${clockLabel(validUntil)}`;
 }
 
 /**

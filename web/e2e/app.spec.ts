@@ -58,15 +58,25 @@ test("explicit share-link filters override saved preferences and the active prof
   )).toBe(true);
 });
 
-test("the overview renders current prices and never releases a blocked action", async ({ page }) => {
+test("the overview keeps blocked prices neutral and hides modeled advice", async ({ page }) => {
   await mockApi(page, { blocked: true });
   await page.goto("/");
-  await expect(page.getByRole("heading", { name: "Übersicht", exact: true })).toBeVisible();
-  await expect(page.locator(".decision-card h2")).toHaveText("Preisvergleich");
-  await expect(page.locator(".decision-metric")).toHaveText("1,699 €/L");
-  await expect(page.locator(".status-banner[role='status']")).toContainText("Kalibrierungsfreigabe steht aus.");
-  await expect(page.getByText(/Erwarteter Vorteil/)).toHaveCount(0);
-  await expect(page.locator(".price-curve[role='img']")).toBeVisible();
+  await expect(page.getByRole("heading", { level: 1, name: "TankApp · Prüfstand-Waage" })).toBeVisible();
+  await expect(page.locator('.scale-status-banner[data-scale-state="blocked"]'))
+    .toContainText("Kalibrierungsfreigabe steht aus.");
+  await expect(page.locator(".balance-pan-observed .balance-price")).toHaveText("1,699 €/L");
+  await expect(page.locator(".balance-model-price")).toHaveText("—");
+  await expect(page.locator('[data-testid="balance-advantage"]')).toHaveCount(0);
+  await expect(page.getByText("Nur Preisvergleich", { exact: true })).toBeVisible();
+  await expect(page.locator(".balance-meter-track")).toHaveAttribute("aria-label", "Waage neutral: keine freigegebene Modellrichtung");
+  const lab = page.locator("#lab-pruefstand");
+  await expect(lab).toBeVisible();
+  await expect(lab).toContainText("Gate: sammelt · 13 / 100");
+  await expect(lab).toContainText("Vorläufige Kalibrierung erst ab 30 Fällen; volle Gate-Prüfung ab 100.");
+  await expect(lab).toContainText("Letzte Abrechnung");
+  await expect(lab).toContainText("Letzter Replay");
+  await expect(lab).toContainText("Erfolgreich");
+  await expect(page.locator(".price-curve")).toHaveCount(0);
 });
 
 test("activating a profile also updates the selected fuel for station requests", async ({ page }) => {
@@ -148,20 +158,20 @@ test("AP3/AP4 — the overview teaches the learning phase and deep-links into th
   await expect(page.locator("#lab-heatmap")).toBeVisible();
 });
 
-test("AP2 — the 7-day history is drawn from 168 h, not from the last 24 hours", async ({ page }) => {
-  const api = await mockApi(page);
+test("overview shows observed and modeled prices without a timeline axis", async ({ page }) => {
+  await mockApi(page);
   await page.goto("/");
-  await expect(page.locator(".price-curve[role='img']")).toBeVisible();
-  await page.getByRole("group", { name: "Zeitraum wählen" }).getByRole("button", { name: "7 Tage" }).click();
 
-  await expect.poll(() => api.requests.some((request) => request.includes("series?")
-    && request.includes("hours=168"))).toBe(true);
-  await expect(page.locator(".m3-card-subtitle")).toContainText("7 Tage zurück");
-  await expect(page.locator(".m3-card-subtitle")).toContainText("Prognose 48 h");
-  // 168 Ist-Punkte (stündlich) — deutlich mehr als der 24-h-Tagesbestand.
-  const points = await page.locator(".price-chart-body").getAttribute("aria-busy");
-  expect(points).toBe("false");
-  await expect(page.locator(".m3-card-subtitle")).toContainText(/\d{3} Messpunkte/);
+  await expect(page.locator('.scale-status-banner[data-scale-state="approved"]'))
+    .toContainText("Freigabe aktiv");
+  await expect(page.locator(".balance-pan-observed .balance-pan-kicker"))
+    .toHaveText("Jetzt · Beobachtet");
+  await expect(page.locator(".balance-pan-modelled .balance-pan-kicker"))
+    .toHaveText("Später · Modelliert");
+  await expect(page.locator(".balance-meter-track"))
+    .toHaveAttribute("aria-label", /Modellierte Waage/);
+  await expect(page.locator("#lab-pruefstand")).toBeVisible();
+  await expect(page.locator(".price-curve, .day-curve-card, .chart-legend")).toHaveCount(0);
 });
 
 test("mobile navigation is labelled, keyboard-dismissible, and has no page overflow", async ({ page }) => {
@@ -201,7 +211,7 @@ test("every current page fits the narrow mobile viewport", async ({ page }) => {
   test.skip((page.viewportSize()?.width ?? 1440) >= 1200, "Responsive layouts are only shown below 1200 px.");
   await mockApi(page);
   const views = [
-    { tab: "overview", title: "Übersicht", ready: ".decision-card" },
+    { tab: "overview", title: "TankApp · Prüfstand-Waage", ready: ".balance-scale-card" },
     { tab: "stationen", title: "Stationen", ready: ".station-list-card" },
     { tab: "belege", title: "Belege & Bilanz", ready: ".feature-grid" },
     { tab: "labor", title: "Labor", ready: ".feature-stack" },
@@ -214,7 +224,7 @@ test("every current page fits the narrow mobile viewport", async ({ page }) => {
     await page.setViewportSize({ width, height: width === 320 ? 720 : 844 });
     for (const view of views) {
       await page.goto(`/?tab=${view.tab}`);
-      await expect(page.locator("h1.page-heading")).toHaveText(view.title);
+      await expect(page.getByRole("heading", { level: 1 })).toHaveText(view.title);
       await expect(page.locator(view.ready).first()).toBeVisible();
       const overflow = await page.evaluate(() => ({
         viewport: window.innerWidth,
@@ -252,21 +262,11 @@ test("refresh revalidates the cached overview with its ETag", async ({ page }) =
     if (response.url().includes("/api/v1/overview")) responses.push(response.status());
   });
   await page.goto("/");
-  await expect(page.locator(".decision-card h2")).toHaveText("Jetzt tanken");
+  await expect(page.locator('.scale-status-banner[data-scale-state="approved"]'))
+    .toContainText("Freigabe aktiv");
   await expect.poll(() => responses).toContain(200);
   await page.getByRole("button", { name: "Daten aktualisieren" }).click();
   await expect.poll(() => responses).toContain(304);
-  await expect(page.locator(".decision-card h2")).toHaveText("Jetzt tanken");
-});
-
-test("overview renders the 95 percent forecast band as a filled range", async ({ page }) => {
-  await mockApi(page);
-  await page.goto("/");
-  const chart = page.locator(".price-curve");
-  await expect(chart.getByText("95-%-Band")).toHaveCount(0); // legend sits outside SVG
-  const band = chart.locator(".apexcharts-rangeArea-series path.apexcharts-rangeArea");
-  await expect(band).toHaveCount(1);
-  await expect(band).not.toHaveAttribute("fill", "none");
-  const shape = await band.getAttribute("d");
-  expect(shape?.length).toBeGreaterThan(100);
+  await expect(page.locator('.scale-status-banner[data-scale-state="approved"]'))
+    .toContainText("Freigabe aktiv");
 });
