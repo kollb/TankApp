@@ -1003,9 +1003,15 @@ Der inkrementelle Fold-Cache beschleunigt den 21-Tage-Backtest: Folds, die
 unter **identischen Daten und identischem Fenster** schon gerechnet wurden,
 werden aus einer JSON-Datei je Station/Kraftstoff wiederverwendet. Er
 ändert **keine fachliche Zahl** — kalte und warme Läufe liefern denselben
-Bericht (bitweise, `fold["cached"]` ausgenommen), verifiziert durch
-`tests/test_backtest_fold_cache.py` und das Gate
-`bench_model_runtime.py --mode fold-cache`.
+Bericht: die Reihen (`predictions`, `decision_rows`, Horizont-Frames)
+bitgleich, die publizierte Form byte-identisch (`fold["cached"]`
+ausgenommen). Nur das **In-Memory**-Report-Dict kann bei NaN abweichen:
+Metrikwerte, die kalt als `NaN` berechnet werden, liegen nach dem
+JSON-Roundtrip des Cache-Treffers als `None` vor (`write_json` serialisiert
+über `json_safe` mit `allow_nan=False`) — veröffentlicht (ebenfalls über
+`json_safe`) sind beide Formen identisch. Verifiziert durch
+`tests/test_backtest_fold_cache.py` (vergleicht über `json_safe`) und das
+Gate `bench_model_runtime.py --mode fold-cache`.
 
 ### Vertragsfelder (`app/backtest_cache.py`)
 

@@ -4,6 +4,7 @@ import type {
   AdviceDiaryResponse,
   ForecastResponse,
   HeatmapResponse,
+  ModelHistoryPointsResponse,
   SelectionResponse,
   SeriesResponse,
   StatsSummaryResponse,
@@ -12,11 +13,12 @@ import type {
 import { useAppContext } from "../../state/AppContext";
 import { M3Card, StatTile } from "../../components/ui/index";
 import { centsPerLiter, countLabel, dateLabel, deNumber, percentLabel } from "../../utils/format";
-import { ForecastVsActualChart } from "./ForecastVsActualChart";
+import { ForecastVsActualChart, type Horizon } from "./ForecastVsActualChart";
 import { WeeklyHeatmapChart } from "./WeeklyHeatmapChart";
 import { CalibrationChart } from "./CalibrationChart";
 import { DecisionLogTable } from "./DecisionLogTable";
 import { LabDiagnosis } from "./LabDiagnosis";
+import { ModelHistoryCard } from "./ModelHistoryCard";
 import { useLabResource } from "./useLabResource";
 import {
   labStageKeys,
@@ -75,6 +77,13 @@ export function LabPage() {
   const [chosenStation, setChosenStation] = useState<{ scope: string; id: string } | null>(null);
   const [outcome, setOutcome] = useState("");
   const [jobRefreshTick, setJobRefreshTick] = useState(0);
+  // Paket C (0.90.0): Der Horizont liegt hier, damit die Alt/Neu-Vergleichs-
+  // kennzahl (`model_history/compare?hours=`) auf demselben Fenster rechnet
+  // wie das Chart; die Alt-Kurve fließt als `comparison` ins Chart ein.
+  const [chartHorizon, setChartHorizon] = useState<Horizon>("24h");
+  const [comparison, setComparison] = useState<ModelHistoryPointsResponse | null>(null);
+  const horizonHours: 24 | 72 | 168 =
+    chartHorizon === "24h" ? 24 : chartHorizon === "3d" ? 72 : 168;
   const filterScope = JSON.stringify([city, fuel]);
   const refresh = String(refreshKey);
   const summaryRefresh = JSON.stringify([refreshKey, jobRefreshTick]);
@@ -334,6 +343,9 @@ export function LabPage() {
           stations={stationsList}
           selectedStationId={selectedStationId}
           onSelectStation={(id) => setChosenStation({ scope: filterScope, id })}
+          comparison={comparison}
+          horizon={chartHorizon}
+          onHorizonChange={setChartHorizon}
         />
         <WeeklyHeatmapChart
           id="lab-heatmap"
@@ -385,6 +397,20 @@ export function LabPage() {
         diary={diary}
         outcome={outcome}
         onOutcomeChange={setOutcome}
+      />
+
+      {/* Paket C: Alt/Neu/IST-Vergleich — Analyse, keine Empfehlung (N1).
+          Die Karte lädt spät (loadPlan) und reserviert ihren Platz (N4). */}
+      <ModelHistoryCard
+        id="lab-modelhistory"
+        forecast={forecast ?? null}
+        stations={stationsList}
+        selectedStationId={selectedStationId}
+        fuel={fuel}
+        city={effectiveCity}
+        load={load("modelhistory")}
+        horizonHours={horizonHours}
+        onComparisonChange={setComparison}
       />
 
       <M3Card>

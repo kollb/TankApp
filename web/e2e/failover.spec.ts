@@ -143,6 +143,15 @@ test("React-Leseausgabe lädt lokale Assets, bleibt lesend und zeigt echte Puffe
   await link("offline");
   await page.goto(pi + "/?fallback=1");
   await expect(page.getByText("Lesemodus · RP2", { exact: true })).toBeVisible();
+  // R3/R5 (0.90.0): Der strenge Satz bleibt Überschrift, der Preisbereich
+  // wird angesagt (explizite Live-Region), und es steht keine Empfehlung.
+  await expect(page.locator("#answer-title")).toHaveText(
+    "Nur Preisvergleich — keine Empfehlung",
+  );
+  expect(await page.locator("body").innerText()).not.toMatch(
+    /Jetzt tanken|Empfehlung:|Entscheidung:/,
+  );
+  await expect(page.locator('[aria-live="polite"]').first()).toBeVisible();
   const navigation = page.getByRole("navigation", { name: "Lesemodus" });
   await expect(navigation.getByRole("button")).toHaveText([
     "Übersicht",

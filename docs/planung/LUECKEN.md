@@ -233,7 +233,10 @@ nicht zurück.
 Der Plan erlaubte für die PAVA-Beschleunigung (B2) **genau einen** der drei
 Kandidaten — und verwarf den Schritt, wenn die Messschwelle von 1,3× nicht
 erreicht wurde (ausdrücklich: nicht heimlich kombinieren). Erreicht wurde
-sie nicht; `engine/models.py` liegt unverändert auf dem Basis-Zustand.
+sie nicht; der PAVA-Zweig (`_isotonic_decreasing_rows`) in `engine/models.py`
+liegt unverändert auf dem Basis-Zustand. Die Datei selbst ist es nicht: B3
+(Peak-RAM) ändert `predict()` derselben Datei — gemeint ist der PAVA-Pfad,
+nicht die Datei.
 
 Kontrolliert gemessen (gemischt-reihenfolgige, interleaved A/B-Messung im
 selben Prozess, aufgewärmt, 15 Wiederholungen je Variante,

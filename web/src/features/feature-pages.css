@@ -131,6 +131,19 @@
    dem ersten Paint, statt das Chart-Grid darunter zu verschieben. */
 #lab-calibration .m3-card-subtitle { min-height: 2.9em; }
 .lab-note-slot { min-height: 2.9em; margin: 0; }
+/* CLS-Budget (0,1): Die Modellstand-Karte lädt spät (loadPlan) und
+   reserviert ihre volle Höhe ab dem ersten Paint — Selects, Kennzahlen und
+   Leerzeilen brauchen denselben Platz wie der gefüllte Zustand. */
+#lab-modelhistory { min-height: 330px; }
+#lab-modelhistory .m3-card-subtitle { min-height: 1.4em; }
+.lab-history-selects {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+  gap: 12px;
+  margin-bottom: 12px;
+}
+.lab-history-empty { min-height: 3.6em; margin: 0; }
+.lab-history-result { min-height: 150px; }
 /* A21-B5.4: Labor-Knopf „Historie nachrechnen“ — zwei Startpunkte, die
    Vorläufigkeit der Stufe steht als Chip direkt darüber. */
 .lab-replay-actions {

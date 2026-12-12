@@ -295,9 +295,99 @@ export async function mockApi(page: Page, options: MockOptions = {}): Promise<Mo
       await fulfillJson(route, {
         generated_at: now,
         origin: now,
+        // Paket C (0.90.0): Fit-ID der laufenden Prognose — die
+        // Modellstand-Karte wählt „Neu" darüber.
+        model_id: "mid_neu",
+        model_version: "harmonic_ar2-schema3",
         points,
         points_3d: points,
         points_7d: points,
+      });
+      return;
+    }
+
+    // --- Paket C (0.90.0): Modellstand-Historie --------------------------
+    if (method === "GET" && path === "model_history") {
+      await fulfillJson(route, {
+        generated_at: now,
+        models: [
+          {
+            model_id: "mid_neu",
+            model_version: "harmonic_ar2-schema3",
+            trained_at: "2026-11-27T08:00:00Z",
+            origin: "2026-11-28T00:00:00Z",
+            model_kind: "harmonic_ar2",
+            contract_id: "decision-v1-sliding-60m",
+            app_version: "0.90.0",
+            legacy: false,
+            metrics: null,
+          },
+          {
+            model_id: "mid_alt",
+            model_version: "harmonic_ar2-schema3",
+            trained_at: "2026-11-20T08:00:00Z",
+            origin: "2026-11-21T00:00:00Z",
+            model_kind: "harmonic_ar2",
+            contract_id: "decision-v1-sliding-60m",
+            app_version: "0.89.0",
+            legacy: false,
+            metrics: null,
+          },
+        ],
+        generations: [
+          {
+            generation: "gen-2",
+            published_at: now,
+            origin: "2026-11-28T00:00:00Z",
+            forecast_version: 1,
+            calibrated: false,
+            decision_ready: false,
+            row_count: 2,
+          },
+        ],
+        error_code: null,
+      });
+      return;
+    }
+    if (method === "GET" && path === "model_history/compare") {
+      await fulfillJson(route, {
+        window: { from: "2026-11-28T00:00:00Z", to: "2026-11-28T23:00:00Z", n: 24 },
+        models: [
+          {
+            model_id: url.searchParams.get("model_id_a") ?? "mid_alt",
+            mae_ct: 1.44,
+            rmse_ct: 1.79,
+            n: 24,
+          },
+          {
+            model_id: url.searchParams.get("model_id_b") ?? "mid_neu",
+            mae_ct: 1.23,
+            rmse_ct: 1.67,
+            n: 24,
+          },
+        ],
+        delta: { mae_ct: -0.21, rmse_ct: -0.12 },
+        actual_source: "series",
+        error_code: null,
+      });
+      return;
+    }
+    if (method === "GET" && path === "model_history/points") {
+      const altOrigin = Date.parse("2026-11-21T00:00:00Z");
+      const points = Array.from({ length: 25 }, (_, index) => ({
+        timestamp: new Date(altOrigin + index * 3_600_000).toISOString(),
+        q50: Math.round((1.73 + Math.cos(index / 8) * 0.04) * 1000) / 1000,
+        q025: 1.67,
+        q975: 1.79,
+      }));
+      await fulfillJson(route, {
+        model_id: url.searchParams.get("model_id") ?? "mid_alt",
+        generation: "gen-1",
+        points,
+        points_3d: points,
+        points_7d: points,
+        provenance: { origin: "2026-11-21T00:00:00Z", model_kind: "harmonic_ar2" },
+        error_code: null,
       });
       return;
     }

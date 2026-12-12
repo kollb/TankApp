@@ -8,7 +8,7 @@ Version folgt [Semantic Versioning](https://semver.org/lang/de/).
 
 **Modellstand nachvollziehbar — Herkunft statt Behauptung (Paket A);
 Rechenpfad-Paket B „Backtest/Prognose beschleunigen, RAM senken“;
-Paket C „GUI/RP2“ folgt in einem eigenen Schritt)**
+GUI/RP2 „Alt gegen Neu gegen Ist im Labor, RP2 gehärtet“ (Paket C)**
 
 - **A1 — Modellidentität im Fit.** `engine.models.fit` liefert
   `model_id` (deterministische Inhalts-ID: `mid_` + sha256 über
@@ -56,15 +56,20 @@ Paket C „GUI/RP2“ folgt in einem eigenen Schritt)**
   `run_backtest(fold_cache=…)`, in `app/model_jobs._backtest` je Lauf frisch
   mit `end=end_local` gebaut). Gemessen (4 Stationen × 21 Tage): warm
   **21,1 s** statt 49,3 s kalt (0,43 × kalt ≤ 0,45), 13 von 21 Folds am
-  Folgetag wiederverwendet (`reused_folds` 52), Bericht bitgleich
-  (`b09388d2…`); Schema-7-Einträge, defekte Dateien und Schreibfehler
+  Folgetag wiederverwendet (`reused_folds` 52), Bericht identisch
+  (`b09388d2…`; Reihen bitgleich, publizierte Form byte-identisch — nur im
+  In-Memory-Report-Dict kann aus einer NaN-Metrik durch den
+  Cache-JSON-Roundtrip `None` werden); Schema-7-Einträge, defekte Dateien und
+  Schreibfehler
   fallen sicher auf Neuberechnung zurück. Vertrag in der
   [ENGINE](../referenz/ENGINE.md#fold-cache-vertrag-seit-0900), Abnahme in
   `tests/test_backtest_fold_cache.py`.
 - **B2 — verworfen.** Für die PAVA-Beschleunigung war genau einer von drei
   Kandidaten erlaubt; kontrolliert interleaved gemessen erreichte keiner
   die geforderten 1,3× (K1 0,90×, K2 1,03×, K3 1,15× — alle bitgleich).
-  `engine/models.py` ist unverändert, Zahlen und Messfalle in
+  Der PAVA-Zweig (`_isotonic_decreasing_rows`) ist unverändert; die
+  Datei selbst ist es nicht (B3 `predict()`, s. unten), Zahlen und
+  Messfalle in
   [LUECKEN](../planung/LUECKEN.md#verworfene-performance-kandidaten-paket-b-0900).
 - **B3 — Peak-RAM der Prognose halbiert.** `predict()` baut die Pfade im
   `drawn_all`-Puffer statt in einer Kette von Teil-Resultaten, gibt
@@ -77,6 +82,39 @@ Paket C „GUI/RP2“ folgt in einem eigenen Schritt)**
   (Baseline 27,47 / 48,50 ms), warm p50 0,047 ms — unter der
   300-ms-Schwelle, also keine
   Lücke und kein Code.
+- **C1 — Alt/Neu/IST im Labor.** Neue Karte `#lab-modelhistory`
+  („Modellstand: Alt gegen Neu gegen Ist“): lädt spät über `loadPlan`
+  (Anker `#lab-modelhistory` hebt die Ressource sofort), wählt „Neu“ = Fit
+  der laufenden Prognose und „Alt“ = jüngster älterer Stand, holt
+  `model_history/compare` im **aktuellen Chart-Horizont** (24/72/168 h) und
+  die Alt-Kurve über `model_history/points`. ΔMAE/ΔRMSE (Neu − Alt) als
+  `centsPerLiter` mit Ton nur nach Vorzeichen (go < 0, risk > 0), gemeinsamer
+  Zeitraum mit `n`, Ergebnisblock `aria-live="polite"` + `aria-atomic`.
+  `ForecastVsActualChart` zeichnet zusätzlich „Vergleich (Median)“ (amber,
+  dünner, ohne Band) und bleibt ohne `comparison` unverändert; der Horizont
+  liegt im Labor, damit Vergleichszahl und Chart dasselbe Fenster zeigen.
+- **C2 — Ehrlichkeit (N1–N6).** Kein Empfehlungstext in der Karte; alle
+  Zahlen über `utils/format` (Ratchet erweitert); beide Selects mit
+  sichtbarem Label; Δ-Werte als Text, nicht nur Farbe; vier benannte
+  Leerzustände (keine Historie, kein Overlap, Netzfehler, Altbestand ohne
+  Fit-ID) statt „0 Verbesserung“; die Karte reserviert ihre Höhe (CLS-Budget
+  0,1); keine zweite Chart-Bibliothek, `web/package.json` unverändert.
+- **C3 — RP2-Härtung (R1/R3/R5).** Kontraste der RP2-Sonderfälle
+  (`--rp2-slate-300/400` ≥ 4,5:1, `500/600` ≥ 3:1 auf `slate-900/950`) in
+  beiden Themes als Messung in `a11y.test.ts` — ohne Token-Änderung
+  bestanden; Preisbereich und Preisliste tragen `aria-live="polite"` +
+  `aria-atomic="true"` (Aktualisierungen werden angesagt, das Kopf-
+  `role="status"` bleibt); „Nur Preisvergleich — keine Empfehlung“ bleibt
+  Überschrift, keine Empfehlungsfelder aus der Vollversion;
+  `rp2/dist` neu gebaut und mitcommittet.
+- **C4 — Tests.** `ModelHistoryCard.test.tsx` (Auswahl, Format, Ton, vier
+  Leerzustände, `onComparisonChange`), `forecastVsActualChart.test.tsx`
+  (mit/ohne `comparison`, Horizont schneidet beide Kurven),
+  `loadPlan.test.ts` (späte Ladung + Anker), R1-Kontraste in
+  `a11y.test.ts`, Ratchet um die neue Anzeigedatei; E2E mit
+  `model_history`-Fixtures: `#lab-modelhistory` sichtbar, ΔMAE-Text, keine
+  Konsolenfehler (`app.spec.ts`, `lab-swr.spec.ts`), RP2-Assertions ohne
+  Empfehlung (`failover.spec.ts`).
 - **Kein Lernstand angefasst:** Kalibrierung, Conformal, Settlement,
   Personalisierung, Profile und die Entscheidungslogik sind unverändert;
   die Historie ist Provenienz, keine Modellgüte und keine Freigabe

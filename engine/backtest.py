@@ -846,9 +846,14 @@ def run_backtest(
                 )
                 horizon_predictions[horizon_hours].append(h_rows)
                 horizon_folds[horizon_hours]["evaluated"] += 1
-            # B1: Fold abschließen — nur bei erfolgreicher Berechnung
-            # speichern (der Skipped-Pfad oben hat schon ``continue``
-            # gemacht), Schreibfehler dürfen den Lauf nicht kippen.
+            # B1: Fold abschließen — speichern, wenn die Rechnung durchlief.
+            # Der Skipped-Pfad oben ist der ``except ValueError``-Pfad
+            # (status "skipped"); der macht ``continue`` und wird nie
+            # gespeichert. Ein Fold ohne Entscheidungszeile (`decision is
+            # None`, ``fold_skipped = 1``) bricht dagegen **nicht** ab — er
+            # rechnet weiter und landet mit seinem Flag im Payload
+            # (``decision_skipped``). Schreibfehler dürfen den Lauf nicht
+            # kippen.
             if item_cache is not None:
                 horizon_records: dict[str, list] = {}
                 horizon_dtypes: dict[str, dict] = {}

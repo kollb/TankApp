@@ -3,7 +3,7 @@ import { act } from "react";
 import { createRoot } from "react-dom/client";
 import { describe, expect, it, vi } from "vitest";
 import type { ApexOptions } from "apexcharts";
-import type { ForecastResponse } from "../../api/types";
+import type { ForecastResponse, ModelHistoryPointsResponse } from "../../api/types";
 import { M3_CHART_COLORS } from "../../components/charts";
 import { ForecastVsActualChart } from "./ForecastVsActualChart";
 
@@ -139,4 +139,146 @@ it("bewahrt Inline-Istwert und unterbricht den Median bei nicht unterstützten P
     delete (globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT;
     capture.props = null;
   }
+});
+
+// --- Paket C (0.90.0): Alt-Kurve aus der Modellstand-Historie ---------------
+
+const comparisonFixture = (originStamp: string): ModelHistoryPointsResponse => ({
+  model_id: "mid_alt",
+  generation: "gen-1",
+  points: Array.from({ length: 150 }, (_, i) => ({
+    timestamp: iso(i),
+    q50: 1.75 - i / 10000,
+    q025: 1.65,
+    q975: 1.85,
+  })),
+  points_3d: Array.from({ length: 73 }, (_, i) => ({
+    timestamp: iso(i),
+    q50: 1.75 - i / 10000,
+    q025: 1.65,
+    q975: 1.85,
+  })),
+  points_7d: Array.from({ length: 150 }, (_, i) => ({
+    timestamp: iso(i),
+    q50: 1.75 - i / 10000,
+    q025: 1.65,
+    q975: 1.85,
+  })),
+  provenance: { origin: originStamp },
+  error_code: null,
+});
+
+async function renderChart(
+  props: Partial<Parameters<typeof ForecastVsActualChart>[0]> & { forecast: ForecastResponse },
+) {
+  const host = document.createElement("div");
+  document.body.append(host);
+  const root = createRoot(host);
+  (globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT: boolean }).IS_REACT_ACT_ENVIRONMENT =
+    true;
+  try {
+    await act(async () => {
+      root.render(<ForecastVsActualChart {...props} />);
+    });
+    return { captured: { ...capture.props! }, host };
+  } finally {
+    await act(async () => root.unmount());
+    host.remove();
+    delete (globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT?: boolean })
+      .IS_REACT_ACT_ENVIRONMENT;
+    capture.props = null;
+  }
+}
+
+const forecast150: ForecastResponse = {
+  origin,
+  points: Array.from({ length: 150 }, (_, i) => ({
+    timestamp: iso(i),
+    q50: 1.7 - i / 10000,
+    q025: 1.6,
+    q975: 1.8,
+    ...(i === 1 ? { actual: 1.72 } : {}),
+  })),
+  points_3d: Array.from({ length: 73 }, (_, i) => ({ timestamp: iso(i), q50: 1.7, q025: 1.6, q975: 1.8 })),
+  points_7d: Array.from({ length: 150 }, (_, i) => ({ timestamp: iso(i), q50: 1.7, q025: 1.6, q975: 1.8 })),
+};
+
+describe("Vergleichskurve aus der Modellstand-Historie (Paket C)", () => {
+  it("bleibt ohne comparison exakt bei den bisherigen Serien", async () => {
+    const { captured } = await renderChart({ forecast: forecast150 });
+    const names = (captured.series as Array<{ name: string }>).map((s) => s.name);
+    expect(names).toEqual(["95-%-Band", "Ist-Preis", "Prognose (Median)"]);
+    expect((captured as unknown as { ariaLabel?: string }).ariaLabel).toBe(
+      "Prognose vs. Ist-Preise",
+    );
+  });
+
+  it("zeichnet die Alt-Median-Linie amber, dünner, ohne zusätzliches Band", async () => {
+    const { captured } = await renderChart({
+      forecast: forecast150,
+      comparison: comparisonFixture(origin),
+    });
+    const series = captured.series as Array<{ name: string; data: Array<{ x: number; y: unknown }> }>;
+    const names = series.map((s) => s.name);
+    expect(names).toEqual([
+      "95-%-Band",
+      "Ist-Preis",
+      "Prognose (Median)",
+      "Vergleich (Median)",
+    ]);
+    const comparisonIndex = series.length - 1;
+    const colors = captured.options.colors as string[];
+    const widths = captured.options.stroke?.width as number[];
+    const dashes = captured.options.stroke?.dashArray as number[];
+    expect(colors[comparisonIndex]).toBe(M3_CHART_COLORS.amber);
+    expect(widths[comparisonIndex]).toBe(2);
+    expect(dashes[comparisonIndex]).toBeGreaterThan(0);
+    expect(dashes[comparisonIndex]).toBeLessThan(dashes[comparisonIndex - 1]);
+    // Kein zweites Band — nur der Median der Alt-Kurve.
+    expect(names.filter((name) => name === "95-%-Band")).toHaveLength(1);
+    expect((captured as unknown as { ariaLabel?: string }).ariaLabel).toBe(
+      "Alt gegen Neu gegen Ist-Preise",
+    );
+    const comparisonData = series[comparisonIndex].data;
+    // Standard-Horizont 24 h: die Alt-Kurve wird genauso geschnitten wie
+    // die neue (25 Punkte ab `provenance.origin`).
+    const medianData = series[comparisonIndex - 1].data;
+    expect(comparisonData).toHaveLength(25);
+    expect(comparisonData).toHaveLength(medianData.length);
+    expect(comparisonData[0].y).toBeCloseTo(1.75, 5);
+  });
+
+  it("schneidet beide Kurven beim Horizontwechsel", async () => {
+    // Eigener Render-Zyklus: die Horizontwechsel-Klicks brauchen den
+    // komponenteneigenen Zustand (renderChart unmountet nach dem ersten Bild).
+    const host = document.createElement("div");
+    document.body.append(host);
+    const root = createRoot(host);
+    (globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT: boolean }).IS_REACT_ACT_ENVIRONMENT =
+      true;
+    try {
+      await act(async () => {
+        root.render(
+          <ForecastVsActualChart forecast={forecast150} comparison={comparisonFixture(origin)} />,
+        );
+      });
+      for (const [label, count] of [["24h", 25], ["3 Tage", 73], ["7 Tage", 150]] as const) {
+        const button = Array.from(host.querySelectorAll("button")).find(
+          (el) => el.textContent?.trim() === label,
+        )!;
+        await act(async () => button.click());
+        const list = capture.props!.series as Array<{ name: string; data: unknown[] }>;
+        const median = list.find((s) => s.name === "Prognose (Median)")!;
+        const comparison = list.find((s) => s.name === "Vergleich (Median)")!;
+        expect(median.data).toHaveLength(count);
+        expect(comparison.data).toHaveLength(count);
+      }
+    } finally {
+      await act(async () => root.unmount());
+      host.remove();
+      delete (globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT?: boolean })
+        .IS_REACT_ACT_ENVIRONMENT;
+      capture.props = null;
+    }
+  });
 });
