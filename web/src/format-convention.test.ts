@@ -26,6 +26,7 @@ const activeDisplayFiles = [
   "features/stations/StationLeafletMap.tsx",
   "features/lab/LabPage.tsx",
   "features/lab/ForecastVsActualChart.tsx",
+  "features/lab/ModelHistoryCard.tsx",
   "features/lab/WeeklyHeatmapChart.tsx",
   "features/lab/CalibrationChart.tsx",
   "features/lab/DecisionLogTable.tsx",

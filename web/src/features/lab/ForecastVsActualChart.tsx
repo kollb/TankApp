@@ -1,6 +1,12 @@
 import { useMemo, useState } from "react";
 import type { ApexOptions } from "apexcharts";
-import type { ForecastPoint, ForecastResponse, SeriesResponse, Station } from "../../api/types";
+import type {
+  ForecastPoint,
+  ForecastResponse,
+  ModelHistoryPointsResponse,
+  SeriesResponse,
+  Station,
+} from "../../api/types";
 import {
   ApexChart,
   computeDynamicYBounds,
@@ -11,7 +17,7 @@ import {
 import { M3Card, SegmentedButton } from "../../components/ui/index";
 import { euroPerLiter } from "../../utils/format";
 
-type Horizon = "24h" | "3d" | "7d";
+export type Horizon = "24h" | "3d" | "7d";
 
 const HORIZON_OPTIONS: Array<{ value: Horizon; label: string }> = [
   { value: "24h", label: "24h" },
@@ -25,6 +31,16 @@ export interface ForecastVsActualChartProps {
   stations?: Station[];
   selectedStationId?: string;
   onSelectStation?: (stationId: string) => void;
+  /** Alt-Kurve aus der Modellstand-Historie (Paket C, 0.90.0). */
+  comparison?: ModelHistoryPointsResponse | null;
+  /**
+   * Horizont steuerbar machen: Das Labor hält ihn, damit die
+   * Alt/Neu-Vergleichskennzahl (`model_history/compare?hours=`) auf
+   * demselben Fenster rechnet wie das Chart. Ohne Props bleibt die
+   * Karte bei ihrem internen Zustand (unverändertes Verhalten).
+   */
+  horizon?: Horizon;
+  onHorizonChange?: (horizon: Horizon) => void;
 }
 
 function sliceHorizon(points: ForecastPoint[] | undefined, hours: number, origin?: string | null): ForecastPoint[] {
@@ -38,6 +54,39 @@ function sliceHorizon(points: ForecastPoint[] | undefined, hours: number, origin
   });
 }
 
+/** Horizontauswahl je Kurvenquelle — identisch für Prognose und Vergleich. */
+function horizonRaw(
+  horizon: Horizon,
+  source: { points?: ForecastPoint[]; points_3d?: ForecastPoint[]; points_7d?: ForecastPoint[] } | null | undefined,
+  origin?: string | null,
+): ForecastPoint[] | undefined {
+  if (horizon === "3d") {
+    return source?.points_3d?.length ? source.points_3d : sliceHorizon(source?.points_7d, 72, origin);
+  }
+  if (horizon === "7d") return source?.points_7d;
+  return sliceHorizon(source?.points, 24, origin);
+}
+
+function mapQuantilePoints(raw: ForecastPoint[] | undefined) {
+  return (raw ?? [])
+    .map((pt) => {
+      const x = Date.parse(pt.timestamp);
+      if (!Number.isFinite(x)) return null;
+      return {
+        x,
+        q50: typeof pt.q50 === "number" && Number.isFinite(pt.q50) ? pt.q50 : null,
+        q025: typeof pt.q025 === "number" && Number.isFinite(pt.q025) ? pt.q025 : null,
+        q975: typeof pt.q975 === "number" && Number.isFinite(pt.q975) ? pt.q975 : null,
+        actual:
+          typeof (pt as unknown as { actual?: unknown }).actual === "number" &&
+          Number.isFinite((pt as unknown as { actual: number }).actual)
+            ? (pt as unknown as { actual: number }).actual
+            : null,
+      };
+    })
+    .filter((pt): pt is NonNullable<typeof pt> => pt !== null);
+}
+
 
 export function ForecastVsActualChart({
   forecast,
@@ -45,34 +94,38 @@ export function ForecastVsActualChart({
   stations = [],
   selectedStationId = "",
   onSelectStation,
+  comparison = null,
+  horizon: controlledHorizon,
+  onHorizonChange,
 }: ForecastVsActualChartProps) {
-  const [horizon, setHorizon] = useState<Horizon>("24h");
+  const [internalHorizon, setInternalHorizon] = useState<Horizon>("24h");
+  const horizon = controlledHorizon ?? internalHorizon;
+  const setHorizon = (next: Horizon) => {
+    if (onHorizonChange) onHorizonChange(next);
+    else setInternalHorizon(next);
+  };
 
-  const points = useMemo(() => {
-    const raw =
-      horizon === "3d"
-        ? (forecast?.points_3d?.length ? forecast.points_3d : sliceHorizon(forecast?.points_7d, 72, forecast?.origin))
-        : horizon === "7d"
-          ? forecast?.points_7d
-          : sliceHorizon(forecast?.points, 24, forecast?.origin);
-    return (raw ?? [])
-      .map((pt) => {
-        const x = Date.parse(pt.timestamp);
-        if (!Number.isFinite(x)) return null;
-        return {
-          x,
-          q50: typeof pt.q50 === "number" && Number.isFinite(pt.q50) ? pt.q50 : null,
-          q025: typeof pt.q025 === "number" && Number.isFinite(pt.q025) ? pt.q025 : null,
-          q975: typeof pt.q975 === "number" && Number.isFinite(pt.q975) ? pt.q975 : null,
-          actual:
-            typeof (pt as unknown as { actual?: unknown }).actual === "number" &&
-            Number.isFinite((pt as unknown as { actual: number }).actual)
-              ? (pt as unknown as { actual: number }).actual
-              : null,
-        };
-      })
-      .filter((pt): pt is NonNullable<typeof pt> => pt !== null);
-  }, [forecast, horizon]);
+  const points = useMemo(() => mapQuantilePoints(horizonRaw(horizon, forecast, forecast?.origin)), [forecast, horizon]);
+
+  // Herkunft der Alt-Kurve: Das points-Response-Objekt nennt keinen
+  // Top-Level-`origin`; der steht in `provenance` (A3-Schreibregel). Fehlt
+  // er, beginnt das Fenster am ersten Punkt (Fallback wie `sliceHorizon`).
+  const comparisonOrigin = useMemo(() => {
+    const provenance = comparison?.provenance;
+    const origin = provenance?.origin;
+    return typeof origin === "string" && origin ? origin : null;
+  }, [comparison]);
+
+  const comparisonPoints = useMemo(
+    () => mapQuantilePoints(horizonRaw(horizon, comparison, comparisonOrigin)),
+    [comparison, comparisonOrigin, horizon],
+  );
+  // Einheitliche Bedingung für Serien-Zug und ariaLabel: Beides genau dann
+  // „Alt“, wenn tatsächlich eine Vergleichs-Median-Linie gezeichnet wird.
+  const hasComparisonSeries = useMemo(
+    () => comparisonPoints.some((point) => point.q50 != null),
+    [comparisonPoints],
+  );
 
   const observedPoints = useMemo(() => {
     const hours = horizon === "24h" ? 24 : horizon === "3d" ? 72 : 168;
@@ -155,8 +208,20 @@ export function ForecastVsActualChart({
       fillOpacity.push(1);
     }
 
+    // Alt-Kurve (Modellstand-Historie): eigene Median-Linie ohne Band —
+    // dünner und weniger stark gestrichelt als der neue Median, damit
+    // Legende und Tooltip die Kurven unterscheiden.
+    const comparisonData = comparisonPoints.map((p) => ({ x: p.x, y: p.q50 }));
+    if (hasComparisonSeries) {
+      list.push({ name: "Vergleich (Median)", type: "line", data: comparisonData });
+      colors.push(M3_CHART_COLORS.amber);
+      widths.push(2);
+      dashes.push(3);
+      fillOpacity.push(1);
+    }
+
     return { list, colors, widths, dashes, fillOpacity, medianData };
-  }, [points, observedPoints]);
+  }, [points, observedPoints, comparisonPoints, hasComparisonSeries]);
 
   const chartSeries = chartModel.list;
 
@@ -335,7 +400,11 @@ export function ForecastVsActualChart({
             series={chartSeries}
             options={options}
             height={250}
-            ariaLabel="Prognose vs. Ist-Preise"
+            ariaLabel={
+              hasComparisonSeries
+                ? "Alt gegen Neu gegen Ist-Preise"
+                : "Prognose vs. Ist-Preise"
+            }
           />
         ) : (
           <p className="muted-line lab-chart-empty">Für diesen Horizont keine Prognose verfügbar.</p>

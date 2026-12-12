@@ -29,13 +29,17 @@ export type LabResourceKey =
   | "stations"
   | "forecast"
   | "series"
-  | "heatmap";
+  | "heatmap"
+  | "modelhistory";
 
 const ANCHOR_RESOURCES: Record<string, LabResourceKey[]> = {
   "lab-calibration": ["stats"],
   "lab-heatmap": ["heatmap"],
   "lab-status": ["stats", "diary"],
   "lab-diary": ["diary"],
+  // Modellstand-Historie (0.90.0): späte Ladung bleibt — ohne Anker und
+  // ohne Scroll gehört sie nicht zur Kern-Menge.
+  "lab-modelhistory": ["modelhistory"],
 };
 
 /** Ressourcen der ersten Stufe für einen Anker (ohne Anker: die Kern-Menge). */

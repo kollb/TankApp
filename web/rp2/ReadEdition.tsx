@@ -348,7 +348,14 @@ export function ReadEdition() {
       </nav>
       {tab === "Übersicht" && (
         <>
-          <section className={`${card} shadow-lg`} aria-busy={pending}>
+          {/* R3 (0.90.0): Preisstand wird angesagt — Preisbereich als
+              Live-Region, atomar. `role="status"` am Kopf bleibt bestehen. */}
+          <section
+            className={`${card} shadow-lg`}
+            aria-busy={pending}
+            aria-live="polite"
+            aria-atomic="true"
+          >
             {/* Der strenge Satz bleibt die Überschrift dieses Bereichs; der
                 Kopf darüber bündelt nur Verbindung, Preisstand und Alter. */}
             <h1 id="answer-title" className="text-xl font-black">
@@ -417,7 +424,8 @@ export function ReadEdition() {
               <h2 className="mb-2 text-sm font-semibold text-emerald-400">
                 Frische Meldungen ({countLabel(freshStations.length)})
               </h2>
-              <ul className="divide-y divide-slate-800">
+              {/* R3: Die Preisliste sagt Aktualisierungen an (atomar). */}
+              <ul className="divide-y divide-slate-800" aria-live="polite" aria-atomic="true">
                 {freshStations.map((s) => (
                   <StationRow
                     key={s.station_id}

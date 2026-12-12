@@ -102,6 +102,27 @@ test("the lab renders the server reliability-bin contract", async ({ page }) => 
   await expect(page.getByText("Keine Kalibrierungs-Bins verfügbar.")).toHaveCount(0);
 });
 
+// Paket C (0.90.0): Alt/Neu/IST im Labor — Analyse, keine Empfehlung (N1).
+test("the lab model-history card compares Alt/Neu/IST without recommending", async ({ page }) => {
+  const errors: string[] = [];
+  page.on("console", (message) => {
+    if (message.type() === "error") errors.push(message.text());
+  });
+  page.on("pageerror", (error) => errors.push(String(error)));
+  await mockApi(page);
+  await page.goto("/?tab=labor#lab-modelhistory");
+  const card = page.locator("#lab-modelhistory");
+  await expect(card).toBeVisible();
+  await expect(card.getByLabel("Vergleichsmodell (alt)")).toBeVisible();
+  await expect(card.getByLabel("Aktuelles Modell (neu)")).toBeVisible();
+  await expect(card).toContainText("ΔMAE (Neu − Alt)");
+  await expect(card).toContainText("-0,21 ct/L");
+  await expect(card).toContainText("Gemeinsamer Zeitraum:");
+  await expect(card).not.toContainText(/Empfehlung:|Jetzt tanken/);
+  await expect(card.locator('[aria-live="polite"]')).toHaveAttribute("aria-atomic", "true");
+  expect(errors).toEqual([]);
+});
+
 test("AP3/AP4 — the overview teaches the learning phase and deep-links into the lab", async ({ page }) => {
   await mockApi(page);
   await page.goto("/");

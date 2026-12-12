@@ -74,3 +74,38 @@ describe("Aktuelle Shell: Barrierefreiheits-Basics", () => {
     expect(shell).toContain('aria-current={active ? "page" : undefined}');
   });
 });
+
+describe("RP2-Lesemodus: Kontrast der Sonderfälle (R1, seit 0.90.0)", () => {
+  /**
+   * Die RP2-Lesemodus-Farben (`--rp2-slate-*`) sind eigene Sonderfälle
+   * neben den M3-Token. Geprüft wird Fließtext (slate-300/400) mit ≥ 4,5:1
+   * und Sekundärtext (slate-500/600) mit ≥ 3:1 auf den beiden
+   * RP2-Flächen (slate-900/950) — in beiden Themes.
+   */
+  for (const [theme, variables] of [
+    ["dark", root],
+    ["light", lightTheme],
+  ] as const) {
+    it(`${theme}: Fließtext slate-300/400 auf slate-900/950 hält 4,5:1`, () => {
+      for (const fg of ["rp2-slate-300", "rp2-slate-400"]) {
+        for (const bg of ["rp2-slate-900", "rp2-slate-950"]) {
+          expect(
+            contrast(color(fg, variables), color(bg, variables)),
+            `${theme}: ${fg} auf ${bg}`,
+          ).toBeGreaterThanOrEqual(4.5);
+        }
+      }
+    });
+
+    it(`${theme}: Sekundärtext slate-500/600 auf slate-900/950 hält 3:1`, () => {
+      for (const fg of ["rp2-slate-500", "rp2-slate-600"]) {
+        for (const bg of ["rp2-slate-900", "rp2-slate-950"]) {
+          expect(
+            contrast(color(fg, variables), color(bg, variables)),
+            `${theme}: ${fg} auf ${bg}`,
+          ).toBeGreaterThanOrEqual(3);
+        }
+      }
+    });
+  }
+});
