@@ -67,9 +67,9 @@ GUI/RP2 „Alt gegen Neu gegen Ist im Labor, RP2 gehärtet“ (Paket C)**
 - **B2 — verworfen.** Für die PAVA-Beschleunigung war genau einer von drei
   Kandidaten erlaubt; kontrolliert interleaved gemessen erreichte keiner
   die geforderten 1,3× (K1 0,90×, K2 1,03×, K3 1,15× — alle bitgleich).
-  Der PAVA-Zweig (`_isotonic_decreasing_rows`) ist unverändert —
-  `engine/models.py` selbst enthält als Ganzes nur die B3-Änderung an
-  `predict()` (siehe unten), Zahlen und Messfalle in
+  Der PAVA-Zweig (`_isotonic_decreasing_rows`) ist unverändert; die
+  Datei selbst ist es nicht (B3 `predict()`, s. unten), Zahlen und
+  Messfalle in
   [LUECKEN](../planung/LUECKEN.md#verworfene-performance-kandidaten-paket-b-0900).
 - **B3 — Peak-RAM der Prognose halbiert.** `predict()` baut die Pfade im
   `drawn_all`-Puffer statt in einer Kette von Teil-Resultaten, gibt
