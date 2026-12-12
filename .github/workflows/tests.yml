@@ -148,7 +148,7 @@ jobs:
       # docs/betrieb/BETRIEB.md). Dann liefe im Bild ein Stand, der seinen eigenen Hash
       # nicht kennt — und tests/test_e2e_demo.py besteht zu Recht auf einem
       # echten Commit. Denselben Weg geht der Betrieb über compose.yml.
-      - uses: docker/setup-buildx-action@v3
+      - uses: docker/setup-buildx-action@v4
       - name: NAS-Bild bauen (mit Build-Cache)
         uses: docker/build-push-action@v6
         with:
