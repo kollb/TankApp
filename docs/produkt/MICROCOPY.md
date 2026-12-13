@@ -190,3 +190,19 @@ Dienst aus“). Ein Knopf, der nur 404 zurückgibt, wäre eine leere Zusage.
 „Replay“ bleibt hier Fachwort der Laborfläche (wie „Kalibrierung“); in
 Alltagstexten steht „Historie nachrechnen“. Kein Ausrufezeichen, keine
 Prozentzahl ohne Nenner.
+## 9. KHPV / Spritpreisdeckel (schaltbare Schicht)
+
+Nur Status/Hinweis, keine Rechtsberatung, keine erfundenen Werte. Die GUI zeigt den Stand read-only (System) bzw. als kompakten Hinweis (Übersicht); kein GUI-Pfad zur Aktivierung/Bestätigung/Cap-Setzung.
+
+| Situation | Text / Muster |
+|---|---|
+| Observe, kein Cap bekannt | `Höchstpreis wird beobachtet (noch nicht freigegeben). Keine Sperre, keine Clipping-Korrektur.` |
+| Observe, Cap bekannt | `Höchstpreis wird beobachtet (noch nicht freigegeben): {cap} €/L ({Kraftstoff}). Keine Sperre, keine Clipping-Korrektur.` |
+| Enforce aktiv, Cap bekannt | `Höchstpreis aktiv: {cap} €/L ({Kraftstoff}).` |
+| Enforce aktiv, Cap fehlt | `Höchstpreis ist aktiv, amtlicher Wert fehlt — keine Handlungsempfehlung.` |
+| Enforce aktiv, Cap veraltet | `Höchstpreis ist aktiv, aber der amtliche Wert ist veraltet ({cap} €/L, {Kraftstoff}) — keine Handlungsempfehlung.` |
+| Sperrgrund (fehlend) | `Amtlicher Höchstpreis fehlt — keine Handlungsempfehlung.` |
+| Sperrgrund (veraltet) | `Amtlicher Höchstpreis ist veraltet — keine Handlungsempfehlung.` |
+| Sperrgrund (Preis über Cap) | `Preis liegt über dem amtlichen Höchstpreis — keine Handlungsempfehlung.` |
+
+System-Seite (read-only): `Höchstpreis (KHPV)`, Hinweis `Read-only: Modus/Caps werden per CLI gesetzt (python tankapp.py khpv ...). Kein Schreibpfad im GUI.`

@@ -53,7 +53,14 @@ services:
       # Leer = bekannte Termine (01.05./01.07./01.10.2026, 01.01.2027);
       # 0 = kein Kalender; JSON-Liste oder Pfad einer .json-Datei im
       # Container. Nur Marker/Zähler im Backtest, kein Rechenwerk.
+      # 0/off unterdrückt auch KHPV-Regime-Marker (nicht die KHPV-Logik).
       TANKAPP_REGIMES: "${TANKAPP_REGIMES:-}"
+      # KHPV (Kraftstoffhöchstpreisverordnung): schaltbare Cap-Schicht.
+      # leer = runtime/khpv.json (fehlend = off); off|observe|enforce erzwingt
+      # Modus; ein .json-Pfad nutzt diese Datei. Optional TANKAPP_KHPV_PATH.
+      # Keine Secrets (HTTP-Credentials nur über separate Env).
+      TANKAPP_KHPV: "${TANKAPP_KHPV:-}"
+      TANKAPP_KHPV_PATH: "${TANKAPP_KHPV_PATH:-}"
       # Straßen-Distanzen der GUI (Anker → Stationen): 1 = OSRM (Default),
       # 0 = nur Luftlinie (keinerlei Netz). Der Request-Pfad liest immer nur
       # den lokalen Routen-Cache; fehlende Routen werden im Hintergrund geholt.

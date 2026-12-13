@@ -6,6 +6,30 @@ Version folgt [Semantic Versioning](https://semver.org/lang/de/).
 
 ## [0.90.0] – 2026-12-12
 
+**KHPV / Spritpreisdeckel als schaltbare Regime-Schicht (technisch, Draft)**
+
+- **Konfiguration & CLI.** Neue Konfiguration `runtime/khpv.json` (Schema v1,
+  atomar geschrieben) und CLI `python tankapp.py khpv ...`
+  (`status|observe|enable [--confirmed] [--until]|extend --until|disable|cap set|cap list|cap clear`).
+  Modi `off|observe|enforce`, Rechtsstatus `announced|confirmed|ended`,
+  Caps je Kraftstoff (E5/E10/Diesel) mit `value_eur_l`, `valid_from`,
+  Quelle; Default `off` (identisches Verhalten).
+- **Entscheidung & API.** Im `enforce`-Modus wird ein bekannter, frischer Cap
+  als Obergrenze angewendet (Fenster-Minima/Savings/P aus geclippten Minima,
+  Anker nie geclippt); fehlender/veralteter Cap oder Stationspreis über
+  Cap+0,005 €/L blockiert mit `price_cap_unknown`/`price_cap_stale`/
+  `price_cap_exceeded` (Preis bleibt sichtbar). `observe` zeigt nur Hinweis.
+  `decide` liefert `khpv`-Block; `health` liefert KHPV-Status.
+  `valid_until` berücksichtigt Cap-Gültigkeit/Cap-Wechsel.
+- **Regime-Kalender & GUI.** KHPV-Kanten (`price_cap`, ohne erfundenen Betrag)
+  ergänzen den Regime-Kalender dynamisch (kein Neustart); `TANKAPP_REGIMES=off`
+  unterdrückt alle Marker. Übersicht zeigt KHPV-Banner, System zeigt
+  read-only KHPV-Status. Optionaler deeskalierender
+  `POST /api/v1/system/khpv` nur mit `TANKAPP_READ_TOKEN` (kein GUI-Pfad zur
+  Aktivierung/Bestätigung/Cap-Setzung), Audit `runtime/khpv-audit.jsonl`.
+- **Hinweis:** technischer Draft nach KHPV-Entwurf 02.12.2026, keine
+  Rechtsberatung, keine erfundenen Cap-Werte, kein Autobahn-/PLZ-Sonderfall.
+
 **Modellstand nachvollziehbar — Herkunft statt Behauptung (Paket A);
 Rechenpfad-Paket B „Backtest/Prognose beschleunigen, RAM senken“;
 GUI/RP2 „Alt gegen Neu gegen Ist im Labor, RP2 gehärtet“ (Paket C)**

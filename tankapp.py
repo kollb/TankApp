@@ -427,6 +427,240 @@ def refresh_models(args):
     return run("models", replace(settings, **overrides))
 
 
+def _khpv_parse_until(value: str) -> str:
+    """Parse --until (YYYY-MM-DD oder ISO lokal) als Berlin-Wandzeit."""
+    raw = (value or "").strip()
+    if not raw:
+        raise ValueError("khpv: --until fehlt.")
+    if len(raw) == 10 and raw[4] == "-" and raw[7] == "-":
+        return raw + "T23:59"
+    return raw
+
+
+def _khpv_load_file(path):
+    import json as _json
+
+    from app import khpv as khpv_mod
+
+    p = Path(path)
+    if not p.exists():
+        return khpv_mod.validate_config(khpv_mod._default_config())
+    raw = _json.loads(p.read_text(encoding="utf-8"))
+    return khpv_mod.validate_config(raw)
+
+
+def _khpv_save(path, config):
+    import datetime as _dt
+    from zoneinfo import ZoneInfo as _ZoneInfo
+
+    from app import khpv as khpv_mod
+
+    cfg = dict(config)
+    cfg["updated_at"] = (
+        _dt.datetime.now(_dt.timezone.utc)
+        .astimezone(_ZoneInfo("Europe/Berlin"))
+        .isoformat(timespec="seconds")
+    )
+    cfg.setdefault("updated_by", "cli")
+    khpv_mod.save_config(cfg, Path(path))
+    # Return the written config (without env override).
+    return khpv_mod.validate_config(cfg)
+
+
+def khpv_command(args):
+    import json as _json
+    import datetime as _dt
+    from zoneinfo import ZoneInfo as _ZoneInfo
+
+    from app import khpv as khpv_mod
+    from app.config import Settings
+
+    settings = Settings.from_env()
+    path = khpv_mod.resolve_config_path(settings=settings)
+    cmd = args.khpv_command
+
+    if cmd == "status":
+        effective = khpv_mod.load_config(settings=settings)
+        now = _dt.datetime.now(_ZoneInfo("Europe/Berlin"))
+        print(f"KHPV-Status ({path})")
+        env = os.environ.get("TANKAPP_KHPV", "").strip()
+        if env:
+            print(f"  env TANKAPP_KHPV={env!r} (wirkt als Override)")
+        print(f"  mode:             {effective.get('mode')}")
+        print(f"  legal_status:     {effective.get('legal_status')}")
+        print(f"  valid_from:       {effective.get('valid_from')}")
+        print(f"  valid_until:      {effective.get('valid_until')}")
+        print(f"  extended_until:   {effective.get('extended_until')}")
+        print(
+            f"  effective_until:  {khpv_mod.effective_until(effective).astimezone(_ZoneInfo('Europe/Berlin')).strftime('%Y-%m-%dT%H:%M')}"
+        )
+        print(f"  max_cap_age_days: {effective.get('max_cap_age_days')}")
+        print(f"  fuels:            {','.join(effective.get('fuels') or [])}")
+        caps = effective.get("caps") or []
+        print(f"  caps:             {len(caps)} Eintrag/Einträge")
+        next_changes = []
+        for fuel in effective.get("fuels") or []:
+            st = khpv_mod.state_for(effective, fuel, now)
+            cap = khpv_mod.cap_for(effective, fuel, now)
+            if cap is None:
+                fuel_caps = [
+                    c for c in (effective.get("caps") or []) if c.get("fuel") == fuel
+                ]
+                if fuel_caps:
+                    last = fuel_caps[-1]
+                    src = last.get("source") or "-"
+                    print(
+                        f"    - {fuel}: kein aktuell gültiger Cap"
+                        f" (letzter Eintrag: {float(last['value_eur_l']):.3f} EUR/L"
+                        f" ab {last.get('valid_from')} | Quelle: {src})"
+                    )
+                else:
+                    print(f"    - {fuel}: kein Cap")
+            else:
+                age_days = None
+                try:
+                    cap_from = _dt.datetime.fromisoformat(str(cap.get("valid_from")))
+                    age_days = (now.date() - cap_from.date()).days
+                except Exception:
+                    age_days = None
+                stale = ""
+                try:
+                    if khpv_mod.cap_is_stale(effective, cap, now):
+                        stale = " (VERALTET)"
+                except Exception:
+                    pass
+                src = cap.get("source") or "-"
+                age_txt = f", Alter {age_days} Tage" if age_days is not None else ""
+                print(
+                    f"    - {fuel}: {float(cap['value_eur_l']):.3f} EUR/L"
+                    f" gültig ab {cap.get('valid_from')}{age_txt}{stale}"
+                    f" | Quelle: {src}"
+                )
+            if st.get("next_change_at"):
+                next_changes.append(str(st["next_change_at"]))
+        print(f"  next_change:      {min(next_changes) if next_changes else '-'}")
+        print(
+            f"  cap_source:       {_json.dumps(effective.get('cap_source') or {}, ensure_ascii=False)}"
+        )
+        return 0
+
+    if cmd == "observe":
+        cfg = _khpv_load_file(path)
+        cfg["mode"] = "observe"
+        _khpv_save(path, cfg)
+        print(f"KHPV: mode=observe ({path})")
+        return 0
+
+    if cmd == "enable":
+        cfg = _khpv_load_file(path)
+        if args.confirmed:
+            cfg["mode"] = "enforce"
+            cfg["legal_status"] = "confirmed"
+        else:
+            cfg["mode"] = "observe"
+        if args.until:
+            cfg["valid_until"] = _khpv_parse_until(args.until)
+            ext = cfg.get("extended_until")
+            if ext:
+                try:
+                    new_vu = _dt.datetime.fromisoformat(str(cfg["valid_until"]))
+                    ext_dt = _dt.datetime.fromisoformat(str(ext))
+                    if ext_dt <= new_vu:
+                        cfg["extended_until"] = None
+                except Exception:
+                    cfg["extended_until"] = None
+        saved = _khpv_save(path, cfg)
+        print(
+            f"KHPV: mode={saved.get('mode')} legal_status={saved.get('legal_status')} ({path})"
+        )
+        return 0
+
+    if cmd == "extend":
+        cfg = _khpv_load_file(path)
+        new_until = _khpv_parse_until(args.until)
+        new_dt = _dt.datetime.fromisoformat(new_until)
+        old_dt = _dt.datetime.fromisoformat(str(cfg.get("valid_until")))
+        if not (new_dt > old_dt):
+            raise ValueError("khpv: extend --until muss nach valid_until liegen.")
+        cfg["extended_until"] = new_until
+        saved = _khpv_save(path, cfg)
+        eff = (
+            khpv_mod.effective_until(saved)
+            .astimezone(_ZoneInfo("Europe/Berlin"))
+            .strftime("%Y-%m-%dT%H:%M")
+        )
+        print(
+            f"KHPV: extended_until={saved.get('extended_until')} effective_until={eff} ({path})"
+        )
+        return 0
+
+    if cmd == "disable":
+        cfg = _khpv_load_file(path)
+        cfg["mode"] = "off"
+        _khpv_save(path, cfg)
+        print(f"KHPV: mode=off (Cap-Historie bleibt) ({path})")
+        return 0
+
+    if cmd == "cap":
+        cap_cmd = args.cap_command
+        if cap_cmd == "list":
+            cfg = _khpv_load_file(path)
+            caps = cfg.get("caps") or []
+            if not caps:
+                print("KHPV: keine Caps eingetragen.")
+                return 0
+            for i, cap in enumerate(caps):
+                src = cap.get("source") or "-"
+                pub = cap.get("published_at") or "-"
+                print(
+                    f"[{i}] {cap.get('fuel')} {float(cap['value_eur_l']):.3f} EUR/L"
+                    f" gültig ab {cap.get('valid_from')} | Quelle: {src} | published: {pub}"
+                )
+            return 0
+        if cap_cmd == "set":
+            cfg = _khpv_load_file(path)
+            entry = {
+                "fuel": args.fuel,
+                "value_eur_l": float(args.value),
+                "valid_from": str(args.valid_from).strip(),
+            }
+            if args.source:
+                entry["source"] = str(args.source).strip()
+            if args.published_at:
+                entry["published_at"] = str(args.published_at).strip()
+            caps = list(cfg.get("caps") or [])
+            replaced = False
+            for i, existing in enumerate(caps):
+                if str(existing.get("fuel")) == entry["fuel"] and str(
+                    existing.get("valid_from")
+                ) == str(entry["valid_from"]):
+                    caps[i] = {**existing, **entry}
+                    replaced = True
+                    break
+            if not replaced:
+                caps.append(entry)
+            cfg["caps"] = caps
+            _khpv_save(path, cfg)
+            action = "aktualisiert" if replaced else "gesetzt"
+            print(
+                f"KHPV: Cap {action} {entry['fuel']} {entry['value_eur_l']:.3f} EUR/L"
+                f" ab {entry['valid_from']} ({path})"
+            )
+            return 0
+        if cap_cmd == "clear":
+            cfg = _khpv_load_file(path)
+            before = len(cfg.get("caps") or [])
+            cfg["caps"] = [
+                c for c in (cfg.get("caps") or []) if str(c.get("fuel")) != args.fuel
+            ]
+            removed = before - len(cfg["caps"])
+            _khpv_save(path, cfg)
+            print(f"KHPV: {removed} Cap(s) für {args.fuel} gelöscht ({path})")
+            return 0
+
+    raise ValueError(f"khpv: unbekannter Befehl {cmd!r}")
+
+
 def parser():
     ap = argparse.ArgumentParser(description=__doc__)
     commands = ap.add_subparsers(dest="command", required=True)
@@ -502,6 +736,44 @@ def parser():
     activation.add_argument(
         "proposal", type=Path, nargs="?", default=ROOT / "data/setup/polling.json"
     )
+    khpv = commands.add_parser(
+        "khpv",
+        help="KHPV (Höchstpreis): Status, Modus, Caps (runtime/khpv.json)",
+    )
+    khpv_sub = khpv.add_subparsers(dest="khpv_command", required=True)
+    khpv_sub.add_parser("status", help="Aktuellen KHPV-Status anzeigen")
+    khpv_sub.add_parser("observe", help="Beobachten (keine Sperre, kein Clipping)")
+    enable = khpv_sub.add_parser(
+        "enable", help="KHPV aktivieren (ohne --confirmed nur observe)"
+    )
+    enable.add_argument(
+        "--confirmed",
+        action="store_true",
+        help="Rechtslage bestätigt => enforce (sonst observe)",
+    )
+    enable.add_argument("--until", help="Gültig bis (YYYY-MM-DD oder ISO, Berlin)")
+    extend = khpv_sub.add_parser("extend", help="Gültigkeit verlängern")
+    extend.add_argument(
+        "--until", required=True, help="Neues Ende (YYYY-MM-DD oder ISO, Berlin)"
+    )
+    khpv_sub.add_parser("disable", help="KHPV ausschalten (Cap-Historie bleibt)")
+    cap = khpv_sub.add_parser("cap", help="Amtliche Cap-Werte verwalten")
+    cap_sub = cap.add_subparsers(dest="cap_command", required=True)
+    cap_set = cap_sub.add_parser("set", help="Cap setzen/aktualisieren")
+    cap_set.add_argument("--fuel", required=True, choices=["e5", "e10", "diesel"])
+    cap_set.add_argument(
+        "--value", required=True, type=float, help="Cap in EUR/L (z. B. 1.799)"
+    )
+    cap_set.add_argument("--valid-from", required=True, help="Gültig ab (ISO, Berlin)")
+    cap_set.add_argument(
+        "--source", default="", help="Quelle (z. B. MTS-K/Bundeskartellamt)"
+    )
+    cap_set.add_argument(
+        "--published-at", default="", help="Veröffentlichungszeit (ISO)"
+    )
+    cap_sub.add_parser("list", help="Caps anzeigen")
+    cap_clear = cap_sub.add_parser("clear", help="Caps einer Sorte löschen")
+    cap_clear.add_argument("--fuel", required=True, choices=["e5", "e10", "diesel"])
     return ap
 
 
@@ -515,6 +787,7 @@ def main(argv=None):
             "history-sync": history_sync,
             "add-city": add_city,
             "activate-polling": activate,
+            "khpv": khpv_command,
         }[args.command](args)
     except (
         ValueError,

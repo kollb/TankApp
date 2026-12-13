@@ -160,8 +160,8 @@ def _is_price_fresh(station: dict[str, Any], threshold_minutes: float) -> bool:
 # **historisches** M7-Gate ersetzt keine aktuelle Evidenz: Eine prädiktive
 # Handlung wird nur freigegeben, wenn die gesamte Kette trägt —
 #   frisch (Preis) → Station nutzbar → Prognose/Horizont → Herkunft →
-#   Pfade → statistisches Gate → Modellvertrag → Regime → zulässige
-#   Handlung (M7).
+#   Pfade → statistisches Gate → Modellvertrag → KHPV/Cap → Regime →
+#   zulässige Handlung (M7).
 # Die Codes sind der API-/UI-Vertrag (``blocking_reasons``), stabil und
 # maschinenlesbar; die Tupelreihenfolge ist die Priorität, in der der erste
 # Sperrgrund ``reason_short`` trägt. Bewusst **kein** Kriterium: „PIT
@@ -180,6 +180,9 @@ ACTION_BLOCKING_REASONS = (
     "quality_missing",
     "quality_gate",
     "model_not_released",
+    "price_cap_unknown",
+    "price_cap_stale",
+    "price_cap_exceeded",
     "regime_check_pending",
     "m7_pending",
     "tank_full",
@@ -228,6 +231,18 @@ _BLOCK_REASON_TEXT = {
         "Dieses Modell ist nicht für Empfehlungen freigegeben — nur der "
         "produktive Vertrag (profile_ar2, gemeinsame Ziehung, Day-Pair) "
         "trägt eine Handlung. Die Preise bleiben vergleichbar."
+    ),
+    "price_cap_unknown": (
+        "Der amtliche Höchstpreis (KHPV) ist aktiv, aber für diese Sorte fehlt "
+        "ein gültiger Wert — keine Handlungsempfehlung, bis der Cap eingetragen ist."
+    ),
+    "price_cap_stale": (
+        "Der amtliche Höchstpreis (KHPV) ist aktiv, aber der letzte Wert ist "
+        "zu alt — keine Handlungsempfehlung, bis ein aktueller Cap eingetragen ist."
+    ),
+    "price_cap_exceeded": (
+        "Der beobachtete Stationspreis liegt über dem geltenden Höchstpreis (KHPV) — "
+        "keine Handlungsempfehlung auf dieser Basis."
     ),
     "regime_check_pending": (
         "Gehäufte Preisanstiege außerhalb der 12-Uhr-Regel — der "
@@ -326,6 +341,8 @@ def _action_blocking_reasons(
     *,
     fresh_threshold_minutes: float,
     now: dt.datetime,
+    fuel: str | None = None,
+    khpv_config: dict[str, Any] | None = None,
 ) -> list[str]:
     """A21-B1.4: Trägt die **aktuelle** Evidenz eine prädiktive Handlung?
 
@@ -400,7 +417,31 @@ def _action_blocking_reasons(
             found.add("model_not_released")
     except Exception:
         found.add("model_not_released")
-    # 8 — Regime (Priorität 6.4): Gehäufte 12-Uhr-Verletzungen an dieser
+    # 8 — KHPV (Höchstpreis): Im Modus enforce blockiert ein fehlender,
+    #     veralteter oder überschrittener Cap die Handlung. In observe nur
+    #     Hinweis, kein Blocker. Vor dem Regime-Monitor, damit der Cap-Grund
+    #     sichtbar bleibt.
+    if khpv_config is not None and fuel:
+        try:
+            from .khpv import decision_blockers as khpv_blockers
+
+            for code in khpv_blockers(
+                khpv_config,
+                fuel,
+                station.get("price"),
+                now,
+            ):
+                found.add(code)
+        except Exception:
+            # Defekte KHPV-Konfiguration darf eine enforce-Absicht nicht stumm
+            # freigeben; observe/off bleiben harmlos.
+            try:
+                mode = str((khpv_config or {}).get("mode") or "off").strip().lower()
+                if mode == "enforce":
+                    found.add("price_cap_unknown")
+            except Exception:
+                pass
+    # 9 — Regime (Priorität 6.4): Gehäufte 12-Uhr-Verletzungen an dieser
     # Station sperren deren Empfehlung, bis der Regimezustand bestätigt
     # ist. Die globale Häufung wertet der Betrieb über Health/Alarm aus.
     try:
@@ -419,8 +460,16 @@ def _action_valid_until(
     *,
     fresh_threshold_minutes: float,
     now: dt.datetime,
+    fuel: str | None = None,
+    khpv_config: dict[str, Any] | None = None,
 ) -> str:
-    """Ende der Freigabe-Gültigkeit (ISO) — min(Preisfrische, Modellalter)."""
+    """Ende der Freigabe-Gültigkeit (ISO) — min(Preisfrische, Modellalter, Cap-Gültigkeit).
+
+    KHPV (enforce+aktiv): die Freigabe endet spätestens an der nächsten
+    Cap-Änderung / KHPV-Endkante (``next_change_at``). Damit wird keine
+    auf einem Cap basierende Empfehlung über dessen Gültigkeit hinaus
+    als gültig ausgewiesen.
+    """
     bounds: list[dt.datetime] = []
     age = station.get("age_minutes")
     try:
@@ -433,6 +482,34 @@ def _action_valid_until(
     origin = _parse_ts(forecast_data.get("origin"))
     if origin is not None:
         bounds.append(origin + dt.timedelta(hours=FORECAST_MAX_AGE_HOURS))
+
+    # KHPV: Cap-Gültigkeit / Cap-Wechsel begrenzt die Freigabe.
+    if khpv_config and fuel:
+        try:
+            from . import khpv as _khpv
+
+            mode = str((khpv_config or {}).get("mode") or "off").strip().lower()
+            if mode == "enforce" and _khpv.is_active(khpv_config, now):
+                st = _khpv.state_for(khpv_config, fuel, now)
+                # next_change_at covers both cap-valid_from changes and endkante.
+                # These are Berlin wall-clock local strings (khpv._iso_local) —
+                # parse with khpv's parser, NOT _parse_ts (which assumes UTC for naive).
+                for key in ("next_change_at", "effective_until"):
+                    raw = st.get(key)
+                    if not raw:
+                        continue
+                    cap_bound = None
+                    try:
+                        cap_bound = _khpv._parse_local(str(raw), field=key)
+                    except Exception:
+                        cap_bound = _parse_ts(str(raw))
+                    if cap_bound is not None:
+                        bounds.append(cap_bound)
+        except Exception:
+            # Defekte KHPV-Konfiguration darf keine bestehende Freigabe
+            # verlängern; im Zweifel gilt die strengere (nicht-KHPV) Grenze.
+            pass
+
     if not bounds:
         bounds.append(now + dt.timedelta(minutes=fresh_threshold_minutes))
     return min(bounds).isoformat()
@@ -902,6 +979,42 @@ def _scoped_minima(
     return replaced, block_idx
 
 
+def _khpv_window_args(
+    khpv_config: dict[str, Any] | None,
+    fuel: str,
+    window: dict[str, Any],
+    at: dt.datetime,
+) -> dict[str, Any]:
+    """KHPV-Clipping-Args für ein Fenster (enforce: clip/suppress; observe: nichts)."""
+    if not khpv_config or not isinstance(khpv_config, dict):
+        return {}
+    mode = str(khpv_config.get("mode") or "off").strip().lower()
+    if mode == "off":
+        return {}
+    try:
+        from . import khpv as _khpv_mod
+
+        if not _khpv_mod.is_active(khpv_config, at):
+            return {}
+        st = _khpv_mod.window_cap_status(
+            khpv_config, fuel, window.get("start"), window.get("end"), at
+        )
+    except Exception:
+        if mode == "enforce":
+            return {"khpv_cap_floor": None, "khpv_suppress_draws": True}
+        return {}
+    if mode == "enforce":
+        if st.get("known_throughout") and st.get("cap_floor") is not None:
+            return {
+                "khpv_cap_floor": float(st["cap_floor"]),
+                "khpv_suppress_draws": False,
+            }
+        # Nicht durchgehend bekannt im enforce-Modus: keine Draw-Minima/Savings.
+        return {"khpv_cap_floor": None, "khpv_suppress_draws": True}
+    # observe: keine Blocker, kein Clipping.
+    return {}
+
+
 def _format_window_item(
     w: dict[str, Any],
     draws: dict[str, Any] | None,
@@ -910,12 +1023,23 @@ def _format_window_item(
     latest_by: dt.datetime | None = None,
     *,
     quantile: float | None = None,
+    khpv_cap_floor: float | None = None,
+    khpv_suppress_draws: bool = False,
 ) -> dict[str, Any]:
     """Formatiert ein Fenster aus genau seinem ausführbaren Restzeitraum."""
     scoped_draws, block_idx, draw_scope = _draws_for_window(
         w, draws, latest_by, quantile=quantile
     )
     minima, minima_idx = _scoped_minima(w, scoped_draws, block_idx, draw_scope)
+    if khpv_suppress_draws:
+        minima, minima_idx = None, None
+    elif khpv_cap_floor is not None:
+        try:
+            from .khpv import clip_minima as _clip_minima
+
+            minima = _clip_minima(minima, khpv_cap_floor)
+        except Exception:
+            pass
     saving_draws = (
         expected_saving(minima, minima_idx, anchor, liters)
         if minima and block_idx is not None and anchor is not None
@@ -926,9 +1050,24 @@ def _format_window_item(
         if minima and block_idx is not None and anchor is not None
         else None
     )
+    expected_price = w["expected_price"]
+    capped = False
+    if (
+        khpv_cap_floor is not None
+        and not khpv_suppress_draws
+        and expected_price is not None
+    ):
+        try:
+            ep = float(expected_price)
+            cap = float(khpv_cap_floor)
+            if math.isfinite(ep) and math.isfinite(cap) and ep > cap:
+                expected_price = round(cap, 3)
+                capped = True
+        except (TypeError, ValueError):
+            pass
     saving_median = (
-        round(max(0.0, (anchor - w["expected_price"]) * liters), 2)
-        if anchor is not None
+        round(max(0.0, (anchor - expected_price) * liters), 2)
+        if anchor is not None and expected_price is not None
         else None
     )
     min_price = (
@@ -948,10 +1087,10 @@ def _format_window_item(
         if draw_view
         else None
     )
-    return {
+    item = {
         "start": w["start"],
         "end": w["end"],
-        "expected_price": w["expected_price"],
+        "expected_price": expected_price,
         "draw_scope": draw_scope,
         "expected_min_price": min_price,
         "expected_saving_eur": (
@@ -965,6 +1104,12 @@ def _format_window_item(
         "p_baseline": (p_info or {}).get("baseline"),
         "wh_weight": w.get("wh_weight"),
     }
+    if capped:
+        item["capped_by_price_cap"] = True
+        item["price_cap_eur_l"] = float(khpv_cap_floor)
+    if khpv_suppress_draws:
+        item["price_cap_unknown"] = True
+    return item
 
 
 def _wh_weight(
@@ -1376,6 +1521,8 @@ def _alternatives(
     nowcasts: dict[str, list[float]] | None = None,
     fresh_threshold_minutes: float = FRESH_PRICE_FALLBACK_MINUTES,
     now: dt.datetime | None = None,
+    khpv_cap_floor: float | None = None,
+    khpv_suppress_draws: bool = False,
 ) -> tuple[list[dict[str, Any]], dict[str, Any] | None]:
     """F2-Liste: Netto-€ je Alternative (Konzept §4.2, Umweg-Ökonomie §10).
 
@@ -1397,6 +1544,29 @@ def _alternatives(
     alternatives = []
     best = None
     ref_nowcast = nowcasts.get(chosen_station["station_id"]) if nowcasts else None
+
+    def _clip_nowcast(draws: list[float] | None) -> list[float] | None:
+        if draws is None:
+            return None
+        if khpv_suppress_draws:
+            return None
+        if khpv_cap_floor is None:
+            return draws
+        cap = float(khpv_cap_floor)
+        out: list[float] = []
+        for v in draws:
+            if v is None:
+                out.append(v)  # type: ignore[arg-type]
+                continue
+            try:
+                fv = float(v)
+            except (TypeError, ValueError):
+                out.append(v)  # type: ignore[arg-type]
+                continue
+            out.append(min(fv, cap) if math.isfinite(fv) else fv)
+        return out
+
+    ref_nowcast = _clip_nowcast(ref_nowcast)
     # P3: Schließzeit-Puffer und Stabilitäts-Abschlag. Ohne Schließzeit je
     # Station bleibt „unknown“ und nichts wird herabgestuft.
     clock = now or dt.datetime.now(dt.timezone.utc)
@@ -1426,7 +1596,9 @@ def _alternatives(
         detour_cost = economics["detour_cost_eur"]
         gross_eur = economics["gross_eur"]
         net_eur = economics["net_eur"]
-        alt_nowcast = nowcasts.get(cand["station_id"]) if nowcasts else None
+        alt_nowcast = _clip_nowcast(
+            nowcasts.get(cand["station_id"]) if nowcasts else None
+        )
         # P3: Anfahrtszeit aus dem Umweg (Reisegeschwindigkeit des Modells).
         travel_min = (total_km / max(1.0, speed)) * 60.0
         closing = closing_buffer_status(_closes_at(cand), clock, travel_min)
@@ -1926,6 +2098,27 @@ def _evaluate_decide(
         except Exception:
             hour = clock_now.hour + clock_now.minute / 60.0
 
+    # KHPV (Höchstpreis): Konfiguration laden (Mtime-Cache, kein Neustart).
+    try:
+        from . import khpv as _khpv
+
+        khpv_config = _khpv.load_config(settings=live_data.settings)
+    except Exception:
+        _khpv = None  # type: ignore[assignment]
+        # Fail safe: ein defekter KHPV-Zustand darf keine Empfehlung freigeben.
+        khpv_config = {
+            "schema": 1,
+            "mode": "enforce",
+            "legal_status": "announced",
+            "valid_from": "2027-01-01T00:00",
+            "valid_until": "2099-12-31T23:59",
+            "extended_until": None,
+            "fuels": ["e5", "e10", "diesel"],
+            "max_cap_age_days": 7,
+            "cap_source": {"kind": "manual"},
+            "caps": [],
+        }
+
     vot_raw = params.get("value_of_time") or params.get("z")
     vot = _parse_float(vot_raw, None)
     z_auto = vot is None or vot == 0
@@ -2142,17 +2335,61 @@ def _evaluate_decide(
     # das ist eine andere Aussage als „keine Prognose vorhanden“.
     horizon_cut = bool(latest_by is not None and not windows_today and bool(points))
 
+    khpv_window_blockers: list[str] = []
     if windows_today:
-        rec_start = windows_today[0]["start"]
-        expected_price_later = windows_today[0]["expected_price"]
-        start_hour_later = windows_today[0]["start_hour"]
-        end_hour_later = windows_today[0]["end_hour"]
+        rec_window = windows_today[0]
+        rec_start = rec_window["start"]
+        expected_price_later = rec_window["expected_price"]
+        start_hour_later = rec_window["start_hour"]
+        end_hour_later = rec_window["end_hour"]
+        # KHPV: Cap-Floor für das Empfehlungsfenster bestimmen.
+        _khpv_wargs = _khpv_window_args(khpv_config, fuel, rec_window, clock_now)
+        _khpv_cap_floor = _khpv_wargs.get("khpv_cap_floor")
+        _khpv_suppress = bool(_khpv_wargs.get("khpv_suppress_draws"))
+        if (
+            _khpv_cap_floor is not None
+            and not _khpv_suppress
+            and expected_price_later is not None
+        ):
+            try:
+                if float(expected_price_later) > float(_khpv_cap_floor):
+                    expected_price_later = round(float(_khpv_cap_floor), 3)
+            except (TypeError, ValueError):
+                pass
+        if (
+            _khpv_suppress
+            and str((khpv_config or {}).get("mode") or "off").lower() == "enforce"
+        ):
+            # enforce + Cap im Fenster nicht durchgehend bekannt.
+            try:
+                from . import khpv as _khpv_mod
+
+                _st = _khpv_mod.window_cap_status(
+                    khpv_config,
+                    fuel,
+                    rec_window.get("start"),
+                    rec_window.get("end"),
+                    clock_now,
+                )
+                _reason = _st.get("unknown_reason") or "price_cap_unknown"
+            except Exception:
+                _reason = "price_cap_unknown"
+            khpv_window_blockers.append(_reason)
         scoped_draws, rec_block_idx, rec_draw_scope = _draws_for_window(
-            windows_today[0], draws_24h, latest_by, quantile=reachable_quantile
+            rec_window, draws_24h, latest_by, quantile=reachable_quantile
         )
         min_draws, min_draw_idx = _scoped_minima(
-            windows_today[0], scoped_draws, rec_block_idx, rec_draw_scope
+            rec_window, scoped_draws, rec_block_idx, rec_draw_scope
         )
+        if _khpv_suppress:
+            min_draws, min_draw_idx = None, None
+        elif _khpv_cap_floor is not None:
+            try:
+                from .khpv import clip_minima as _khpv_clip_minima
+
+                min_draws = _khpv_clip_minima(min_draws, _khpv_cap_floor)
+            except Exception:
+                pass
         expected_min_price_later = expected_window_min_price(min_draws, min_draw_idx)
         saving_from_draws = (
             expected_saving(min_draws, min_draw_idx, anchor, liters)
@@ -2166,10 +2403,18 @@ def _evaluate_decide(
         )
         recommended_window = {
             "start": rec_start,
-            "end": windows_today[0]["end"],
+            "end": rec_window["end"],
             "expected_price": expected_price_later,
             "expected_min_price": expected_min_price_later,
         }
+        if _khpv_cap_floor is not None and not _khpv_suppress:
+            try:
+                _orig = rec_window.get("expected_price")
+                if _orig is not None and float(_orig) > float(_khpv_cap_floor):
+                    recommended_window["capped_by_price_cap"] = True
+                    recommended_window["price_cap_eur_l"] = float(_khpv_cap_floor)
+            except (TypeError, ValueError):
+                pass
     else:
         # Kein erfundenes Fenster: ohne Prognose keine Empfehlung.
         recommended_window = None
@@ -2179,6 +2424,7 @@ def _evaluate_decide(
         end_hour_later = None
         saving_from_draws = None
         net_from_draws = None
+        khpv_window_blockers = []
 
     if anchor is not None and expected_price_later is not None:
         expected_saving_median_eur = round(
@@ -2205,11 +2451,13 @@ def _evaluate_decide(
     # Entscheidungsvertrag und Regime-Bezug. Fremde oder unvollständig
     # belegte Kohorten öffnen die Freigabe nicht; die historische Güte
     # bleibt in ``gate_cohorts`` sichtbar.
+    from .config import effective_regimes as _effective_regimes
+
     gate_context = statistical_gate_context(
         forecast_data or None,
         fuel,
         clock_now,
-        getattr(live_data.settings, "regimes", ()) or (),
+        _effective_regimes(live_data.settings),
     )
     gate_entry = select_gate_cohort(advice_stats, gate_context)
     is_calibrated = bool(gate_entry.get("calibrated", False))
@@ -2224,6 +2472,24 @@ def _evaluate_decide(
 
     # Alternativen (F2 Umweg-Ökonomie) — nur mit Ankerpreis rechenbar.
     fresh_threshold = _fresh_threshold_minutes(live_data.settings)
+    _khpv_alt_floor: float | None = None
+    _khpv_alt_suppress = False
+    if (
+        khpv_config
+        and str((khpv_config or {}).get("mode") or "off").lower() == "enforce"
+    ):
+        try:
+            from . import khpv as _khpv_mod
+
+            if _khpv_mod.is_active(khpv_config, clock_now):
+                _cap_now = _khpv_mod.cap_enforcement_for(khpv_config, fuel, clock_now)
+                if _cap_now is not None:
+                    _khpv_alt_floor = float(_cap_now["value_eur_l"])
+                else:
+                    _khpv_alt_suppress = True
+        except Exception:
+            if str((khpv_config or {}).get("mode") or "off").lower() == "enforce":
+                _khpv_alt_suppress = True
     if anchor is not None and liters > 0:
         alternatives_nearby, best_alt = _alternatives(
             station_list,
@@ -2239,6 +2505,8 @@ def _evaluate_decide(
             nowcasts,
             fresh_threshold_minutes=fresh_threshold,
             now=clock_now,
+            khpv_cap_floor=_khpv_alt_floor,
+            khpv_suppress_draws=_khpv_alt_suppress,
         )
     else:
         alternatives_nearby, best_alt = [], None
@@ -2259,6 +2527,19 @@ def _evaluate_decide(
         if windows_today
         else (None, None)
     )
+    # KHPV: dieselbe Cap-Logik wie für das Empfehlungsfenster (Savings oben) —
+    # p_besser/p_lohnt dürfen nicht aus ungeclippten Minima stammen.
+    if windows_today and rec_minima is not None:
+        try:
+            _khpv_rw = _khpv_window_args(khpv_config, fuel, windows_today[0], clock_now)
+            if _khpv_rw.get("khpv_suppress_draws"):
+                rec_minima = None
+            elif _khpv_rw.get("khpv_cap_floor") is not None:
+                from .khpv import clip_minima as _khpv_clip_minima
+
+                rec_minima = _khpv_clip_minima(rec_minima, _khpv_rw["khpv_cap_floor"])
+        except Exception:
+            pass
     rec_draw_view = (
         {**rec_draws, "minima": rec_minima}
         if rec_draws and rec_minima is not None
@@ -2285,6 +2566,22 @@ def _evaluate_decide(
             alt_minima, _ = _scoped_minima(
                 windows_today[0], alt_scoped, alt_index, alt_scope
             )
+            # KHPV: gleicher Cap wie für das Empfehlungsfenster.
+            if alt_minima is not None:
+                try:
+                    _khpv_aw = _khpv_window_args(
+                        khpv_config, fuel, windows_today[0], clock_now
+                    )
+                    if _khpv_aw.get("khpv_suppress_draws"):
+                        alt_minima = None
+                    elif _khpv_aw.get("khpv_cap_floor") is not None:
+                        from .khpv import clip_minima as _khpv_clip_minima
+
+                        alt_minima = _khpv_clip_minima(
+                            alt_minima, _khpv_aw["khpv_cap_floor"]
+                        )
+                except Exception:
+                    pass
             alt_draws = (
                 {**alt_scoped, "minima": alt_minima} if alt_minima is not None else None
             )
@@ -2426,12 +2723,22 @@ def _evaluate_decide(
     # und M7 bestanden ist, erscheint die Tabelle (oder der A2-Physik-Kipp)
     # als Handlung. Der Ledger misst die Tabelle weiter im Shadow-Betrieb
     # (``action_base``), auch wenn die Anzeige gesperrt ist.
-    chain_reasons = _action_blocking_reasons(
-        chosen_station,
-        forecast_data,
-        fresh_threshold_minutes=fresh_threshold,
-        now=clock_now,
+    chain_reasons = list(
+        _action_blocking_reasons(
+            chosen_station,
+            forecast_data,
+            fresh_threshold_minutes=fresh_threshold,
+            now=clock_now,
+            fuel=fuel,
+            khpv_config=khpv_config,
+        )
     )
+    for code in khpv_window_blockers:
+        if code not in chain_reasons:
+            chain_reasons.append(code)
+    if khpv_window_blockers:
+        _order = {c: i for i, c in enumerate(ACTION_BLOCKING_REASONS)}
+        chain_reasons.sort(key=lambda c: _order.get(c, len(_order)))
     blocking_reasons = list(chain_reasons)
     if quantity["used_liters"] <= 0:
         blocking_reasons.append("tank_full")
@@ -2491,6 +2798,8 @@ def _evaluate_decide(
             forecast_data,
             fresh_threshold_minutes=fresh_threshold,
             now=clock_now,
+            fuel=fuel,
+            khpv_config=khpv_config,
         )
         if decision_ready
         else None
@@ -2658,6 +2967,69 @@ def _evaluate_decide(
     else:
         ep = {}
 
+    # KHPV-Block (Höchstpreis) für API/UI.
+    khpv_block: dict[str, Any] | None = None
+    try:
+        from . import khpv as _khpv_mod
+
+        _khpv_st = _khpv_mod.state_for(khpv_config, fuel, clock_now)
+        _khpv_notice = _khpv_mod.notice_for(khpv_config, fuel, clock_now)
+        if _khpv_st.get("mode") == "off":
+            khpv_block = {"mode": "off", "active": False}
+        else:
+            _cap_exceeded = False
+            _cap_val = _khpv_st.get("cap_eur_l")
+            if (
+                _khpv_st.get("active")
+                and _khpv_st.get("cap_known")
+                and anchor is not None
+            ):
+                try:
+                    _cap_exceeded = (
+                        float(anchor) > float(_cap_val) + _khpv_mod.CAP_TOLERANCE_EUR_L
+                    )
+                except (TypeError, ValueError):
+                    _cap_exceeded = False
+            khpv_block = {
+                "mode": _khpv_st.get("mode"),
+                "active": _khpv_st.get("active"),
+                "legal_status": _khpv_st.get("legal_status"),
+                "valid_from": _khpv_st.get("valid_from"),
+                "valid_until": _khpv_st.get("valid_until"),
+                "effective_until": _khpv_st.get("effective_until"),
+                "cap_known": _khpv_st.get("cap_known"),
+                "cap_eur_l": _khpv_st.get("cap_eur_l"),
+                "cap_valid_from": _khpv_st.get("cap_valid_from"),
+                "cap_source": _khpv_st.get("cap_source"),
+                "cap_exceeded": _cap_exceeded,
+                "notice": (_khpv_notice or {}).get("message"),
+            }
+    except Exception:
+        khpv_block = {
+            "mode": str((khpv_config or {}).get("mode") or "off"),
+            "active": False,
+        }
+
+    regime_notice = regime_notice_for(
+        fuel,
+        clock_now,
+        _effective_regimes(live_data.settings),
+    )
+    # Cap-Regime-Marker mit tatsächlichem KHPV-Status anreichern.
+    if (
+        isinstance(regime_notice, dict)
+        and regime_notice.get("kind") == "price_cap"
+        and isinstance(khpv_block, dict)
+    ):
+        regime_notice = {
+            **regime_notice,
+            "cap_known": bool(khpv_block.get("cap_known")),
+        }
+        if khpv_block.get("cap_eur_l") is not None:
+            regime_notice["cap_eur_l"] = khpv_block.get("cap_eur_l")
+        if khpv_block.get("notice"):
+            regime_notice["message"] = khpv_block["notice"]
+
     return {
         **(
             {
@@ -2688,13 +3060,25 @@ def _evaluate_decide(
         "alternatives_nearby": alternatives_nearby,
         "windows_today": [
             _format_window_item(
-                w, draws_24h, anchor, liters, latest_by, quantile=reachable_quantile
+                w,
+                draws_24h,
+                anchor,
+                liters,
+                latest_by,
+                quantile=reachable_quantile,
+                **_khpv_window_args(khpv_config, fuel, w, clock_now),
             )
             for w in windows_today
         ],
         "windows_week": [
             _format_window_item(
-                w, draws_7d, anchor, liters, latest_by, quantile=reachable_quantile
+                w,
+                draws_7d,
+                anchor,
+                liters,
+                latest_by,
+                quantile=reachable_quantile,
+                **_khpv_window_args(khpv_config, fuel, w, clock_now),
             )
             for w in windows_week
         ],
@@ -2780,11 +3164,9 @@ def _evaluate_decide(
         # Preisniveau-Termin im Sichtfeld der Prognose (z. B. Tankrabatt): die
         # Engine kennt den angekündigten Betrag nicht — die GUI warnt, dass
         # „günstiger als jetzt“ über die Kante hinweg kein Modellurteil ist.
-        "regime_notice": regime_notice_for(
-            fuel,
-            clock_now,
-            getattr(live_data.settings, "regimes", ()) or (),
-        ),
+        "regime_notice": regime_notice,
+        # KHPV (Höchstpreis): amtlicher Cap-Status für diese Sorte/Entscheidung.
+        "khpv": khpv_block,
         # A21-B1.4: Bereitschaft = freigegebene Handlung; die maschinenlesbaren
         # Sperrgründe und die Gültigkeitsgrenze der Freigabe stehen daneben
         # (API-/UI-Vertrag, Issue 201).

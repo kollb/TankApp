@@ -9,11 +9,14 @@ regimes``), und die Engine markiert und zählt (PIT-Paare, Backtest-Folds,
 ``regime_breaks_in_window``). Dummy, Kante und Warmstart sind R1–R3 und
 kommen mit eigenem Schalter.
 
-**Eine Quelle.** Der wirksame Kalender kommt aus ``Settings.regimes``;
-``TANKAPP_REGIMES`` überschreibt ihn:
+**Eine Quelle.** Der wirksame Kalender kommt aus ``Settings.regimes``
+(zusätzlich KHPV-Preisdeckel-Kanten aus ``app/khpv`` / ``TANKAPP_KHPV``,
+dynamisch, ohne Neustart); ``TANKAPP_REGIMES`` überschreibt den Basiskalender:
 
 - leer / nicht gesetzt → :data:`DEFAULT_REGIMES` (die vier bekannten Termine),
-- ``0`` / ``off`` / ``none`` → kein Kalender (Gegenmessung ohne Marker),
+- ``0`` / ``off`` / ``none`` → kein Kalender (Gegenmessung ohne Marker,
+  unterdrückt auch KHPV-Regime-Marker; die KHPV-Entscheidungslogik separat
+  über ``TANKAPP_KHPV=off``),
 - JSON-Liste (``[{"announced_local": "2026-10-01T00:00", ...}, ...]``) →
   genau diese Einträge,
 - Pfad einer ``.json``-Datei mit einer solchen Liste → vom Betrieb gepflegter
@@ -87,10 +90,7 @@ DEFAULT_REGIMES: tuple[dict, ...] = (
         "fuel": None,
         "announced_value": 17.0,
         "status": "announced",
-        "source": (
-            "Ende des befristeten Tankrabatts (31.12.2026); Spritpreisdeckel "
-            "spätestens 01.01.2027 angekündigt, Ausgestaltung offen (§5.9)"
-        ),
+        "source": "Ende des Tankrabatts 2026",
     },
 )
 

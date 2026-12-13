@@ -164,6 +164,21 @@ def up(args):
         if not netrc.exists():
             netrc.touch(mode=0o600)
 
+    # KHPV: dauerhafte (leere/off) Konfiguration im Runtime-Verzeichnis
+    # anlegen, damit der Pfad im Volume existiert und Backups ihn mitnehmen.
+    # Nie überschreiben — Operator-Konfiguration bleibt erhalten. Kein Secret.
+    khpv_path = paths["runtime_dir"] / "khpv.json"
+    if not khpv_path.exists():
+        try:
+            from . import khpv as _khpv
+
+            _khpv.save_config(_khpv._default_config(), khpv_path)
+            if hasattr(os, "geteuid") and os.geteuid() == 0:
+                os.chown(khpv_path, uid, gid)
+        except Exception:
+            # Best effort: fehlende Datei bedeutet weiterhin mode=off.
+            pass
+
     # B13: Commit-Hash für /health → commit nicht null im Docker-Image (app/version.py liest Env).
     def _git_commit_short() -> str:
         env = os.environ.get("TANKAPP_BUILD_COMMIT", "").strip()

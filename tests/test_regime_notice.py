@@ -113,3 +113,49 @@ def test_hinweis_aendert_weder_kohorte_noch_szenario_flag():
     after = statistical_gate_context(None, "e10", now, DEFAULT_REGIMES)
     assert before == after
     assert before["regime_ref"] is not None or before["_scenario_pending"]
+
+
+def test_price_cap_notice_ohne_betrag_traegt_kind_und_message():
+    # KHPV-Regime-Kante: announced_value ist None (kein erfundener Betrag).
+    # Der Hinweis muss trotzdem sichtbar sein und cap_known tragen.
+    regimes = (
+        {
+            "announced_local": "2027-01-01T00:00",
+            "kind": "price_cap",
+            "fuel": None,
+            "announced_value": None,
+            "status": "announced",
+            "source": "KHPV-Entwurf 02.12.2026",
+        },
+    )
+    notice = regime_notice_for("e10", at("2026-12-31T10:00:00"), regimes)
+    assert notice is not None
+    assert notice["phase"] == "upcoming"
+    assert notice["kind"] == "price_cap"
+    assert notice["announced_ct"] is None
+    assert notice["cap_known"] is False
+    assert notice["source"] == "KHPV-Entwurf 02.12.2026"
+    assert "Höchstpreis" in notice["message"]
+    assert (
+        "noch nicht" in notice["message"].lower()
+        or "unbekannt" in notice["message"].lower()
+        or "fehlt" in notice["message"].lower()
+    )
+
+
+def test_price_cap_notice_cap_known_wenn_angereichert():
+    regimes = (
+        {
+            "announced_local": "2027-01-01T00:00",
+            "kind": "price_cap",
+            "fuel": None,
+            "announced_value": None,
+            "status": "announced",
+            "source": "KHPV-Entwurf 02.12.2026",
+            "cap_known": True,
+        },
+    )
+    notice = regime_notice_for("e10", at("2026-12-31T10:00:00"), regimes)
+    assert notice is not None
+    assert notice["cap_known"] is True
+    assert "steht fest" in notice["message"]

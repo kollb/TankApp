@@ -330,8 +330,10 @@ def regime_notice_for(
     menschliche Bestätigung).
 
     Rückgabe: ``at`` (UTC-ISO), ``announced_local``, ``announced_ct`` (ct/L,
-    Vorzeichen = Richtung), ``status``, ``phase`` (``upcoming``/``recent``)
-    und ``days`` (Tage bis zur bzw. seit der Kante, ganzzahlig, ≥ 0). Bei
+    Vorzeichen = Richtung, oder ``None`` bei Cap-Markern), ``status``,
+    ``phase`` (``upcoming``/``recent``) und ``days`` (Tage bis zur bzw. seit
+    der Kante, ganzzahlig, ≥ 0). Cap-Einträge (``kind="price_cap"``) tragen
+    zusätzlich ``kind``, ``source``, ``cap_known`` und ``message``. Bei
     mehreren Terminen gewinnt der Termin, der der Gegenwart am nächsten liegt
     — ein bevorstehender vor einem zurückliegenden.
     """
@@ -344,8 +346,12 @@ def regime_notice_for(
             continue
         if not _fuel_matches(entry.get("fuel"), fuel):
             continue
+        kind = str(entry.get("kind") or "tax_step").strip().lower()
         value = entry.get("announced_value")
-        if type(value) not in (int, float) or not math.isfinite(value) or value == 0:
+        has_value = type(value) in (int, float) and math.isfinite(value) and value != 0
+        # Cap-Marker ohne Betrag sind sichtbar (KHPV); Tax-Einträge ohne
+        # brauchbaren Betrag bleiben wie bisher unsichtbar.
+        if not has_value and kind != "price_cap":
             continue
         stamp = _regime_stamp(entry)
         if stamp is None:
@@ -359,14 +365,40 @@ def regime_notice_for(
             if -delta > dt.timedelta(days=behind_days):
                 continue
             phase, rank = "recent", 1
-        item = {
+        item: dict[str, Any] = {
             "at": stamp.astimezone(dt.timezone.utc).isoformat(),
             "announced_local": str(entry.get("announced_local")),
-            "announced_ct": float(value),
+            "announced_ct": float(value) if has_value else None,
             "status": status,
             "phase": phase,
             "days": int(abs(delta) / dt.timedelta(days=1)),
+            "kind": kind,
+            "source": str(entry.get("source") or "").strip() or None,
         }
+        if kind == "price_cap":
+            # Regime-Kalender kennt nur die Kante, nicht den amtlichen Cap-Wert.
+            # Ein bereits angereicherter Eintrag (z. B. aus decide.py) kann
+            # cap_known/cap_eur_l/message mitbringen.
+            cap_known = bool(entry.get("cap_known")) if "cap_known" in entry else False
+            item["cap_known"] = cap_known
+            if "cap_eur_l" in entry and entry.get("cap_eur_l") is not None:
+                item["cap_eur_l"] = entry.get("cap_eur_l")
+            if entry.get("message"):
+                item["message"] = str(entry["message"])
+            elif cap_known:
+                item["message"] = (
+                    "Preisobergrenze (KHPV) ist im Zeitfenster — amtlicher Cap steht fest."
+                )
+            elif phase == "upcoming":
+                item["message"] = (
+                    "Preisobergrenze (KHPV) steht bevor — die Prognose kennt den "
+                    "amtlichen Höchstpreis noch nicht."
+                )
+            else:
+                item["message"] = (
+                    "Preisobergrenze (KHPV) ist im Zeitfenster aktiv — Preise können "
+                    "gedeckelt sein; der amtliche Cap gilt nur, wenn er eingetragen ist."
+                )
         key = (rank, abs(delta.total_seconds()))
         if best is None or key < best[0]:
             best = (key, item)

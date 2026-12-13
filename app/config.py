@@ -79,8 +79,10 @@ class Settings:
     law_floor: bool = True
     # B0: Regime-Kalender (deklarierte Preisniveau-Kanten, app/regimes.py).
     # TANKAPP_REGIMES: leer = bekannte Termine, 0/off = keiner, JSON-Liste
-    # oder Pfad einer .json-Datei. Wird über engine_config() zu
-    # engine/config.py: regimes — dort nur Marker/Zähler, kein Rechenwerk.
+    # oder Pfad einer .json-Datei. 0/off unterdrückt ALLE Marker inkl.
+    # KHPV-Kanten (aber nicht die KHPV-Entscheidungslogik; dafür zusätzlich
+    # TANKAPP_KHPV=off). Wird über engine_config() zu engine/config.py:
+    # regimes — dort nur Marker/Zähler, kein Rechenwerk.
     regimes: tuple[dict, ...] = DEFAULT_REGIMES
     # Modell-Lauf: 0 = automatisch (CPU-Kerne, maximal 8), 1 = seriell.
     model_workers: int = 0
@@ -124,6 +126,10 @@ class Settings:
     # ``/api/v1/health`` → ``backup.configured``, statt still wegzufallen.
     # Im Container muss das Ziel gemountet sein (ops/nas/app/compose.yml).
     backup_dir: Path | None = None
+    # KHPV: optionaler Pfad zur Konfigurationsdatei (runtime/khpv.json).
+    # Leer/None = Default unter runtime/. TANKAPP_KHPV kann Modus oder Pfad
+    # erzwingen; TANKAPP_KHPV_PATH überschreibt den Default-Pfad.
+    khpv_path: Path | None = None
 
     @property
     def runtime(self):
@@ -192,10 +198,44 @@ class Settings:
             # B0: Regime-Kalender; ein kaputter Wert bricht hier mit Grund ab.
             regimes=regimes_from_env(),
             backup_dir=_env_path("TANKAPP_BACKUP_DIR"),
+            khpv_path=_env_path("TANKAPP_KHPV_PATH"),
             city_subdivs=_city_subdivs_from_env(),
             dead_after_days=_env_int("TANKAPP_DEAD_AFTER_DAYS", 7, low=0, high=365),
             reachable_quantile=_env_reachable_quantile(),
         )
+
+
+_REGIMES_OFF = {"0", "off", "none", "false", "no"}
+
+
+def _regimes_disabled_env() -> bool:
+    return os.environ.get("TANKAPP_REGIMES", "").strip().lower() in _REGIMES_OFF
+
+
+def effective_regimes(settings) -> tuple[dict, ...]:
+    """Wirksamer Regime-Kalender: statische Kanten + KHPV-Kanten.
+
+    KHPV-Kanten werden bei jedem Aufruf frisch aus der KHPV-Konfiguration
+    gelesen (Mtime-Cache, ohne Neustart). ``TANKAPP_REGIMES=off`` unterdrückt
+    ALLE Marker inkl. KHPV-Kanten (aber nicht die KHPV-Entscheidungslogik;
+    dafür zusätzlich ``TANKAPP_KHPV=off``). Fehler in der KHPV-Konfiguration
+    werden fail-safe geschluckt — die Entscheidungslogik blockiert separat.
+    """
+    regimes = tuple(getattr(settings, "regimes", DEFAULT_REGIMES) or ())
+    if _regimes_disabled_env():
+        return regimes
+    try:
+        from . import khpv as _khpv
+
+        khpv_cfg = _khpv.load_config(settings=settings)
+        khpv_entries = _khpv.regime_entries(khpv_cfg)
+        if khpv_entries:
+            regimes = (*regimes, *khpv_entries)
+    except Exception:
+        # KHPV darf den Regime-Kalender nicht unerwartet brechen; die
+        # Entscheidungslogik blockiert separat (fail-safe).
+        pass
+    return regimes
 
 
 def engine_config(settings):
@@ -226,10 +266,9 @@ def engine_config(settings):
         # Trainingsfenster (engine/models.py::fit). Nie leer: Der Fallback
         # auf den Default steht in app/law.py, nicht hier.
         price_law_local=price_law_local(settings),
-        # B0: Regime-Kalender (app/regimes.py) — in der Engine nur Marker
-        # und Zähler (PIT-Paare, Backtest-Folds, regime_breaks_in_window);
-        # Config prüft die Einträge und lehnt kaputte mit Grund ab.
-        regimes=tuple(getattr(settings, "regimes", DEFAULT_REGIMES) or ()),
+        # B0: Regime-Kalender (app/regimes.py) + KHPV-Kanten (app/khpv.py).
+        # Nur Marker/Zähler in der Engine; keine Prognoserechnung.
+        regimes=effective_regimes(settings),
     )
 
 

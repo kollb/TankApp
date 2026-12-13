@@ -2341,6 +2341,86 @@ class LiveData:
                 sel_count = sel.get("count", 0)
 
         model_history_state = _model_history_state(self.settings)
+        # KHPV (Höchstpreis): Config-Status, ohne Netz/ohne Scraping.
+        try:
+            from zoneinfo import ZoneInfo as _ZoneInfo
+
+            from . import khpv as _khpv
+
+            _khpv_cfg = _khpv.load_config(settings=self.settings)
+            _khpv_now = self.clock().astimezone(_ZoneInfo("Europe/Berlin"))
+            _khpv_active = _khpv.is_active(_khpv_cfg, _khpv_now)
+            _khpv_mode = str(_khpv_cfg.get("mode") or "off")
+            _khpv_fuels = list(_khpv_cfg.get("fuels") or [])
+            _fuels_with_cap: list[str] = []
+            _all_caps_known = True
+            _last_cap_update = None
+            for _f in _khpv_fuels:
+                _cap = _khpv.cap_for(_khpv_cfg, _f, _khpv_now)
+                if _cap is not None and not _khpv.cap_is_stale(
+                    _khpv_cfg, _cap, _khpv_now
+                ):
+                    _fuels_with_cap.append(_f)
+                    _vf = str(_cap.get("valid_from") or "")
+                    if _vf and (_last_cap_update is None or _vf > _last_cap_update):
+                        _last_cap_update = _vf
+                else:
+                    _all_caps_known = False
+                    if _cap is not None:
+                        _vf = str(_cap.get("valid_from") or "")
+                        if _vf and (_last_cap_update is None or _vf > _last_cap_update):
+                            _last_cap_update = _vf
+            _khpv_status = "ok"
+            if _khpv_mode == "enforce" and _khpv_active and not _all_caps_known:
+                _khpv_status = "blocked"
+            elif _khpv_mode == "observe" and _khpv_active:
+                _khpv_status = "warn"
+            elif _khpv_mode == "observe" and not _khpv_active:
+                _khpv_status = "warn"
+            elif _khpv_mode == "enforce" and _khpv_active:
+                try:
+                    _eff = _khpv.effective_until(_khpv_cfg)
+                    _days_left = (_eff.date() - _khpv_now.date()).days
+                    if _days_left <= 7:
+                        _khpv_status = "warn"
+                except Exception:
+                    pass
+            elif _khpv_mode == "enforce" and not _khpv_active:
+                _khpv_status = "warn"
+            _caps_detail = {}
+            _next_changes = []
+            for _f in _khpv_fuels:
+                _st = _khpv.state_for(_khpv_cfg, _f, _khpv_now)
+                _caps_detail[_f] = {
+                    "cap_eur_l": _st.get("cap_eur_l"),
+                    "cap_valid_from": _st.get("cap_valid_from"),
+                    "cap_source": _st.get("cap_source"),
+                    "cap_age_days": _st.get("cap_age_days"),
+                    "cap_stale": _st.get("cap_stale"),
+                    "cap_known": _st.get("cap_known"),
+                }
+                if _st.get("next_change_at"):
+                    _next_changes.append(str(_st["next_change_at"]))
+            khpv_health = {
+                "mode": _khpv_mode,
+                "active": _khpv_active,
+                "legal_status": _khpv_cfg.get("legal_status"),
+                "valid_from": _khpv_cfg.get("valid_from"),
+                "valid_until": _khpv_cfg.get("valid_until"),
+                "effective_until": _khpv.effective_until(_khpv_cfg)
+                .astimezone(_ZoneInfo("Europe/Berlin"))
+                .strftime("%Y-%m-%dT%H:%M"),
+                "cap_known": _all_caps_known if _khpv_fuels else False,
+                "last_cap_update": _last_cap_update,
+                "fuels_with_cap": _fuels_with_cap,
+                "next_change_at": min(_next_changes) if _next_changes else None,
+                "cap_exceeded": None,
+                "status": _khpv_status,
+                "caps": _caps_detail,
+            }
+        except Exception:
+            khpv_health = {"mode": "off", "active": False, "status": "warn"}
+
         return {
             "app": "online",
             "generated_at": self.clock().isoformat(),
@@ -2425,6 +2505,7 @@ class LiveData:
             "personal_data": {
                 "read_protected": bool(getattr(self.settings, "read_token", "")),
             },
+            "khpv": khpv_health,
             "selection": {
                 "published_at": sel.get("generated_at")
                 if isinstance(sel, dict)

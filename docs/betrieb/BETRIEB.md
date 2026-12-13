@@ -551,9 +551,53 @@ Modell-Lauf mit Grund ab (`Settings.from_env` → `ValueError`), statt ohne
 Marker weiterzulaufen — genau das unmarkierte Übergangsfenster ist der
 Fehler, vor dem Befund §5.7 warnt. Bis zum 01.10.2026 liegt keine Kante im
 21-Tage-Backtest-Fenster: `regime_breaks_in_window.count` ist 0 und keine
-Kennzahl ändert sich. Der Spritpreisdeckel ist **kein** eigener Eintrag,
-solange seine Ausgestaltung offen ist (A15) — bekannt ist nur das
-Rabatt-Ende.
+Kennzahl ändert sich.
+
+**KHPV / Spritpreisdeckel (schaltbare Schicht):** Der
+Spritpreisdeckel (KHPV-Entwurf 02.12.2026, *nicht* bestätigtes Recht) ist
+ein eigener, schaltbarer Regime-Layer mit Konfigurationsdatei
+`runtime/khpv.json` (dauerhaft im Runtime-Volume, kein Secret, nicht im
+Image). Default ist `mode=off` (identisches Verhalten wie zuvor).
+
+- `TANKAPP_KHPV` leer/unset: Datei `runtime/khpv.json` nutzen (fehlend = off).
+- `TANKAPP_KHPV=off|observe|enforce`: Modus erzwingen (ohne Neustart wirksam).
+- `TANKAPP_KHPV=/pfad/datei.json`: diese Datei nutzen.
+- `TANKAPP_KHPV_PATH`: optionaler Dateipfad-Override.
+- `TANKAPP_REGIMES=off` unterdrückt **alle** Regime-Marker inkl. KHPV-Kanten
+  (aber nicht die KHPV-Entscheidungslogik; kompletter Gegenlauf:
+  `TANKAPP_KHPV=off` **und** `TANKAPP_REGIMES=off`).
+
+Modi: `off` = keine Wirkung. `observe` = Status/Hinweis sichtbar, keine
+Sperre, kein Clipping. `enforce` = Cap als Obergrenze; fehlender/veralteter
+Cap sperrt die Handlung (`price_cap_unknown`/`price_cap_stale`), ein
+beobachteter Stationspreis über Cap+0,005 €/L sperrt
+(`price_cap_exceeded`) — keine stille Clipping-Korrektur.
+
+CLI (atomar, ohne Codeänderung/Neustart):
+
+```bash
+python tankapp.py khpv status
+python tankapp.py khpv observe
+python tankapp.py khpv cap set --fuel e10 --value 1.799 --valid-from 2027-01-01T12:00 --source "MTS-K/Bundeskartellamt"
+python tankapp.py khpv cap list
+python tankapp.py khpv cap clear --fuel e10
+python tankapp.py khpv enable --confirmed --until 2027-03-31
+python tankapp.py khpv extend --until 2027-06-30
+python tankapp.py khpv disable
+```
+
+Regeln: `enable` ohne `--confirmed` ⇒ `observe`; mit `--confirmed` ⇒
+`enforce` + `legal_status=confirmed`. `extend` verschiebt nur
+`extended_until` (nicht die Startkante). `disable` ⇒ `off`, Cap-Historie
+bleibt erhalten. Cap-Werte nur aus amtlicher/veröffentlichter Quelle
+eintragen (kein Raten, kein Scraping). Zeiten sind Europe/Berlin-Wandzeit;
+mehrdeutige/nicht existente DST-Zeiten werden abgelehnt.
+
+Optionaler GUI-Endpunkt `POST /api/v1/system/khpv` (nur wenn
+`TANKAPP_READ_TOKEN` gesetzt): nur Deeskalation (`enforce→observe`,
+`observe→off`), erfordert Bearer-Token + Bestätigung
+`"KHPV deeskalieren"`, schreibt Audit `runtime/khpv-audit.jsonl`. Kein
+GUI-Pfad für Aktivierung/Bestätigung/Verlängerung/Cap-Setzung.
 
 **Stichtag-Hinweis in der GUI (0.72.1):** Liegt ein Termin aus dem Kalender
 höchstens 7 Tage voraus oder 14 Tage zurück, meldet `decide` ihn als
@@ -610,9 +654,12 @@ dazu `ar_shrink_events`, `pit` und `pava_pool_stats`.
    Ergebnis am B0-Status im Befund eintragen. Ohne diesen Vorher-Wert ist
    jede spätere Verbesserung eine Behauptung.
 
-4. **Nicht tun:** den Spritpreisdeckel als `price_cap` eintragen, bevor
-   Referenz und Formel bekannt sind (A15) — der Eintrag allein bewirkt in
-   0.56.0 nichts, würde aber später eine geratene Schranke scharf stellen.
+4. **Spritpreisdeckel/KHPV nur mit bestätigten Werten:** keinen
+   amtlichen Cap raten, keine Argus-Daten scrapen, keine 12:00-Regel ändern.
+   Für den KHPV-Layer nur veröffentlichte/amtliche Werte per CLI eintragen
+   (`khpv cap set ...`), erst mit `--confirmed` aktivieren, und bei
+   Unsicherheit `khpv observe` oder `khpv disable` nutzen. `mode=off` ist
+   der sichere Default.
 
 ### Modellvertrag-Rollout (Phase 3, WP3, seit 0.86.0)
 
