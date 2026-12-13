@@ -4,7 +4,7 @@ import { expect, test } from "@playwright/test";
 // the real demo server so populated stations, lab and settings views are all
 // included; the mocked shell test covers the same routes independently.
 const VIEWS = [
-  { tab: "overview", title: "Übersicht", ready: ".decision-card" },
+  { tab: "overview", title: "TankApp · Prüfstand-Waage", ready: ".balance-scale-card" },
   { tab: "stationen", title: "Stationen", ready: ".station-row" },
   { tab: "belege", title: "Belege & Bilanz", ready: "h2" },
   { tab: "labor", title: "Labor", ready: "h2" },
@@ -22,7 +22,7 @@ test.describe("mobile shell: current views fit the viewport", () => {
     const width = page.viewportSize()?.width ?? 390;
     for (const view of VIEWS) {
       await page.goto(`/?tab=${view.tab}`);
-      await expect(page.locator("h1.page-heading")).toHaveText(view.title);
+      await expect(page.getByRole("heading", { level: 1 })).toHaveText(view.title);
       await expect(page.locator(view.ready).first()).toBeVisible();
       const overflow = await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
       expect(overflow, `${view.tab} overflows at ${width}px`).toBeLessThanOrEqual(1);

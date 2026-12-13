@@ -4,23 +4,21 @@ import { expect, test, type Response } from "@playwright/test";
 // page.route here: browser requests go to ops/quality/demo_server.py and its
 // generated data, so these specs cover the server-to-GUI contract.
 
-test("overview renders the live decision and filled day curve without paths_invalid", async ({ page }) => {
+test("overview renders the observed/modelled scale and integrated lab without a timeline", async ({ page }) => {
   const overviewResponse = page.waitForResponse((response) =>
     response.url().includes("/api/v1/overview") && response.status() === 200,
   );
   await page.goto("/");
   const response = await overviewResponse;
   const payload = await response.json();
-  await expect(page.locator("h1.page-heading")).toHaveText("Übersicht");
-  await expect(page.locator(".decision-card h2")).toBeVisible();
+  await expect(page.getByRole("heading", { level: 1, name: "TankApp · Prüfstand-Waage" })).toBeVisible();
+  await expect(page.locator(".balance-scale-card")).toBeVisible();
+  await expect(page.locator(".scale-status-banner")).toBeVisible();
+  await expect(page.locator("#lab-pruefstand")).toBeVisible();
   expect(response.status()).toBe(200);
   expect(payload.error_code).toBeNull();
   expect(payload.decide?.blocking_reasons ?? []).not.toContain("paths_invalid");
-
-  expect(payload.day).toBeTruthy();
-  expect(payload.day.points.length).toBeGreaterThan(0);
-  await expect(page.locator(".day-curve-card")).toBeVisible();
-  await expect(page.locator(".day-curve-card .empty-state")).toHaveCount(0);
+  await expect(page.locator(".price-curve, .day-curve-card, .chart-legend")).toHaveCount(0);
   await expect(page.getByRole("alert")).toHaveCount(0);
 });
 
@@ -63,9 +61,9 @@ test("refresh revalidates the real overview ETag with a 304", async ({ page }) =
     if (response.url().includes("/api/v1/overview")) responses.push(response);
   });
   await page.goto("/");
-  await expect(page.locator(".decision-card")).toBeVisible();
+  await expect(page.locator(".overview-page")).toBeVisible();
   await expect.poll(() => responses.some((response) => response.status() === 200)).toBe(true);
-  await expect(page.locator(".day-curve-card .empty-state")).toHaveCount(0);
+  await expect(page.locator("#lab-pruefstand")).toBeVisible();
 
   // The live version changes on minute boundaries, profile changes and store
   // writes. A 200 after refresh can therefore be correct; retry with the new
@@ -87,7 +85,7 @@ test("refresh revalidates the real overview ETag with a 304", async ({ page }) =
       break;
     }
     // Wait for the successful response to reach the UI and its client cache.
-    await expect(page.locator(".decision-card")).toBeVisible();
+    await expect(page.locator("#lab-pruefstand")).toBeVisible();
     expect(responses.length).toBeGreaterThan(start);
   }
   expect(revalidated, "Kein bedingter 304 nach Stabilisierung des Datenstands.").toBeTruthy();
@@ -97,6 +95,6 @@ test("refresh revalidates the real overview ETag with a 304", async ({ page }) =
   expect(earlier.some((response) =>
     response.status() === 200 && response.url() === revalidated!.url() && response.headers()["etag"] === sent,
   ), "304 muss das ETag einer vorherigen 200-Antwort derselben URL bestätigen.").toBe(true);
-  await expect(page.locator(".decision-card")).toBeVisible();
+  await expect(page.locator("#lab-pruefstand")).toBeVisible();
   await expect(page.getByRole("alert")).toHaveCount(0);
 });

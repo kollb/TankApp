@@ -85,7 +85,7 @@ describe("Paket 1–5 M3 UI & Payload-Verträge", () => {
     localStorage.clear();
   });
 
-  it("übersetzt technische blocking_reasons, rendert tank.blocks_wait als Risiko-Ton und liest used_liters aus decide.quantity", async () => {
+  it("hält ein unvollständiges Jetzt-Fenster neutral und formatiert Tankmenge und Reichweite", async () => {
     vi.spyOn(api, "get").mockResolvedValue({
       profiles: [{ id: "p1", name: "Pendler", fuel: "e10", liters: 40, tank_capacity_l: 50 }],
       active: "p1",
@@ -106,7 +106,7 @@ describe("Paket 1–5 M3 UI & Payload-Verträge", () => {
           reason_short: "Tank fast leer — jetzt direkt tanken.",
         },
         alternatives_nearby: [],
-        valid_until: "2026-11-28T11:00:00Z",
+        valid_until: new Date(Date.now() + 60 * 60_000).toISOString(),
         quantity: { used_liters: 38.5 },
         tank: { tank_percent: 23, tank_capacity_l: 50, range_km: 145, blocks_wait: true },
       },
@@ -139,10 +139,12 @@ describe("Paket 1–5 M3 UI & Payload-Verträge", () => {
     );
     await settle();
 
-    expect(host.querySelector(".decision-card.panel-risk")).not.toBeNull();
+    expect(host.querySelector('.scale-status-banner[data-scale-state="neutral"]')).not.toBeNull();
+    expect(host.querySelector(".balance-model-price")?.textContent).toBe("—");
+    expect(host.querySelector('[data-testid="balance-advantage"]')).toBeNull();
     expect(host.textContent).toContain("38,5 L");
     expect(host.textContent).toContain("145,0 km");
-    expect(host.textContent).toContain("23");
+    expect(host.textContent).toContain("23 %");
     expect(host.textContent).not.toContain("quality_missing");
   });
 
