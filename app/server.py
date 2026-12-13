@@ -1451,6 +1451,93 @@ class Handler(SimpleHTTPRequestHandler):
         )
         return False
 
+    def _handle_khpv_deescalate(self, payload):
+        import datetime as _dt
+        from pathlib import Path as _Path
+        from zoneinfo import ZoneInfo as _ZoneInfo
+
+        from . import khpv as khpv_mod
+
+        if not isinstance(payload, dict):
+            return self.json({"error_code": "bad_request"}, 400)
+        confirm = str(payload.get("confirm") or "").strip()
+        if confirm != "KHPV deeskalieren":
+            return self.json({"error_code": "confirm_required"}, 400)
+        target = (
+            str(
+                payload.get("target_mode")
+                or payload.get("mode")
+                or payload.get("action")
+                or ""
+            )
+            .strip()
+            .lower()
+        )
+        if target == "disable":
+            target = "off"
+        if target not in ("off", "observe"):
+            return self.json({"error_code": "deescalation_only"}, 400)
+
+        path = khpv_mod.resolve_config_path(settings=self.data.settings)
+        try:
+            cfg = khpv_mod.load_config(path=path)
+        except Exception:
+            cfg = khpv_mod.validate_config(khpv_mod._default_config())
+
+        current = str(cfg.get("mode") or "off").strip().lower()
+        order = {"off": 0, "observe": 1, "enforce": 2}
+        if order.get(target, 99) >= order.get(current, 99):
+            # no-op or attempted escalation
+            return self.json(
+                {
+                    "error_code": "deescalation_only",
+                    "detail": "Nur Deeskalation (enforce→observe, observe→off).",
+                },
+                400,
+            )
+
+        new_cfg = dict(cfg)
+        new_cfg["mode"] = target
+        new_cfg["updated_at"] = (
+            _dt.datetime.now(_dt.timezone.utc)
+            .astimezone(_ZoneInfo("Europe/Berlin"))
+            .isoformat(timespec="seconds")
+        )
+        new_cfg["updated_by"] = "gui-deescalate"
+        khpv_mod.save_config(new_cfg, path)
+
+        # Audit (runtime/khpv-audit.jsonl)
+        try:
+            audit_path = _Path(path).parent / "khpv-audit.jsonl"
+            audit_path.parent.mkdir(parents=True, exist_ok=True)
+            row = {
+                "at": new_cfg["updated_at"],
+                "actor": "gui-deescalate",
+                "action": "deescalate",
+                "from_mode": current,
+                "to_mode": target,
+            }
+            with open(audit_path, "a", encoding="utf-8") as fh:
+                fh.write(json.dumps(row, ensure_ascii=False) + "\n")
+        except Exception:
+            pass
+
+        effective = khpv_mod.load_config(settings=self.data.settings)
+        return self.json(
+            {
+                "ok": True,
+                "previous_mode": current,
+                "mode": effective.get("mode"),
+                "khpv": {
+                    "mode": effective.get("mode"),
+                    "active": khpv_mod.is_active(
+                        effective, _dt.datetime.now(_ZoneInfo("Europe/Berlin"))
+                    ),
+                    "legal_status": effective.get("legal_status"),
+                },
+            }
+        )
+
     def serve_post(self):
         url = urlsplit(self.path)
         norm_path = url.path if url.path.startswith("/api/") else f"/api{url.path}"
@@ -1460,6 +1547,23 @@ class Handler(SimpleHTTPRequestHandler):
         payload = self._payload()
         if payload is None:
             return
+
+        # --- KHPV: nur deeskalierender Moduswechsel (optional, token-geschützt) ---
+        # Ohne TANKAPP_READ_TOKEN bleibt der Endpunkt aus (404).
+        if norm_path == "/api/v1/system/khpv":
+            expected = str(getattr(self.data.settings, "read_token", "") or "")
+            if not expected:
+                return self.json({"error_code": "not_found"}, 404)
+            auth = self.headers.get("Authorization", "") if self.headers else ""
+            if not hmac.compare_digest(auth, "Bearer " + expected):
+                return self.json(
+                    {"error_code": "unauthorized"},
+                    401,
+                    extra_headers={"WWW-Authenticate": 'Bearer realm="tankapp"'},
+                )
+            if not self._gate_write():
+                return _ALREADY_ANSWERED
+            return self._handle_khpv_deescalate(payload)
 
         # --- A21-B5.4: Historie nachrechnen (Labor-Knopf) --------------
         # ``POST /api/lab/replay`` mit ``{"from_date": "2026-07-01"}`` (oder

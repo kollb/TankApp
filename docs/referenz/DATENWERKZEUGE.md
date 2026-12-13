@@ -279,8 +279,10 @@ Niveauwechsel-Schwelle, Blockzahl des Bootstraps).
 ## Regime-Check: Durchgabe einer Steuer- oder Deckel-Änderung
 
 `analysis/regime_check.py` (neu 19.09.2026). Anlass ist der Tankrabatt
-(−17 ct/L ab 01.10.2026, befristet bis 31.12.2026) und der Spritpreisdeckel
-(spätestens 01.01.2027). Befund, Konzept und Messtabellen:
+(−17 ct/L ab 01.10.2026, befristet bis 31.12.2026) und der mögliche
+Spritpreisdeckel (KHPV-Entwurf 02.12.2026; technischer KHPV-Layer in
+`app/khpv.py`/`tankapp.py khpv`, kein amtlicher Wert hinterlegt).
+Befund, Konzept und Messtabellen:
 `BEFUND-UX-MATH-2026-09-19.md` **Teil 5**.
 
 Der Check beantwortet die Frage, die jede Regime-Behandlung voraussetzt:

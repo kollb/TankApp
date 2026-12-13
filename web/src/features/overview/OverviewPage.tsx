@@ -43,6 +43,7 @@ import {
   biasLine,
   formatBlockingReason,
   getDecisionView,
+  khpvBanner,
   learningLine,
   priceBias,
   recommendationWindowMode,
@@ -946,6 +947,7 @@ export function OverviewPage({
     ? decision.confidenceLabel
     : null;
   const blockReason = decide?.blocking_reasons?.[0];
+  const khpv = khpvBanner(decide?.khpv, (app.fuel as string | undefined) ?? (decide?.context?.fuel as string | undefined) ?? null);
   const noTimestampText = observationAt ? observationStampLabel(observationAt) : "Alter — · Zeitpunkt unbekannt";
   const decisionForObservedPrice = decide && observationPrice !== null
     ? {
@@ -1118,6 +1120,11 @@ export function OverviewPage({
             </p>
             {isApproved && decisionReasonLine && (
               <p className="verdict-model-detail" data-testid="decision-bias">{decisionReasonLine}</p>
+            )}
+            {khpv && (
+              <p className={`khpv-banner khpv-${khpv.tone}`} data-testid="khpv-banner" role="status">
+                {khpv.text}
+              </p>
             )}
           </div>
 

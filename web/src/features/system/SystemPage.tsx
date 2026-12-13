@@ -83,6 +83,7 @@ export function SystemPage({
   const [endpoint, setEndpoint] = useState("health");
   const [result, setResult] = useState("");
   const [message, setMessage] = useState("");
+  const khpv = health?.khpv ?? null;
 
   const reload = () =>
     void listOutbox().then(setOutbox).catch((error) => setMessage(String(error)));
@@ -368,6 +369,61 @@ export function SystemPage({
                   </ul>
                 </>
               )}
+            </M3Card>
+
+            <M3Card eyebrow="KHPV" title="Höchstpreis (Kraftstoffpreis)">
+              {!khpv ? (
+                <p className="muted-line">Keine KHPV-Statusdaten.</p>
+              ) : (
+                <>
+                  <dl className="kv-list">
+                    {[
+                      ["Modus", String(khpv.mode ?? "—")],
+                      ["Aktiv", khpv.active ? "ja" : "nein"],
+                      ["Rechtsstatus", String(khpv.legal_status ?? "—")],
+                      ["Fenster", `${String(khpv.valid_from ?? "—")} bis ${String(khpv.effective_until ?? khpv.valid_until ?? "—")}`],
+                      ["effective_until", String(khpv.effective_until ?? "—")],
+                      ["Cap bekannt", khpv.cap_known ? "ja" : "nein"],
+                      ["Cap überschritten", khpv.cap_exceeded == null ? "— (entscheidungsabhängig)" : khpv.cap_exceeded ? "ja" : "nein"],
+                      ["Status", String(khpv.status ?? "—")],
+                      ["Nächster Wechsel", String(khpv.next_change_at ?? "—")],
+                    ].map(([key, value]) => (
+                      <div key={key}>
+                        <dt>{key}</dt>
+                        <dd className="numeric">{value}</dd>
+                      </div>
+                    ))}
+                  </dl>
+                  {khpv.caps && typeof khpv.caps === "object" && (
+                    <>
+                      <h3>Caps je Sorte</h3>
+                      <ul className="alarm-list">
+                        {Object.entries(khpv.caps as Record<string, Record<string, unknown>>).map(([fuel, cap]) => {
+                          const c = cap ?? {};
+                          const value = typeof c.cap_eur_l === "number"
+                            ? `${(c.cap_eur_l as number).toLocaleString("de-DE", { minimumFractionDigits: 3, maximumFractionDigits: 3 })} €/L`
+                            : "kein gültiger Cap";
+                          const age = typeof c.cap_age_days === "number" ? `Alter ${String(c.cap_age_days)} Tage` : "Alter —";
+                          const stale = c.cap_stale ? " · veraltet" : "";
+                          const src = c.cap_source ? String(c.cap_source) : "Quelle —";
+                          const from = c.cap_valid_from ? `ab ${String(c.cap_valid_from)}` : "";
+                          return (
+                            <li key={fuel}>
+                              <M3Chip tone={c.cap_known ? (c.cap_stale ? "wait" : "go") : "risk"}>
+                                {fuel.toUpperCase()}
+                              </M3Chip>
+                              <span>{value} {from} · {age}{stale} · {src}</span>
+                            </li>
+                          );
+                        })}
+                      </ul>
+                    </>
+                  )}
+                </>
+              )}
+              <p className="muted-line">
+                Schreibgeschützt. Änderungen nur über <code>python tankapp.py khpv …</code>.
+              </p>
             </M3Card>
 
             <M3Card

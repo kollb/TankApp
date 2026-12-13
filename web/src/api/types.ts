@@ -42,6 +42,7 @@ export interface HealthResponse {
   performance?: Record<string, unknown>;
   backup?: BackupStatus;
   backup_status?: string | null;
+  khpv?: KhpvStatus;
   models?: {
     published_at?: string | null;
     count?: number;
@@ -148,6 +149,28 @@ export interface DecisionContext {
   [key: string]: unknown;
 }
 
+export interface KhpvStatus {
+  mode: "off" | "observe" | "enforce" | string;
+  active: boolean;
+  legal_status?: string | null;
+  valid_from?: string | null;
+  valid_until?: string | null;
+  effective_until?: string | null;
+  cap_known?: boolean;
+  cap_eur_l?: number | null;
+  cap_valid_from?: string | null;
+  cap_source?: string | null;
+  cap_exceeded?: boolean;
+  cap_stale?: boolean;
+  notice?: string | null;
+  last_cap_update?: string | null;
+  fuels_with_cap?: string[];
+  next_change_at?: string | null;
+  caps?: Record<string, unknown>;
+  status?: "ok" | "warn" | "blocked" | string;
+  [key: string]: unknown;
+}
+
 export interface DecisionResponse {
   generated_at?: string;
   primary: {
@@ -171,6 +194,7 @@ export interface DecisionResponse {
   context?: DecisionContext | null;
   blocking_reasons?: string[];
   regime_notice?: { active?: boolean; message?: string; [key: string]: unknown } | null;
+  khpv?: KhpvStatus | null;
   error_code?: string | null;
   [key: string]: unknown;
 }

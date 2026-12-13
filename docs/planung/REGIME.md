@@ -153,3 +153,13 @@ Aufruf des Messwerkzeugs:
 A16 erfüllt die Bestandsmessung, **nicht** diese gesamte Abnahme. Die
 10–14-Tage-Advice-Degradation ist ein zu prüfender Plan; sie ersetzt nicht den
 technischen 45-Tage-PIT-Blackout.
+
+## KHPV / Spritpreisdeckel (technischer Layer)
+
+Der technische KHPV-Layer ist implementiert (`app/khpv.py`, `runtime/khpv.json`,
+CLI `python tankapp.py khpv ...`), aber **standardmäßig aus** (`mode=off`).
+`observe` zeigt nur Hinweise; `enforce` sperrt bei fehlendem/veraltetem Cap
+und clippt nur bei bekanntem, frischem Cap (Anker nie). Amtliche Cap-Werte
+werden nicht geraten und nicht gescrapt; Eintrag nur aus bestätigter Quelle.
+Kein Autobahn-/PLZ-Sonderfall. Vollständiger Gegenlauf: `TANKAPP_KHPV=off` und
+`TANKAPP_REGIMES=off`.

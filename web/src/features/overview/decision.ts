@@ -34,6 +34,12 @@ const BLOCKING_REASON_LABELS: Record<string, string> = {
   quality_missing: "Prognosegüte wird noch aufgebaut — reiner Preisvergleich aktiv.",
   m7_pending: "Kalibrierungsfreigabe steht aus — reiner Preisvergleich aktiv.",
   regime_check_pending: "Markt-Regimeprüfung läuft — reiner Preisvergleich aktiv.",
+  price_cap_unknown:
+    "Höchstpreis ist aktiv, aber der amtliche Wert fehlt — keine Handlungsempfehlung.",
+  price_cap_stale:
+    "Höchstpreis ist aktiv, aber der amtliche Wert ist veraltet — keine Handlungsempfehlung.",
+  price_cap_exceeded:
+    "Stationspreis liegt über dem geltenden Höchstpreis — keine Handlungsempfehlung.",
   paths_invalid: "Prognosepfade unvollständig — reiner Preisvergleich aktiv.",
   paths_missing: "Keine vollständigen Prognosepfade verfügbar.",
   forecast_missing: "Für diese Station liegt noch keine Prognose vor.",
@@ -87,6 +93,41 @@ export function formatBlockingReason(
   if (reason in BLOCKING_REASON_LABELS) return BLOCKING_REASON_LABELS[reason];
   if (/^[a-z0-9_]+$/.test(reason)) return fallback;
   return reason;
+}
+
+export function khpvBanner(
+  khpv: DecisionResponse["khpv"] | null | undefined,
+  fuel: string | null | undefined,
+): { tone: "neutral" | "warn" | "risk"; text: string } | null {
+  if (!khpv || khpv.mode === "off") return null;
+  const fuelLabel = fuel === "e5" ? "E5" : fuel === "diesel" ? "Diesel" : "E10";
+  if (khpv.mode === "observe") {
+    return {
+      tone: "neutral",
+      text: "Höchstpreis wird beobachtet (noch nicht freigegeben).",
+    };
+  }
+  if (khpv.active && khpv.cap_known && typeof khpv.cap_eur_l === "number") {
+    const cap = khpv.cap_eur_l.toLocaleString("de-DE", {
+      minimumFractionDigits: 3,
+      maximumFractionDigits: 3,
+    });
+    const from =
+      typeof khpv.cap_valid_from === "string" && khpv.cap_valid_from
+        ? `, ab ${khpv.cap_valid_from.replace("T", " ")}`
+        : "";
+    return {
+      tone: "warn",
+      text: `Höchstpreis gilt: ${cap} €/L (${fuelLabel})${from}.`,
+    };
+  }
+  if (khpv.active && !khpv.cap_known) {
+    return {
+      tone: "risk",
+      text: "Höchstpreis ist aktiv, amtlicher Wert fehlt — keine Handlungsempfehlung.",
+    };
+  }
+  return null;
 }
 
 /** Gate-Ziel aus der API, sonst der dokumentierte Mindestumfang (M7: n = 100). */

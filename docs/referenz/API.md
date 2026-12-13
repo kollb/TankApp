@@ -102,6 +102,7 @@
 - [Jobs Trigger (POST, Issue 50)](#jobs-trigger-post-issue-50)
 - [Job starten (POST, B6 — Startknopf)](#job-starten-post-b6--startknopf)
 - [Job-Log (GET, B6)](#job-log-get-b6)
+- [KHPV (Spritpreisdeckel)](#khpv-spritpreisdeckel-deeskalierender-gui-endpunkt)
 - [Route Evaluate (B3.12)](#route-evaluate-b312)
 - [Deprecation alter Alltags-Routen (B5, Konzept §11.3)](#deprecation-alter-alltags-routen-b5-konzept-113)
 - [Fehlercodes](#fehlercodes)
@@ -507,6 +508,24 @@ Betrag, die GUI warnt damit vor „günstiger als jetzt“ über die Kante hinwe
 Gates, Kohorten und `blocking_reasons` bleiben unberührt. Ein
 Vertragswechsel braucht eine eigens belegte Freigabe; das GUI nennt den
 Gültigkeitsbereich (Labor „Ueberblick“, Microcopy: keine rohen IDs/Daten).
+KHPV-Preisdeckel-Kanten (`kind="price_cap"`, `announced_value`/`announced_ct`
+`null`) werden ebenfalls gemeldet und tragen zusätzlich `kind`, `source`,
+`cap_known` und `message`; `decide` reichert einen aktiven KHPV-Hinweis mit
+dem aktuellen Cap-Status an (kein erfundener amtlicher Wert).
+
+**KHPV / Spritpreisdeckel (schaltbare Schicht):** `decide` liefert ein
+additives Feld `khpv` (`mode`, `active`, `legal_status`, `valid_from`,
+`valid_until`, `effective_until`, `cap_known`, `cap_eur_l`, `cap_valid_from`,
+`cap_source`, `cap_exceeded`, `notice`; bei `mode=off` minimal
+`{mode:"off",active:false}`). Modi: `off` = keine Wirkung; `observe` =
+Hinweis sichtbar, keine Sperre/kein Clipping; `enforce` = Cap als Obergrenze.
+Neue Blocking-Codes (vor `regime_check_pending`): `price_cap_unknown`,
+`price_cap_stale`, `price_cap_exceeded` (Stationspreis > Cap + 0,005 €/L).
+Bei fehlendem/veraltetem Cap im Enforce-Modus bleibt der Preis sichtbar,
+aber `decision_ready=false` mit dem passenden Code; Fenster-Minima/Savings/P
+werden nur bei durchgehend bekanntem Cap geclippt (Cap-Floor, obere Grenze),
+der Ankerpreis nie. `valid_until` der Aktion ist zusätzlich durch
+Cap-Gültigkeit/Cap-Wechsel begrenzt.
 
 **Hysterese mit Kontext (Phase 0, seit 0.83.0):** `decision_policy.hysteresis`
 (`applied`, `previous_action`, `raw_action`, `margin_eur`, `saving_eur`,
@@ -1046,6 +1065,11 @@ Antwort:
              "verified": true, "verified_count": 13, "unverified_count": 1,
              "verified_newest_at": "2026-09-17T01:30:04+00:00"},
   "selection": {"published_at": "...", "count": 20},
+  "khpv": {"mode": "off", "active": false, "legal_status": "announced",
+           "valid_from": "2027-01-01T00:00", "valid_until": "2027-03-31T23:59",
+           "effective_until": "2027-03-31T23:59", "cap_known": false,
+           "last_cap_update": null, "fuels_with_cap": [], "next_change_at": null,
+           "cap_exceeded": null, "status": "ok", "caps": {"e5": {"cap_known": false}}},
   "model_history": {"ok": true, "generation": "001797027600000-7debdcd7",
                     "last_attempt_at": "2026-09-18T10:00:03+00:00",
                     "last_ok_at": "2026-09-18T10:00:03+00:00",
@@ -1867,6 +1891,12 @@ curl -s "http://nas:1355/api/v1/jobs/models/log?lines=200" | jq
   `GET /api/v1/health → jobs.<job>.error_detail` (z. B.
   `"ValueError: zu wenig Historie für current.json"`), geschrieben von
   `app/worker.py` bei `state: failed`
+
+## KHPV (Spritpreisdeckel, deeskalierender GUI-Endpunkt)
+
+`POST /api/v1/system/khpv` — nur verfügbar, wenn `TANKAPP_READ_TOKEN` gesetzt ist; sonst `404` (Endpoint wirkt nicht vorhanden). Erfordert `Authorization: Bearer <TANKAPP_READ_TOKEN>` und die normale Write-Gate. Body: `{"target_mode":"observe"|"off"|"disable","confirm":"KHPV deeskalieren"}`. Erlaubt **nur** Deeskalation (`enforce→observe`, `observe→off`); Aktivierung/Bestätigung/Verlängerung/Cap-Setzung sind nicht möglich (CLI-only). Schreibt atomar `runtime/khpv.json` und hängt einen Audit-Eintrag an `runtime/khpv-audit.jsonl` an (`at,actor,action,from_mode,to_mode`). Antwort: `{ok, previous_mode, mode, khpv:{mode,active,legal_status}}`.
+
+In `GET /api/v1/health` steht `khpv` mit Modus/Fenster/Cap-Status (`mode,active,legal_status,valid_from,valid_until,effective_until,cap_known,last_cap_update,fuels_with_cap,next_change_at,cap_exceeded,status,caps`). `status=blocked`, wenn enforce aktiv ist und ein konfigurierter Kraftstoff keinen gültigen Cap hat; `warn` bei observe oder nahe am Ablauf.
 
 ## Route Evaluate (B3.12)
 
