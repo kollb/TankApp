@@ -1,6 +1,49 @@
 # TankApp API — Endpunkte & Spezifikation
 
-> Stand: 28.11.2026 · App-Version **0.78.0** — neu seit 0.77.0: jede Veröffentlichung trägt `bootstrap_mode` (`default`|`regime_short`), der als `+bootstrap=…` in `model_contract` eingeht. Neu seit 0.76.0: `/decide` liefert höchstens fünf Alternativen, mit `price_fresh` und `ref_price_fresh`; `station_id` setzt den Bezugsanker. InfluxDB-Readiness ist eine interne Betriebswartefunktion, kein API-Endpunkt. Neu seit 0.70.0 (A70): Vertrags-/Regime-Gates, Health-Verfügbarkeit. Neu seit 0.68.1: Modell-Parameter
+> Stand: 28.11.2026 · App-Version **0.78.0** — vollständiger Spezifikationsstand (Legacy-/Deprecated-Routen zuletzt am 16.12.2026 gegengeprüft).
+
+> Aktualisiert 16.12.2026: Die persönlichen Receipt-/Wallet-Routen (`/fills`,
+> `/fills.csv`, `/fills/summary`) sind **deprecated** und liefern den HTTP-Header
+> `Deprecation: true`; sie bleiben vorerst aus Kompatibilitätsgründen verfügbar.
+> Die Web-App ruft sie nicht mehr auf. `/overview` enthält kein `fills`-Feld;
+> `/decide` und `/stats/summary` enthalten keine Wallet-Zusammenfassung.
+> `POST /recommendations/{id}/outcome` ist davon verschieden und bleibt als
+> Lern-/Decision-Outcome-Pfad erhalten. Nachfolgende Legacy-Details sind keine
+> aktuelle Produkt- oder Response-Spezifikation, soweit dieser Hinweis sie
+> ausdrücklich ersetzt.
+
+## Inhaltsverzeichnis
+
+- [Auth & Limits](#auth--limits)
+- [Übersicht](#übersicht)
+- [Decide (B4 Primär)](#decide-b4-primär)
+- [Episodes & Intent (B4)](#episodes--intent-b4)
+- [Fills (B4 Belege)](#fills-b4-belege)
+  - [Beleg-Verlauf (GET)](#beleg-verlauf-get)
+  - [Beleg stornieren (DELETE, A3)](#beleg-stornieren-delete-a3)
+  - [CSV-Export (A6)](#csv-export-a6)
+- [Stats Summary (B4 Markt und Advice)](#stats-summary-b4-markt-und-advice)
+- [Health](#health)
+- [Stations](#stations)
+- [Series](#series)
+- [Forecast](#forecast)
+  - [Forecast-Messfelder (B0, seit 0.56.0)](#forecast-messfelder-b0-seit-0560)
+- [Last Forecasts (RP2)](#last-forecasts-rp2)
+- [Model History (A, seit 0.90.0)](#model-history-a-seit-0900)
+- [Heatmap (B3.9)](#heatmap-b39)
+- [Selection / Meine Stationen (B3.10)](#selection--meine-stationen-b310)
+- [Collector Status (B3.11)](#collector-status-b311)
+- [Collector Heartbeat (POST, B3.11)](#collector-heartbeat-post-b311)
+- [Jobs Trigger (POST, Issue 50)](#jobs-trigger-post-issue-50)
+- [Job starten (POST, B6 — Startknopf)](#job-starten-post-b6--startknopf)
+- [Job-Log (GET, B6)](#job-log-get-b6)
+- [KHPV (Spritpreisdeckel)](#khpv-spritpreisdeckel-deeskalierender-gui-endpunkt)
+- [Route Evaluate (B3.12)](#route-evaluate-b312)
+- [Deprecation alter Alltags-Routen (B5, Konzept §11.3)](#deprecation-alter-alltags-routen-b5-konzept-113)
+- [Fehlercodes](#fehlercodes)
+- [Beispiele](#beispiele)
+
+> Historische Release-Notizen folgen. Neu seit 0.77.0: jede Veröffentlichung trägt `bootstrap_mode` (`default`|`regime_short`), der als `+bootstrap=…` in `model_contract` eingeht. Neu seit 0.76.0: `/decide` liefert höchstens fünf Alternativen, mit `price_fresh` und `ref_price_fresh`; `station_id` setzt den Bezugsanker. InfluxDB-Readiness ist eine interne Betriebswartefunktion, kein API-Endpunkt. Neu seit 0.70.0 (A70): Vertrags-/Regime-Gates, Health-Verfügbarkeit. Neu seit 0.68.1: Modell-Parameter
 > im Forecast-Payload (`beta`, `ar_phi` u. a.). Neu seit 0.68.0 (A21-B5):
 > Vertragskohorten-Gate (`gate_context`), Vertrags-Pooling in stats/summary und Schicht-B-Provenienz. Neu seit 0.67.0 (A21-B4):
 > DST-sichere lokale Forecast-Blöcke mit UTC-Identität, echte Restfenster bis
@@ -76,37 +119,6 @@
 > Lesbarkeit der Prognose-Veröffentlichung (`publication`, O22) samt der Alarme
 > `publication_large`/`publication_unreadable`.
 > Alles serverseitig, keine Demo-Fallbacks (Ehrlichkeits-Regel, Konzept §0.4).
-
-## Inhaltsverzeichnis
-
-- [Auth & Limits](#auth--limits)
-- [Übersicht](#übersicht)
-- [Decide (B4 Primär)](#decide-b4-primär)
-- [Episodes & Intent (B4)](#episodes--intent-b4)
-- [Fills (B4 Belege)](#fills-b4-belege)
-  - [Beleg-Verlauf (GET)](#beleg-verlauf-get)
-  - [Beleg stornieren (DELETE, A3)](#beleg-stornieren-delete-a3)
-  - [CSV-Export (A6)](#csv-export-a6)
-- [Stats Summary (B4 3 Schichten)](#stats-summary-b4-3-schichten)
-- [Health](#health)
-- [Stations](#stations)
-- [Series](#series)
-- [Forecast](#forecast)
-  - [Forecast-Messfelder (B0, seit 0.56.0)](#forecast-messfelder-b0-seit-0560)
-- [Last Forecasts (RP2)](#last-forecasts-rp2)
-- [Model History (A, seit 0.90.0)](#model-history-a-seit-0900)
-- [Heatmap (B3.9)](#heatmap-b39)
-- [Selection / Meine Stationen (B3.10)](#selection--meine-stationen-b310)
-- [Collector Status (B3.11)](#collector-status-b311)
-- [Collector Heartbeat (POST, B3.11)](#collector-heartbeat-post-b311)
-- [Jobs Trigger (POST, Issue 50)](#jobs-trigger-post-issue-50)
-- [Job starten (POST, B6 — Startknopf)](#job-starten-post-b6--startknopf)
-- [Job-Log (GET, B6)](#job-log-get-b6)
-- [KHPV (Spritpreisdeckel)](#khpv-spritpreisdeckel-deeskalierender-gui-endpunkt)
-- [Route Evaluate (B3.12)](#route-evaluate-b312)
-- [Deprecation alter Alltags-Routen (B5, Konzept §11.3)](#deprecation-alter-alltags-routen-b5-konzept-113)
-- [Fehlercodes](#fehlercodes)
-- [Beispiele](#beispiele)
 
 ## Auth & Limits
 
@@ -253,13 +265,13 @@ frei (GUI-Polling).
 | `GET /api/v1/episodes?status=due` | **B4** | Offene / fällige Episoden für Due-Prompts |
 | `GET /api/v1/advice/diary?limit=50&outcome=` | **GUI 3** | Prognose-Tagebuch: echte Settlements des Advice-Ledgers (Fenster, Preis, Ergebnis) |
 | `POST /api/v1/episodes/{episode_id}/intent` | **B4** | Nutzer-Intent setzen (`wait`, `navigate`, `dismiss`) |
-| `POST /api/v1/fills` | **B4** | Echten Tankbeleg erfassen (Wallet-Ledger) |
-| `GET /api/v1/fills` | **A3/A6** | Beleg-Verlauf (auch stornierte, mit `voided`-Flag) |
-| `DELETE /api/v1/fills/{id}` | **A3** | Beleg stornieren — Flag + Audit-Zeile, kein Löschen |
-| `GET /api/v1/fills.csv` | **A6** | Eigene Tankbelege als CSV (`;`, deutsche Dezimalkommas) |
-| `GET /api/v1/fills/summary` | **A4** | Monats-/Jahresbilanz des Wallet-Ledgers (Einstellungen → Bilanz) |
+| `POST /api/v1/fills` | **DEPRECATED** | Legacy-Receipt-API; Antwort trägt `Deprecation: true` |
+| `GET /api/v1/fills` | **DEPRECATED** | Legacy-Receipt-Verlauf; Antwort trägt `Deprecation: true` |
+| `DELETE /api/v1/fills/{id}` | **DEPRECATED** | Legacy-Receipt-Storno; nicht mehr von der Web-App genutzt |
+| `GET /api/v1/fills.csv` | **DEPRECATED** | Legacy-Receipt-Export; Antwort trägt `Deprecation: true` |
+| `GET /api/v1/fills/summary` | **DEPRECATED** | Legacy-Wallet-Zusammenfassung; nicht mehr Teil der Web-App |
 | `GET /api/v1/profiles` | **A1** | Fahrzeug-/Haushaltsprofile (ohne Login, serverseitig) |
-| `GET /api/v1/stats/summary?city=...&fuel=...` | **B4** | 3 Schichten (Markt-Labor, Live-Advice, Wallet) + Güte-Kacheln |
+| `GET /api/v1/stats/summary?city=...&fuel=...` | **B4** | Markt-Backtest, Advice-Lernkennzahlen und Güte-Kacheln; keine persönliche Wallet-Bilanz |
 | `GET /api/v1/health` | erweitert | App online, **`version`/`commit` (B9)**, **`alarms[]` (B4)**, Jobs (inkl. `settlement`), Archiv, Modelle, Selektion, Collector |
 | `GET /api/v1/stations?fuel=e10&city=...` |  | Aktuelle Preise, frisch ≤30 Min |
 | `GET /api/v1/series?city=...&station_id=...&fuel=...&hours=24` |  | Verlauf 1–168h |
@@ -350,7 +362,7 @@ Antwort (Ergänzung): `context` enthält `trip_mode`, `home_used`, `latest_by`,
 `time_value_rule` die feste Stufe 16 €/h von 16:30–20:00 Uhr, sonst 10 €/h (O15);
 es gibt keinen unsichtbaren Zwischenwert. `thresholds` zeigt die aktiven
 Entscheidungsschwellen und den M7-Vorschlag (siehe
-[Stats Summary](#stats-summary-b4-3-schichten)). Liegt kein Fenster mehr vor
+[Stats Summary](#stats-summary-b4-markt-und-advice)). Liegt kein Fenster mehr vor
 `latest_by`, lautet die Aktion `no_advice` mit dem Hinweis auf den
 spätesten Tankzeitpunkt.
 
@@ -560,9 +572,8 @@ Tonlagen-Skala `band`) in einer Antwort.
   "generated_at": "2026-09-21T17:58:25+00:00",
   "data_version": "9cd4a15b21487971d9fbb02b26b14f96327ed784",
   "partial_errors": [],
-  "decide": { "…": "wie /decide" },
-  "fills": { "…": "wie /fills" },
-  "stats_summary": { "…": "wie /stats/summary" },
+  "decide": { "…": "wie /decide, ohne Wallet-Personalisierung" },
+  "stats_summary": { "…": "wie /stats/summary, ohne Wallet-Block" },
   "episodes": { "count": 0, "episodes": [] },
   "day": { "points": [], "band": null, "error_code": null },
   "error_code": null
@@ -983,7 +994,11 @@ Alle schreibenden Profil-Endpunkte teilen sich das B5-Schreib-Budget der
 Ledger-Endpunkte. Der Store trägt eine `schema_version` (Startwert 1) — ein
 Sprung braucht eine Migrationsfunktion, kein stiller Reset (B2-Muster).
 
-## Stats Summary (B4 3 Schichten)
+## Stats Summary (B4: Markt und Advice)
+
+> Aktueller Payload-Stand: Markt-Backtest, Live-Advice und Güte-Kacheln.
+> Der frühere dritte Wallet-Block ist entfernt. Die historische Detailbeschreibung
+> unten kennzeichnet frühere Feldverträge und ist nicht Teil des aktuellen Schemas.
 
 `GET /api/v1/stats/summary?city=Frankfurt&fuel=e10` (auch als `/v1/stats/summary` erreichbar)
 

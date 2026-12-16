@@ -96,10 +96,15 @@ eine erfundene 12-Uhr-Projektion eines Belegs ohne Zeitstempel wird benannt:
 
 ## 4. Benennungen
 
+> **Aktualisierung 16.12.2026:** Receipt-/Wallet-Texte sind aus dem Produktpfad
+> entfernt; ältere Beispiele unten sind historischer Bestand und dürfen nicht
+> als aktuelle UI-Microcopy verwendet werden. Die Lern-/Trefferquoten-Texte
+> bleiben gültig.
+
 | Gemeint | Wort in der App |
 |---|---|
-| Bereiche | **Übersicht** · **Stationen** · **Belege & Bilanz** · **Einstellungen** · **Labor** · **System** · **Glossar** |
-| Tankstelle · Tankvorgang | **Station** · **Beleg** (nicht „Fill“, „Buchung“, „Füllung“) |
+| Bereiche | **Übersicht** · **Stationen** · **Einstellungen** · **Labor** · **System** · **Glossar** |
+| Persönliche Tankvorgänge | kein aktueller Produktbereich |
 | Rechengröße · gebuchte Menge | **Tankmenge** (10–100 L) · **Liter** (5–100 L) |
 | Preis-Vorteil | **Ersparnis**, Betrag ohne Vorzeichen: „1,60 € günstiger“ |
 | δ̂ · Regret · Orakel | **Preis-Abstand** · **Mehrkosten zum perfekten Timing** · **Perfektes Timing (Orakel)** |
@@ -112,9 +117,8 @@ Fachbegriffe (δ̂, MASE, PICP, Brier, ε, Regret) stehen nur in „Details für
 Neugierige“ und im Tooltip hinter einem deutschen Label; der Alltag kommt
 ohne sie aus. Der Tankstand wird nur in „Einstellungen“ → Fahrzeug gepflegt;
 ohne gespeicherten Wert steht er ausdrücklich als **„Unbekannt“** — die
-Eingabe ist optional, ein 50-%-Scheinwert wird nie vorgelegt. Belege und
-Tankbilanz sind ein eigener Bereich (**Belege & Bilanz**), kein
-Einstellungen-Unterbereich.
+Eingabe ist optional, ein 50-%-Scheinwert wird nie vorgelegt. Eine persönliche
+Beleg-/Wallet-Bilanz wird nicht mehr angeboten.
 
 ### 4a. ReadEdition (RP2): feste Muster
 

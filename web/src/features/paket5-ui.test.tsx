@@ -110,7 +110,6 @@ describe("Paket 1–5 M3 UI & Payload-Verträge", () => {
         quantity: { used_liters: 38.5 },
         tank: { tank_percent: 23, tank_capacity_l: 50, range_km: 145, blocks_wait: true },
       },
-      fills: { count: 0, fills: [] },
       stats_summary: {},
       episodes: { count: 0, episodes: [] },
       day: { points: [{ timestamp: "2026-11-28T09:00:00Z", price: 1.719 }] },
@@ -167,7 +166,6 @@ describe("Paket 1–5 M3 UI & Payload-Verträge", () => {
         alternatives_nearby: [],
         valid_until: null,
       },
-      fills: { count: 0, fills: [] },
       stats_summary: {},
       episodes: { count: 0, episodes: [] },
       day: null,
@@ -311,7 +309,7 @@ describe("Paket 1–5 M3 UI & Payload-Verträge", () => {
     expect(host.querySelector("#lab-heatmap")).not.toBeNull();
   });
 
-  it("rendert SystemPage im M3-Dark-Design mit echten Health-Feldern und Outbox-Sync", async () => {
+  it("rendert SystemPage im M3-Design mit echten Health-Feldern", async () => {
     vi.spyOn(api, "get").mockResolvedValue({ profiles: [], active: "" });
     const health: HealthResponse = {
       version: "0.80.0",

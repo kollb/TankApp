@@ -34,9 +34,8 @@ Dieses Modul hält **einen** Lesezustand je Revision:
 
 Was hier **nicht** passiert: Es wird nichts verkürzt, kein Ledger
 abgeschnitten, kein Ergebnis erfunden. Die Zahlen bleiben identisch zu einem
-direkten ``compute_advice_stats``/``compute_wallet_stats`` auf denselben
-Eingaben (das sichert ``tests/test_a21_b2_readstate.py`` ab), sie werden nur
-seltener gerechnet.
+direkten ``compute_advice_stats`` auf denselben Eingaben (das sichert
+``tests/test_a21_b2_readstate.py`` ab), sie werden nur seltener gerechnet.
 """
 
 from __future__ import annotations
@@ -77,7 +76,6 @@ class ReadBundle:
         "hot_store",
         "ledger",
         "advice",
-        "wallet",
         "thresholds",
         "tuning",
         "computed_monotonic",
@@ -92,7 +90,6 @@ class ReadBundle:
         hot_store: dict[str, Any],
         ledger: dict[str, Any],
         advice: dict[str, Any],
-        wallet: dict[str, Any],
         thresholds: Any,
         tuning: Any,
         computed_monotonic: float | None = None,
@@ -103,7 +100,6 @@ class ReadBundle:
         self.hot_store = hot_store
         self.ledger = ledger
         self.advice = advice
-        self.wallet = wallet
         self.thresholds = thresholds
         self.tuning = tuning
         self.computed_monotonic = computed_monotonic
@@ -195,8 +191,6 @@ def _compute(settings, now: dt.datetime, key: str) -> ReadBundle:
         ledger = feedback.ledger_from_store(hot_store, settings)
     with metrics.measure("advice"):
         advice = feedback.compute_advice_stats(ledger, now=now)
-    with metrics.measure("wallet"):
-        wallet = feedback.compute_wallet_stats(ledger, now=now)
     # Schwellen aus derselben Statistik: decide und stats_summary lesen sie
     # damit aus **einem** Ergebnis (vorher rechnete jeder Aufruf sie neu).
     thresholds, tuning = active_thresholds(
@@ -209,7 +203,6 @@ def _compute(settings, now: dt.datetime, key: str) -> ReadBundle:
         hot_store=hot_store,
         ledger=ledger,
         advice=advice,
-        wallet=wallet,
         thresholds=thresholds,
         tuning=tuning,
         computed_monotonic=time.monotonic(),

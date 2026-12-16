@@ -4,6 +4,20 @@ Alle nennenswerten Änderungen ab jetzt. Format lose an
 [Keep a Changelog](https://keepachangelog.com/de/1.1.0/) angelehnt;
 Version folgt [Semantic Versioning](https://semver.org/lang/de/).
 
+## [0.91.0] – 2026-12-16
+
+- **Belege/Walletoverview entfernt:** Navigation, Füllformular, Receipt-Outbox,
+  System-CSV-Export und Wallet-Zusammenfassung in den aktuellen Decide-/Stats-
+  Antworten entfallen. Receipt-Endpunkte bleiben aus Rückwärtskompatibilität
+  vorerst deprecated (`Deprecation: true`); `POST /recommendations/{id}/outcome`
+  und sämtliche Snapshot-/Actual-/Replay-/Gate-Evidenz bleiben erhalten.
+- **Entscheidungsfenster neutralisiert:** Belegbasierte Zeitprofil-Gewichtung
+  ist entfernt; es greift das vorhandene neutrale Engine-Defaultprofil.
+- **Prognose vs. Ist:** Chart zeigt lokale Berliner Stunden nur ab 06:00 Uhr;
+  Forecast-/Actual-Daten werden weder verändert noch aus Lernpfaden entfernt.
+- **Prognose-Features:** Keine Modellkomplexität ergänzt. Weitere Kandidaten
+  bleiben bis zu Point-in-Time-Replay-Auswertung mit realem Holdout gesperrt.
+
 ## [0.90.0] – 2026-12-12
 
 **KHPV / Spritpreisdeckel als schaltbare Regime-Schicht (technisch, Draft)**
@@ -534,7 +548,7 @@ und keine Entscheidungsschwelle ändert sich.
   nennt den Code je Zeile als `decline_code`. Labor-Kachel „Gate-Status &
   Pipeline“: die Zeile `no_advice` nennt die Ursachen in Kurzform
   ([ANALYSE](../referenz/ANALYSE.md#gate-kohorte-abrechnung-und-void-gründe-ap4),
-  [API](../referenz/API.md#stats-summary-b4-3-schichten)).
+  [API](../referenz/API.md#stats-summary-b4-markt-und-advice)).
 - **Tests/Doku:** `tests/test_diagnose_level_gap.py` (Stufe 4 bitgleich
   `q50`, point-in-time, Forward-Fill nie Wahrheit, PIT-Kurve wirkt nur in
   Stufe 4, Flags, gemeinsame Stützmenge, CLI), zwei

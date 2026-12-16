@@ -146,7 +146,6 @@ export async function mockApi(page: Page, options: MockOptions = {}): Promise<Mo
           generated_at: now,
           data_version: "mock-v1",
           decide,
-          fills: { count: 0, fills: [] },
           stats_summary: {},
           episodes: { count: 0, episodes: [] },
           day: {
@@ -202,21 +201,6 @@ export async function mockApi(page: Page, options: MockOptions = {}): Promise<Mo
     if (method === "POST" && activate) {
       state.activeProfileId = decodeURIComponent(activate[1]);
       await fulfillJson(route, { active: state.activeProfileId });
-      return;
-    }
-
-    if (method === "GET" && path === "fills") {
-      await fulfillJson(route, { generated_at: now, count: 0, fills: [] });
-      return;
-    }
-    if (method === "GET" && path === "fills/summary") {
-      await fulfillJson(route, {
-        generated_at: now,
-        n_fills_total: 0,
-        months: [],
-        years: [],
-        overall: { key: "all", fills: 0, liters: 0, total_eur: 0, saved_eur: 0, saved_verified_eur: 0, baseline_eur: 0, saved_pct: null },
-      });
       return;
     }
 

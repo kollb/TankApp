@@ -147,7 +147,6 @@ def build_selection(settings, fuels=None, config=None, n_boot=None, progress=Non
         )
         from .config import engine_config
         from .data import metadata
-        from .feedback import compute_wallet_stats, load_ledger
         from .profiles import active_liters
         from .profiles import load_store as load_profile_store
 
@@ -192,20 +191,14 @@ def build_selection(settings, fuels=None, config=None, n_boot=None, progress=Non
                 overrides = {"fuel": fuel.upper()}
                 if n_boot is not None:
                     overrides["n_boot"] = int(n_boot)
-                # O2: Selection receives the very same 7×24 profile as
-                # decide. No receipts uses its named default, never a second
-                # commuter literal hidden in this job.
-                wallet = compute_wallet_stats(load_ledger(settings))
-                overrides["user_time_weights"] = wallet.get("wh_weekday")
+                # Use the engine's neutral weekday/hour prior. Personal
+                # receipt timing is no longer an input to market selection.
                 # O21: dieselbe Tankmenge wie im Score und in der GUI.
                 # `saving_per_fill_eur` wurde bisher für feste 40 L publiziert,
                 # egal was im Profil steht (10–100 L sind erlaubt).
                 overrides["tank_volume"] = active_liters(load_profile_store(settings))[
                     0
                 ]
-                overrides["time_profile_source"] = wallet.get(
-                    "wh_profile_source", "default"
-                )
                 sel_cfg = SelectionConfig.from_engine_config(
                     cfg_engine,
                     dead_after_days=getattr(settings, "dead_after_days", 7),

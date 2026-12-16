@@ -988,6 +988,13 @@ class Handler(SimpleHTTPRequestHandler):
             # andere (live Preise, Wallet, Health) bleibt no-store.
             self._cache_policy = "public, max-age=900"
         self.send_response(status)
+        path = urlsplit(self.path).path
+        if path == "/api/v1/fills" or path.startswith("/api/v1/fills/"):
+            self.send_header("Deprecation", "true")
+            self.send_header(
+                "Warning",
+                '299 TankApp "Receipt and wallet endpoints are deprecated; use learning/outcome endpoints for model feedback."',
+            )
         self.send_header("Content-Type", "application/json; charset=utf-8")
         if status == 200 and self._response_etag:
             # B7/O25: ETag mitliefern — der Client revalidiert damit den
@@ -1011,6 +1018,11 @@ class Handler(SimpleHTTPRequestHandler):
         self.send_response(status)
         self.send_header("Content-Type", "text/csv; charset=utf-8")
         self.send_header("Content-Disposition", f'attachment; filename="{filename}"')
+        if urlsplit(self.path).path == "/api/v1/fills.csv":
+            self.send_header("Deprecation", "true")
+            self.send_header(
+                "Warning", '299 TankApp "Receipt and wallet endpoints are deprecated."'
+            )
         self.send_header("Content-Length", str(len(body)))
         self.end_headers()
         if self.command != "HEAD":
@@ -1547,7 +1559,6 @@ class Handler(SimpleHTTPRequestHandler):
         payload = self._payload()
         if payload is None:
             return
-
         # --- KHPV: nur deeskalierender Moduswechsel (optional, token-geschützt) ---
         # Ohne TANKAPP_READ_TOKEN bleibt der Endpunkt aus (404).
         if norm_path == "/api/v1/system/khpv":

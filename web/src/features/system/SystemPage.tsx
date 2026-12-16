@@ -1,7 +1,6 @@
 import { useCallback, useEffect, useState } from "react";
 import { Loader2 } from "lucide-react";
 import { api, withQuery } from "../../api/client";
-import { listOutbox, removeOutboxEntry, syncOutbox, type OutboxEntry } from "../../api/outbox";
 import type {
   HealthResponse,
   JobRunResponse,
@@ -33,8 +32,6 @@ const endpoints = [
   "selection",
   "collector/status",
   "profiles",
-  "fills",
-  "fills/summary",
   "advice/diary",
   "heatmap",
 ];
@@ -76,7 +73,6 @@ export function SystemPage({
 }) {
   const { city, fuel } = useAppContext();
   const [tab, setTab] = useState<SystemTab>("status");
-  const [outbox, setOutbox] = useState<OutboxEntry[]>([]);
   const [jobsState, setJobsState] = useState<JobsResponse | null>(null);
   const [triggeringJob, setTriggeringJob] = useState<string | null>(null);
   const [openLogJob, setOpenLogJob] = useState<string | null>(null);
@@ -84,10 +80,6 @@ export function SystemPage({
   const [result, setResult] = useState("");
   const [message, setMessage] = useState("");
   const khpv = health?.khpv ?? null;
-
-  const reload = () =>
-    void listOutbox().then(setOutbox).catch((error) => setMessage(String(error)));
-  useEffect(reload, []);
 
   const loadJobs = useCallback(async (signal?: AbortSignal) => {
     try {
@@ -165,20 +157,6 @@ export function SystemPage({
     }
   };
 
-  const downloadFills = async () => {
-    try {
-      const csv = await api.get<string>("fills.csv");
-      const url = URL.createObjectURL(new Blob([csv], { type: "text/csv;charset=utf-8" }));
-      const link = document.createElement("a");
-      link.href = url;
-      link.download = "fills.csv";
-      link.click();
-      window.setTimeout(() => URL.revokeObjectURL(url), 1_000);
-      setMessage("Belegliste als CSV heruntergeladen.");
-    } catch (error) {
-      setMessage(error instanceof Error ? error.message : "CSV-Export fehlgeschlagen");
-    }
-  };
 
   const collectorAvailable = Boolean(health?.collector?.available);
   const lastPollAt = health?.collector?.last_poll_at ?? health?.prices?.fetched_at ?? null;
@@ -426,50 +404,7 @@ export function SystemPage({
               </p>
             </M3Card>
 
-            <M3Card
-              eyebrow="Offline-Warteschlange"
-              title={`Outbox · ${outbox.length}`}
-              actions={
-                <button
-                  type="button"
-                  className="primary-action"
-                  onClick={() =>
-                    void syncOutbox()
-                      .then((summary) => {
-                        setMessage(`${summary.sent} synchronisiert, ${summary.remaining} offen`);
-                        reload();
-                      })
-                      .catch((error) => setMessage(String(error)))
-                  }
-                >
-                  Synchronisieren
-                </button>
-              }
-            >
-              {outbox.length > 0 ? (
-                outbox.map((entry) => (
-                  <div className="outbox-row" key={entry.id}>
-                    <span>
-                      {dateLabel(entry.createdAt)} · {clockLabel(entry.createdAt)} · {entry.kind} ·{" "}
-                      {entry.lastError ?? "wartend"}
-                    </span>
-                    <button
-                      type="button"
-                      className="secondary-action"
-                      onClick={() =>
-                        void removeOutboxEntry(entry.id)
-                          .then(reload)
-                          .catch((error) => setMessage(String(error)))
-                      }
-                    >
-                      Löschen
-                    </button>
-                  </div>
-                ))
-              ) : (
-                <p className="muted-line">Keine offenen Offline-Einträge.</p>
-              )}
-            </M3Card>
+
           </div>
         </>
       )}
@@ -481,13 +416,6 @@ export function SystemPage({
           subtitle="Downloads verwenden die aktuellen Serverdaten."
         >
           <div className="action-row">
-            <button
-              className="primary-action export-link"
-              type="button"
-              onClick={() => void downloadFills()}
-            >
-              Belegliste als CSV herunterladen ↓
-            </button>
             <button
               type="button"
               className="secondary-action"

@@ -1,13 +1,7 @@
-"""A9: Das persönliche Tankzeit-Profil w(h) gewichtet die F3-Fenster.
+"""Receipt-Profile werden nicht mehr in die Decision-Fensterrangfolge gegeben.
 
-Konzept §5.5 Schicht C: Ab **8 Füllungen** fließt das geschrumpfte
-Tankzeit-Histogramm in die Fensterreihenfolge („billigste Stunde“/F3);
-darunter bleibt die reine Preisreihenfolge die ehrlichere Wahl — ein
-Profil aus drei Belegen wäre erfunden.
-
-Getestet werden beide Zustände und die Kante dazwischen: Nachtfenster
-(günstig, aber nie genutzt) gegen Feierabendfenster (etwas teurer, aber
-genau die Tankzeit des Nutzers).
+Die isolierten Profil-Helfer bleiben für Legacy-Kompatibilität testbar;
+Entscheidungsfenster selbst müssen unabhängig von Receipt-Daten bleiben.
 """
 
 import datetime as dt
@@ -221,40 +215,34 @@ def test_ohne_füllungen_zählt_der_preis_nicht_die_uhrzeit(a9_settings):
     assert windows, "Fenster fehlen — Testfall trägt nicht"
     assert windows[0]["expected_price"] == 1.555  # Nachtfenster ist am billigsten
     assert all(w["wh_weight"] is None for w in windows)
-    assert result["personalization"] == {
-        "active": False,
-        "n_fills": 0,
-        "min_fills": WH_MIN_FILLS,
-        "missing_fills": WH_MIN_FILLS,
-        # O1: ohne Beleg keine gemessene Tankzeit — und keine erfundene 12.
-        "measured_fills": 0,
-        "default_fills": 0,
-    }
+    assert "personalization" not in result
+    assert "wallet" not in result.get("personal_stats", {})
 
 
-def test_ab_dem_ersten_beleg_zieht_das_profil_das_fenster(a9_settings):
-    """Schon ein Beleg um 18 Uhr wirkt vorsichtig gegen den Acht-Beleg-Prior."""
+def test_receipts_do_not_change_window_ranking(a9_settings):
+    """Receipt-Zeitprofile sind kein Personalisierungs-Input mehr."""
+    params = {"city": "Frankfurt", "liters": 40}
+    before = evaluate_decide(_live(a9_settings), params)
     _write_fills(a9_settings, [18.0])
-    result = evaluate_decide(_live(a9_settings), {"city": "Frankfurt", "liters": 40})
-    windows = result["windows_today"]
-    assert [round(w["expected_price"], 3) for w in windows][0] == 1.605
-    # Das Nachtfenster bleibt sichtbar (Top 3, nicht ersetzt), nur hinten.
-    assert any(round(w["expected_price"], 3) == 1.555 for w in windows)
-    assert windows[0]["wh_weight"] > 0
-    assert windows[-1]["wh_weight"] == 0
-    assert result["personalization"]["active"] is True
-    assert result["personalization"]["n_fills"] == 1
-    assert result["personalization"]["missing_fills"] == WH_MIN_FILLS - 1
-    # Die Empfehlung folgt der neuen Reihenfolge.
-    assert result["primary"]["recommended_window"]["start"].endswith("+02:00")
+    after = evaluate_decide(_live(a9_settings), params)
+    before_prices = [
+        round(window["expected_price"], 3) for window in before["windows_today"]
+    ]
+    after_prices = [
+        round(window["expected_price"], 3) for window in after["windows_today"]
+    ]
+    assert before_prices == after_prices
+    assert [window["start"] for window in before["windows_today"]] == [
+        window["start"] for window in after["windows_today"]
+    ]
+    assert all(window["wh_weight"] is None for window in after["windows_today"])
+    assert "personalization" not in after
 
 
-def test_wochenfenster_folgen_demselben_profil(a9_settings):
+def test_wochenfenster_bleiben_unpersonalisiert_durch_receipts(a9_settings):
     _write_fills(a9_settings, [18.0] * 9)
     result = evaluate_decide(_live(a9_settings), {"city": "Frankfurt", "liters": 40})
     week = result["windows_week"]
     assert week
-    assert week[0]["wh_weight"] >= week[-1]["wh_weight"]
-    # Die Wochenfenster tragen ihre Stunden — sonst kann die GUI die
-    # Reihenfolge nicht begründen.
-    assert result["personalization"]["active"] is True
+    assert all(window["wh_weight"] is None for window in week)
+    assert "personalization" not in result

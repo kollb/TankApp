@@ -1,6 +1,6 @@
 # CLAUDE.md — TankApp: Kurzanleitung für KI-Agenten
 
-> Stand: 11.12.2026 · App-Version **0.89.0**
+> Stand: 16.12.2026 · App-Version **0.91.0**
 > Diese Datei ist der Projektüberblick für Agenten (z. B. Claude Code).
 > Verbindliche Arbeitsregeln stehen in [AGENTS.md](AGENTS.md) — bei
 > Widerspruch gelten die Arbeitsregeln in `AGENTS.md`. Menschlicher Einstieg:
@@ -10,8 +10,9 @@
 
 TankApp beantwortet mit echten Tankstellenpreisen drei Fragen:
 **Jetzt oder warten? Hier oder woanders? Heute oder später?**
-Preisbeobachtung, Modellprognose und persönliche Tankbilanz bleiben
-dabei getrennt. Preisdaten stammen von MTS-K über Tankerkönig
+Preisbeobachtung und Modellprognose bleiben getrennt. Persönliche Belege und
+Wallet-Bilanz sind kein Produktbereich; Forecast- und Outcome-Lernprotokolle
+bleiben erhalten. Preisdaten stammen von MTS-K über Tankerkönig
 (**CC BY 4.0**); Polling läuft 06:00–24:00 Uhr mit einem gemeinsamen
 Budget von einem Request pro 300 Sekunden.
 
@@ -20,7 +21,7 @@ Budget von einem Request pro 300 Sekunden.
 - **Pi/RP2:** Collector, RAM-Puffer, Upload zum NAS. Optional Port 8000
   als NAS-Proxy mit lesender Fallback-Oberfläche (`rp2/`).
 - **NAS:** Archiv, InfluxDB, Aufbereitung, Modell-Läufe, API und Web-GUI
-  auf Port 1355. Persönliche Belege und Jobzustände liegen in `runtime/`.
+  auf Port 1355. Forecast-/Actual-/Outcome-Evidenz und Jobzustände liegen in `runtime/`.
 - **PC/Handy:** nur Browser; der PC ist kein Dauerdienst.
 
 ## Produkt und Entscheidungen
@@ -35,9 +36,9 @@ Budget von einem Request pro 300 Sekunden.
 - **Heute oder später:** verfügbare Zeitfenster bis zum Tankbedarf; längere
   Prognosebänder sind nicht automatisch kalibriert. Ein physischer Tankstand
   begrenzt die nutzbare Menge; `what_if` ist keine ausführbare Empfehlung.
-- **Feedback:** Markt-Backtest, abgerechnete Advice-Snapshots und tatsächliche
-  Tankbelege/Wallet sind getrennt. Ein Intent oder guter Advice beweist keine
-  persönliche Ersparnis. Episoden bündeln Snapshots bis Beleg oder Verfall.
+- **Feedback:** Markt-Backtest, Forecast-Snapshots, Actuals und abgerechnete
+  Advice-Outcomes bleiben getrennte Lern-/Bewertungspfade. Persönliche
+  Beleg-/Wallet-Bilanz wird nicht mehr als Produktfunktion angeboten.
 
 ## Statistisches Modell und Freigabe
 
@@ -60,8 +61,8 @@ Budget von einem Request pro 300 Sekunden.
    Technische `calibrated`-Pfade allein erlauben noch keine Handlung.
 5. **Güte und Handlung:** Das Ledger-Gate trennt Vertragskohorten nach
    Kraftstoff, Modell, Kalibrierungsmodus, Entscheidungsvertrag und Regime.
-   Live und zulässiger Point-in-Time-Replay zählen als Gate-Evidenz, werden
-   aber getrennt ausgewiesen; Wallet und 30-Tage-Bilanz bleiben live. Ab
+   Live und zulässiger Point-in-Time-Replay zählen als Gate-Evidenz und
+   werden getrennt ausgewiesen. Ab
    30 Fällen ist eine **vorläufige**, gesondert validierte Kalibrierung
    möglich, ab 100 die volle Gate-Prüfung — Stückzahlen allein geben nichts
    frei. Brier-Referenzen, Unsicherheit und weitere Prüfungen sind relevant.

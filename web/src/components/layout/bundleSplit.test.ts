@@ -1,6 +1,5 @@
-// Die Bundle-Aufteilung ist eine Zusicherung, kein Nebeneffekt: Sie ist im
-// Browser CI-rot geworden, als `SystemPage` und `FillsPage` per `React.lazy`
-// nachgeladen wurden. React plant das Nachladen einer lazy-Grenze über einen
+// Die Bundle-Aufteilung ist eine Zusicherung, kein Nebeneffekt. React plant
+// das Nachladen einer lazy-Grenze über einen
 // Timer; `e2e/failover.spec.ts` friert die Uhr per `page.clock.pauseAt()` ein
 // und wartete dann 20 s auf eine Überschrift, die nie erschien. Der Test liest
 // deshalb den Quelltext der Shell — er hängt an der Form, nicht an einem
@@ -19,10 +18,8 @@ const eagerImports = [...source.matchAll(/^import \{ (\w+) \} from "\.\.\/\.\.\/
   .map((m) => m[1]);
 
 describe("AppShell: was im Hauptbundle bleibt und was abgespalten wird", () => {
-  it("lädt die Störungspfade Belege und System sofort (kein lazy, kein Timer)", () => {
-    // These Pfade braucht man genau dann, wenn etwas klemmt — sie dürfen nicht
-    // von einem Lazy-Nachladen abhängen, das an einem Timer hängt.
-    for (const name of ["FillsPage", "SystemPage", "OverviewPage"]) {
+  it("lädt System und Übersicht sofort (kein lazy, kein Timer)", () => {
+    for (const name of ["SystemPage", "OverviewPage"]) {
       expect(lazyNames, `${name} darf nicht lazy sein`).not.toContain(name);
       expect(eagerImports, `${name} muss eager importiert sein`).toContain(name);
     }

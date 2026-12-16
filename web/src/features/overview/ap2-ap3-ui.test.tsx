@@ -91,7 +91,6 @@ function overviewWith(decide: OverviewResponse["decide"]): OverviewResponse {
   return {
     generated_at: iso(0),
     decide,
-    fills: { count: 0, fills: [] },
     stats_summary: {},
     episodes: { count: 0, episodes: [] },
     day: {

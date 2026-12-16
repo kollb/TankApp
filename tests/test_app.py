@@ -1076,7 +1076,6 @@ def test_overview_bundles_the_daily_payload_in_one_call(app_settings):
         "data_version",
         "partial_errors",
         "decide",
-        "fills",
         "stats_summary",
         "episodes",
         "day",
@@ -1087,7 +1086,7 @@ def test_overview_bundles_the_daily_payload_in_one_call(app_settings):
     assert overview["partial_errors"] == []
     assert isinstance(overview["data_version"], str) and overview["data_version"]
     assert overview["decide"] == data.decide(params)
-    assert overview["fills"] == data.fills()
+    assert "fills" not in overview
     assert overview["stats_summary"] == data.stats_summary(
         {"fuel": "e10", "city": "Frankfurt"}
     )
@@ -1115,7 +1114,7 @@ def test_overview_unknown_station_keeps_the_rest_and_drops_only_the_day(
     assert overview["day"] is None
     # decide bleibt rechenfähig (wählt die günstigste frische Station selbst).
     assert overview["decide"].get("error_code") is None
-    assert overview["fills"]["fills"] == []
+    assert "fills" not in overview
 
 
 def test_overview_rejects_invalid_fuel_like_the_single_routes(app_settings):
@@ -1137,7 +1136,7 @@ def test_http_overview_is_one_get_with_the_single_route_status(app_settings):
         ) as response:
             payload = json.load(response)
             assert response.status == 200
-            assert "decide" in payload and "fills" in payload
+            assert "decide" in payload and "fills" not in payload
             assert payload["day"]["n_points"] == 1
         with pytest.raises(urllib.error.HTTPError) as error:
             urllib.request.urlopen(base + "/api/v1/overview?fuel=invalid")
@@ -1161,6 +1160,22 @@ def _stop_server(server, thread):
     thread.join(timeout=2)
 
 
+def test_receipt_endpoints_advertise_deprecation(app_settings):
+    data = LiveData(app_settings, query=lambda *_: [raw()], clock=lambda: NOW)
+    server, thread, base = _start_server(app_settings, data)
+    try:
+        with urllib.request.urlopen(base + "/api/v1/fills") as response:
+            assert response.status == 200
+            assert response.headers.get("Deprecation") == "true"
+            assert "deprecated" in response.headers.get("Warning", "").lower()
+        with urllib.request.urlopen(base + "/api/v1/fills/summary") as response:
+            assert response.headers.get("Deprecation") == "true"
+        with urllib.request.urlopen(base + "/api/v1/fills.csv") as response:
+            assert response.headers.get("Deprecation") == "true"
+    finally:
+        _stop_server(server, thread)
+
+
 def test_overview_etag_and_304_when_data_unchanged(app_settings):
     # B7-Revalidierung: gleicher Datenstand + gleiche Parameter → 304 ohne
     # Body statt 5–10-s-Neuberechnung.
@@ -1177,7 +1192,7 @@ def test_overview_etag_and_304_when_data_unchanged(app_settings):
             assert response.status == 200
             etag = response.headers.get("ETag")
             assert etag
-            assert "decide" in payload and "fills" in payload
+            assert "decide" in payload and "fills" not in payload
         # Dritter Request mit If-None-Match: 304, kein Body.
         request = urllib.request.Request(base + path, headers={"If-None-Match": etag})
         with pytest.raises(urllib.error.HTTPError) as error:

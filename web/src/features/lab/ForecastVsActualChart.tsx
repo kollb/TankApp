@@ -67,8 +67,55 @@ function horizonRaw(
   return sliceHorizon(source?.points, 24, origin);
 }
 
-function mapQuantilePoints(raw: ForecastPoint[] | undefined) {
-  return (raw ?? [])
+/** Keep only locally observable daytime hours; this is presentation-only. */
+const BERLIN_DAY_FORMAT = new Intl.DateTimeFormat("en-CA", {
+  timeZone: "Europe/Berlin",
+  year: "numeric",
+  month: "2-digit",
+  day: "2-digit",
+});
+
+function berlinDay(timestamp: string): string {
+  return BERLIN_DAY_FORMAT.format(new Date(timestamp));
+}
+
+function isVisibleChartHour(timestamp: string): boolean {
+  const parts = new Intl.DateTimeFormat("en-GB", {
+    timeZone: "Europe/Berlin",
+    hour: "2-digit",
+    hourCycle: "h23",
+  }).formatToParts(new Date(timestamp));
+  const hour = Number(parts.find((part) => part.type === "hour")?.value);
+  return Number.isFinite(hour) && hour >= 6;
+}
+
+type QuantilePoint = {
+  x: number;
+  q50: number | null;
+  q025: number | null;
+  q975: number | null;
+  actual: number | null;
+};
+
+function isQuantilePoint(point: QuantilePoint | { x: number; y: null; timestamp: string }): point is QuantilePoint {
+  return !("y" in point);
+}
+
+/** Insert null breaks at local-day boundaries; never visually bridge overnight. */
+function breakOvernight<T extends { x: number }>(points: T[]): Array<T | { x: number; y: null; timestamp: string }> {
+  const result: Array<T | { x: number; y: null; timestamp: string }> = [];
+  for (const point of points) {
+    const previous = result[result.length - 1] as T | undefined;
+    if (previous && berlinDay(new Date(previous.x).toISOString()) !== berlinDay(new Date(point.x).toISOString())) {
+      result.push({ x: previous.x + 1, y: null, timestamp: new Date(previous.x + 1).toISOString() });
+    }
+    result.push(point);
+  }
+  return result;
+}
+
+function mapQuantilePoints(raw: ForecastPoint[] | undefined): Array<QuantilePoint | { x: number; y: null; timestamp: string }> {
+  const visible = (raw ?? [])
     .map((pt) => {
       const x = Date.parse(pt.timestamp);
       if (!Number.isFinite(x)) return null;
@@ -84,7 +131,9 @@ function mapQuantilePoints(raw: ForecastPoint[] | undefined) {
             : null,
       };
     })
-    .filter((pt): pt is NonNullable<typeof pt> => pt !== null);
+    .filter((pt): pt is NonNullable<typeof pt> => pt !== null)
+    .filter((pt) => isVisibleChartHour(new Date(pt.x).toISOString()));
+  return breakOvernight(visible);
 }
 
 
@@ -123,7 +172,7 @@ export function ForecastVsActualChart({
   // Einheitliche Bedingung für Serien-Zug und ariaLabel: Beides genau dann
   // „Alt“, wenn tatsächlich eine Vergleichs-Median-Linie gezeichnet wird.
   const hasComparisonSeries = useMemo(
-    () => comparisonPoints.some((point) => point.q50 != null),
+    () => comparisonPoints.some((point) => !("y" in point) && point.q50 != null),
     [comparisonPoints],
   );
 
@@ -144,13 +193,20 @@ export function ForecastVsActualChart({
     ) {
       return [];
     }
-    return mapHistoryPoints(observedSeries?.points, hours);
+    // Exclude 00:00–05:59 in Europe/Berlin from display only. Do not alter
+    // source actuals used by backtests or learning, and do not connect across
+    // the closed-night gap (stepLineConnect remains disabled for this chart).
+    const visible = mapHistoryPoints(observedSeries?.points, hours).filter((point) =>
+      isVisibleChartHour(point.timestamp),
+    );
+    return breakOvernight(visible);
   }, [observedSeries, horizon, selectedStationId]);
 
   const observedStats = useMemo(() => computeHistoryStats(observedPoints), [observedPoints]);
 
   const forecastMin = useMemo(() => {
     const medians = points
+      .filter(isQuantilePoint)
       .map((p) => p.q50)
       .filter((v): v is number => v != null && Number.isFinite(v));
     return medians.length ? Math.min(...medians) : null;
@@ -167,9 +223,12 @@ export function ForecastVsActualChart({
     const dashes: number[] = [];
     const fillOpacity: number[] = [];
 
-    const bandData = points
-      .filter((p): p is typeof p & { q025: number; q975: number } => p.q025 != null && p.q975 != null)
-      .map((p) => ({ x: p.x, y: [p.q025, p.q975] as [number, number] }));
+    const bandData = points.map((p) => ({
+      x: p.x,
+      y: "y" in p ? null : p.q025 != null && p.q975 != null
+        ? [p.q025, p.q975] as [number, number]
+        : null,
+    }));
     if (bandData.length > 0) {
       list.push({ name: "95-%-Band", type: "rangeArea", data: bandData });
       colors.push(M3_CHART_COLORS.neutral);
@@ -179,16 +238,19 @@ export function ForecastVsActualChart({
     }
 
     const inlineActual = points
+      .filter(isQuantilePoint)
       .filter((p): p is typeof p & { actual: number } => p.actual != null)
       .map((p) => ({ x: p.x, y: p.actual as number | null }));
     // Keep historical observations even when forecasts contain inline actuals.
     // A measured history value wins over an inline value at the same instant.
     const actualByTime = new Map(inlineActual.map((p) => [p.x, p.y]));
     for (const p of observedPoints) {
-      if (p.y != null || !actualByTime.has(p.x)) actualByTime.set(p.x, p.y);
+      if (p.y != null) actualByTime.set(p.x, p.y);
     }
-    const actualData = Array.from(actualByTime, ([x, y]) => ({ x, y }))
-      .sort((a, b) => a.x - b.x);
+    const actualData = breakOvernight(
+      Array.from(actualByTime, ([x, y]) => ({ x, y }))
+        .sort((a, b) => a.x - b.x),
+    );
     if (actualData.length > 0) {
       list.push({ name: "Ist-Preis", type: "line", data: actualData });
       colors.push(M3_CHART_COLORS.go);
@@ -197,7 +259,7 @@ export function ForecastVsActualChart({
       fillOpacity.push(1);
     }
 
-    const medianData = points.map((p) => ({ x: p.x, y: p.q50 }));
+    const medianData = points.map((p) => ({ x: p.x, y: isQuantilePoint(p) ? p.q50 : null }));
     if (medianData.some((p) => p.y != null)) {
       // Zuletzt = oben: die blaue Median-Linie bleibt über Band und Ist-Linie
       // sichtbar, auch wenn die Kurven deckungsgleich laufen (gestrichelt + dicker).
@@ -211,7 +273,7 @@ export function ForecastVsActualChart({
     // Alt-Kurve (Modellstand-Historie): eigene Median-Linie ohne Band —
     // dünner und weniger stark gestrichelt als der neue Median, damit
     // Legende und Tooltip die Kurven unterscheiden.
-    const comparisonData = comparisonPoints.map((p) => ({ x: p.x, y: p.q50 }));
+    const comparisonData = comparisonPoints.map((p) => ({ x: p.x, y: isQuantilePoint(p) ? p.q50 : null }));
     if (hasComparisonSeries) {
       list.push({ name: "Vergleich (Median)", type: "line", data: comparisonData });
       colors.push(M3_CHART_COLORS.amber);
@@ -240,15 +302,16 @@ export function ForecastVsActualChart({
   }, [chartSeries]);
 
   const originMs = forecast?.origin ? Date.parse(forecast.origin) : Number.NaN;
+  const originVisible = Number.isFinite(originMs) && isVisibleChartHour(new Date(originMs).toISOString());
 
   const options = useMemo<ApexOptions>(() => {
     const forecastIndex = chartSeries.findIndex((s) => s.name === "Prognose (Median)");
-    const originPointIndex = chartModel.medianData.reduce((best, pt, idx) => {
+    const originPointIndex = originVisible ? chartModel.medianData.reduce((best, pt, idx) => {
       if (pt.y == null) return best;
       if (best < 0 || (Number.isFinite(originMs) &&
         Math.abs(pt.x - originMs) < Math.abs(chartModel.medianData[best].x - originMs))) return idx;
       return best;
-    }, -1);
+    }, -1) : -1;
     const originY =
       forecastIndex >= 0 && chartModel.medianData[originPointIndex]
         ? chartModel.medianData[originPointIndex].y
@@ -301,7 +364,7 @@ export function ForecastVsActualChart({
             : [],
       },
       annotations: {
-        xaxis: Number.isFinite(originMs)
+        xaxis: originVisible
           ? [
               {
                 x: originMs,
@@ -319,7 +382,7 @@ export function ForecastVsActualChart({
             ]
           : [],
         points:
-          Number.isFinite(originMs) && typeof originY === "number"
+          originVisible && typeof originY === "number"
             ? [
                 {
                   x: originMs,
@@ -360,7 +423,7 @@ export function ForecastVsActualChart({
         horizontalAlign: "right",
       },
     };
-  }, [horizon, yBounds.min, yBounds.max, originMs, chartSeries, chartModel]);
+  }, [horizon, yBounds.min, yBounds.max, originMs, originVisible, chartSeries, chartModel]);
 
   return (
     <M3Card

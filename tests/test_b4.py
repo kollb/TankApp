@@ -888,8 +888,8 @@ def test_settlement_pending_without_live_data(b4_settings):
     assert store["settlements"] == []
 
 
-def test_stats_summary_three_layers(b4_settings):
-    """GET /api/v1/stats/summary liefert die 3 Schichten (Backtest, Live-Advice, Wallet)."""
+def test_stats_summary_market_and_learning_layers(b4_settings):
+    """Stats-API liefert Marktgüte und Advice-Evidenz, aber keine Wallet-Bilanz."""
     live = LiveData(b4_settings, query=lambda *_: [], clock=lambda: NOW)
     server = make_server(b4_settings, "127.0.0.1", 0, live)
     thread = threading.Thread(target=server.serve_forever, daemon=True)
@@ -900,7 +900,7 @@ def test_stats_summary_three_layers(b4_settings):
         assert status == 200
         assert "backtest" in body
         assert "live_advice" in body
-        assert "wallet" in body
+        assert "wallet" not in body
         assert "quality_metrics" in body
 
         # Schicht A Backtest
@@ -917,13 +917,6 @@ def test_stats_summary_three_layers(b4_settings):
         assert "n" in la
         assert "reliability" in la
         assert len(la["reliability"]) == 10
-
-        # Schicht C Wallet
-        w = body["wallet"]
-        assert "n_fills" in w
-        assert "saved_eur" in w
-        assert "wh_hours" in w
-        assert len(w["wh_hours"]) == 24
 
         # Güte-Kacheln
         qm = body["quality_metrics"]
@@ -1735,7 +1728,7 @@ def test_advice_diary_lists_real_settlements(b4_settings):
         "Preislage unentschieden — weder Warten noch Sofort-Tanken hat einen "
         "Vorsprung. Die App rät nicht."
     )
-    with locked_store(b4_settings) as store:
+    with locked_store(b4_settings, now=NOW) as store:
         store["episodes"].append(
             {
                 "id": "ep_diary",

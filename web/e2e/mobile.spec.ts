@@ -6,7 +6,6 @@ import { expect, test } from "@playwright/test";
 const VIEWS = [
   { tab: "overview", title: "TankApp · Prüfstand-Waage", ready: ".balance-scale-card" },
   { tab: "stationen", title: "Stationen", ready: ".station-row" },
-  { tab: "belege", title: "Belege & Bilanz", ready: "h2" },
   { tab: "labor", title: "Labor", ready: "h2" },
   { tab: "system", title: "System", ready: "h2" },
   { tab: "einstellungen", title: "Einstellungen", ready: "h2" },

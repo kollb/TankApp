@@ -1,6 +1,6 @@
 # Notwendige nächste Schritte
 
-> Stand: 11.12.2026 · App-Version 0.90.0
+> Stand: 16.12.2026 · App-Version 0.91.0
 
 ## Inhaltsverzeichnis
 
@@ -137,3 +137,29 @@ ebenso `rp2/fallback_gui.py`. `/decide` liefert kein `StationsResponse`.
 **Abnahme:** `tests/test_b5.py` und die Browser-Suite sind grün, und die
 API-Dokumentation beschreibt nur noch eine Route, die weder von der GUI noch
 vom Fallback als abgekündigt verwendet wird.
+
+### A3: Prognose-Features erst nach Point-in-Time-Nachweis
+
+**P1 · kein Modell- oder Wahrscheinlichkeits-Change ohne baselinefähige
+Holdout-Daten.** Diese Checkout-Umgebung enthält keine produktiven
+Trainings-/Holdout-Daten (`runtime/`, `data/`); der archivierte Replay-Bericht
+ist ausdrücklich synthetisch und kein Gütenachweis. Es wurden deshalb keine
+Feature-Wirkungen behauptet und keine Features in das Modell aufgenommen.
+
+- [ ] Auf dem NAS / in einem autorisierten, eingefrorenen Holdout pro Modell
+  und Horizont (24/72/168 h) MAE, RMSE, Pinball und Brier plus Fallzahl,
+  Datenfenster, Commit und Holdout-Hash exportieren. Replay-Bericht unter
+  `results/` extern sichern; keine persönlichen Belege oder Wallet-Daten
+  einbeziehen.
+- [ ] Erst danach punktweise A/B-Replays für (a) ohnehin vorhandene
+  Kalender-/Feiertagssignale und (b) weekday/weekend-Day-Type-Routineprofile
+  erstellen. Akzeptanz: Verbesserung auf vorab gewählter Zielmetrik bei
+  unveränderten Leakage-/Gate-Prüfungen; Nachtzeiten bleiben fehlende
+  Beobachtungen, nie imputierte Preise.
+- [ ] Rohöl-/Wholesale-Features nicht beauftragen, solange keine belastbare,
+  lizenzklare und reproduzierbare lokale Quelle benannt ist.
+
+**Abnahme:** Der baseline Export liegt vor, A/B-Ergebnisse sind pro Modell und
+Horizont dokumentiert, und nur nachgewiesene Features werden separat freigegeben.
+Bis dahin bleibt die bestehende Engine unverändert; entfernte Nachtstunden im
+Chart beeinflussen weder Messung noch Lernkurve.

@@ -517,14 +517,10 @@ def evaluate_stats_summary(
             metas, city, pub, liters=profile_liters, liters_source=liters_source
         )
 
-    # Schicht B & C: Live-Advice & Wallet (immer echt, nie Demo).
-    # A21-B2.2 (#203): aus dem gemeinsamen Lesezustand der Revision — die
-    # Spans ``ledger``/``advice``/``wallet`` entstehen dort, und ``/overview``
-    # teilt genau dieses Ergebnis mit ``decide`` (dieselben Dicts, dieselben
-    # Schwellen, ein Stand).
+    # Live-Advice bleibt aus dem gemeinsamen Lesezustand verfügbar; persönliche
+    # Wallet-Statistik ist kein Teil der öffentlichen Stats-Antwort mehr.
     bundle = read or load_bundle(live_data.settings, live_data.clock())
     live_advice = bundle.advice
-    wallet = bundle.wallet
     thresholds, tuning = bundle.thresholds, bundle.tuning
 
     # A21-B5.1 (#211): Die M7-Kachel zeigt die Güte im Gültigkeitsbereich
@@ -608,7 +604,6 @@ def evaluate_stats_summary(
             "liters_source": liters_source,
         },
         "live_advice": live_advice,
-        "wallet": wallet,
         "threshold_tuning": tuning,
         "thresholds": thresholds,
         "quality_metrics": quality_metrics,

@@ -1,10 +1,11 @@
 # TankApp
 
 TankApp beantwortet mit echten Tankstellenpreisen drei Fragen: **Jetzt oder
-warten? Hier oder woanders? Heute oder später?** Preisbeobachtung,
-Modellprognose und persönliche Tankbilanz bleiben dabei getrennt.
+warten? Hier oder woanders? Heute oder später?** Preisbeobachtung und Modellprognose bleiben getrennt. Die persönliche
+Beleg-/Wallet-Bilanz ist kein Produktbereich mehr; bestehende Feedback- und
+Prognose-Lernprotokolle bleiben davon unberührt.
 
-> Stand: 11.12.2026 · App-Version **0.90.0**
+> Stand: 16.12.2026 · App-Version **0.91.0**
 > [Dokumentation](docs/README.md) · [Offene Aufgaben](docs/planung/TODO.md) ·
 > [Release-Historie](docs/releases/CHANGELOG.md) · [Mitwirken](CONTRIBUTING.md)
 
@@ -31,12 +32,11 @@ Modellprognose und persönliche Tankbilanz bleiben dabei getrennt.
 - **Pi/RP2:** Collector, RAM-Puffer und Upload zum NAS. Optional dient Port
   8000 als NAS-Proxy mit einer lesenden Fallback-Oberfläche.
 - **NAS:** Archiv, InfluxDB, Aufbereitung, Modell-Läufe, API und Web-GUI auf
-  Port 1355. Persönliche Belege und Jobzustände liegen in `runtime/`.
+  Port 1355. Forecast-Snapshots, Istwerte und Decision-Outcomes liegen in `runtime/`.
 - **PC/Handy:** Browser; der PC ist kein notwendiger Dauerdienst.
 
 Die Hauptnavigation besteht aus **Übersicht, Stationen** und **Menü**.
-Hinter „Menü“ liegen Belege & Bilanz, Labor, System, Einstellungen und
-Glossar; auf dem Desktop
+Hinter „Menü“ liegen Labor, System, Einstellungen und Glossar; auf dem Desktop
 sind sie als Studio-Gruppe erreichbar. Alte Woche- und Ich-Links bleiben als
 Weiterleitungen erhalten. Details: [UI](docs/produkt/UI.md).
 

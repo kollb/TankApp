@@ -164,7 +164,7 @@ def test_lesezustand_liest_store_und_archiv_einmal(settings, clock, monkeypatch)
 
 
 def test_overview_rechnet_die_statistik_einmal(settings, live, clock, monkeypatch):
-    """Eine Overview-Anfrage rechnet Advice und Wallet je einmal (B2.2)."""
+    """Overview berechnet Advice einmal und keine Receipt-Wallet-Statistik."""
     counter: dict[str, int] = {}
     _count_calls(monkeypatch, "compute_wallet_stats", counter)
     _count_calls(monkeypatch, "compute_advice_stats", counter)
@@ -172,20 +172,20 @@ def test_overview_rechnet_die_statistik_einmal(settings, live, clock, monkeypatc
     result = live.overview(PARAMS, live.read_etag("/api/v1/overview", PARAMS))
 
     assert counter["compute_advice_stats"] == 1, "Advice-Statistik mehrfach gerechnet"
-    assert counter["compute_wallet_stats"] == 1, "Wallet-Statistik mehrfach gerechnet"
+    assert counter.get("compute_wallet_stats", 0) == 0, (
+        "Wallet-Statistik bleibt aus dem Produktpfad"
+    )
 
     # Decide und Stats-Summary sehen dieselben Zahlen (nicht nur gleiche Form).
     advice = result["stats_summary"]["live_advice"]
-    wallet = result["stats_summary"]["wallet"]
     assert result["decide"]["personal_stats"]["advice"]["brier_30d"] == advice.get(
         "brier_30d"
     )
     assert result["decide"]["personal_stats"]["advice"]["last_30d_total"] == advice.get(
         "n"
     )
-    assert result["decide"]["personal_stats"]["wallet"]["saved_eur_30d"] == wallet.get(
-        "saved_eur"
-    )
+    assert "wallet" not in result["stats_summary"]
+    assert "wallet" not in result["decide"]["personal_stats"]
     assert (
         result["decide"]["thresholds"]["active"]
         == result["stats_summary"]["thresholds"]
@@ -196,9 +196,8 @@ def test_statistik_bleibt_identisch_zur_direkten_rechnung(settings, live, clock)
     """Kein verkürzter Ledger: dieselben Zahlen wie ohne Lesezustand."""
     bundle = read_state.load_bundle(settings, clock())
     direct_advice = feedback_module.compute_advice_stats(bundle.ledger, now=clock())
-    direct_wallet = feedback_module.compute_wallet_stats(bundle.ledger, now=clock())
     assert bundle.advice == direct_advice
-    assert bundle.wallet == direct_wallet
+    assert not hasattr(bundle, "wallet")
 
 
 def test_zweite_leseanfrage_nutzt_die_ablage(settings, live, clock, monkeypatch):
@@ -402,23 +401,13 @@ def test_ohne_teilfehler_ist_die_liste_leer(settings, live, clock):
     assert result["day"] is not None
 
 
-def test_teilfehler_deckt_auch_fills_und_episoden_ab(settings, live, clock):
-    """Jeder Teil mit Fehlercode erscheint in der Liste — nicht nur der Tag.
-
-    ``fills`` und ``episodes`` tragen ebenfalls ``error_code`` (Store zu groß,
-    Lesefehler); ohne sie bliebe genau der Audit-Fall verdeckt, dass außen
-    ``null`` steht, während innen etwas fehlt.
-    """
-    live.fills = lambda: {
-        "error_code": "fills_read_failed",
-        "fills": [],
-        "count": 0,
-    }
+def test_overview_enthaelt_keine_persoenliche_bilanz(settings, live, clock):
+    """Wallet-/Belegwerte bleiben aus dem öffentlichen Overview-Payload heraus."""
+    live.fills = lambda: (_ for _ in ()).throw(AssertionError("obsolete receipt call"))
     result = live.overview(PARAMS, live.read_etag("/api/v1/overview", PARAMS))
     assert result["error_code"] is None
-    assert {"component": "fills", "error_code": "fills_read_failed"} in result[
-        "partial_errors"
-    ]
+    assert "fills" not in result
+    assert all(error["component"] != "fills" for error in result["partial_errors"])
 
 
 def test_snapshot_vorblick_liest_den_store_nicht_erneut(
@@ -463,7 +452,7 @@ def test_decide_und_summary_ohne_serverpfad_teilen_sich_den_zustand(
         live, {"fuel": "e10", "city": "Frankfurt"}, read=bundle
     )
     assert summary["live_advice"] is bundle.advice
-    assert summary["wallet"] is bundle.wallet
+    assert "wallet" not in summary
     assert summary["thresholds"] is bundle.thresholds
     assert decide["personal_stats"]["advice"]["last_30d_total"] == bundle.advice["n"]
     # Dieselben Schwellen-Objekte, nicht nur gleiche Zahlen (B2.2).

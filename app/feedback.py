@@ -684,7 +684,7 @@ def lock_stats() -> dict[str, Any]:
 
 
 @contextmanager
-def locked_store(settings):
+def locked_store(settings, *, now: dt.datetime | None = None):
     """Thread- + prozessübergreifend essicheres Lesen/Schreiben des Feedback-Stores.
 
     Server (decide/fills/intent) und Worker (settlement) schreiben dieselbe
@@ -753,7 +753,7 @@ def locked_store(settings):
             store = load_store(settings)
             before = _store_digest(store)
             yield store
-            archived = _prune_and_archive(store)
+            archived = _prune_and_archive(store, now=now)
             if archived:
                 _append_archive(settings, archived)
             if _store_digest(store) != before:
@@ -1811,7 +1811,7 @@ def record_snapshot(
     confirmed = _peek_confirmation(settings, snapshot_data, clock, store=store)
     if confirmed is not None:
         return confirmed
-    with locked_store(settings) as store:
+    with locked_store(settings, now=clock() if clock else None) as store:
         now_str = _now_iso(clock)
         clock_now = clock() if clock else dt.datetime.now(UTC)
 
@@ -1989,7 +1989,7 @@ def set_intent(settings, episode_id: str, intent: str, clock=None) -> dict[str, 
     andere offene Episode umzuschreiben (falsche Intent-Zuordnung würde
     Due-Prompts und Wallet-Matching verfälschen).
     """
-    with locked_store(settings) as store:
+    with locked_store(settings, now=clock() if clock else None) as store:
         now_str = _now_iso(clock)
 
         for ep in store.get("episodes", []):
@@ -2218,7 +2218,7 @@ def record_fill(
     ein Ein-Tipp-Beleg (``source == "prompt"``) ohne Live-Nachweis wird mit
     ``ValueError("prompt_price_not_live")`` abgewiesen statt gebucht.
     """
-    with locked_store(settings) as store:
+    with locked_store(settings, now=clock() if clock else None) as store:
         now_str = _now_iso(clock)
 
         fill_id = fill_data.get("id") or _uid("fill")
@@ -2428,7 +2428,7 @@ def void_fill(settings, fill_id: str, clock=None) -> dict[str, Any] | dict[str, 
 
     Rückgabe: der (stornierte) Beleg oder ``{"error_code": "fill_not_found"}``.
     """
-    with locked_store(settings) as store:
+    with locked_store(settings, now=clock() if clock else None) as store:
         for fill in store.get("fills", []):
             if fill.get("id") != fill_id:
                 continue
@@ -2636,7 +2636,7 @@ def settle_snapshots(
     """Settlement-Job (NAS/Worker, §5.4): rechnet Snapshots nach Fensterende ab."""
     if progress:
         progress.phase("settle_load", total=1, message="Daten laden")
-    with locked_store(settings) as store:
+    with locked_store(settings, now=clock() if clock else None) as store:
         now_str = _now_iso(clock)
         clock_now = clock() if clock else dt.datetime.now(UTC)
 

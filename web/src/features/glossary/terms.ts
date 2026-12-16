@@ -86,7 +86,7 @@ export const GLOSSARY: readonly GlossaryTerm[] = [
     term: "AV-Score / Ampel-Stärke",
     de: "Gewichtete Verfügbarkeit bei 3 günstigsten",
     short: "Gewichtete Wahrscheinlichkeit, dass die Station zu den drei günstigsten der Stadt gehört — gewichtet mit dem Tankzeitprofil.",
-    long: "Für jede Stunde wird gemessen, wie oft die Station unter den drei günstigsten Preisen lag; über die 24 Stunden gewichtet mit dem Tankzeitprofil w(h) (Default Pendlerprofil, ab 8 Belegen personalisiert). Eine hohe Ampel-Stärke sagt: Zu den typischen Tankzeiten liegt die Station oft unter den drei günstigsten.",
+    long: "Für jede Stunde wird gemessen, wie oft die Station unter den drei günstigsten Preisen lag; über die 24 Stunden mit dem neutralen Standard-Zeitprofil gewichtet. Eine hohe Ampel-Stärke sagt: Im Standardprofil liegt die Station oft unter den drei günstigsten.",
     anchor: "av-score--billigste-stunde",
   },
   {
