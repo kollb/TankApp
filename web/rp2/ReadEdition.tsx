@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { Fuel, RefreshCw } from "lucide-react";
 import {
   ageLabel,
@@ -786,22 +786,32 @@ function StationRow({
  */
 function PriceSparkline({ series }: { series: Series }) {
   const hours = series.hours;
-  const labels = hours.map((h) => hourLabel(h.hour, h.date, series.day));
+  const labels = useMemo(
+    () => hours.map((h) => hourLabel(h.hour, h.date, series.day)),
+    [hours, series.day],
+  );
   const windowStart = Date.parse(series.window?.from ?? "");
   const first = hours[0];
   const localStart = first
     ? new Date(`${first.date ?? series.day ?? "1970-01-01"}T${first.hour}:00:00`).getTime()
     : Number.NaN;
   const start = Number.isFinite(windowStart) ? windowStart : localStart;
-  const points = hours.map((h, index) => ({
-    x: start + index * 60 * 60 * 1000,
-    y: h.value,
-  }));
-  const values = hours.flatMap((h) => h.value == null ? [] : [h.value]);
+  const points = useMemo(
+    () => hours.map((h, index) => ({
+      x: start + index * 60 * 60 * 1000,
+      y: h.value,
+    })),
+    [hours, start],
+  );
+  const values = useMemo(
+    () => hours.flatMap((h) => h.value == null ? [] : [h.value]),
+    [hours],
+  );
   const low = values.length ? Math.min(...values) : 0;
   const high = values.length ? Math.max(...values) : 1;
   const padding = Math.max((high - low) * 0.12, 0.004);
-  const options: ApexOptions = {
+  const chartSeries = useMemo(() => [{ name: "Gemeldeter Preis", data: points }], [points]);
+  const options = useMemo<ApexOptions>(() => ({
     chart: { type: "area", toolbar: { show: false }, zoom: { enabled: false } },
     colors: ["#4ADE80"],
     stroke: { curve: "stepline", width: 2 },
@@ -845,14 +855,14 @@ function PriceSparkline({ series }: { series: Series }) {
       y: { formatter: (value: number | null) => value == null ? "Keine Meldung" : euroPerLiter(value) },
     },
     noData: { text: "Keine Meldungen in den letzten 24 Stunden." },
-  };
+  }), [high, hours.length, labels, low, padding, start, values.length]);
   return (
     <ApexChart
       type="area"
       height={205}
       className="mt-2"
       ariaLabel="Gemeldete Preise der letzten 24 Stunden; Stunden ohne Meldung bleiben Lücke"
-      series={[{ name: "Gemeldeter Preis", data: points }]}
+      series={chartSeries}
       options={options}
     />
   );
