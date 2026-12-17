@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { Component, useEffect, useMemo, useState, type ReactNode } from "react";
 import { Fuel, RefreshCw } from "lucide-react";
 import {
   ageLabel,
@@ -11,12 +11,13 @@ import {
   freshnessOf,
   hourLabel,
   splitStations,
-  sparklineStep,
   validityReasonLabel,
   validityReasonsOf,
   type Freshness,
 } from "../src/rp2/readModel";
 import { BottomSheet } from "../src/components/BottomSheet";
+import { ApexChart } from "../src/components/charts";
+import type { ApexOptions } from "apexcharts";
 
 // Deliberately a separate contract: no NAS decision hooks, writes or service
 // worker. A Pi tab stays pi-v1 even after the NAS becomes ready again.
@@ -780,40 +781,114 @@ function StationRow({
 /**
  * Kompakte Step-Line der letzten 24 Stunden (lokaler Puffer): eine waagerechte
  * Linie je Stundenzelle, Sprünge an den Zellengrenzen. Zellen ohne Meldung
- * sind Lücke — der Pfad wird nie über eine fehlende Meldung hinweggezogen
- * (kein Nachtkorridor, keine Scheingenauigkeit). Reine Anzeige, kein
- * ApexCharts-Import, kein Klickpfad — der Index und das Detail bleiben frei.
+ * bleiben null, sodass ApexCharts sie als Lücke rendert. Reine Anzeige;
+ * Index und Detail bleiben davon unabhängig.
  */
-function PriceSparkline({ series }: { series: Series }) {
-  const values = series.hours.map((h) => h.value);
-  const path = sparklineStep(values, 240, 56, 4);
-  if (!path) {
-    return (
-      <p className="mt-2 text-sm text-slate-400">
-        Keine Meldungen in den letzten 24 Stunden.
-      </p>
-    );
+const GRAPH_ARIA_LABEL =
+  "Gemeldete Preise der letzten 24 Stunden; Stunden ohne Meldung bleiben Lücke";
+
+class PriceChartBoundary extends Component<
+  { children: ReactNode },
+  { failed: boolean }
+> {
+  state = { failed: false };
+
+  static getDerivedStateFromError() {
+    return { failed: true };
   }
+
+  render() {
+    if (this.state.failed) {
+      return (
+        <div className="mt-2 h-[205px]" role="img" aria-label={GRAPH_ARIA_LABEL} />
+      );
+    }
+    return this.props.children;
+  }
+}
+
+function PriceSparkline({ series }: { series: Series }) {
+  const hours = series.hours;
+  const labels = useMemo(
+    () => hours.map((h) => hourLabel(h.hour, h.date, series.day)),
+    [hours, series.day],
+  );
+  const windowStart = Date.parse(series.window?.from ?? "");
+  const first = hours[0];
+  const localStart = first
+    ? new Date(`${first.date ?? series.day ?? "1970-01-01"}T${first.hour}:00:00`).getTime()
+    : Number.NaN;
+  const start = Number.isFinite(windowStart) ? windowStart : localStart;
+  const points = useMemo(
+    () => hours.map((h, index) => ({
+      x: start + index * 60 * 60 * 1000,
+      y: h.value,
+    })),
+    [hours, start],
+  );
+  const values = useMemo(
+    () => hours.flatMap((h) => h.value == null ? [] : [h.value]),
+    [hours],
+  );
+  const low = values.length ? Math.min(...values) : 0;
+  const high = values.length ? Math.max(...values) : 1;
+  const padding = Math.max((high - low) * 0.12, 0.004);
+  const chartSeries = useMemo(() => [{ name: "Gemeldeter Preis", data: points }], [points]);
+  const options = useMemo<ApexOptions>(() => ({
+    chart: { type: "area", toolbar: { show: false }, zoom: { enabled: false } },
+    colors: ["#4ADE80"],
+    stroke: { curve: "stepline", width: 2 },
+    fill: { type: "solid", opacity: 0.12 },
+    markers: { size: 0, hover: { size: 4 } },
+    dataLabels: { enabled: false },
+    legend: { show: false },
+    grid: { padding: { left: 8, right: 8, top: 4, bottom: 0 } },
+    xaxis: {
+      type: "datetime",
+      min: start,
+      max: start + Math.max(0, hours.length - 1) * 60 * 60 * 1000,
+      tickAmount: Math.max(1, Math.floor(hours.length / 3)),
+      labels: {
+        datetimeUTC: false,
+        formatter: (_value: string, timestamp?: number) => {
+          if (timestamp == null) return "";
+          const index = Math.round((timestamp - start) / (60 * 60 * 1000));
+          return index >= 0 && index < labels.length && index % 3 === 0
+            ? labels[index].replace(" Uhr", ":00")
+            : "";
+        },
+      },
+      tooltip: { enabled: false },
+      title: { text: "Ortszeit · 24-h-Fenster", style: { color: "#929EAD", fontSize: "10px", fontWeight: 400 } },
+    },
+    yaxis: {
+      min: values.length ? low - padding : undefined,
+      max: values.length ? high + padding : undefined,
+      tickAmount: 3,
+      labels: { formatter: (value: number) => euroPerLiter(value) },
+      title: { text: "Preis (€/L)", style: { color: "#929EAD", fontSize: "10px", fontWeight: 400 } },
+    },
+    tooltip: {
+      shared: false,
+      intersect: false,
+      x: { formatter: (_value: number, context?: { dataPointIndex?: number }) => {
+        const index = context?.dataPointIndex ?? -1;
+        return index >= 0 && index < labels.length ? labels[index] : "";
+      } },
+      y: { formatter: (value: number | null) => value == null ? "Keine Meldung" : euroPerLiter(value) },
+    },
+    noData: { text: "Keine Meldungen in den letzten 24 Stunden." },
+  }), [high, hours.length, labels, low, padding, start, values.length]);
   return (
-    <svg
-      viewBox="0 0 240 56"
-      width="100%"
-      height="56"
-      preserveAspectRatio="none"
-      role="img"
-      aria-label="Gemeldete Preise der letzten 24 Stunden; Stunden ohne Meldung bleiben Lücke"
-      className="mt-2 block w-full"
-    >
-      <path
-        d={path}
-        fill="none"
-        stroke="currentColor"
-        strokeWidth={1.5}
-        strokeLinecap="round"
-        strokeLinejoin="round"
-        vectorEffect="non-scaling-stroke"
-        className="text-emerald-400"
+    <PriceChartBoundary>
+      <ApexChart
+        type="area"
+        height={205}
+        className="mt-2"
+        ariaLabel={GRAPH_ARIA_LABEL}
+        series={chartSeries}
+        options={options}
       />
-    </svg>
+    </PriceChartBoundary>
   );
 }
