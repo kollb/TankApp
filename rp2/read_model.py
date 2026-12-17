@@ -14,8 +14,10 @@ reine, wiederholbar auswertbare Regeln:
   nach Preis. Geschlossene oder veraltete Meldungen laufen in der Gruppe
   ``älter`` mit (Anzeige „Ältere / geschlossene Meldungen“) und werden nie
   stillschweigend als aktuelles Bestangebot gewertet.
-* **Tages-Extrema** — ``day_min``/``day_max`` über **alle** gültigen
-  offenen Meldungen des Tages, nicht nur über Stunden-Endpunkte.
+* **Fenster-Extrema** — ``day_min``/``day_max`` über **alle** gültigen
+  offenen Meldungen des betrachteten Fensters (RP2-Verlauf: rollende
+  letzte 24 Stunden), nicht nur über Stunden-Endpunkte. Die Feldnamen
+  stammen aus der früheren Tagessicht und bleiben unverändert.
 * **Prognose-Validität** — ``classify_forecast`` liefert statt einer
   Pauschalbewertung konkrete Gültigkeitsgründe (``no_calibration``,
   ``low_coverage``, ``stale_forecast``, ``missing_points``).
@@ -165,16 +167,19 @@ def group_counts(rows: list[dict]) -> dict[str, int]:
 
 
 # ---------------------------------------------------------------------------
-# Tagesverlauf: echte Extrema über alle gültigen offenen Meldungen
+# Verlauf: echte Extrema über alle gültigen offenen Meldungen im Fenster
 # ---------------------------------------------------------------------------
 
 
 def day_extremes(points: list[dict]) -> tuple[dict | None, dict | None, dict | None]:
-    """(Tages-Tief, Tages-Hoch, letzte Meldung) über ALLE gültigen Werte.
+    """(Fenster-Tief, Fenster-Hoch, letzte Meldung) über ALLE gültigen Werte.
 
     ``points`` sind bereits gültige Meldungen ``{"value", "time", "at", "_at"}``
-    (siehe ``read_series``). Bei Gleichstand gewinnt die früheste Meldung —
-    deterministisch, unabhängig von der Reihenfolge des Eingangs.
+    (siehe ``read_series``: das Fenster sind die letzten 24 Stunden). Die
+    Rückgabefelder heißen weiter ``day_min``/``day_max`` — sie benennen das
+    Tief bzw. Hoch im betrachteten Fenster. Bei Gleichstand gewinnt die
+    früheste Meldung — deterministisch, unabhängig von der Reihenfolge des
+    Eingangs.
     """
     valid = [
         p for p in points if is_number(p.get("value")) and p.get("_at") is not None

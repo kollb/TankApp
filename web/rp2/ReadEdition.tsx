@@ -9,8 +9,11 @@ import {
 } from "../src/utils/format";
 import {
   freshnessOf,
+  hourLabel,
   splitStations,
+  sparklineStep,
   validityReasonLabel,
+  validityReasonsOf,
   type Freshness,
 } from "../src/rp2/readModel";
 import { BottomSheet } from "../src/components/BottomSheet";
@@ -49,8 +52,18 @@ type Forecast = {
   points: { timestamp: string; q025?: number; q50?: number; q975?: number }[];
 };
 type SeriesPoint = { value: number | null; at: string | null; timestamp?: string };
+type SeriesHour = {
+  hour: string;
+  date?: string;
+  value: number | null;
+  at?: string | null;
+};
 type Series = {
-  hours: { hour: string; value: number | null }[];
+  /** Ortsdatum des Fensterendes — ältere Zellen tragen ein eigenes `date`. */
+  day?: string;
+  window?: { from: string; to: string };
+  /** Rollende letzte 24 Stunden: 25 Ortszeit-Stunden, Lücken bleiben null. */
+  hours: SeriesHour[];
   day_min?: SeriesPoint | null;
   day_max?: SeriesPoint | null;
   last_reported_price?: (SeriesPoint & { age_minutes?: number | null }) | null;
@@ -102,6 +115,13 @@ export function ReadEdition() {
   const [selected, setSelected] = useState<Station | null>(null);
   const [series, setSeries] = useState<Series | null>(null);
   const [detailError, setDetailError] = useState(false);
+  // Streifen für die Übersicht — gleiche Datenquelle wie das Detail-Sheet
+  // (`/api/v1/series`), nur eben für die aktuell relevante Station.
+  const [overview, setOverview] = useState<{
+    key: string;
+    data: Series | null;
+    error: boolean;
+  } | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [cacheError, setCacheError] = useState(false);
   const [forecastNote, setForecastNote] = useState<string | null>(null);
@@ -225,6 +245,49 @@ export function ReadEdition() {
   const freshPrices = freshStations.length;
   const ready = health?.nas.online;
   const configured = health?.nas.configured ?? Boolean(health?.nas.base_url);
+  // A2: Kleiner 24-h-Preisgraph auf der Übersicht — dieselbe Station wie der
+  // aktuelle Vergleich (bei offener Auswahl die ausgewählte), gleiche
+  // Endpunkt-Datenbasis wie das Detail-Sheet. Neu geholt, sobald neue
+  // Puffermeldungen da sind (`prices.fetched_at`), nicht nur bei Klick.
+  const graphStation = tab === "Übersicht" ? (selected ?? cheapest) : null;
+  const graphStationId = graphStation?.station_id ?? null;
+  const graphKey = graphStationId ? `${graphStationId}|${fuel}` : null;
+  const pricesFetchedAt = health?.prices.fetched_at ?? null;
+  useEffect(() => {
+    if (!graphStationId) {
+      setOverview(null);
+      return;
+    }
+    const key = `${graphStationId}|${fuel}`;
+    const controller = new AbortController();
+    let stale = false;
+    void piGet<Series>(
+      `series?${new URLSearchParams({ station: graphStationId, fuel })}`,
+      controller.signal,
+    )
+      .then((data) => {
+        if (!stale) setOverview({ key, data, error: false });
+      })
+      .catch(() => {
+        if (stale) return;
+        setOverview((prev) =>
+          prev && prev.key === key && prev.data
+            ? { ...prev, error: true }
+            : { key, data: null, error: true },
+        );
+      });
+    return () => {
+      stale = true;
+      controller.abort();
+    };
+  }, [graphStationId, fuel, pricesFetchedAt, refresh]);
+  const graphView = graphKey && overview?.key === graphKey ? overview : null;
+  const graphLoading = Boolean(graphKey) && overview?.key !== graphKey;
+  // A4: Ein Sammelhinweis für alles, was nicht anzeigbar ist — nur gültige
+  // Modellstände werden einzeln (und dort eingeklappt) aufgeführt.
+  const invalidForecasts = forecasts.filter((f) => !f.valid_for_display);
+  const validForecasts = forecasts.filter((f) => f.valid_for_display);
+  const forecastReasons = validityReasonsOf(invalidForecasts);
   return (
     <div className="mx-auto min-h-screen max-w-5xl px-4 pb-24">
       <header className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-800 py-4">
@@ -401,6 +464,38 @@ export function ReadEdition() {
               <dd>Profilprüfung nur in der Vollversion</dd>
             </div>
           </dl>
+          {/* A2: Kompakter 24-h-Ist-Graph aus dem lokalen Puffer — gemeldete
+              Preise, keine Bewertung; Lücken bleiben Lücken. Der Graph ist
+              reine Anzeige und blockiert weder Klick noch Detail-Weg. */}
+          <section className={`${card} mt-4`} aria-busy={graphLoading || pending}>
+            <h2 className="text-sm font-semibold text-slate-400">
+              Letzte 24 Stunden (lokaler Puffer)
+            </h2>
+            {graphLoading || pending ? (
+              <p className="mt-2 text-sm text-slate-400">
+                Verlauf wird geladen …
+              </p>
+            ) : graphView?.error && !graphView.data ? (
+              <p role="alert" className="mt-2 text-sm">
+                Verlauf gerade nicht erreichbar.
+              </p>
+            ) : graphView?.data ? (
+              <>
+                <p className="mt-1 text-xs text-slate-400">
+                  Gemeldete Preise, keine Bewertung · {graphStation?.name}
+                </p>
+                <PriceSparkline series={graphView.data} />
+              </>
+            ) : error ? (
+              <p className="mt-2 text-sm text-slate-400">
+                Verlauf gerade nicht erreichbar.
+              </p>
+            ) : (
+              <p className="mt-2 text-sm text-slate-400">
+                Keine offene Meldung — kein Verlauf.
+              </p>
+            )}
+          </section>
           {cheapest && (
             <button
               className={`${button} mt-4`}
@@ -494,70 +589,74 @@ export function ReadEdition() {
                 "Kein Prognose-Cache verfügbar — nach einem Neustart füllt sich der RAM-Puffer mit dem nächsten Abruf (alle 5 Minuten)."}
             </p>
           )}
-          {forecasts
-            .map((f) => {
-              const reasons = f.validity_reasons ?? [];
-              return (
-                <div
-                  key={f.station_id}
-                  className="rounded-xl border border-slate-700 p-3"
-                >
-                  <h3 className="font-bold">{f.name}</h3>
-                  {!f.valid_for_display ? (
-                    <div className="mt-1">
-                      <p className="text-sm text-amber-400">
-                        Modellstand nicht für die Anzeige freigegeben — keine
-                        Kurve angezeigt.
-                      </p>
-                      {reasons.length > 0 && (
-                        <ul className="mt-2 list-disc space-y-1 pl-5 text-sm text-slate-400">
-                          {reasons.map((reason) => (
-                            <li key={reason}>{validityReasonLabel(reason)}</li>
-                          ))}
-                        </ul>
-                      )}
-                    </div>
-                  ) : (
-                    <div
-                      className="mt-1 overflow-x-auto"
-                      role="region"
-                      aria-label={`Modellstand ${f.name}`}
-                      tabIndex={0}
-                    >
-                      <table className="w-full text-left text-sm">
-                        <caption className="text-left">
-                          Preisband des gespeicherten Modells
-                        </caption>
-                        <thead>
-                          <tr>
-                            <th>Zeit</th>
-                            <th>Unteres Quantil</th>
-                            <th>Median</th>
-                            <th>Oberes Quantil</th>
-                          </tr>
-                        </thead>
-                        <tbody>
-                          {f.points.map((p, i) => (
-                            <tr key={i}>
-                              <td>{clockLabel(p.timestamp)}</td>
-                              <td>
-                                {p.q025 == null ? "—" : euroPerLiter(p.q025)}
-                              </td>
-                              <td>
-                                {p.q50 == null ? "—" : euroPerLiter(p.q50)}
-                              </td>
-                              <td>
-                                {p.q975 == null ? "—" : euroPerLiter(p.q975)}
-                              </td>
-                            </tr>
-                          ))}
-                        </tbody>
-                      </table>
-                    </div>
-                  )}
-                </div>
-              );
-            })}
+          {forecasts.length === 0 && !cacheError && (
+            <p className="text-sm text-slate-400">
+              Keine Stationsprognosen in dieser Auswahl.
+            </p>
+          )}
+          {/* A4: Statt pro Station denselben Warnblock — einmaliger
+              Sammelhinweis mit den Gründen, nur gültige Modellstände
+              einzeln und dort eingeklappt. */}
+          {invalidForecasts.length > 0 && (
+            <div className="rounded-xl border border-slate-700 p-3">
+              <p className="text-sm font-semibold text-amber-400">
+                Kein anzeigbarer Modellstand (
+                {countLabel(invalidForecasts.length)}{" "}
+                {invalidForecasts.length === 1 ? "Station" : "Stationen"})
+              </p>
+              <p className="mt-1 text-sm text-slate-400">
+                Modellstand nicht für die Anzeige freigegeben — keine Kurve
+                angezeigt.
+              </p>
+              {forecastReasons.length > 0 && (
+                <ul className="mt-2 list-disc space-y-1 pl-5 text-sm text-slate-400">
+                  {forecastReasons.map((reason) => (
+                    <li key={reason}>{validityReasonLabel(reason)}</li>
+                  ))}
+                </ul>
+              )}
+            </div>
+          )}
+          {validForecasts.map((f) => (
+            <details
+              key={f.station_id}
+              className="rounded-xl border border-slate-700 p-3"
+            >
+              <summary className="cursor-pointer select-none font-bold">
+                {f.name}
+              </summary>
+              <div
+                className="mt-1 overflow-x-auto"
+                role="region"
+                aria-label={`Modellstand ${f.name}`}
+                tabIndex={0}
+              >
+                <table className="w-full text-left text-sm">
+                  <caption className="text-left">
+                    Preisband des gespeicherten Modells
+                  </caption>
+                  <thead>
+                    <tr>
+                      <th>Zeit</th>
+                      <th>Unteres Quantil</th>
+                      <th>Median</th>
+                      <th>Oberes Quantil</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {f.points.map((p, i) => (
+                      <tr key={i}>
+                        <td>{clockLabel(p.timestamp)}</td>
+                        <td>{p.q025 == null ? "—" : euroPerLiter(p.q025)}</td>
+                        <td>{p.q50 == null ? "—" : euroPerLiter(p.q50)}</td>
+                        <td>{p.q975 == null ? "—" : euroPerLiter(p.q975)}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            </details>
+          ))}
         </section>
       )}
       <footer className="mt-6 text-xs leading-relaxed text-slate-400">
@@ -570,19 +669,24 @@ export function ReadEdition() {
         onClose={() => setSelected(null)}
       >
         <p className="mb-3 text-sm text-slate-400">
-          Tagesverlauf aus dem lokalen Puffer — fehlende Meldungen bleiben
-          leer.
+          Letzte 24 Stunden aus dem lokalen Puffer — fehlende Meldungen
+          bleiben leer.
         </p>
         {detailError ? (
-          <p role="alert">Tagesverlauf gerade nicht erreichbar.</p>
+          <p role="alert">Verlauf gerade nicht erreichbar.</p>
         ) : !series ? (
           <p>Verlauf wird geladen …</p>
         ) : (
           <>
             <div className="grid grid-cols-3 gap-2 sm:grid-cols-6">
               {series.hours.map((h) => (
-                <div key={h.hour} className="rounded-lg bg-slate-800 p-2">
-                  <span>{countLabel(Number(h.hour))} Uhr</span>
+                <div
+                  key={`${h.date ?? ""} ${h.hour}`}
+                  className="rounded-lg bg-slate-800 p-2"
+                >
+                  <span className="text-xs text-slate-400">
+                    {hourLabel(h.hour, h.date, series.day)}
+                  </span>
                   <p className="text-sm">
                     {h.value == null ? "—" : euroPerLiter(h.value)}
                   </p>
@@ -591,7 +695,7 @@ export function ReadEdition() {
             </div>
             <dl className="mt-3 grid grid-cols-1 gap-2 text-sm sm:grid-cols-3">
               <div className="rounded-lg border border-slate-800 p-2">
-                <dt className="text-slate-400">Tages-Tief</dt>
+                <dt className="text-slate-400">Tief (24 h)</dt>
                 <dd>
                   {series.day_min
                     ? `${euroPerLiter(series.day_min.value ?? 0)}${
@@ -601,7 +705,7 @@ export function ReadEdition() {
                 </dd>
               </div>
               <div className="rounded-lg border border-slate-800 p-2">
-                <dt className="text-slate-400">Tages-Hoch</dt>
+                <dt className="text-slate-400">Hoch (24 h)</dt>
                 <dd>
                   {series.day_max
                     ? `${euroPerLiter(series.day_max.value ?? 0)}${
@@ -671,5 +775,45 @@ function StationRow({
         {FRESHNESS_WORD[freshness]} · {ageLabel(station.last_seen_ts ?? station.observed_at, now)}
       </p>
     </li>
+  );
+}
+/**
+ * Kompakte Step-Line der letzten 24 Stunden (lokaler Puffer): eine waagerechte
+ * Linie je Stundenzelle, Sprünge an den Zellengrenzen. Zellen ohne Meldung
+ * sind Lücke — der Pfad wird nie über eine fehlende Meldung hinweggezogen
+ * (kein Nachtkorridor, keine Scheingenauigkeit). Reine Anzeige, kein
+ * ApexCharts-Import, kein Klickpfad — der Index und das Detail bleiben frei.
+ */
+function PriceSparkline({ series }: { series: Series }) {
+  const values = series.hours.map((h) => h.value);
+  const path = sparklineStep(values, 240, 56, 4);
+  if (!path) {
+    return (
+      <p className="mt-2 text-sm text-slate-400">
+        Keine Meldungen in den letzten 24 Stunden.
+      </p>
+    );
+  }
+  return (
+    <svg
+      viewBox="0 0 240 56"
+      width="100%"
+      height="56"
+      preserveAspectRatio="none"
+      role="img"
+      aria-label="Gemeldete Preise der letzten 24 Stunden; Stunden ohne Meldung bleiben Lücke"
+      className="mt-2 block w-full"
+    >
+      <path
+        d={path}
+        fill="none"
+        stroke="currentColor"
+        strokeWidth={1.5}
+        strokeLinecap="round"
+        strokeLinejoin="round"
+        vectorEffect="non-scaling-stroke"
+        className="text-emerald-400"
+      />
+    </svg>
   );
 }

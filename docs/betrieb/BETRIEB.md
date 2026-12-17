@@ -1641,8 +1641,8 @@ RP2-Fallback-GUI beantwortet genau sieben Pfade (`health`, `stations`,
 `forecasts`, `decide`, `series`, `nas-check` und die Oberfläche selbst) und
 liefert für alles andere bewusst `404` — sie hat nur den Live-Puffer des Pi.
 `/api/v1/series` ist zudem eine andere Reihe als die NAS-Ausführung (Parameter
-`station` statt `station_id`/`hours`, Tagesverlauf 06–24 Uhr aus dem Puffer,
-siehe [RP2.md](RP2.md#fallback-api-und-umschaltzeiten)).
+`station` statt `station_id`/`hours`, Verlauf der letzten 24 Stunden aus dem
+Puffer, siehe [RP2.md](RP2.md#fallback-api-und-umschaltzeiten)).
 
 Zu prüfen ist nur, welche Oberfläche dort ausgeliefert wird:
 

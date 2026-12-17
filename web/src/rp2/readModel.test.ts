@@ -3,9 +3,12 @@ import orderFixture from "../../../tests/fixtures/rp2_station_order.json";
 import {
   FRESH_MAX_MIN,
   freshnessOf,
+  hourLabel,
   rankGroupOf,
   splitStations,
+  sparklineStep,
   validityReasonLabel,
+  validityReasonsOf,
   type ReadStation,
 } from "./readModel";
 
@@ -73,6 +76,77 @@ describe("validityReasonLabel", () => {
   });
   it("gibt bei unbekanntem Code eine ehrliche Zeile statt Fantasie", () => {
     expect(validityReasonLabel("was_auch_immer")).toContain("nicht erfasst");
+  });
+});
+
+describe("validityReasonsOf", () => {
+  it("sammelt Gründe einmalig und in der bekannten Reihenfolge", () => {
+    const rows = [
+      { validity_reasons: ["no_calibration", "stale_forecast"] },
+      { validity_reasons: ["stale_forecast", "no_calibration"] },
+      { validity_reasons: ["low_coverage"] },
+    ];
+    expect(validityReasonsOf(rows)).toEqual([
+      "stale_forecast",
+      "no_calibration",
+      "low_coverage",
+    ]);
+  });
+  it("leere Eingabe und fehlende Listen bleiben leer, Unbekanntes kommt hinten", () => {
+    expect(validityReasonsOf([])).toEqual([]);
+    expect(validityReasonsOf([{}, { validity_reasons: [] }])).toEqual([]);
+    expect(
+      validityReasonsOf([
+        { validity_reasons: ["was_auch_immer", "missing_points"] },
+      ]),
+    ).toEqual(["missing_points", "was_auch_immer"]);
+  });
+});
+
+describe("hourLabel (rollender 24-h-Streifen)", () => {
+  it("nennt ohne Datum nur die Stunde, wenn die Zelle zum Fensterende gehört", () => {
+    expect(hourLabel("07", "2026-12-17", "2026-12-17")).toBe("07 Uhr");
+    expect(hourLabel("7", "2026-12-17", "2026-12-17")).toBe("07 Uhr");
+    expect(hourLabel("07")).toBe("07 Uhr");
+  });
+  it("unterscheidet Vortags-Zellen — auch in der Nacht 00–06 Uhr", () => {
+    expect(hourLabel("03", "2026-12-16", "2026-12-17")).toBe("03 Uhr · 16.12.");
+    expect(hourLabel("23", "2026-12-16", "2026-12-17")).toBe("23 Uhr · 16.12.");
+  });
+  it("einmaliges Datum ohne Vergleichstag und kaputte Eingaben bleiben harmlos", () => {
+    expect(hourLabel("03", "2026-12-16")).toBe("03 Uhr");
+    expect(hourLabel("03", "Morgen", "2026-12-17")).toBe("03 Uhr");
+  });
+});
+
+describe("sparklineStep (24-h-Graph der Übersicht)", () => {
+  const segmentCount = (path: string) => (path.match(/M /g) ?? []).length;
+
+  it("bricht bei Lücken statt zu verbinden", () => {
+    const path = sparklineStep([1.7, 1.6, null, 1.65, 1.62], 100, 40);
+    expect(segmentCount(path)).toBe(2);
+    expect(path.startsWith("M ")).toBe(true);
+  });
+  it("ohne einen einzigen gemeldeten Wert gibt es keinen Pfad", () => {
+    expect(sparklineStep([], 100, 40)).toBe("");
+    expect(sparklineStep([null, null, null], 100, 40)).toBe("");
+  });
+  it("eine einzelne Meldung bleibt sichtbarer Balken, kein Punkt ins Leere", () => {
+    const path = sparklineStep([null, 1.7, null], 90, 30);
+    expect(segmentCount(path)).toBe(1);
+    expect(path).toContain("H ");
+  });
+  it("gleiche Preise zeichnen flach, wechselnde einen Sprung an der Zelle", () => {
+    expect(sparklineStep([1.7, 1.7, 1.7], 90, 30)).not.toContain("V ");
+    expect(sparklineStep([1.6, 1.7], 90, 30)).toContain("V ");
+  });
+  it("25-Zellen-Fenster mit Werten 00–06 Uhr: Nachtwerte werden gezeichnet", () => {
+    // Index 0–5 sind die Zellen 00–06 Uhr des Vortags, dann Lücke bis 08 Uhr.
+    const values = [1.66, 1.65, 1.64, 1.65, 1.66, 1.67, null, null, 1.7];
+    const path = sparklineStep(values, 240, 56, 4);
+    expect(segmentCount(path)).toBe(2);
+    expect(path.startsWith("M 4.00 ")).toBe(true); // erster Bogen am linken Rand
+    expect(sparklineStep(values.map(() => null), 240, 56)).toBe("");
   });
 });
 
