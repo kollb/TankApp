@@ -3,7 +3,7 @@
 Deckt ab:
   * Stationen-Metadaten aus polling.json (Namen statt UUIDs)
   * Live-Preise aus dem JSONL-Ringpuffer (neueste Zeile je Station, echtes Alter)
-  * Tagesverlauf 06–24 Uhr je Station (`read_series` + `/api/v1/series`)
+  * Verlauf der letzten 24 Stunden je Station (`read_series` + `/api/v1/series`)
   * Snapshot-TTL-Cache (ein Puffer-Read je GUI-Zyklus statt vier)
   * F1/F2/F3-Entscheidung aus echten Quantil-Prognosen (q025/q975-Logik)
   * Proxy-Verhalten: NAS online -> transparente Weiterleitung,
@@ -547,119 +547,199 @@ def write_day_file(poll_dir: Path, day: dt.date, lines: list[dict]) -> Path:
     return path
 
 
-def series_history(poll_dir: Path) -> dict:
-    """Heutiger Verlauf: letzte Meldung je Stunde, geschlossene und fremde
-    Kraftstoffe bleiben leer, dazu gestern (zählt nicht) und morgen (Zelle 24)."""
-    today = dt.datetime.now(LOCAL_TZ).date()
+def fixed_now() -> dt.datetime:
+    """Deterministischer Prüfzeitpunkt: 17.03.2026, 14:37 Ortszeit.
+
+    Bewusst kein Zeitumstellungsdatum — die Fenster-Tests laufen unabhängig
+    von der tatsächlichen Uhrzeit der Suite.
+    """
+    return dt.datetime(2026, 3, 17, 14, 37, tzinfo=LOCAL_TZ)
+
+
+def window_history(poll_dir: Path) -> dict:
+    """Fenster-Fixture zu ``fixed_now()``: Das rollende Fenster beginnt am
+    16.03.14:00 und endet in der laufenden Stunde 17.03.14:00.
+
+    Enthalten: gestern Nachmittag/Abend, die Nachtstunde 03:15, der Morgen
+    und der Mittag. Ausgeschlossen bleiben gestern 09:00 (vor dem Fenster),
+    heute 18:20 (spätere Stunde als „jetzt“) und eine Folgetags-Datei.
+    """
+    today = dt.date(2026, 3, 17)
+    yesterday = today - dt.timedelta(days=1)
+    tomorrow = today + dt.timedelta(days=1)
     write_day_file(
         poll_dir,
-        today - dt.timedelta(days=1),
+        yesterday,
         [
-            poll_line(
-                today - dt.timedelta(days=1), 9, 0, {"status": "open", "e10": 1.999}
-            ),
+            poll_line(yesterday, 9, 0, {"status": "open", "e10": 1.999}),
+            poll_line(yesterday, 15, 10, {"status": "open", "e10": 1.699}),
+            poll_line(yesterday, 20, 0, {"status": "open", "e10": 1.680}),
         ],
     )
     write_day_file(
         poll_dir,
         today,
         [
+            poll_line(today, 3, 15, {"status": "open", "e10": 1.655}),
             poll_line(today, 7, 5, {"status": "open", "e10": 1.700}),
             poll_line(today, 7, 55, {"status": "open", "e10": 1.690}),
             poll_line(today, 8, 30, {"status": "closed"}),
             poll_line(today, 12, 10, {"status": "open", "e5": 1.800}),
             poll_line(today, 18, 20, {"status": "open", "e10": 1.684}),
-            poll_line(today, 23, 55, {"status": "open", "e10": 1.672}),
+        ],
+    )
+    # Folgetags-Datei: außerhalb des Fensters — sie wird nicht gelesen.
+    write_day_file(
+        poll_dir,
+        tomorrow,
+        [poll_line(tomorrow, 0, 15, {"status": "open", "e10": 1.111})],
+    )
+    return {"today": today, "yesterday": yesterday}
+
+
+def recent_line(minutes_ago: float, rec: dict, uid: str = UID_A) -> dict:
+    """Poll-Zeile vor ``minutes_ago`` Minuten — für Endpunkte-Tests, die zur
+    Laufzeit der Suite im Fenster liegen müssen (egal wann sie laufen)."""
+    stamp = dt.datetime.now(LOCAL_TZ) - dt.timedelta(minutes=minutes_ago)
+    return poll_line(stamp.date(), stamp.hour, stamp.minute, rec, uid)
+
+
+def test_read_series_rolls_the_last_24_hours(tmp_path):
+    """25 Ortszeit-Stunden von vor 24 h bis jetzt, inkl. 00–06 Uhr; Meldungen
+    vor dem Fenster oder in einer späteren Stunde bleiben draußen."""
+    poll_dir = tmp_path / "poll"
+    window_history(poll_dir)
+    out = rp2.read_series(poll_dir, UID_A, "e10", now=fixed_now())
+    assert out["station_id"] == UID_A
+    assert out["fuel"] == "e10"
+    assert out["day"] == "2026-03-17"
+    assert out["window"]["from"].startswith("2026-03-16T14:00")
+    assert out["window"]["to"].startswith("2026-03-17T14:37")
+    assert len(out["hours"]) == 25
+    cells = [(h["date"], h["hour"]) for h in out["hours"]]
+    assert cells[0] == ("2026-03-16", "14")
+    assert cells[10] == ("2026-03-17", "00")  # Mitternacht beginnt den heutigen Tag
+    assert cells[-1] == ("2026-03-17", "14")  # laufende Stunde
+    by_cell = dict(zip(cells, out["hours"]))
+    assert by_cell[("2026-03-16", "15")]["value"] == 1.699
+    assert by_cell[("2026-03-16", "20")]["value"] == 1.680
+    assert ("2026-03-16", "09") not in by_cell  # vor dem Fenster: keine Zelle
+    assert ("2026-03-17", "18") not in by_cell  # spätere Stunde als jetzt
+    assert by_cell[("2026-03-17", "03")]["value"] == 1.655  # Nachtstunde sichtbar
+    assert by_cell[("2026-03-17", "07")]["value"] == 1.690  # letzte Meldung gewinnt
+    assert by_cell[("2026-03-17", "07")]["at"] == local_iso(dt.date(2026, 3, 17), 7, 55)
+    assert by_cell[("2026-03-17", "08")]["value"] is None  # geschlossen -> Lücke
+    assert by_cell[("2026-03-17", "12")]["value"] is None  # nur E5 gemeldet
+    assert by_cell[("2026-03-17", "14")]["value"] is None  # laufende Stunde leer
+    # Lücken tragen weder Zahl noch Zeitstempel (nichts wird erfunden).
+    assert by_cell[("2026-03-17", "08")] == {
+        "hour": "08",
+        "date": "2026-03-17",
+        "value": None,
+        "at": None,
+    }
+    # Extrema über das ganze Fenster; „letzte Meldung“ mit ehrlichem Alter.
+    assert out["day_min"]["value"] == 1.655
+    assert out["day_min"]["at"] == "03:15"
+    assert out["day_max"]["value"] == 1.700
+    assert out["day_max"]["at"] == "07:05"
+    assert out["last_reported_price"]["value"] == 1.690
+    assert out["last_reported_price"]["at"] == "07:55"
+    assert out["last_reported_price"]["age_minutes"] == 402.0
+
+
+def test_read_series_at_night_keeps_the_previous_evening(tmp_path):
+    """Um 00:20 Uhr zeigt das Fenster den kompletten Vortag bis zur
+    Mitternachtsstunde — 00–06 Uhr sind nie künstlich versteckt."""
+    poll_dir = tmp_path / "poll"
+    today = dt.date(2026, 3, 18)
+    yesterday = today - dt.timedelta(days=1)
+    write_day_file(
+        poll_dir,
+        yesterday,
+        [
+            poll_line(yesterday, 15, 0, {"status": "open", "e10": 1.710}),
+            poll_line(yesterday, 22, 30, {"status": "open", "e10": 1.666}),
         ],
     )
     write_day_file(
         poll_dir,
-        today + dt.timedelta(days=1),
-        [
-            poll_line(
-                today + dt.timedelta(days=1), 0, 15, {"status": "open", "e10": 1.666}
-            ),
-        ],
+        today,
+        [poll_line(today, 0, 15, {"status": "open", "e10": 1.111})],
     )
-    return {"today": today}
-
-
-def test_read_series_hour_buckets_and_extremes(tmp_path):
-    poll_dir = tmp_path / "poll"
-    info = series_history(poll_dir)
-    out = rp2.read_series(poll_dir, UID_A, "e10")
-    assert out["station_id"] == UID_A
-    assert out["fuel"] == "e10"
-    assert out["day"] == info["today"].isoformat()
-    assert [h["hour"] for h in out["hours"]] == [f"{h:02d}" for h in range(6, 25)]
-    by_hour = {h["hour"]: h for h in out["hours"]}
-    assert by_hour["06"]["value"] is None  # gestern zählt nicht
-    assert by_hour["07"]["value"] == 1.690  # letzte Meldung der Stunde gewinnt
-    assert by_hour["07"]["at"] == local_iso(info["today"], 7, 55)
-    assert by_hour["08"]["value"] is None  # geschlossen -> keine erfundene Zahl
-    assert by_hour["12"]["value"] is None  # E10 nicht geführt (nur E5 gemeldet)
-    assert by_hour["18"]["value"] == 1.684
-    assert by_hour["23"]["value"] == 1.672
-    assert by_hour["24"]["value"] == 1.666  # Mitternachtsstunde aus der Folgetags-Datei
-    assert by_hour["24"]["at"] == local_iso(info["today"] + dt.timedelta(days=1), 0, 15)
-    # Extrema nur der heutige Tag — die Folgetag-Mitternachtsstunde ist im
-    # Streifen (Stunde 24), nicht in den Extrema des Tages enthalten.
-    assert out["day_min"]["value"] == 1.672
-    assert out["day_min"]["at"] == "23:55"
-    assert out["day_max"]["value"] == 1.700
-    assert out["day_max"]["at"] == "07:05"
-    assert out["last_reported_price"]["value"] == 1.666
-    assert out["last_reported_price"]["at"] == "00:15"
-    # Der Folgetag-00:15-Eintrag liegt in der Zukunft (die Fixture schreibt
-    # eine Folgetags-Datei) — das Alter einer Zukunftsmeldung ist unbekannt,
-    # nicht „gerade eben“ (Uhrentripper-Regel, > Toleranz → None).
-    assert out["last_reported_price"]["age_minutes"] is None
-    # Stunden ohne Meldung tragen keine Zahl (auch kein "at")
-    for hour in ("06", "08", "09", "12"):
-        assert by_hour[hour] == {"hour": hour, "value": None, "at": None}
+    night = dt.datetime(2026, 3, 18, 0, 20, tzinfo=LOCAL_TZ)
+    out = rp2.read_series(poll_dir, UID_A, "e10", now=night)
+    assert len(out["hours"]) == 25
+    cells = [(h["date"], h["hour"]) for h in out["hours"]]
+    assert cells[0] == ("2026-03-17", "00")
+    assert cells[-1] == ("2026-03-18", "00")
+    by_cell = dict(zip(cells, out["hours"]))
+    assert by_cell[("2026-03-17", "15")]["value"] == 1.710
+    assert by_cell[("2026-03-17", "22")]["value"] == 1.666
+    assert by_cell[("2026-03-18", "00")]["value"] == 1.111
+    # Die Mitternachtsstunde gehört zum Fenster und zu seinen Extrema.
+    assert out["day_min"]["value"] == 1.111
+    assert out["day_min"]["at"] == "00:15"
+    assert out["day_max"]["value"] == 1.710
+    assert out["last_reported_price"]["value"] == 1.111
+    assert out["last_reported_price"]["age_minutes"] == 5.0
 
 
 def test_read_series_filters_fuel(tmp_path):
     poll_dir = tmp_path / "poll"
-    series_history(poll_dir)
-    e5 = rp2.read_series(poll_dir, UID_A, "e5")
-    by_hour = {h["hour"]: h for h in e5["hours"]}
-    assert by_hour["12"]["value"] == 1.800
-    assert by_hour["07"]["value"] is None  # die Stunde hatte nur E10
+    window_history(poll_dir)
+    e5 = rp2.read_series(poll_dir, UID_A, "e5", now=fixed_now())
+    by_cell = {(h["date"], h["hour"]): h for h in e5["hours"]}
+    assert by_cell[("2026-03-17", "12")]["value"] == 1.800
+    assert by_cell[("2026-03-17", "07")]["value"] is None  # die Stunde hatte nur E10
     assert e5["day_min"]["value"] == 1.800
     assert e5["day_min"]["at"] == "12:10"
+    assert e5["day_max"]["value"] == 1.800
     assert e5["last_reported_price"]["value"] == 1.800
+    assert e5["last_reported_price"]["age_minutes"] == 147.0  # 14:37 − 12:10
 
 
 def test_read_series_without_any_report_is_empty(tmp_path):
     poll_dir = tmp_path / "poll"
     poll_dir.mkdir(parents=True, exist_ok=True)
-    out = rp2.read_series(poll_dir, UID_A, "e10")
-    assert len(out["hours"]) == 19
-    assert all(h["value"] is None for h in out["hours"])
+    out = rp2.read_series(poll_dir, UID_A, "e10", now=fixed_now())
+    assert len(out["hours"]) == 25
+    assert all(h["value"] is None and h["at"] is None for h in out["hours"])
     assert out["day_min"] is None and out["day_max"] is None
     assert out["last_reported_price"] is None
 
 
-def test_series_endpoint_returns_daily_strip(tmp_path):
-    today = dt.datetime.now(LOCAL_TZ).date()
+def test_series_endpoint_returns_rolling_strip(tmp_path):
     lines = [
-        poll_line(today, 7, 5, {"status": "open", "e10": 1.700}),
-        poll_line(today, 7, 55, {"status": "open", "e10": 1.690}),
-        poll_line(today, 8, 30, {"status": "closed"}),
+        recent_line(150, {"status": "open", "e10": 1.700}),
+        recent_line(120, {"status": "open", "e10": 1.690}),
+        recent_line(90, {"status": "closed"}),
     ]
     server, _ = start_fallback_server(tmp_path, poll_lines=lines, with_forecast=False)
     base = f"http://127.0.0.1:{server.server_port}"
     try:
         data = get_json(base, f"/api/v1/series?station={UID_A}&fuel=e10")
         assert data["station_id"] == UID_A
-        assert len(data["hours"]) == 19
-        by_hour = {h["hour"]: h for h in data["hours"]}
-        assert by_hour["07"]["value"] == 1.690
-        assert by_hour["08"]["value"] is None
+        assert len(data["hours"]) == 25
+        now = dt.datetime.now(LOCAL_TZ)
+        first = now.replace(minute=0, second=0, microsecond=0) - dt.timedelta(hours=24)
+        assert data["hours"][0] == {
+            "hour": f"{first.hour:02d}",
+            "date": first.date().isoformat(),
+            "value": None,
+            "at": None,
+        }
+        assert data["hours"][-1]["date"] == now.date().isoformat()
+        assert data["hours"][-1]["hour"] == f"{now.hour:02d}"
+        stamp = dt.datetime.now(LOCAL_TZ) - dt.timedelta(minutes=120)
+        by_cell = {(h["date"], h["hour"]): h for h in data["hours"]}
         assert (
-            data["day_max"]["value"] == 1.700
-        )  # inkl. 07:05 (1.700), nicht nur Stunden-Endpunkte
+            by_cell[(stamp.date().isoformat(), f"{stamp.hour:02d}")]["value"] == 1.690
+        )
+        # Extrema über alle offenen Meldungen im Fenster (inkl. beliebiger
+        # Zwischenmeldungen, nicht nur Stunden-Endpunkte).
+        assert data["day_max"]["value"] == 1.700
+        assert data["day_min"]["value"] == 1.690
     finally:
         server.shutdown()
         server.server_close()
@@ -1230,20 +1310,22 @@ def test_stations_cities_stay_label_city_even_with_short_set_key(tmp_path):
 
 def test_series_accepts_the_app_station_id(tmp_path):
     """``station_id`` (App) und ``station`` (Template) meinen dieselbe UUID."""
-    today = dt.datetime.now(LOCAL_TZ).date()
     lines = [
-        poll_line(today, 7, 5, {"status": "open", "e10": 1.700}),
-        poll_line(today, 7, 55, {"status": "open", "e10": 1.690}),
+        recent_line(60, {"status": "open", "e10": 1.700}),
+        recent_line(30, {"status": "open", "e10": 1.690}),
     ]
     server, _ = start_fallback_server(tmp_path, poll_lines=lines, with_forecast=False)
     base = f"http://127.0.0.1:{server.server_port}"
     try:
         by_id = get_json(base, f"/api/v1/series?station_id={UID_A}&fuel=e10")
         by_name = get_json(base, f"/api/v1/series?station={UID_A}&fuel=e10")
-        # Nur der Antwort-Zeitstempel darf sich unterscheiden.
-        assert {k: v for k, v in by_id.items() if k != "generated_at"} == {
-            k: v for k, v in by_name.items() if k != "generated_at"
+        # Nur die Antwort-Zeitstempel (``generated_at``, ``window.to``)
+        # dürfen sich unterscheiden — das Fenster beginnt sonst identisch.
+        volatile = {"generated_at", "window"}
+        assert {k: v for k, v in by_id.items() if k not in volatile} == {
+            k: v for k, v in by_name.items() if k not in volatile
         }
+        assert by_id["window"]["from"] == by_name["window"]["from"]
         assert by_id["day_max"]["value"] == 1.700
         # Ohne beide Namen bleibt es der 400er — kein stilles Raten.
         with pytest.raises(urllib.error.HTTPError) as exc:
@@ -1887,29 +1969,34 @@ def test_station_with_far_future_timestamp_is_not_fresh(tmp_path):
         server.server_close()
 
 
-def test_series_day_extrema_exclude_midnight_slot(tmp_path):
-    """Slot 24 (Mitternachtsstunde, Folgetag) ist im Streifen, nicht in den
-    Tages-Extrema — „Letzte Meldung“ bleibt davon unberührt."""
-    poll_dir = tmp_path / "poll"
-    today = dt.datetime.now(LOCAL_TZ).date()
-    tomorrow = today + dt.timedelta(days=1)
+def test_series_endpoint_spans_two_day_files(tmp_path):
+    """Das rollende Fenster liest beide Tag-Dateien: eine Meldung von gestern
+    (in der gestrigen Datei) steht in der ersten Zelle des Fensters und zählt
+    — Zellen tragen Datum und Stunde, nicht nur die Stundenzahl."""
+    now = dt.datetime.now(LOCAL_TZ)
+    yesterday = now.date() - dt.timedelta(days=1)
     write_day_file(
-        poll_dir,
-        today,
-        [
-            poll_line(today, 7, 5, {"status": "open", "e10": 1.700}),
-            poll_line(today, 18, 20, {"status": "open", "e10": 1.684}),
-            poll_line(today, 23, 55, {"status": "open", "e10": 1.672}),
-        ],
+        tmp_path / "poll",
+        yesterday,
+        [poll_line(yesterday, now.hour, 5, {"status": "open", "e10": 1.999})],
     )
-    write_day_file(
-        poll_dir,
-        tomorrow,
-        [poll_line(tomorrow, 0, 15, {"status": "open", "e10": 1.111})],
-    )
-    out = rp2.read_series(poll_dir, UID_A, "e10")
-    by_hour = {h["hour"]: h for h in out["hours"]}
-    assert by_hour["24"]["value"] == 1.111
-    assert out["day_min"]["value"] == 1.672
-    assert out["day_max"]["value"] == 1.700
-    assert out["last_reported_price"]["value"] == 1.111
+    lines = [recent_line(20, {"status": "open", "e10": 1.640})]
+    server, _ = start_fallback_server(tmp_path, poll_lines=lines, with_forecast=False)
+    base = f"http://127.0.0.1:{server.server_port}"
+    try:
+        data = get_json(base, f"/api/v1/series?station={UID_A}&fuel=e10")
+        assert len(data["hours"]) == 25
+        by_cell = {(h["date"], h["hour"]): h for h in data["hours"]}
+        assert by_cell[(yesterday.isoformat(), f"{now.hour:02d}")]["value"] == 1.999
+        stamp = dt.datetime.now(LOCAL_TZ) - dt.timedelta(minutes=20)
+        assert (
+            by_cell[(stamp.date().isoformat(), f"{stamp.hour:02d}")]["value"] == 1.640
+        )
+        first = now.replace(minute=0, second=0, microsecond=0) - dt.timedelta(hours=24)
+        dates = {h["date"] for h in data["hours"]}
+        assert dates == {first.date().isoformat(), now.date().isoformat()}
+        assert data["day_max"]["value"] == 1.999
+        assert data["last_reported_price"]["value"] == 1.640
+    finally:
+        server.shutdown()
+        server.server_close()

@@ -85,6 +85,14 @@ test("React-Leseausgabe lädt lokale Assets, bleibt lesend und zeigt echte Puffe
     /Jetzt tanken|Empfehlung:|Entscheidung:/,
   );
   await expect(page.locator('[aria-live="polite"]').first()).toBeVisible();
+  // A2 (0.91.x): Die Übersicht trägt ihren 24-h-Ist-Graphen aus dem
+  // lokalen Puffer — ehrlich beschriftet, ohne Bewertung.
+  await expect(
+    page.getByRole("heading", { name: "Letzte 24 Stunden (lokaler Puffer)" }),
+  ).toBeVisible();
+  await expect(
+    page.getByRole("img", { name: /Gemeldete Preise der letzten 24 Stunden/ }),
+  ).toBeVisible();
   const navigation = page.getByRole("navigation", { name: "Lesemodus" });
   await expect(navigation.getByRole("button")).toHaveText([
     "Übersicht",
@@ -104,10 +112,11 @@ test("React-Leseausgabe lädt lokale Assets, bleibt lesend und zeigt echte Puffe
   const detail = page.getByRole("dialog");
   await expect(detail).toBeVisible();
   await expect(detail.getByText(/Verlauf wird geladen/)).toHaveCount(0);
-  // 06–24 Uhr: 19 Zellen; Tief/Hoch/Letzte Meldung als eigene Faktenkarten.
-  await expect(detail.locator(".grid .rounded-lg.bg-slate-800")).toHaveCount(19);
-  await expect(detail.getByText("Tages-Tief")).toBeVisible();
-  await expect(detail.getByText("Tages-Hoch")).toBeVisible();
+  // Rollende letzte 24 Stunden: 25 Ortszeit-Stunden (inkl. 00–06 Uhr);
+  // Tief/Hoch/Letzte Meldung als eigene Faktenkarten.
+  await expect(detail.locator(".grid .rounded-lg.bg-slate-800")).toHaveCount(25);
+  await expect(detail.getByText("Tief (24 h)")).toBeVisible();
+  await expect(detail.getByText("Hoch (24 h)")).toBeVisible();
   await expect(detail.getByText("Letzte Meldung")).toBeVisible();
   await page.keyboard.press("Escape");
   await expect(detail).toBeHidden();

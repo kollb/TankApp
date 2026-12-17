@@ -297,14 +297,19 @@ http://<RP2-IP>:8000
   Oberfläche seit 04.12.2026 — die eingebettete Python-Notausgabe ist
   entfernt). Ohne gebautes Bundle antwortet `/` mit einem ehrlichen 503
   und Bauanleitung; die JSON-API läuft trotzdem. Nur Preisvergleich,
-  Tagesstreifen und Stationsliste mit Fresh-first-Ranking: frische Meldungen
+  24-h-Verlauf und Stationsliste mit Fresh-first-Ranking: frische Meldungen
   (offen, Preis, ≤ 30 Min) zuerst nach Preis, danach der eingeklappte
-  Abschnitt „Ältere / geschlossene Meldungen“. Ein veralteter ausgewählter
-  Preis heißt „Kein frischer Preis — letzte Meldung …“ statt einer
-  stillen Bestpreis-Behauptung. Drei Fakten: „Jetzt hier“ · „Frische
+  Abschnitt „Ältere / geschlossene Meldungen“. Die Übersicht zeigt unter dem
+  Vergleich einen kompakten 24-h-Ist-Graphen aus dem lokalen Puffer
+  („Letzte 24 Stunden (lokaler Puffer)“ / „Gemeldete Preise, keine
+  Bewertung“), derselbe Streifen liegt im Detail-Sheet. Ein veralteter
+  ausgewählter Preis heißt „Kein frischer Preis — letzte Meldung …“ statt
+  einer stillen Bestpreis-Behauptung. Drei Fakten: „Jetzt hier“ · „Frische
   Preise“ · „Tank reicht? — nur in der Vollversion“. Mehr-Reiter:
   beschreibende Quantile mit Gültigkeitsgründen (`validity_reasons`:
-  `stale_forecast`, `no_calibration`, `low_coverage`, `missing_points`).
+  `stale_forecast`, `no_calibration`, `low_coverage`, `missing_points`),
+  nicht anzeigbare Modellstände als **ein** Sammelhinweis mit den Gründen
+  statt pro Station wiederholt, gültige einzeln eingeklappt.
   Keine Tank-/Warteaktion, kein bestes Fenster.
 - Kraftstoff, Ort, Sortierung und Darstellung bleiben lokale Präferenzen.
   Ein Pi-Tab pollt weiterhin seinen Pi-Vertrag und lädt bei NAS-Wiederkehr
@@ -347,7 +352,7 @@ Im Fallback-Modus beantwortet der RP2 dieselben Pfade selbst (JSON, nur lesend):
 | `/api/v1/stations?fuel=e10` | alle Stationen mit Preisen und echtem Datenalter (`age_minutes`, `last_seen_ts`, `freshness`, `rank_group`; dazu `fresh_max_minutes` und die Zählung `groups: {fresh, older_closed}`) |
 | `/api/v1/forecasts?fuel=e10` | gecachte Prognosen + 24-h-Zusammenfassung; je Prognose `valid_for_display` sowie `validity`/`validity_reasons` (Anzeige-, keine Entscheidungsfreigabe) |
 | `/api/v1/decide?fuel=e10&liters=40` | Preisvergleich; `action=no_advice`, `decision_ready=false`, keine Fenster |
-| `/api/v1/series?station=<uuid>&fuel=e10` | Tagesverlauf 06–24 Uhr einer Station aus dem Puffer (je Stunde die letzte offene Meldung, `null` ohne Meldung; dazu `day_min`/`day_max` über **alle** gültigen offenen Tagesmeldungen und `last_reported_price` mit Alter in Minuten) |
+| `/api/v1/series?station=<uuid>&fuel=e10` | Verlauf der **letzten 24 Stunden** (rollend, 25 Ortszeit-Stunden von „jetzt − 24 h“ auf die Stunde gerundet bis zur laufenden Stunde, auch 00–06 Uhr) einer Station aus dem Puffer: je Stunde die letzte offene Meldung, `null` ohne Meldung, Zellen mit `date`; dazu `window` (`from`/`to`), `day_min`/`day_max` über **alle** gültigen offenen Meldungen im Fenster und `last_reported_price` mit Alter in Minuten |
 | `/api/v1/nas-check` | NAS sofort neu prüfen (auch im Proxy-Modus) |
 
 **Versionierter Modus pro Tab (kein globales Modus-Cookie):**
@@ -447,13 +452,15 @@ symmetrische Spanne 1,60–1,80 €/L bei aktuell 1,70 €/L **keine** gesichert
 Ersparnis von 1 € für 40 L. Die NAS-Medianersparnis ist separat im
 [API-Vertrag](../referenz/API.md#decide-b4-primär) beschrieben.
 
-Der **Tagesstreifen** kommt aus dem Collector-Puffer selbst: je Stunde die
-letzte **offene** Meldung für den gewählten Kraftstoff, Ortszeit. Stunden ohne
-Meldung bleiben leer („Leere Stunden hatten keine offene Meldung — nichts wird
-erfunden“). Die Zelle „24“ ist die Mitternachtsstunde (00:00–00:59 des
-Folgetags); der Collector pollt bis 24 Uhr, sie ist im Normalbetrieb leer.
-Grün/rot markieren unteres bzw. oberes Preisdrittel des Tages an dieser
-Station — keine Aussage über morgen.
+Der **24-h-Streifen** (Detail-Sheet und kleiner Graph auf der Übersicht)
+kommt aus dem Collector-Puffer selbst: je volle Ortszeit-Stunde die letzte
+**offene** Meldung für den gewählten Kraftstoff, rollend über die letzten
+24 Stunden — auch die Nachtstunden 00–05:59 sind Teil der Anzeige. Stunden
+ohne Meldung bleiben leer („Leere Stunden hatten keine offene Meldung —
+nichts wird erfunden“); Lücken werden weder interpoliert noch als Linie
+überbrückt. `day_min`/`day_max` sind die Extrema über alle gültigen
+Meldungen dieses Fensters. Es ist reine Ist-Darstellung gemeldeter Preise —
+keine Bewertung und keine Aussage über morgen.
 
 ## Konfiguration
 

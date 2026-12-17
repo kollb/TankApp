@@ -29,9 +29,11 @@ API-Endpunkte (Fallback-Modus):
   GET /api/v1/stations?fuel=   Stationen mit allen Preisen, sortiert
   GET /api/v1/forecasts?fuel=  gecachte Prognosen + Zusammenfassung je Station
   GET /api/v1/decide?fuel=&liters=  Preisvergleich, immer no_advice
-  GET /api/v1/series?station=&fuel= Tagesverlauf 06–24 Uhr aus dem Puffer
-                                 (day_min/day_max über alle offenen Meldungen
-                                 des Tages, letzte Meldung als last_reported_price)
+  GET /api/v1/series?station=&fuel= Verlauf der letzten 24 Stunden (rollend,
+                                 Ortszeit-Stunden inkl. 00–06 Uhr) aus dem
+                                 Puffer (day_min/day_max über alle offenen
+                                 Meldungen im Fenster, letzte Meldung als
+                                 last_reported_price)
   GET /api/v1/nas-check        NAS-Status sofort neu prüfen
 
 Die eingebettete Notausgabe (HTML/JS im selben Modul) wurde mit Fallback-GUI
@@ -86,8 +88,10 @@ VERSION = "6.0"
 FUELS = read_model.FUELS
 FRESH_MAX_MIN = read_model.FRESH_MAX_MIN  # Frische-Grenze fürs Ranking (O44/§RP2)
 SNAPSHOT_TTL_S = 5.0  # Kurzzeit-Cache für Context.snapshot()
-SERIES_FIRST_HOUR = 6  # Tagesstreifen beginnt mit der Stunde 06
-SERIES_LAST_HOUR = 24  # Zelle „24“ ist die Mitternachtsstunde (00:00–00:59)
+# Der Verlaufs-Streifen deckt die letzten 24 Stunden rollend ab: 25
+# Ortszeit-Stunden von „jetzt − 24 h“ (auf die Stunde gerundet) bis zur
+# laufenden Stunde — auch 00–06 Uhr sind Teil der Anzeige.
+SERIES_WINDOW_HOURS = 24
 DEFAULT_LITERS = 40
 MIN_LITERS = 10
 MAX_LITERS = 100
@@ -346,39 +350,63 @@ def local_tz():
     """Zeitzone des Systems (Pi/NAS: Europe/Berlin) — ohne Zusatzabhängigkeit.
 
     Der Collector benennt seine Tag-Dateien und sein Polling-Fenster nach
-    Ortszeit, die Meldungen selbst tragen UTC-Zeitstempel. Für den Tagesstreifen
-    wird deshalb beim Bucket auf Ortszeit umgerechnet.
+    Ortszeit, die Meldungen selbst tragen UTC-Zeitstempel. Für den
+    Verlaufs-Streifen wird deshalb beim Bucket auf Ortszeit umgerechnet.
     """
     return datetime.now().astimezone().tzinfo or timezone.utc
 
 
-def read_series(poll_dir: Path, uid: str, fuel: str) -> dict:
-    """Tagesverlauf 06–24 Uhr (Ortszeit) für EINE Station aus dem Puffer.
+def read_series(
+    poll_dir: Path, uid: str, fuel: str, now: datetime | None = None
+) -> dict:
+    """Verlauf der **letzten 24 Stunden** (Ortszeit-Stunden) für EINE Station.
 
-    Liest dieselben JSONL-Tag-Dateien wie `read_snapshots`, behält aber die
-    Stunden statt nur der letzten Meldung je Station: je Stunde die letzte
-    **offene** Meldung für ``fuel``, sonst ``null`` — der Streifen erfindet
-    keine Preise (Ehrlichkeits-Regel). Die Zelle „24“ ist die
-    Mitternachtsstunde (00:00–00:59 des Folgetags); der Collector pollt bis
-    24 Uhr, sie bleibt im Normalbetrieb leer.
+    Rollendes Fenster statt 06–24-Uhr-Tagessicht: Der Streifen hat
+    ``SERIES_WINDOW_HOURS + 1`` (25) Zellen — die vollen Ortszeit-Stunden von
+    ``jetzt − 24 h`` (auf die Stunde gerundet) bis zur laufenden Stunde. Die
+    Nachtstunden 00–05:59 gehören damit genauso dazu wie jeder andere Teil
+    des Tages. Gelesen werden dieselben JSONL-Tag-Dateien wie in
+    ``read_snapshots``; pro Zelle zählt die letzte **offene** Meldung für
+    ``fuel``, sonst ``null`` — der Streifen erfindet keine Preise
+    (Ehrlichkeits-Regel) und verbindet Lücken nicht. Meldungen vor dem
+    Fenster oder in einer späteren Stunde als ``now`` fallen außerhalb jeder
+    Zelle und bleiben draußen.
 
     ``day_min``/``day_max`` sind die echten beobachteten Extrema über **alle**
-    gültigen offenen Meldungen des heutigen Tages (06–23 Uhr). Die Zelle
-    „24“ (Mitternachtsstunde des Folgetags) erscheint im Streifen, zählt
-    aber nicht zu den Tages-Extrema. ``last_reported_price`` benennt die
-    letzte Meldung ehrlich mit Alter — es gibt keinen „Jetzt“-Preis.
+    gültigen offenen Meldungen im Fenster (Feldnamen aus der Tagessicht
+    beibehalten, Bedeutung: Fenster-Tief/-Hoch). ``last_reported_price``
+    benennt die letzte Meldung ehrlich mit Alter — es gibt keinen „Jetzt“-
+    Preis.
 
     Rückgabe (bewusst nur die angefragte Station, damit der Payload klein
-    bleibt): ``hours`` (06…24 mit Wert + Zeitstempel), ``day_min``/``day_max``
-    (Tages-Tief/-Hoch) sowie ``last_reported_price`` (letzte Meldung).
+    bleibt): ``hours`` (25 Zellen mit ``date``, ``value``, ``at``), ``window``
+    (``from``/``to``), ``day_min``/``day_max`` sowie ``last_reported_price``.
+    ``now`` ist nur für Tests setzbar; ohne Wert gilt die laufende Uhr.
     """
+    if now is None:
+        now = utcnow()
+    elif now.tzinfo is None:
+        now = now.replace(tzinfo=timezone.utc)
     tz = local_tz()
-    today = datetime.now(tz).date()
-    tomorrow = today + timedelta(days=1)
+    now_local = now.astimezone(tz)
+    # Erste Zelle = Beginn der Stunde, in der „jetzt − 24 h“ liegt; die
+    # letzte Zelle ist die laufende Stunde. Immer 25 Zellen, unabhängig von
+    # der Uhrzeit.
+    first_local = now_local.replace(minute=0, second=0, microsecond=0) - timedelta(
+        hours=SERIES_WINDOW_HOURS
+    )
+    bucket_starts = [
+        first_local + timedelta(hours=k) for k in range(SERIES_WINDOW_HOURS + 1)
+    ]
+    bucket_keys = {
+        (start.date(), start.hour): i for i, start in enumerate(bucket_starts)
+    }
+    # Das Fenster spannt höchstens zwei Kalenderdaten (24 h Abstand) — genau
+    # diese beiden Tag-Dateien werden gelesen, ältere zuerst.
+    days = sorted({first_local.date(), now_local.date()})
     slots: dict[int, dict] = {}
-    reports_day: list[dict] = []  # heute — für die Tages-Extrema
-    reports_all: list[dict] = []  # heute + Slot 24 — für die letzte Meldung
-    for day in (today, tomorrow):
+    reports: list[dict] = []  # alle Fenster-Meldungen — Extrema + letzte Meldung
+    for day in days:
         path = poll_dir / f"{day.strftime('%Y-%m-%d')}.jsonl"
         if not path.is_file():
             continue
@@ -407,46 +435,36 @@ def read_series(poll_dir: Path, uid: str, fuel: str) -> dict:
             if not is_number(value):
                 continue
             local = fetched.astimezone(tz)
-            if local.date() == tomorrow and local.hour == 0:
-                slot = SERIES_LAST_HOUR
-            elif local.date() == today and (
-                SERIES_FIRST_HOUR <= local.hour < SERIES_LAST_HOUR
-            ):
-                slot = local.hour
-            else:
-                continue  # außerhalb des heutigen Polling-Fensters
+            idx = bucket_keys.get((local.date(), local.hour))
+            if idx is None:
+                continue  # außerhalb des Fensters (älter als 24 h, spätere Stunde)
             point = {
-                "hour": f"{slot:02d}",
+                "hour": f"{local.hour:02d}",
+                "date": local.strftime("%Y-%m-%d"),
                 "value": round(float(value), 3),
                 "at": fetched.isoformat(),
                 "time": local.strftime("%H:%M"),
                 "_at": fetched,
             }
-            reports_all.append(point)
-            if local.date() == today:
-                # Tages-Extrema nur der heutige Tag — die Slot-24-Meldung
-                # (Mitternachtsstunde) gehört in den Streifen, nicht in die
-                # Extrema des heutigen Tages.
-                reports_day.append(point)
-            prev = slots.get(slot)
+            reports.append(point)
+            prev = slots.get(idx)
             if prev is None or prev["_at"] <= fetched:
-                slots[slot] = point
+                slots[idx] = point
     hours: list[dict] = []
-    for slot in range(SERIES_FIRST_HOUR, SERIES_LAST_HOUR + 1):
-        rec = slots.get(slot)
-        hours.append(
-            {"hour": f"{slot:02d}", "value": rec["value"], "at": rec["at"]}
-            if rec
-            else {"hour": f"{slot:02d}", "value": None, "at": None}
-        )
+    for idx, start in enumerate(bucket_starts):
+        rec = slots.get(idx)
+        cell = {
+            "hour": f"{start.hour:02d}",
+            "date": start.strftime("%Y-%m-%d"),
+            "value": rec["value"] if rec else None,
+            "at": rec["at"] if rec else None,
+        }
+        hours.append(cell)
 
-    day_min, day_max, _ = read_model.day_extremes(reports_day)
-    # „Letzte Meldung“ bleibt ehrlich die letzte beobachtete — auch wenn sie
-    # in der Mitternachtsstunde (Slot 24) fiel.
-    _, _, last_reported = read_model.day_extremes(reports_all)
+    day_min, day_max, last_reported = read_model.day_extremes(reports)
     if last_reported is not None:
         last_ts = parse_ts(last_reported.get("timestamp"))
-        age = read_model.age_minutes(last_ts, utcnow())
+        age = read_model.age_minutes(last_ts, now)
         last_reported = {
             **last_reported,
             "age_minutes": round(age, 1) if age is not None else None,
@@ -454,7 +472,8 @@ def read_series(poll_dir: Path, uid: str, fuel: str) -> dict:
     return {
         "station_id": uid,
         "fuel": fuel,
-        "day": today.isoformat(),
+        "day": now_local.date().isoformat(),
+        "window": {"from": first_local.isoformat(), "to": now.isoformat()},
         "generated_at": utcnow().isoformat(),
         "hours": hours,
         "day_min": day_min,
@@ -1581,11 +1600,11 @@ def make_server(ctx: Context, host: str = "0.0.0.0", port: int = 8000):
             )
 
         def _api_series(self, query: dict):
-            """Tagesverlauf 06–24 Uhr einer Station (gleichnamiger NAS-Endpunkt).
+            """Verlauf der letzten 24 Stunden — gleichnamiger NAS-Endpunkt.
 
             Bewusst strenger als die anderen Fallback-Endpunkte: ein falsches
             ``fuel`` wird nicht still zu E10, sondern als 400 gemeldet — sonst
-            zeigt der Tagesstreifen Zahlen zu einem Kraftstoff, den niemand
+            zeigt der Verlaufs-Streifen Zahlen zu einem Kraftstoff, den niemand
             angefragt hat.
             """
             values = query.get("fuel", [])
