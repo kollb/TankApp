@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { Component, useEffect, useMemo, useState, type ReactNode } from "react";
 import { Fuel, RefreshCw } from "lucide-react";
 import {
   ageLabel,
@@ -784,6 +784,29 @@ function StationRow({
  * bleiben null, sodass ApexCharts sie als Lücke rendert. Reine Anzeige;
  * Index und Detail bleiben davon unabhängig.
  */
+const GRAPH_ARIA_LABEL =
+  "Gemeldete Preise der letzten 24 Stunden; Stunden ohne Meldung bleiben Lücke";
+
+class PriceChartBoundary extends Component<
+  { children: ReactNode },
+  { failed: boolean }
+> {
+  state = { failed: false };
+
+  static getDerivedStateFromError() {
+    return { failed: true };
+  }
+
+  render() {
+    if (this.state.failed) {
+      return (
+        <div className="mt-2 h-[205px]" role="img" aria-label={GRAPH_ARIA_LABEL} />
+      );
+    }
+    return this.props.children;
+  }
+}
+
 function PriceSparkline({ series }: { series: Series }) {
   const hours = series.hours;
   const labels = useMemo(
@@ -857,13 +880,15 @@ function PriceSparkline({ series }: { series: Series }) {
     noData: { text: "Keine Meldungen in den letzten 24 Stunden." },
   }), [high, hours.length, labels, low, padding, start, values.length]);
   return (
-    <ApexChart
-      type="area"
-      height={205}
-      className="mt-2"
-      ariaLabel="Gemeldete Preise der letzten 24 Stunden; Stunden ohne Meldung bleiben Lücke"
-      series={chartSeries}
-      options={options}
-    />
+    <PriceChartBoundary>
+      <ApexChart
+        type="area"
+        height={205}
+        className="mt-2"
+        ariaLabel={GRAPH_ARIA_LABEL}
+        series={chartSeries}
+        options={options}
+      />
+    </PriceChartBoundary>
   );
 }
