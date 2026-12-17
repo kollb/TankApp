@@ -199,7 +199,7 @@ mit zwei billigen Feldern und ohne neue Infrastruktur:
 | `performance` | `GET /api/v1/health` | p95, Maximum und langsamste Route über die letzten **200** Antworten (`app/metrics.py`), je Route ab fünf Antworten, dazu `budget_ms` aus der Tabelle unten |
 | `performance.store_lock` | `GET /api/v1/health` | Akquisen und Wartezeit der Feedback-Store-Sperre (O26). Ein steigender Zähler ohne Schreibvorgänge heißt: ein Lesepfad nimmt wieder die Sperre. |
 | `publication.parse_ms` / `parsed_at` | `GET /api/v1/health` | Dauer des letzten Pars **dieses** Datenstands (O23 macht ihn selten — wenn er teuer wird, steht es hier). `null` heißt „für den aktuellen Stand hat noch niemand geparst“, nie „0 ms“. |
-| `Server-Timing` | Header **jeder** Antwort (seit 0.65.0, A21-B2.1) | Benannte Abschnitte derselben Antwort: `history`, `ledger`, `advice`, `wallet`, `stats`, `snapshot`, `publication`, `serialize`, `gzip`, `total` — und `idle` (Clientpause **vor** der Anfrage, ausdrücklich außerhalb von `total`). Feste Namensliste (`app/metrics.py::SPANS`), keine Token, keine Stations-IDs. |
+| `Server-Timing` | Header **jeder** Antwort (seit 0.65.0, A21-B2.1) | Benannte Abschnitte derselben Antwort: `history`, `ledger`, `advice`, `stats`, `snapshot`, `publication`, `serialize`, `gzip`, `total` — und `idle` (Clientpause **vor** der Anfrage, ausdrücklich außerhalb von `total`). Feste Namensliste (`app/metrics.py::SPANS`), keine Token, keine Stations-IDs. |
 | `X-Request-ID` | Header **jeder** Antwort (seit 0.65.0, A21-B2.1) | Korrelations-ID derselben Anfrage: vom Client übernommen, wenn sie dem Zeichenvorrat `[A-Za-z0-9._:-]{1,64}` genügt, sonst zufällig erzeugt. Der Pi reicht sie an die NAS durch; zusammen mit `X-TankApp-NAS-Process-Time` und `X-TankApp-NAS-Server-Timing` unterscheidet sie Pi-Zeit, Wartezeit und NAS-Zeit. |
 
 ```bash
@@ -329,10 +329,10 @@ Median aus drei **ungecachten** Aufrufen einer Messung:
 | 800 / 100 | 1 820,4 ms | 875,1 ms | 13,2 ms |
 | 1 600 / 200 | 3 596,3 ms | 1 745,6 ms | 16,0 ms |
 
-Der ungecachte Pfad halbiert sich, weil Advice- und Wallet-Statistik nicht
-mehr zweimal je Anfrage entstehen (Decide und Stats-Summary teilen einen
-Lesezustand); der Speichertreffer lässt nur noch die serielle Kette
-(Tagesband → Entscheidungstabelle → Belege → fällige Episoden) übrig. Diese
+Der ungecachte Pfad halbiert sich, weil Advice-Statistik nicht mehr zweimal
+je Anfrage entsteht (Decide und Stats-Summary teilen einen Lesezustand); der
+Speichertreffer lässt nur noch die serielle Kette (Tagesband →
+Entscheidungstabelle → fällige Episoden) übrig. Diese
 Zahlen sind eine Sandkastenmessung, **keine** NAS-Abnahme — p95 ≤ 300 ms auf
 der Zielhardware bleibt Issue #214. Die Regressionstests prüfen deshalb
 Aufrufzahlen und Ergebnisidentität, keine Millisekunden.

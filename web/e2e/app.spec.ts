@@ -213,7 +213,6 @@ test("every current page fits the narrow mobile viewport", async ({ page }) => {
   const views = [
     { tab: "overview", title: "TankApp · Prüfstand-Waage", ready: ".balance-scale-card" },
     { tab: "stationen", title: "Stationen", ready: ".station-list-card" },
-    { tab: "belege", title: "Belege & Bilanz", ready: ".feature-grid" },
     { tab: "labor", title: "Labor", ready: ".feature-stack" },
     { tab: "system", title: "System", ready: ".feature-stack" },
     { tab: "einstellungen", title: "Einstellungen", ready: ".segmented" },

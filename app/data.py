@@ -3537,10 +3537,11 @@ class LiveData:
         return hashlib.sha1(raw.encode("utf-8")).hexdigest()
 
     def overview(self, params: dict, etag: str | None = None) -> dict:
-        """B7: Der Alltag in einer Anfrage — statt sechs parallelen GUI-Polls.
+        """B7: Der Alltag in einer Anfrage statt paralleler GUI-Polls.
 
-        Das GUI holte für den Alltagstab decide, fills, stats/summary,
-        due-Episoden und die Tageskurve je eigenen Poll; auf der NAS-HDD
+        Das GUI holt decide, stats/summary, due-Episoden und Tageskurve
+        gebündelt; persönliche Beleg-/Wallet-Daten sind nicht Teil davon.
+        Auf der NAS-HDD
         hängen die Threads an den File-Locks, und ein manueller Refresh
         feuerte alle parallel (5–10 s, UI scheinbar blockiert). Hier laufen
         dieselben Bausteine in einem Handler: eine Anfrage, ein Read pro
@@ -3601,7 +3602,7 @@ class LiveData:
         # A21-B3.1: Ein defekter Store oder Archiv wirft die ganze Antwort
         # nicht mehr auf 500 — ``decide`` und ``stats_summary`` laden ihren
         # eigenen Zustand, scheitern benannt und laufen als ``partial_errors``
-        # mit; die unbeschädigten Teile (fills, episodes, day) bleiben.
+        # mit; unbeschädigte Teile (episodes, day) bleiben.
         try:
             bundle = read_state.load_bundle(self.settings, self.clock())
         except (StoreCorrupted, StoreTooLarge, ArchiveCorrupted):
@@ -3626,7 +3627,6 @@ class LiveData:
                     day_res = self.day_with_band(
                         primary_sid, city or primary_city, fuel
                     )
-        fills_res = self.fills()
         summary_params = {"fuel": fuel}
         if city:
             summary_params["city"] = city
@@ -3639,16 +3639,14 @@ class LiveData:
         # §4.3) — eine Komponente kann fehlschlagen, während außen ``null``
         # steht. ``partial_errors`` benennt sie, ``data_version`` die
         # Revision, aus der alle Teile stammen.
-        # Alle Teile, die einen Fehlercode tragen können — auch ``fills`` und
-        # ``episodes``: Sonst bliebe genau der Fall verdeckt, den der Audit
-        # §4.3 zeigte (innen Fehler, außen ``null``).
+        # Alle verbleibenden Teile mit Fehlercode werden innen explizit
+        # benannt, statt einen Teilfehler durch äußeres ``null`` zu verdecken.
         partial_errors = [
             {"component": component, "error_code": code}
             for component, code in (
                 ("day", (day_res or {}).get("error_code")),
                 ("decide", (decide_res or {}).get("error_code")),
                 ("stats_summary", (summary_res or {}).get("error_code")),
-                ("fills", (fills_res or {}).get("error_code")),
                 ("episodes", (episodes_res or {}).get("error_code")),
             )
             if code
@@ -3666,7 +3664,6 @@ class LiveData:
             ),
             "partial_errors": partial_errors,
             "decide": decide_res,
-            "fills": fills_res,
             "stats_summary": summary_res,
             "episodes": episodes_res,
             "day": day_res,

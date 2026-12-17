@@ -3,6 +3,10 @@
 > Stand: 21.09.2026 · App-Version 0.65.0 (Ack-Vertrag A21-B1.1 nachgezogen) — extrahiert aus [KONZEPT.md](../produkt/KONZEPT.md) §9
 > und [INSTALL.md](../betrieb/INSTALL.md), ergänzt um RP2-Zugang, Alarm-Aggregation und die
 > benannten Datenverlust-Fenster. Betrieb/Handgriffe: [BETRIEB.md](../betrieb/BETRIEB.md).
+>
+> Aktualisierung 16.12.2026: Die persönliche Beleg-/Wallet-Oberfläche wurde
+> entfernt. Beleg-/Wallet-Store und Routen sind Legacy-Kompatibilität; Forecast-
+> Snapshots, Actuals und Decision-Outcomes bleiben eigenständige Lernpfade.
 
 ## Inhaltsverzeichnis
 

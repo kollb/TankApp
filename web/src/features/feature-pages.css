@@ -66,10 +66,6 @@
   max-height:500px; overflow:auto; border:1px solid var(--surface-2-border);
   border-radius:var(--radius-inset); background:var(--surface-2); padding:12px; font-size:12px;
 }
-.outbox-row {
-  display:flex; justify-content:space-between; align-items:center; gap:8px;
-  padding:8px 0; border-bottom:1px solid var(--surface-1-border); overflow-wrap:anywhere; font-size:12px;
-}
 .job-list { display:grid; gap:10px; }
 .job-row {
   display:grid; gap:8px; padding:10px 12px;

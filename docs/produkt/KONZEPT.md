@@ -188,15 +188,20 @@ Cache sie erneut aussprechen.
 |---|---|---|
 | Markt-Labor | Preisreihe und Rolling-Origin-Backtest | Wie eine Regel auf dem Markt abgeschnitten hätte |
 | Live-Advice | Gespeicherte und gegen Preise abgerechnete Empfehlungen | Brier, Trefferquote und Regret der ausgegebenen Advice |
-| Wallet | Tatsächliche Tankbelege | Persönliche Bilanz und Befolgung |
+| Wallet (historisch, nicht mehr Produktpfad) | Frühere Tankbelege | Nicht mehr angezeigt oder als Prognosefeature genutzt |
 
 Ein Intent („Ich warte“) ist kein Tankbeleg. Ein erfolgreicher Advice-Snapshot
 ist kein Nachweis persönlicher Ersparnis. Die drei Ebenen dürfen nicht in
 einer Kennzahl zusammengerechnet werden.
 
-### Folgen, Snapshots und Belege
+### Folgen, Snapshots und Legacy-Belege
 
-Eine Tank-Folge (`episode`) bündelt Empfehlungen bis zur Buchung oder zum
+> **Aktualisierung 16.12.2026:** Die folgenden Receipt-/Wallet-Mechaniken
+> beschreiben historischen Bestand und deprecated API-Kompatibilität, nicht
+> die aktuelle Oberfläche. Lern-Snapshots, Advice-Settlements und Actuals
+> bleiben aktiv; sie sind ausdrücklich keine persönliche Tankbilanz.
+
+Eine Tank-Folge (`episode`) bündelt Empfehlungen bis zum Settlement oder zum
 Verfall. Wiederholtes Öffnen darf die Gütemessung nicht vervielfachen:
 Snapshots werden nach den Regeln in `app/feedback.py` zusammengefasst.
 Settlement bewertet sie anhand der Preisgeschichte auch ohne Tankbeleg.

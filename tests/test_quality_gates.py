@@ -217,10 +217,10 @@ def test_e2e_demo_suite_ist_keine_mock_suite():
     assert "(demo|mobile|failover)" in config, "Live-Specs fehlen im Projekt-Matcher"
 
     failover = (ROOT / "web/e2e/failover.spec.ts").read_text(encoding="utf-8")
-    assert "the offline fill queue flushes once after NAS recovery" in failover
-    assert "API-Anfrage fehlgeschlagen \\(503\\)" in failover
-    assert "entries(page)).toHaveLength(1)" in failover
-    assert "1 synchronisiert, 0 offen" in failover
+    assert "the offline fill queue flushes once after NAS recovery" not in failover
+    assert "openReceipts" not in failover
+    assert "Beleg speichern" not in failover
+    assert "Pi-Tab bleibt beim Vertrag" in failover
 
     base = (ROOT / "web/playwright.config.ts").read_text(encoding="utf-8")
     assert "demo.spec.ts" in base and "testIgnore" in base, (

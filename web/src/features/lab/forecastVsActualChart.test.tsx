@@ -15,6 +15,15 @@ vi.mock("../../components/charts", async (importOriginal) => {
 
 const origin = "2026-11-29T09:00:00Z";
 const iso = (hours: number) => new Date(Date.parse(origin) + hours * 3600_000).toISOString();
+const visibleHours = (timestamps: string[]) => timestamps.filter((timestamp) => {
+  const hour = Number(new Intl.DateTimeFormat("en-GB", { timeZone: "Europe/Berlin", hour: "2-digit", hourCycle: "h23" }).formatToParts(new Date(timestamp)).find((part) => part.type === "hour")?.value);
+  return hour >= 6;
+});
+const chartPointCount = (timestamps: string[]) => {
+  const visible = visibleHours(timestamps);
+  const day = (timestamp: string) => new Intl.DateTimeFormat("en-CA", { timeZone: "Europe/Berlin", year: "numeric", month: "2-digit", day: "2-digit" }).format(new Date(timestamp));
+  return visible.length + visible.slice(1).filter((timestamp, index) => day(timestamp) !== day(visible[index])).length;
+};
 
 async function renderForecast(forecast: ForecastResponse) {
   const host = document.createElement("div");
@@ -96,8 +105,8 @@ it("zeigt historische und spätere Messungen sowie alle Medianpunkte in jedem Ho
       const list = capture.props!.series as Array<{ name: string; data: Array<{ x: number; y: unknown }> }>;
       const actual = list.find((s) => s.name === "Ist-Preis")!;
       const median = list.find((s) => s.name === "Prognose (Median)")!;
-      expect(actual.data.map((p) => p.x)).toEqual([Date.parse(iso(-2)), Date.parse(iso(1)), Date.parse(iso(2))]);
-      expect(median.data).toHaveLength(count);
+      expect(actual.data.map((p) => p.x)).toEqual(visibleHours([iso(-2), iso(1), iso(2)]).map(Date.parse));
+      expect(median.data).toHaveLength(chartPointCount(Array.from({ length: count }, (_, i) => iso(i))));
       const bandIndex = list.findIndex((s) => s.name === "95-%-Band");
       const actualIndex = list.indexOf(actual);
       const medianIndex = list.indexOf(median);
@@ -108,6 +117,90 @@ it("zeigt historische und spätere Messungen sowie alle Medianpunkte in jedem Ho
       expect(opacity[actualIndex]).toBe(1);
       expect(opacity[medianIndex]).toBe(1);
     }
+  } finally {
+    await act(async () => root.unmount());
+    host.remove();
+    delete (globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT;
+    capture.props = null;
+  }
+});
+
+it("blendet lokal 00:00–05:59 aus, zeigt 06:00 und lässt die Eingabedaten unangetastet", async () => {
+  const host = document.createElement("div");
+  document.body.append(host);
+  const root = createRoot(host);
+  (globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+  const timestamps = ["2026-12-01T03:00:00Z", "2026-12-01T04:59:00Z", "2026-12-01T05:00:00Z"];
+  const source = timestamps.map((timestamp) => ({ timestamp, q50: 1.7, actual: 1.6 }));
+  try {
+    await act(async () => root.render(<ForecastVsActualChart forecast={{ origin: timestamps[0], points: source }} />));
+    const list = capture.props!.series as Array<{ name: string; data: Array<{ x: number }> }>;
+    expect(list.find((item) => item.name === "Prognose (Median)")!.data.map((point) => point.x))
+      .toEqual([Date.parse(timestamps[2])]);
+    expect(list.find((item) => item.name === "Ist-Preis")!.data.map((point) => point.x))
+      .toEqual([Date.parse(timestamps[2])]);
+    expect(source).toHaveLength(3);
+    expect(capture.props!.options.annotations?.xaxis).toEqual([]);
+  } finally {
+    await act(async () => root.unmount());
+    host.remove();
+    delete (globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT;
+    capture.props = null;
+  }
+});
+
+it("unterbricht Prognose-, Ist- und Bandserien an der lokalen Nacht statt sie zu überbrücken", async () => {
+  const host = document.createElement("div");
+  document.body.append(host);
+  const root = createRoot(host);
+  (globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+  const first = "2026-12-01T22:00:00Z"; // 23:00 Europe/Berlin
+  const second = "2026-12-02T05:00:00Z"; // 06:00 Europe/Berlin
+  try {
+    await act(async () => root.render(
+      <ForecastVsActualChart
+        forecast={{ origin: first, points: [
+          { timestamp: first, q50: 1.7, q025: 1.6, q975: 1.8 },
+          { timestamp: second, q50: 1.8, q025: 1.7, q975: 1.9 },
+        ] }}
+        series={{ points: [
+          { timestamp: first, price: 1.7 },
+          { timestamp: second, price: 1.8 },
+        ] } as never}
+      />,
+    ));
+    const list = capture.props!.series as Array<{ name: string; data: Array<{ x: number; y: unknown }> }>;
+    for (const name of ["95-%-Band", "Ist-Preis", "Prognose (Median)"]) {
+      const data = list.find((item) => item.name === name)!.data;
+      expect(data).toHaveLength(3);
+      expect(data[1].y).toBeNull();
+    }
+  } finally {
+    await act(async () => root.unmount());
+    host.remove();
+    delete (globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT;
+    capture.props = null;
+  }
+});
+
+it("trennt Tageslinien auch über den Wechsel auf Sommerzeit", async () => {
+  const host = document.createElement("div");
+  document.body.append(host);
+  const root = createRoot(host);
+  (globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+  // 23:00 CET on Saturday and 06:00 CEST on Sunday: the DST jump is not
+  // a same-day bridge and must not introduce a fabricated overnight segment.
+  const before = "2026-03-28T22:00:00Z";
+  const after = "2026-03-29T04:00:00Z";
+  try {
+    await act(async () => root.render(
+      <ForecastVsActualChart forecast={{ origin: before, points: [
+        { timestamp: before, q50: 1.7 }, { timestamp: after, q50: 1.8 },
+      ] }} />,
+    ));
+    const median = (capture.props!.series as Array<{ name: string; data: Array<{ y: unknown }> }>)
+      .find((item) => item.name === "Prognose (Median)")!.data;
+    expect(median.map((point) => point.y)).toEqual([1.7, null, 1.8]);
   } finally {
     await act(async () => root.unmount());
     host.remove();
@@ -240,10 +333,9 @@ describe("Vergleichskurve aus der Modellstand-Historie (Paket C)", () => {
       "Alt gegen Neu gegen Ist-Preise",
     );
     const comparisonData = series[comparisonIndex].data;
-    // Standard-Horizont 24 h: die Alt-Kurve wird genauso geschnitten wie
-    // die neue (25 Punkte ab `provenance.origin`).
+    // Standard-Horizont 24 h: Nachtstunden sind aus beiden Kurven ausgeblendet.
     const medianData = series[comparisonIndex - 1].data;
-    expect(comparisonData).toHaveLength(25);
+    expect(comparisonData).toHaveLength(chartPointCount(Array.from({ length: 25 }, (_, i) => iso(i))));
     expect(comparisonData).toHaveLength(medianData.length);
     expect(comparisonData[0].y).toBeCloseTo(1.75, 5);
   });
@@ -270,8 +362,9 @@ describe("Vergleichskurve aus der Modellstand-Historie (Paket C)", () => {
         const list = capture.props!.series as Array<{ name: string; data: unknown[] }>;
         const median = list.find((s) => s.name === "Prognose (Median)")!;
         const comparison = list.find((s) => s.name === "Vergleich (Median)")!;
-        expect(median.data).toHaveLength(count);
-        expect(comparison.data).toHaveLength(count);
+        const shownCount = chartPointCount(Array.from({ length: count }, (_, i) => iso(i)));
+        expect(median.data).toHaveLength(shownCount);
+        expect(comparison.data).toHaveLength(shownCount);
       }
     } finally {
       await act(async () => root.unmount());

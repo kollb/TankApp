@@ -1,5 +1,12 @@
 # Oberfläche und Interaktion
 
+> **Aktualisierung 16.12.2026:** Der Bereich „Belege & Bilanz“, Belegformular,
+> Offline-Receipt-Outbox und Wallet-Anzeige sind aus der aktuellen Oberfläche
+> entfernt. Alte `?tab=belege`-Links führen zur Übersicht. Die nachfolgenden
+> Erwähnungen dieses Bereichs dokumentieren ausschließlich historische Releases
+> und sind keine aktuelle UI-Spezifikation. Modell-Lern- und Bewertungsdaten
+> (Forecast-Snapshots, Actuals, Decision-Outcomes, Replay/Gate) bleiben aktiv.
+
 > Stand: 29.11.2026 · App-Version 0.81.0
 > Beschreibt die implementierte Navigation, die Atlas-Referenz und die drei Labor-Blöcke.
 > Neu in 0.60.0: Outbox-Karte in „System“ → Diagnose und Header-Banner für

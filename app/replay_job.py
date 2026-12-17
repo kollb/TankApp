@@ -797,19 +797,24 @@ _REPLAY_LOCK = threading.Lock()
 _REPLAY_ACTIVE = threading.Event()
 
 
+def _read_job_state(settings) -> dict[str, Any]:
+    path = settings.runtime / "jobs" / f"{REPLAY_JOB}.json"
+    try:
+        import json
+
+        value = json.loads(path.read_text(encoding="utf-8"))
+        return value if isinstance(value, dict) else {}
+    except Exception:
+        return {}
+
+
 def write_job_state(settings, **fields: Any) -> dict[str, Any]:
     """Job-Zustand atomar schreiben (dieselbe Datei wie die Intervall-Jobs)."""
     from polling_plan import atomic_json
 
     path = settings.runtime / "jobs" / f"{REPLAY_JOB}.json"
     path.parent.mkdir(parents=True, exist_ok=True)
-    current: dict[str, Any] = {}
-    try:
-        import json
-
-        current = json.loads(path.read_text(encoding="utf-8"))
-    except Exception:
-        current = {}
+    current = _read_job_state(settings)
     for key, value in fields.items():
         if value is None:
             current.pop(key, None)
@@ -915,42 +920,35 @@ def _run_replay_thread(settings, from_date: str, to_date: str | None) -> None:
             else "waiting"
         )
         finished_at = dt.datetime.now(UTC).isoformat()
-        current = write_job_state(
-            settings,
-            state=state,
-            finished_at=finished_at,
-            error_code=result.get("error_code"),
-            error_detail=result.get("detail"),
-            last_result={
-                key: result.get(key)
-                for key in (
-                    "status",
-                    "run_id",
-                    "started_at",
-                    "finished_at",
-                    "duration_s",
-                    "fuel",
-                    "from_date",
-                    "to_date",
-                    "days",
-                    "days_total",
-                    "days_ok",
-                    "days_error",
-                    "evidence_written",
-                    "evidence_skipped",
-                    "folds_ok",
-                    "folds_failed",
-                    "actions",
-                    "skip_reasons",
-                    "decline_reasons",
-                    "evidence",
-                    "calibration",
-                    "gate",
-                    "errors",
-                )
-            },
-        )
-        result_data = current.get("last_result") or {}
+        result_data = {
+            key: result.get(key)
+            for key in (
+                "status",
+                "run_id",
+                "started_at",
+                "finished_at",
+                "duration_s",
+                "fuel",
+                "from_date",
+                "to_date",
+                "days",
+                "days_total",
+                "days_ok",
+                "days_error",
+                "evidence_written",
+                "evidence_skipped",
+                "folds_ok",
+                "folds_failed",
+                "actions",
+                "skip_reasons",
+                "decline_reasons",
+                "evidence",
+                "calibration",
+                "gate",
+                "errors",
+            )
+        }
+        previous_state = _read_job_state(settings)
         log_path = settings.runtime / "jobs" / "replay.log"
         try:
             run_logs = [
@@ -965,7 +963,8 @@ def _run_replay_thread(settings, from_date: str, to_date: str | None) -> None:
         run_entry = {
             **result_data,
             "run_id": result_data.get("run_id") or uuid.uuid4().hex[:12],
-            "started_at": result_data.get("started_at") or current.get("started_at"),
+            "started_at": result_data.get("started_at")
+            or previous_state.get("started_at"),
             "finished_at": finished_at,
             "duration_s": result_data.get("duration_s"),
             "from_date": result_data.get("from_date") or from_date,
@@ -973,20 +972,22 @@ def _run_replay_thread(settings, from_date: str, to_date: str | None) -> None:
             "status": state,
             "logs": run_logs,
         }
-        runs = list(current.get("runs") or [])
+        runs = list(previous_state.get("runs") or [])
         runs.append(run_entry)
-        write_job_state(settings, runs=runs[-20:])
+        write_job_state(
+            settings,
+            state=state,
+            finished_at=finished_at,
+            error_code=result.get("error_code"),
+            error_detail=result.get("detail"),
+            last_result=result_data,
+            runs=runs[-20:],
+        )
     except Exception as exc:  # ein Lauffehler darf den Job nicht unsichtbar lassen
         finished_at = dt.datetime.now(UTC).isoformat()
-        current = write_job_state(
-            settings,
-            state="failed",
-            finished_at=finished_at,
-            error_code="replay_failed",
-            error_detail=f"{type(exc).__name__}: {exc}"[:400],
-        )
-        runs = list(current.get("runs") or [])
-        started_at = current.get("started_at")
+        previous_state = _read_job_state(settings)
+        runs = list(previous_state.get("runs") or [])
+        started_at = previous_state.get("started_at")
         try:
             duration_s = max(
                 0.0,
@@ -1029,7 +1030,14 @@ def _run_replay_thread(settings, from_date: str, to_date: str | None) -> None:
                 "logs": run_logs,
             }
         )
-        write_job_state(settings, runs=runs[-20:])
+        write_job_state(
+            settings,
+            state="failed",
+            finished_at=finished_at,
+            error_code="replay_failed",
+            error_detail=f"{type(exc).__name__}: {exc}"[:400],
+            runs=runs[-20:],
+        )
         try:
             progress.finish("failed", "replay_failed")
         except Exception:

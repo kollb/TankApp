@@ -28,7 +28,6 @@ from .benefit import build_benefit_contract
 from .read_state import ReadBundle, load_bundle
 from .feedback import (
     M7_MIN_RECOMMENDATIONS,
-    WH_MIN_FILLS,
     load_store,
     record_snapshot,
     select_gate_cohort,
@@ -2267,24 +2266,13 @@ def _evaluate_decide(
         if (row.get("draws_24h") or {}).get("nowcast")
     }
 
-    # O2/O3: The receipt profile is weekday-aware and starts carefully with
-    # the first usable receipt (eight fills are prior strength, not a cliff).
-    # A21-B2.2: Ledger, Wallet- und Advice-Statistik kommen aus dem einen
-    # Lesezustand dieser Revision (Span ``ledger``/``wallet``/``advice``
-    # entsteht dort) — nicht mehr zweimal je Anfrage.
+    # A21-B2.2: Advice-Statistik kommt aus dem gemeinsamen Lesezustand.
     bundle = read or load_bundle(live_data.settings, clock_now)
     store = bundle.hot_store
-    wallet_stats = bundle.wallet
-    wh_weekday = wallet_stats.get("wh_weekday") or None
-    wh_personalized = bool(wallet_stats.get("wh_personalized"))
-    wh_n = int(wallet_stats.get("wh_n") or 0)
-    wh_min_fills = int(wallet_stats.get("wh_min_fills") or WH_MIN_FILLS)
-    # O1: Herkunft der Tankuhrzeiten. ``default``-Belege (ohne Zeitstempel)
-    # zählen die erfundene 12-Uhr-Projektion der Engine ins Profil — die
-    # Antwort sagt das, statt es als Messung auszugeben.
-    wh_measured_n = int(wallet_stats.get("wh_measured_n") or 0)
-    wh_default_n = int(wallet_stats.get("wh_default_n") or 0)
-    wh_profile = wh_weekday if wh_personalized else None
+    # Receipt-based ranking personalization is intentionally no longer part
+    # of the product decision path. Selection falls back to its neutral,
+    # normalized weekday/hour prior; forecast distributions are unchanged.
+    wh_profile = None
 
     # Nur der private, nicht schreibende Forschungspfad variiert die Policy.
     reachable_quantile = {"q25": 0.25, "q50": 0.50}.get(research_policy)
@@ -3124,24 +3112,6 @@ def _evaluate_decide(
                 "hit_rate": advice_stats.get("hit_rate"),
                 "brier_30d": advice_stats.get("brier_30d"),
             },
-            "wallet": {
-                "fills_30d": wallet_stats.get("n_fills", 0),
-                "followed": wallet_stats.get("followed", 0),
-                "saved_eur_30d": wallet_stats.get("saved_eur", 0.0),
-            },
-        },
-        # A9: Wirkt das persönliche Tankzeit-Profil w(h) auf die
-        # Fensterreihenfolge? Erst ab ``min_fills`` Füllungen — die GUI sagt
-        # daraus, wie viele Belege noch fehlen (Konzept §5.5 Schicht C).
-        "personalization": {
-            "active": wh_personalized,
-            "n_fills": wh_n,
-            "min_fills": wh_min_fills,
-            "missing_fills": max(0, wh_min_fills - wh_n),
-            # O1: Belege mit gemessener/rekonstruierter Tankzeit und Belege,
-            # deren Stunde mangels Zeitstempel die erfundene 12 ist.
-            "measured_fills": wh_measured_n,
-            "default_fills": wh_default_n,
         },
         "calibrated": is_calibrated,
         # A21-B5.4: Zwei-Stufen-Freigabe sichtbar machen — die GUI zeigt

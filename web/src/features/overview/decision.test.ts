@@ -20,7 +20,7 @@ function response(action: "refuel_now" | "wait" | "refuel_elsewhere" | "no_advic
       primary: { action, station: { id: "a", name: "A", price_now: 1.70, maps_url: "https://maps.example/a" }, recommended_window: null, expected_saving_eur: 2.5, p_correct: null, confidence_badge: "medium", reason_short: "Serverbegründung" },
       alternatives_nearby: [], valid_until: "2026-11-28T10:30:00Z", ...overrides,
     },
-    fills: { count: 0, fills: [] }, stats_summary: {}, episodes: { count: 0, episodes: [] }, day: null,
+    stats_summary: {}, episodes: { count: 0, episodes: [] }, day: null,
   } as OverviewResponse;
 }
 

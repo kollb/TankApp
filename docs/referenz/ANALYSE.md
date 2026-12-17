@@ -584,7 +584,7 @@ Veröffentlicht je Backtest-Zeile als `metrics.mase` und als
 < 0,95 gesamt (siehe Tabelle oben). Eine Variante nur für Tage ohne
 Preissprung weist die Engine **bewusst nicht** aus — ohne Sprunglabel wäre
 sie erfunden, deshalb ist `quality_metrics.mase_sprungfrei` immer `null`
-([API.md](API.md#stats-summary-b4-3-schichten)).
+([API.md](API.md#stats-summary-b4-markt-und-advice)).
 
 ### PICP (Band-Trefferquote)
 

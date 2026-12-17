@@ -1,7 +1,6 @@
 export type TabId =
   | "overview"
   | "stationen"
-  | "belege"
   | "labor"
   | "system"
   | "einstellungen"
@@ -10,7 +9,6 @@ export type TabId =
 const VALID_TABS = new Set<TabId>([
   "overview",
   "stationen",
-  "belege",
   "labor",
   "system",
   "einstellungen",

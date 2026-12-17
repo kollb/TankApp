@@ -1,12 +1,9 @@
 // @vitest-environment happy-dom
-import "fake-indexeddb/auto";
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
-import { api, ApiError } from "./api/client";
-import { clearOutbox, listOutbox } from "./api/outbox";
+import { api } from "./api/client";
 import type { Fuel, VehicleProfile } from "./api/types";
-import { FillsPage, belegeLabel } from "./features/fills/FillsPage";
 import { SettingsPage } from "./features/settings/SettingsPage";
 import { AppProvider } from "./state/AppContext";
 
@@ -41,15 +38,6 @@ let host: HTMLDivElement | null = null;
 
 function responseFor<T>(path: string): T {
   if (path === "profiles") return { profiles, active: activeProfileId } as T;
-  if (path === "fills") return { count: 0, fills: [] } as T;
-  if (path === "fills/summary") {
-    return {
-      n_fills_total: 0,
-      months: [],
-      years: [],
-      overall: { key: "all", fills: 0, liters: 0, total_eur: 0, saved_eur: 0, baseline_eur: 0, saved_pct: null },
-    } as T;
-  }
   if (path.startsWith("stations?")) {
     const fuel = new URLSearchParams(path.split("?")[1]).get("fuel") as Fuel;
     return {
@@ -117,7 +105,6 @@ describe("Einstellungen der aktuellen Feature-Shell", () => {
     root = null;
     host?.remove();
     host = null;
-    await clearOutbox();
     vi.restoreAllMocks();
     localStorage.clear();
   });
@@ -132,8 +119,6 @@ describe("Einstellungen der aktuellen Feature-Shell", () => {
     expect(host.textContent).toContain("Fahrzeug & Tank");
     expect(host.textContent).toContain("Tankstand wird nur auf diesem Gerät gespeichert.");
     expect(host.querySelector('[role="tablist"][aria-label="Einstellungen"]')).not.toBeNull();
-    // Belege & Bilanz sind eine eigenständige Alltagsfunktion, kein
-    // versteckter Einstellungen-Unterbereich mehr.
     expect([...host.querySelectorAll('[role="tab"]')].map((item) => item.textContent?.trim()))
       .toEqual(["Fahrzeug & Tank", "Profile"]);
     expect(host.textContent).toContain("Unbekannt");
@@ -204,13 +189,11 @@ describe("Einstellungen der aktuellen Feature-Shell", () => {
     expect(host.querySelector('[role="status"]')?.textContent).toContain("Profil gespeichert.");
   });
 
-  it("synchronisiert beim Aktivieren eines Profils auch dessen Kraftstoff für die Stationenabfrage", async () => {
+  it("aktiviert ein Profil und aktualisiert den lokalen Fahrzeugkontext", async () => {
     host = document.createElement("div");
     document.body.append(host);
     root = createRoot(host);
-    // FillsPage ist die Alltagsfläche mit Stationsbezug; sie reagiert auf den
-    // Kraftstoffwechsel der Profilaktivierung.
-    await act(async () => root?.render(<AppProvider><><SettingsPage /><FillsPage /></></AppProvider>));
+    await act(async () => root?.render(<AppProvider><SettingsPage /></AppProvider>));
     await settle();
 
     await act(async () => clickTab("Profile"));
@@ -224,71 +207,10 @@ describe("Einstellungen der aktuellen Feature-Shell", () => {
     await settle();
 
     expect(api.post).toHaveBeenCalledWith("profiles/diesel-car/activate", undefined);
-    expect(api.get.mock.calls.some(([path]) => path === "stations?fuel=diesel")).toBe(true);
     expect(activeProfileId).toBe("diesel-car");
     await act(async () => clickTab("Fahrzeug & Tank"));
     expect(host.textContent).toContain("62 L");
   });
 
-  it("queues a fill on retryable 503 but does not queue a rejected 400", async () => {
-    host = document.createElement("div");
-    document.body.append(host);
-    root = createRoot(host);
-    await act(async () => root?.render(<AppProvider><FillsPage /></AppProvider>));
-    await settle();
 
-    const station = host.querySelector<HTMLSelectElement>("select");
-    const inputs = [...(host.querySelectorAll<HTMLInputElement>('form input[type="number"]'))];
-    const form = host.querySelector<HTMLFormElement>("form");
-    expect(station?.options.length).toBeGreaterThan(1);
-    expect(inputs).toHaveLength(2);
-    expect(form).not.toBeNull();
-
-    await act(async () => {
-      station!.value = "station-1";
-      station!.dispatchEvent(new Event("change", { bubbles: true }));
-      inputs[0].value = "37.5";
-      inputs[0].dispatchEvent(new Event("input", { bubbles: true }));
-      inputs[1].value = "1.777";
-      inputs[1].dispatchEvent(new Event("input", { bubbles: true }));
-    });
-
-    api.post.mockImplementationOnce(async () => {
-      throw new ApiError("API-Anfrage fehlgeschlagen (503)", 503);
-    });
-    await act(async () => {
-      form!.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
-      await new Promise((resolve) => window.setTimeout(resolve, 0));
-    });
-    await settle();
-    expect(await listOutbox()).toHaveLength(1);
-    expect(host.querySelector('[role="status"]')?.textContent).toContain("Beleg offline vorgemerkt");
-
-    await clearOutbox();
-    api.post.mockImplementationOnce(async () => {
-      throw new ApiError("API-Anfrage fehlgeschlagen (400)", 400);
-    });
-    await act(async () => {
-      form!.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
-      await new Promise((resolve) => window.setTimeout(resolve, 0));
-    });
-    await settle();
-    expect(await listOutbox()).toHaveLength(0);
-    expect(host.querySelector('[role="status"]')?.textContent).toContain("API-Anfrage fehlgeschlagen (400)");
-  });
-
-  it("benennt den Leerzustand mikrocopy-konform und zählt Belege in der Einzahl korrekt", async () => {
-    host = document.createElement("div");
-    document.body.append(host);
-    root = createRoot(host);
-    await act(async () => root?.render(<AppProvider><FillsPage /></AppProvider>));
-    await settle();
-
-    // Namenskonvention MICROCOPY §3: „Belege“, nicht „Tankbelege“.
-    expect(host.textContent).toContain("Noch keine Belege erfasst.");
-    expect(host.textContent).not.toContain("Tankbelege");
-    expect(host.textContent).toContain("0 Belege");
-    expect(belegeLabel(1)).toBe("1 Beleg");
-    expect(belegeLabel(2)).toBe("2 Belege");
-  });
 });

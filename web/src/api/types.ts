@@ -262,7 +262,6 @@ export interface OverviewResponse {
   data_version?: string;
   partial_errors?: Array<{ component: string; error_code: string }>;
   decide: DecisionResponse;
-  fills: FillsResponse;
   stats_summary: StatsSummaryResponse;
   episodes: EpisodesResponse;
   day: DaySeriesResponse | null;
@@ -406,55 +405,6 @@ export interface HeatmapResponse {
   error_code?: string | null;
   detail?: string | null;
   reason?: string | null;
-}
-
-export interface FillRecord {
-  id: string;
-  station_id: string;
-  station_name?: string;
-  tanked_at?: string | null;
-  liters: number;
-  price_paid: number;
-  price_source?: string;
-  fuel: Fuel;
-  compliance?: string | null;
-  saved_vs_always_now_eur?: number | null;
-  voided?: boolean;
-  voided_at?: string | null;
-  [key: string]: unknown;
-}
-
-export interface FillsResponse {
-  generated_at?: string;
-  count: number;
-  fills: FillRecord[];
-  error_code?: string | null;
-}
-
-export interface BalanceRow {
-  key: string;
-  fills: number;
-  liters: number;
-  total_eur: number;
-  avg_eur_per_fill?: number | null;
-  avg_eur_per_liter?: number | null;
-  saved_eur: number;
-  saved_net_eur?: number | null;
-  detour_cost_eur?: number | null;
-  n_detour_fills?: number;
-  saved_verified_eur?: number;
-  n_prognosis_price?: number;
-  baseline_eur: number;
-  [key: string]: unknown;
-}
-
-export interface FillsSummaryResponse {
-  generated_at?: string;
-  n_fills_total: number;
-  months: BalanceRow[];
-  years: BalanceRow[];
-  overall: BalanceRow & { n_without_date?: number; saved_pct: number | null };
-  error_code?: string | null;
 }
 
 export interface EpisodesResponse {
@@ -617,7 +567,6 @@ export interface StatsSummaryResponse {
   live_advice?: LiveAdviceStats;
   live?: LiveAdviceStats;
   advice?: LiveAdviceStats;
-  wallet?: Record<string, unknown>;
   quality_metrics?: {
     top3_hit_rate?: number | null;
     mase_sprungfrei?: number | null;

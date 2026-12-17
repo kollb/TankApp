@@ -71,8 +71,7 @@ SPANS: tuple[str, ...] = (
     "decide",  # Entscheidungstabelle (ohne Statistikanteile)
     "ledger",  # Hot-Store + Archiv laden
     "advice",  # Advice-Statistik inkl. Bootstrap
-    "wallet",  # Wallet-Statistik inkl. w(h)-Profil
-    "stats",  # Statistik-Ebene gesamt (Eltern von advice/wallet)
+    "stats",  # Statistik-Ebene gesamt (Eltern von advice)
     "publication",  # Modell-Veröffentlichung parsen
     "snapshot",  # Entscheidungs-Snapshot (Sperre/Pfad)
     "serialize",  # JSON-Serialisierung
@@ -86,8 +85,7 @@ _SPAN_DESCRIPTIONS: dict[str, str] = {
     "decide": "decision table",
     "ledger": "ledger and archive read",
     "advice": "advice statistics incl. bootstrap",
-    "wallet": "wallet statistics",
-    "stats": "statistics layer (parent of advice/wallet)",
+    "stats": "statistics layer (parent of advice)",
     "publication": "model publication parse",
     "snapshot": "decision snapshot / store lock",
     "serialize": "json serialization",
