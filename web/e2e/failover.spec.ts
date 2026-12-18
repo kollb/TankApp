@@ -1,4 +1,4 @@
-import { test, expect, type Page } from "@playwright/test";
+import { test, expect, type Locator, type Page } from "@playwright/test";
 import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
 import { createInterface } from "node:readline";
 
@@ -8,11 +8,12 @@ let controller: ChildProcessWithoutNullStreams;
 let pi: string;
 let output: string[];
 
-test.beforeEach(async () => {
+test.beforeEach(async ({}, testInfo) => {
   output = [];
   controller = spawn("python3", [
     "../tests/fixtures/failover_stack.py",
     process.env.TANKAPP_DEMO_URL || "http://127.0.0.1:1357",
+    ...(testInfo.title.includes("Einzelmeldung") ? ["single"] : []),
   ]);
   createInterface({ input: controller.stdout }).on("line", (line) => output.push(line));
   controller.stderr.on("data", (chunk) => output.push(String(chunk)));
@@ -38,6 +39,76 @@ async function link(mode: "online" | "offline") {
 async function recover(page: Page) {
   await link("online");
   await expect.poll(async () => (await (await page.request.get(pi + "/api/v1/nas-check")).json()).online).toBe(true);
+}
+
+type HistoryWindow = {
+  from: number;
+  to: number;
+  hours: { value: number | null }[];
+};
+
+async function readHistory(page: Page): Promise<HistoryWindow> {
+  const stationsResponse = await page.request.get(pi + "/api/v1/stations?fuel=e10");
+  expect(stationsResponse.ok()).toBe(true);
+  const stations = await stationsResponse.json() as { stations: { station_id: string }[] };
+  const response = await page.request.get(
+    pi + `/api/v1/series?station=${encodeURIComponent(stations.stations[0]!.station_id)}&fuel=e10`,
+  );
+  expect(response.ok()).toBe(true);
+  const history = await response.json() as {
+    window: { from: string; to: string };
+    hours: { value: number | null }[];
+  };
+  return {
+    from: Date.parse(history.window.from),
+    to: Date.parse(history.window.to),
+    hours: history.hours,
+  };
+}
+
+function hourCenterX(
+  plot: { x: number; width: number },
+  history: HistoryWindow,
+  index: number,
+): number {
+  const hour = 3_600_000;
+  const cellStart = history.from + index * hour;
+  const cellEnd = Math.min(cellStart + hour, history.to);
+  const center = (cellStart + cellEnd) / 2;
+  return plot.x + plot.width * ((center - history.from) / (history.to - history.from));
+}
+
+async function settleChartWidth(page: Page, chart: Locator) {
+  const frameWidth = await chart.evaluate((node) => node.clientWidth);
+  await expect.poll(() => chart.locator(".apexcharts-svg").evaluate(
+    (node) => node.getBoundingClientRect().width,
+  )).toBe(frameWidth);
+  // Apex kann nach dem Resize noch ein Options-Update mit eigenem Redraw
+  // ausführen. Zwei Frames lassen diesen Redraw vor der Messung abschließen.
+  await page.evaluate(() => new Promise<void>((resolve) => {
+    requestAnimationFrame(() => requestAnimationFrame(() => resolve()));
+  }));
+}
+
+async function readXLabels(chart: Locator) {
+  return chart.locator(".apexcharts-xaxis-texts-g text").evaluateAll((nodes) =>
+    nodes.map((node) => {
+      const rect = node.getBoundingClientRect();
+      const parent = node.parentElement as SVGGraphicsElement | null;
+      const matrix = parent?.getScreenCTM();
+      const anchorX = matrix
+        ? new DOMPoint(Number(node.getAttribute("x") ?? 0), 0).matrixTransform(matrix).x
+        : rect.left + rect.width / 2;
+      return {
+        text: node.textContent?.trim() ?? "",
+        left: rect.left,
+        right: rect.right,
+        bottom: rect.bottom,
+        width: rect.width,
+        anchorX,
+      };
+    }).filter((label) => label.text && label.width > 0),
+  );
 }
 
 test("Pi-Tab bleibt beim Vertrag; Rückwechsel erhält Kraftstoff und Ort", async ({ page }) => {
@@ -70,6 +141,106 @@ test("Pi-Tab bleibt beim Vertrag; Rückwechsel erhält Kraftstoff und Ort", asyn
   expect(errors).toEqual([]);
 });
 
+test("React-Leseausgabe zeigt bei einer Einzelmeldung genau einen Marker ohne Null- oder Endpunktmarker", async ({ page }) => {
+  const errors: string[] = [];
+  page.on("pageerror", (error) => errors.push(error.message));
+  await link("offline");
+  await page.goto(pi + "/?fallback=1");
+  const chart = page.getByRole("img", {
+    name: "Gemeldete Preise der letzten 24 Stunden; Stunden ohne Meldung bleiben Lücke",
+    exact: true,
+  });
+  await expect(chart.locator(".apexcharts-svg")).toBeVisible();
+  const visibleSizes = () => chart.locator(".apexcharts-marker").evaluateAll((nodes) =>
+    nodes.flatMap((node) => {
+      const rect = node.getBoundingClientRect();
+      const style = getComputedStyle(node);
+      const size = Number(node.getAttribute("default-marker-size"));
+      return rect.width > 0 && rect.height > 0 && size > 0 &&
+        style.display !== "none" && style.visibility !== "hidden"
+        ? [size]
+        : [];
+    }),
+  );
+  await expect.poll(visibleSizes).toEqual([3]);
+  const history = await readHistory(page);
+  expect(history.hours).toHaveLength(25);
+  expect(history.hours.filter((hour) => hour.value !== null)).toHaveLength(1);
+  await chart.scrollIntoViewIfNeeded();
+  const plot = await chart.locator(".apexcharts-grid").boundingBox();
+  expect(plot).not.toBeNull();
+  const pointerY = plot!.y + plot!.height / 2;
+  const tooltip = page.getByRole("tooltip");
+
+  await page.mouse.move(hourCenterX(plot!, history, 24), pointerY);
+  await expect(tooltip).toBeVisible();
+  await expect(page.locator(".apexcharts-tooltip")).toBeHidden();
+  await expect.poll(visibleSizes).toEqual([3]);
+  await page.mouse.move(plot!.x + plot!.width - 1, pointerY);
+  await expect.poll(visibleSizes).toEqual([3]);
+  await page.mouse.move(hourCenterX(plot!, history, 0), pointerY);
+  await expect(tooltip).toContainText("Keine Meldung");
+  await expect.poll(visibleSizes).toEqual([3]);
+  await page.mouse.move(0, 0);
+  await expect(page.getByRole("tooltip")).toHaveCount(0);
+  const apexTooltip = page.locator(".apexcharts-tooltip");
+  await expect(apexTooltip).not.toHaveClass(/apexcharts-active/);
+  await expect(apexTooltip).toHaveCSS("opacity", "0");
+  expect(errors).toEqual([]);
+});
+
+test("Chart-Geometrie bleibt von 300 bis 1000 px ohne Kollision nutzbar", async ({ page }, testInfo) => {
+  test.skip(testInfo.project.name !== "desktop", "Die Breitenmatrix läuft genau einmal.");
+  await link("offline");
+  await page.goto(pi + "/?fallback=1");
+  const chart = page.getByRole("img", {
+    name: "Gemeldete Preise der letzten 24 Stunden; Stunden ohne Meldung bleiben Lücke",
+    exact: true,
+  });
+  await expect(chart.locator(".apexcharts-svg")).toBeVisible();
+
+  for (const width of [300, 320, 340, 360, 375, 390, 430, 480, 550, 560, 650, 700, 750, 800, 1000]) {
+    await page.setViewportSize({ width, height: 900 });
+    await settleChartWidth(page, chart);
+    const frameWidth = await chart.evaluate((node) => node.clientWidth);
+    const expectedFont = frameWidth < 240 ? 8 : frameWidth < 480 ? 10 : 12;
+    await expect.poll(() => chart.locator(".apexcharts-xaxis-texts-g text").first().evaluate(
+      (node) => getComputedStyle(node).fontSize,
+    )).toBe(`${expectedFont}px`);
+    await expect.poll(() => chart.locator(".apexcharts-xaxis-title").textContent()).toBe(
+      frameWidth < 240 ? "" : "Ortszeit · 24-h-Fenster",
+    );
+
+    const box = await chart.boundingBox();
+    expect(box).not.toBeNull();
+    expect(box!.height).toBe(205);
+    expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+    const labels = await readXLabels(chart);
+    const expectedLabelCount = frameWidth >= 340 && frameWidth < 480 ? 13 : 9;
+    expect(labels).toHaveLength(expectedLabelCount);
+    for (let index = 1; index < labels.length; index += 1) {
+      expect(labels[index]!.left).toBeGreaterThanOrEqual(labels[index - 1]!.right - 1);
+    }
+    const tickHours = labels.map((label) => Number(label.text.slice(0, 2)));
+    for (let index = 1; index < tickHours.length; index += 1) {
+      const elapsed = (tickHours[index]! - tickHours[index - 1]! + 24) % 24 || 24;
+      expect([2, 3]).toContain(elapsed);
+    }
+    const plot = await chart.locator(".apexcharts-grid").boundingBox();
+    expect(plot).not.toBeNull();
+    const firstLabel = labels[0]!;
+    const lastLabel = labels[labels.length - 1]!;
+    expect(Math.abs(firstLabel.anchorX - plot!.x)).toBeLessThanOrEqual(2);
+    expect(Math.abs(lastLabel.anchorX - (plot!.x + plot!.width))).toBeLessThanOrEqual(2);
+    const title = await chart.locator(".apexcharts-xaxis-title").boundingBox();
+    if (frameWidth < 240) {
+      expect(title?.width ?? 0).toBe(0);
+    } else if (title) {
+      expect(title.y).toBeGreaterThanOrEqual(Math.max(...labels.map((label) => label.bottom)) - 1);
+    }
+  }
+});
+
 test("React-Leseausgabe lädt lokale Assets, bleibt lesend und zeigt echte Pufferwerte", async ({ page }) => {
   const writes: string[] = [];
   page.on("request", r => { if (!["GET", "HEAD"].includes(r.method())) writes.push(r.url()); });
@@ -91,8 +262,119 @@ test("React-Leseausgabe lädt lokale Assets, bleibt lesend und zeigt echte Puffe
     page.getByRole("heading", { name: "Letzte 24 Stunden (lokaler Puffer)" }),
   ).toBeVisible();
   await expect(
-    page.getByRole("img", { name: /Gemeldete Preise der letzten 24 Stunden/ }),
+    page.getByText(/^Gemeldete Preise, keine Bewertung · /),
   ).toBeVisible();
+  const chart = page.getByRole("img", {
+    name: "Gemeldete Preise der letzten 24 Stunden; Stunden ohne Meldung bleiben Lücke",
+    exact: true,
+  });
+  await expect(chart).toBeVisible();
+  // Der alte Test war auch mit dem leeren Fehler-Fallback grün. Erst ein
+  // tatsächlich gerendertes ApexCharts-SVG beweist, dass der Lazy-Chunk vom
+  // Pi-Server ausgeliefert wird, statt dass seine Auslieferung mit 404 scheitert.
+  await expect(chart.locator(".apexcharts-canvas")).toBeVisible();
+  await expect(chart.locator(".apexcharts-svg")).toBeVisible();
+  const areaPaths = chart.locator("path.apexcharts-area");
+  // Playwright bewertet SVG-Pfade ohne Füllfläche teils als "hidden",
+  // obwohl ihre Strichgeometrie sichtbar ist. Die Eltern-SVG ist oben schon
+  // sichtbar assertiert; hier zählen Existenz und echte Pfadkommandos.
+  await expect(areaPaths.first()).toBeAttached();
+  const pathData = await areaPaths.evaluateAll((nodes) =>
+    nodes.map((node) => node.getAttribute("d") ?? ""),
+  );
+  expect(pathData.length).toBeGreaterThanOrEqual(2);
+  // Sowohl Linie als auch Füllfläche müssen an der echten fehlenden Stunde
+  // in Segmente zerfallen und Stepline-Kommandos enthalten.
+  for (const data of pathData) {
+    expect(data).toBeTruthy();
+    expect((data.match(/M /g) ?? []).length).toBeGreaterThanOrEqual(2);
+    expect(data).toContain("H ");
+    expect(data).toContain("V ");
+  }
+  const chartBox = await chart.boundingBox();
+  expect(chartBox).not.toBeNull();
+  expect(chartBox!.height).toBe(205);
+  await expect(chart.locator(".apexcharts-yaxis-title")).toHaveText("Preis in €/L");
+  if (chartBox!.width >= 240) {
+    await expect(chart.locator(".apexcharts-xaxis-title")).toHaveText("Ortszeit · 24-h-Fenster");
+  }
+  const xLabels = (await chart.locator(".apexcharts-xaxis-texts-g text").allTextContents())
+    .map((label) => label.trim())
+    .filter(Boolean);
+  expect(xLabels.length).toBeGreaterThanOrEqual(3);
+  expect(xLabels.length).toBeLessThanOrEqual(13);
+  for (const label of xLabels) {
+    expect(label).toMatch(/^(?:\d{2}:00|\d{2}h)(?: · \d{2}\.\d{2}\.)?$/);
+  }
+  // Auf schmalen Displays tragen die Tooltips das Datum; dort sind kurze
+  // HH:00-Ticks wichtiger als ein langes Datumslabel auf der Achse.
+  if (chartBox!.width >= 900) {
+    expect(xLabels.some((label) => label.includes(" · "))).toBe(true);
+  }
+  const tickHours = xLabels.map((label) => Number(label.slice(0, 2)));
+  for (let index = 1; index < tickHours.length; index += 1) {
+    const elapsed = (tickHours[index]! - tickHours[index - 1]! + 24) % 24 || 24;
+    expect([2, 3]).toContain(elapsed);
+  }
+  const labelBoxes = await readXLabels(chart);
+  expect(labelBoxes).toHaveLength(chartBox!.width >= 340 && chartBox!.width < 480 ? 13 : 9);
+  for (let index = 1; index < labelBoxes.length; index += 1) {
+    expect(labelBoxes[index]!.left).toBeGreaterThanOrEqual(labelBoxes[index - 1]!.right - 1);
+  }
+  const xTitle = await chart.locator(".apexcharts-xaxis-title").boundingBox();
+  if (chartBox!.width < 240) {
+    expect(xTitle?.width ?? 0).toBe(0);
+  } else if (xTitle && labelBoxes.length) {
+    const tickBottom = Math.max(...labelBoxes.map((label) => label.bottom));
+    expect(xTitle.y).toBeGreaterThanOrEqual(tickBottom - 1);
+  }
+  const yLabels = (await chart.locator(".apexcharts-yaxis-texts-g text").allTextContents())
+    .map((label) => label.trim())
+    .filter(Boolean);
+  expect(yLabels.length).toBeGreaterThanOrEqual(2);
+  expect(yLabels.length).toBeLessThanOrEqual(5);
+  for (const label of yLabels) {
+    expect(label).toMatch(/^\d+,\d{2,3} €\/L$/);
+  }
+
+  // Die Fixture hat bei Index 22 (vor zwei Stunden) keine Meldung. ApexCharts
+  // würde ohne den zeigergenauen Tooltip hier den Nachbarpreis anzeigen.
+  // Die Position kommt aus den echten API-Grenzen einschließlich der
+  // angebrochenen aktuellen Stunde, nicht aus einer 24-h-Näherung.
+  const history = await readHistory(page);
+  expect(history.hours).toHaveLength(25);
+  expect(history.hours[21]!.value).not.toBeNull();
+  expect(history.hours[22]!.value).toBeNull();
+  expect(history.hours[23]!.value).not.toBeNull();
+  // Auf schmalen Viewports liegt der Chart sonst unterhalb des Viewports;
+  // page.mouse.move allein würde dort nicht scrollen.
+  await chart.scrollIntoViewIfNeeded();
+  const plot = await chart.locator(".apexcharts-grid").boundingBox();
+  expect(plot).not.toBeNull();
+  expect(labelBoxes.length).toBe(xLabels.length);
+  const firstLabel = labelBoxes[0]!;
+  const lastLabel = labelBoxes[labelBoxes.length - 1]!;
+  expect(Math.abs(firstLabel.anchorX - plot!.x)).toBeLessThanOrEqual(2);
+  expect(Math.abs(lastLabel.anchorX - (plot!.x + plot!.width))).toBeLessThanOrEqual(2);
+  await page.mouse.move(
+    hourCenterX(plot!, history, 22),
+    plot!.y + plot!.height / 2,
+  );
+  const tooltip = page.getByRole("tooltip");
+  await expect(tooltip).toBeVisible();
+  await expect(page.locator(".apexcharts-tooltip")).toBeHidden();
+  await expect(tooltip).toHaveText(
+    /^\d{2}:00 Uhr · \d{2}\.\d{2}\.\d{4}(?: · UTC[+-]\d{2}:\d{2})?Keine Meldung$/,
+  );
+  await page.mouse.move(
+    hourCenterX(plot!, history, 21),
+    plot!.y + plot!.height / 2,
+  );
+  await expect(tooltip).toBeVisible();
+  await expect(tooltip).toHaveText(
+    /^\d{2}:00 Uhr · \d{2}\.\d{2}\.\d{4}(?: · UTC[+-]\d{2}:\d{2})?\d+,\d{3} €\/L$/,
+  );
+
   const navigation = page.getByRole("navigation", { name: "Lesemodus" });
   await expect(navigation.getByRole("button")).toHaveText([
     "Übersicht",
