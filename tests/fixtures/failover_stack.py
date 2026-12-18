@@ -29,6 +29,7 @@ from rp2.fallback_gui import (  # noqa: E402
 
 def main():
     nas_url = sys.argv[1]
+    single_report = len(sys.argv) > 2 and sys.argv[2] == "single"
     online = threading.Event()
     online.set()
 
@@ -98,12 +99,28 @@ def main():
             }
             for s in stations
         }
-        (root / f"{dt.datetime.now():%Y-%m-%d}.jsonl").write_text(
-            json.dumps(
-                {"fetched_at": now.isoformat(), "city": "Demostadt", "prices": prices}
+        # Ein echtes rollendes Fenster mit einer fehlenden Stundenzelle:
+        # gültige Meldungen bei −4/−3/−1/0 h, bei −2 h bewusst keine. So prüft
+        # der Browser-Test nicht nur einen Chart-Rahmen, sondern auch die Lücke.
+        # Der Modus "single" lässt nur die aktuelle Meldung und alle anderen
+        # Zellen leer: Ein sichtbarer Punkt muss weder Null- noch Endpunktmarker
+        # erzeugen und trotz markers.size=0 sichtbar bleiben.
+        records_by_day: dict[str, list[str]] = {}
+        report_offsets = (0,) if single_report else (4, 3, 1, 0)
+        for hours_ago in report_offsets:
+            fetched = now - dt.timedelta(hours=hours_ago)
+            day = fetched.astimezone().strftime("%Y-%m-%d")
+            records_by_day.setdefault(day, []).append(
+                json.dumps(
+                    {
+                        "fetched_at": fetched.isoformat(),
+                        "city": "Demostadt",
+                        "prices": prices,
+                    }
+                )
             )
-            + "\n"
-        )
+        for day, records in records_by_day.items():
+            (root / f"{day}.jsonl").write_text("\n".join(records) + "\n")
         metadata = {
             "sets": {
                 "Demostadt": {

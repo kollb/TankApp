@@ -302,7 +302,13 @@ http://<RP2-IP>:8000
   Abschnitt „Ältere / geschlossene Meldungen“. Die Übersicht zeigt unter dem
   Vergleich einen kompakten 24-h-Ist-Graphen aus dem lokalen Puffer
   („Letzte 24 Stunden (lokaler Puffer)“ / „Gemeldete Preise, keine
-  Bewertung“), derselbe Streifen liegt im Detail-Sheet. Ein veralteter
+  Bewertung“), derselbe Streifen liegt im Detail-Sheet. Der Übersichtsgraph
+  ist ein kompakter ApexCharts-Stepped-Line/Area-Chart mit Ortszeit- und
+  €/L-Achsen; fehlende Stunden bleiben `null`-Lücken und werden im Tooltip
+  mit vollem Datum als „Keine Meldung“ bezeichnet. Achsen-Ticks folgen je
+  nach Breite einem 2–3-Stunden-Rhythmus; kompakte `HHh`-Labels ersetzen
+  dort nur die Achsenbeschriftung, nicht den Tooltip. Bei der kleinsten
+  Schriftstufe entfällt der optionale X-Titel gegen Überlappung. Ein veralteter
   ausgewählter Preis heißt „Kein frischer Preis — letzte Meldung …“ statt
   einer stillen Bestpreis-Behauptung. Drei Fakten: „Jetzt hier“ · „Frische
   Preise“ · „Tank reicht? — nur in der Vollversion“. Mehr-Reiter:
@@ -352,8 +358,15 @@ Im Fallback-Modus beantwortet der RP2 dieselben Pfade selbst (JSON, nur lesend):
 | `/api/v1/stations?fuel=e10` | alle Stationen mit Preisen und echtem Datenalter (`age_minutes`, `last_seen_ts`, `freshness`, `rank_group`; dazu `fresh_max_minutes` und die Zählung `groups: {fresh, older_closed}`) |
 | `/api/v1/forecasts?fuel=e10` | gecachte Prognosen + 24-h-Zusammenfassung; je Prognose `valid_for_display` sowie `validity`/`validity_reasons` (Anzeige-, keine Entscheidungsfreigabe) |
 | `/api/v1/decide?fuel=e10&liters=40` | Preisvergleich; `action=no_advice`, `decision_ready=false`, keine Fenster |
-| `/api/v1/series?station=<uuid>&fuel=e10` | Verlauf der **letzten 24 Stunden** (rollend, 25 Ortszeit-Stunden von „jetzt − 24 h“ auf die Stunde gerundet bis zur laufenden Stunde, auch 00–06 Uhr) einer Station aus dem Puffer: je Stunde die letzte offene Meldung, `null` ohne Meldung, Zellen mit `date`; dazu `window` (`from`/`to`), `day_min`/`day_max` über **alle** gültigen offenen Meldungen im Fenster und `last_reported_price` mit Alter in Minuten |
+| `/api/v1/series?station=<uuid>&fuel=e10` | Verlauf der **letzten 24 Stunden** (rollend, 25 aufeinanderfolgende Stunden von „jetzt − 24 h“ auf die Stunde gerundet bis zur laufenden Stunde, auch 00–06 Uhr) einer Station aus dem Puffer: je Stunde die letzte offene Meldung, `null` ohne Meldung; dazu `window` (`from`/`to`), `day_min`/`day_max` über **alle** gültigen offenen Meldungen im Fenster und `last_reported_price` mit Alter in Minuten |
 | `/api/v1/nas-check` | NAS sofort neu prüfen (auch im Proxy-Modus) |
+
+Jede Series-Zelle enthält `date`, `hour`, `start` (ISO-Zellenbeginn mit
+Offset), `value` und `at` (letzte echte Meldung oder `null`). Die Stunden
+werden absolut in UTC gezählt und erst danach in der benannten lokalen IANA-
+Zeitzone formatiert. Dadurch erhält die nicht existierende Frühlingsstunde
+keine Zelle, und beide Herbst-`02:00`-
+Zellen bleiben durch ihre unterschiedlichen `start`-Offsets unterscheidbar.
 
 **Versionierter Modus pro Tab (kein globales Modus-Cookie):**
 
@@ -568,9 +581,16 @@ entfällt seit 0.88.0.
 `install_read_edition` kopiert zuerst die gehashten Dateien aus `rp2/dist`
 nach `rp2/templates/pi-assets/`, zuletzt wird `index.html` atomar ersetzt.
 `rp2/templates/` (installierte Ausgabe) ist ein Installationsartefakt und
-nicht versioniert; `rp2/dist/` dagegen schon. Alte Asset-Hashes bleiben für
-offene Tabs erhalten. Sie können bei einer Wartung nach Schließen aller
-alten Tabs aus `templates/pi-assets` entfernt werden; ein Neustart
+nicht versioniert; `rp2/dist/` dagegen schon. Beim Aufräumen bleiben **alle
+Dateien des aktuellen Builds** erhalten — auch Lazy-Chunks wie ApexCharts,
+die nicht direkt in `index.html` stehen. Für offene Tabs bleiben außerdem die
+direkt und über lokale JS-Imports indirekt referenzierten Assets der einen
+vorherigen Generation erhalten. Der Vermerk
+`templates/.read-edition-retention.json` hält diese Generation bei einem
+Neustart mit unverändertem Build fest; erst der nächste echte Build-Wechsel
+entfernt die dann älteste Generation. Nicht referenzierte Dateien werden
+rekursiv aufgeräumt. Bei einer Wartung können alte Dateien nach Schließen
+aller alten Tabs aus `templates/pi-assets` entfernt werden; ein Neustart
 installiert die aktuellen Dateien erneut.
 
 Ohne `rp2/dist/index.html` und `rp2/dist/pi-assets` antwortet `/` seit

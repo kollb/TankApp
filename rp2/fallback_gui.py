@@ -66,6 +66,7 @@ import uuid
 from datetime import datetime, timedelta, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 # ---------------------------------------------------------------------------
 # Gemeinsame Kernlogik (rp2/read_model.py): Fresh-first-Ranking,
@@ -347,12 +348,34 @@ def read_snapshots(
 
 
 def local_tz():
-    """Zeitzone des Systems (Pi/NAS: Europe/Berlin) — ohne Zusatzabhängigkeit.
+    """IANA-Zeitzone des Systems (Pi/NAS: typischerweise Europe/Berlin).
 
-    Der Collector benennt seine Tag-Dateien und sein Polling-Fenster nach
-    Ortszeit, die Meldungen selbst tragen UTC-Zeitstempel. Für den
-    Verlaufs-Streifen wird deshalb beim Bucket auf Ortszeit umgerechnet.
+    ``datetime.now().astimezone().tzinfo`` allein wäre nur der *aktuelle*
+    feste Offset und wüsste im Juli nichts von der Winterzeit. TZ,
+    ``/etc/timezone`` und ``/etc/localtime`` liefern dagegen die benannte
+    Zone mit ihren DST-Regeln. Der Offset-Fallback gilt nur, wenn das System
+    keinen lesbaren Zonennamen anbietet.
     """
+    candidates: list[str] = []
+    configured = os.environ.get("TZ", "").strip()
+    if configured:
+        candidates.append(configured.removeprefix(":"))
+    try:
+        candidates.append(Path("/etc/timezone").read_text(encoding="utf-8").strip())
+    except OSError:
+        pass
+    try:
+        localtime = Path("/etc/localtime").resolve()
+        candidates.append(localtime.relative_to("/usr/share/zoneinfo").as_posix())
+    except (OSError, ValueError):
+        pass
+    for candidate in candidates:
+        if not candidate or candidate.startswith("/"):
+            continue
+        try:
+            return ZoneInfo(candidate)
+        except (ZoneInfoNotFoundError, ValueError):
+            continue
     return datetime.now().astimezone().tzinfo or timezone.utc
 
 
@@ -362,8 +385,9 @@ def read_series(
     """Verlauf der **letzten 24 Stunden** (Ortszeit-Stunden) für EINE Station.
 
     Rollendes Fenster statt 06–24-Uhr-Tagessicht: Der Streifen hat
-    ``SERIES_WINDOW_HOURS + 1`` (25) Zellen — die vollen Ortszeit-Stunden von
-    ``jetzt − 24 h`` (auf die Stunde gerundet) bis zur laufenden Stunde. Die
+    ``SERIES_WINDOW_HOURS + 1`` (25) Zellen — die absoluten Stunden von
+    ``jetzt − 24 h`` (auf die Stunde gerundet) bis zur laufenden Stunde,
+    jeweils mit lokaler Datums-/Offset-Anzeige. Die
     Nachtstunden 00–05:59 gehören damit genauso dazu wie jeder andere Teil
     des Tages. Gelesen werden dieselben JSONL-Tag-Dateien wie in
     ``read_snapshots``; pro Zelle zählt die letzte **offene** Meldung für
@@ -379,8 +403,9 @@ def read_series(
     Preis.
 
     Rückgabe (bewusst nur die angefragte Station, damit der Payload klein
-    bleibt): ``hours`` (25 Zellen mit ``date``, ``value``, ``at``), ``window``
-    (``from``/``to``), ``day_min``/``day_max`` sowie ``last_reported_price``.
+    bleibt): ``hours`` (25 Zellen mit ``date``, ``hour``, ``start``, ``value``,
+    ``at``), ``window`` (``from``/``to``), ``day_min``/``day_max`` sowie
+    ``last_reported_price``. ``start`` disambiguiert auch die DST-Fold-Stunde.
     ``now`` ist nur für Tests setzbar; ohne Wert gilt die laufende Uhr.
     """
     if now is None:
@@ -389,21 +414,24 @@ def read_series(
         now = now.replace(tzinfo=timezone.utc)
     tz = local_tz()
     now_local = now.astimezone(tz)
-    # Erste Zelle = Beginn der Stunde, in der „jetzt − 24 h“ liegt; die
-    # letzte Zelle ist die laufende Stunde. Immer 25 Zellen, unabhängig von
-    # der Uhrzeit.
-    first_local = now_local.replace(minute=0, second=0, microsecond=0) - timedelta(
-        hours=SERIES_WINDOW_HOURS
-    )
-    bucket_starts = [
-        first_local + timedelta(hours=k) for k in range(SERIES_WINDOW_HOURS + 1)
+    # Stunden werden absolut in UTC gezählt, nicht als Wanduhrzeit addiert:
+    # Sonst entsteht im Frühjahr eine nicht existierende 02:00-Zelle und im
+    # Herbst überschreibt die zweite 02:00-Stunde die erste. Lokale Datum /
+    # Offset-Angaben entstehen erst durch die Umrechnung jeder UTC-Grenze.
+    now_utc = now.astimezone(timezone.utc)
+    current_hour_utc = now_utc.replace(minute=0, second=0, microsecond=0)
+    first_utc = current_hour_utc - timedelta(hours=SERIES_WINDOW_HOURS)
+    bucket_starts_utc = [
+        first_utc + timedelta(hours=k) for k in range(SERIES_WINDOW_HOURS + 1)
     ]
-    bucket_keys = {
-        (start.date(), start.hour): i for i, start in enumerate(bucket_starts)
-    }
-    # Das Fenster spannt höchstens zwei Kalenderdaten (24 h Abstand) — genau
-    # diese beiden Tag-Dateien werden gelesen, ältere zuerst.
-    days = sorted({first_local.date(), now_local.date()})
+    bucket_starts = [start.astimezone(tz) for start in bucket_starts_utc]
+    first_local = bucket_starts[0]
+    bucket_keys = {start: i for i, start in enumerate(bucket_starts_utc)}
+    # Auch die Kalendertage aller Zellen lesen: Rund um eine Zeitumstellung
+    # kann ein 24-h-Fenster drei Datumswerte berühren (Vortag, kürzerer /
+    # längerer Umstellungstag, Folgetag). Nur erste/letzte Datei zu lesen
+    # würde sonst den kompletten mittleren Tag verlieren.
+    days = sorted({start.date() for start in bucket_starts})
     slots: dict[int, dict] = {}
     reports: list[dict] = []  # alle Fenster-Meldungen — Extrema + letzte Meldung
     for day in days:
@@ -435,7 +463,9 @@ def read_series(
             if not is_number(value):
                 continue
             local = fetched.astimezone(tz)
-            idx = bucket_keys.get((local.date(), local.hour))
+            fetched_utc = fetched.astimezone(timezone.utc)
+            hour_start_utc = fetched_utc.replace(minute=0, second=0, microsecond=0)
+            idx = bucket_keys.get(hour_start_utc)
             if idx is None:
                 continue  # außerhalb des Fensters (älter als 24 h, spätere Stunde)
             point = {
@@ -456,6 +486,7 @@ def read_series(
         cell = {
             "hour": f"{start.hour:02d}",
             "date": start.strftime("%Y-%m-%d"),
+            "start": start.isoformat(),
             "value": rec["value"] if rec else None,
             "at": rec["at"] if rec else None,
         }
@@ -1476,7 +1507,9 @@ def make_server(ctx: Context, host: str = "0.0.0.0", port: int = 8000):
             city = self._city(query)
             snap = ctx.snapshot()
             forecasts = snap["forecasts"]
-            forecast_rows = forecasts.get("forecasts") if isinstance(forecasts, dict) else None
+            forecast_rows = (
+                forecasts.get("forecasts") if isinstance(forecasts, dict) else None
+            )
             if forecasts is None or not isinstance(forecast_rows, list):
                 self._json(
                     {
@@ -1558,9 +1591,7 @@ def make_server(ctx: Context, host: str = "0.0.0.0", port: int = 8000):
                         "q50": point["q50"],
                         "q975": point["q975"],
                     }
-                    for point in read_model.valid_display_points(
-                        fc.get("points"), now
-                    )
+                    for point in read_model.valid_display_points(fc.get("points"), now)
                 ]
                 validity = read_model.classify_forecast(forecasts, fc, now)
                 entries.append(
@@ -1672,7 +1703,11 @@ def make_server(ctx: Context, host: str = "0.0.0.0", port: int = 8000):
             # ``age_minutes`` kann jetzt ``None`` sein (Uhrentripper in die
             # Zukunft) — dann ist das älteste Alter unbekannt, nicht 0.
             oldest_age = max(
-                (s["age_minutes"] for s in open_stations if s["age_minutes"] is not None),
+                (
+                    s["age_minutes"]
+                    for s in open_stations
+                    if s["age_minutes"] is not None
+                ),
                 default=None,
             )
             # Fix: spart vs zweitgünstigste statt vs teuerste (Top1 vs Top10 nicht sinnvoll)
@@ -1815,6 +1850,100 @@ Die JSON-API laeuft trotzdem (<code>/api/v1/health</code>,
 # ---------------------------------------------------------------------------
 
 
+def _html_asset_references(source: str) -> list[Path]:
+    """Lokale Pfade unter pi-assets aus script/link-Referenzen."""
+    references: list[Path] = []
+    for ref in re.findall(r"(?:src|href)=[\"\'](/pi-assets/[^\"\'?#]+)[\"\']", source):
+        # Unsichere Pfade bleiben hier sichtbar, damit die Installation eines
+        # neuen Builds sie ablehnt; der Bestandsleser filtert sie separat.
+        references.append(Path(ref.removeprefix("/pi-assets/")))
+    return references
+
+
+def _existing_asset_reference(
+    asset_dir: Path, reference: Path
+) -> tuple[Path, Path] | None:
+    """Lexikalischen und realen Pfad einer Datei strikt unter ``asset_dir``.
+
+    Der lexikalische Pfad erhält einen internen Symlink für offene Tabs, der
+    reale Pfad verhindert dass sein Ziel beim Aufräumen verloren geht. Absolute
+    Referenzen, ``..`` und Symlinks aus dem Asset-Verzeichnis heraus sind nie
+    behaltenwert.
+    """
+    if reference.is_absolute() or ".." in reference.parts:
+        return None
+    root = asset_dir.resolve()
+    try:
+        resolved = (root / reference).resolve()
+        resolved_relative = resolved.relative_to(root)
+    except (OSError, ValueError):
+        return None
+    if not resolved.is_file():
+        return None
+    return reference, resolved_relative
+
+
+def _previous_asset_closure(asset_dir: Path, references: list[Path]) -> set[Path]:
+    """Bestands-Assets einschließlich lokaler statischer/dynamischer JS-Imports.
+
+    Vite schreibt dynamische Imports auch mit Backticks. Nur vorhandene,
+    relative Referenzen innerhalb von pi-assets werden verfolgt; eine Datei
+    wird dabei nie als Code ausgeführt.
+    """
+    keep: set[Path] = set()
+    pending: list[Path] = []
+    for reference in references:
+        resolved = _existing_asset_reference(asset_dir, reference)
+        if resolved is None:
+            continue
+        lexical, target = resolved
+        keep.update((lexical, target))
+        if lexical.suffix == ".js" or target.suffix == ".js":
+            pending.append(lexical)
+
+    scanned: set[Path] = set()
+    root = asset_dir.resolve()
+    while pending:
+        relative = pending.pop()
+        if relative in scanned:
+            continue
+        resolved = _existing_asset_reference(asset_dir, relative)
+        if resolved is None:
+            continue
+        lexical, target = resolved
+        scanned.add(lexical)
+        keep.update((lexical, target))
+        try:
+            source = (root / lexical).read_text(encoding="utf-8")
+        except (OSError, UnicodeError, ValueError):
+            continue
+        imports = re.findall(
+            r"(?:\bimport\s*\(\s*|"
+            r"\bimport\s*(?:[^;\"\'`]*?\s*from\s*)?|"
+            r"\bexport\s+[^;]*?\bfrom\s*)"
+            r"[\"\'`](\.{1,2}/[^\"\'`]+)[\"\'`]",
+            source,
+        )
+        for ref in imports:
+            try:
+                # Browser-Imports werden relativ zur sichtbaren URL aufgelöst,
+                # nicht relativ zum eventuais Symlink-Ziel. normpath entfernt
+                # interne ../-Segmente vor der strikten Grenzprüfung.
+                imported = Path(
+                    os.path.normpath(str((root / lexical).parent / ref))
+                ).relative_to(root)
+            except (OSError, ValueError):
+                continue
+            resolved_import = _existing_asset_reference(asset_dir, imported)
+            if resolved_import is None:
+                continue
+            imported_lexical, imported_target = resolved_import
+            keep.update((imported_lexical, imported_target))
+            if imported_lexical.suffix == ".js" or imported_target.suffix == ".js":
+                pending.append(imported_lexical)
+    return keep
+
+
 def install_read_edition(template_dir: Path, build_dir: Path | None = None) -> bool:
     """Install a prebuilt React edition; the Pi ships no other UI.
 
@@ -1823,12 +1952,15 @@ def install_read_edition(template_dir: Path, build_dir: Path | None = None) -> b
     network request on the Pi. If the dist is missing anyway, „/“ serves an
     honest 503 with the recovery path — never a stale embedded page.
 
-    Asset bereinigung: nach der Installation bleiben nur die frisch
-    referenzierten Assets plus die der vorherigen ``index.html`` liegen —
-    ein offener Tab findet seine Chunks noch, ältere Build-Generationen
-    werden aber nicht unbegrenzt älter (sonst wächst das Verzeichnis auf
-    der SD-Karte mit jedem Deploy). Das Bereinigen ist Best-Effort;
-    schlägt es fehl, bleibt die Installation trotzdem gültig.
+    Asset-Bereinigung: nach der Installation bleiben alle Dateien des
+    aktuellen Builds plus die direkt und indirekt referenzierten Assets der
+    vorherigen ``index.html`` liegen. Wichtig sind dabei auch **nicht** in der
+    HTML-Datei referenzierte Lazy-Chunks (z. B. ApexCharts): Ein offener Tab
+    findet seine Chunks noch, ältere Build-Generationen werden aber nicht
+    unbegrenzt älter (sonst wächst das Verzeichnis auf der SD-Karte mit jedem
+    Deploy). Ein kleiner Bestandsvermerk hält diese eine Generation auch über
+    einen Neustart mit unverändertem Build hinweg. Das Bereinigen ist
+    Best-Effort; schlägt es fehl, bleibt die Installation trotzdem gültig.
     """
     build_dir = build_dir or Path(__file__).resolve().parent / "dist"
     index = build_dir / "index.html"
@@ -1836,36 +1968,87 @@ def install_read_edition(template_dir: Path, build_dir: Path | None = None) -> b
     if not index.is_file() or not assets.is_dir():
         return False
     new_index_text = index.read_text(encoding="utf-8")
-    references = re.findall(
-        r'(?:src|href)="(/pi-assets/[^"?#]+)"', new_index_text
-    )
+    references = _html_asset_references(new_index_text)
     if not references or any(
-        not (build_dir / ref.lstrip("/")).resolve().is_relative_to(assets.resolve())
-        or not (build_dir / ref.lstrip("/")).is_file()
-        for ref in references
+        _existing_asset_reference(assets, ref) is None for ref in references
     ):
         return False
     template_dir.mkdir(parents=True, exist_ok=True)
-    previous_references: list[str] = []
+    previous_references: list[Path] = []
     previous_index = template_dir / "index.html"
+    previous_index_text: str | None = None
     if previous_index.is_file():
         try:
-            previous_references = re.findall(
-                r'(?:src|href)="(/pi-assets/[^"?#]+)"',
-                previous_index.read_text(encoding="utf-8"),
-            )
+            previous_index_text = previous_index.read_text(encoding="utf-8")
+            previous_references = _html_asset_references(previous_index_text)
         except OSError:
             previous_references = []
+    retention_path = template_dir / ".read-edition-retention.json"
+    retained_references: list[Path] = []
+    try:
+        stored = json.loads(retention_path.read_text(encoding="utf-8"))
+        stored_references = (
+            stored.get("references") if isinstance(stored, dict) else None
+        )
+        if not isinstance(stored_references, list):
+            raise ValueError("Retention-Metadaten ohne Referenzliste")
+        for value in stored_references:
+            if not isinstance(value, str):
+                continue
+            ref = Path(value)
+            if not ref.is_absolute() and ".." not in ref.parts:
+                retained_references.append(ref)
+    except (OSError, UnicodeError, ValueError):
+        retained_references = []
+    if previous_index_text == new_index_text:
+        # Ein Dienstneustart ohne neuen Build darf eine noch offene ältere
+        # Generation nicht löschen. Bei einem echten Build-Wechsel zählt nur
+        # die unmittelbar vorherige Generation; ältere Referenzen verfallen.
+        retained_references.extend(previous_references)
+    else:
+        retained_references = previous_references
+    retained_references = list(dict.fromkeys(retained_references))
     # Hashed assets first, entry point last; keep the previous generation
     # for open tabs — prune everything older than that.
     shutil.copytree(assets, template_dir / "pi-assets", dirs_exist_ok=True)
     temporary = template_dir / "index.html.new"
     shutil.copyfile(index, temporary)
     temporary.replace(template_dir / "index.html")
-    keep = {Path(ref).name for ref in references + previous_references}
+    # Die HTML-Referenzen allein reichen seit Code-Splitting nicht mehr:
+    # dynamische Imports stehen nur im Entry-Chunk. Alle Dateien des frisch
+    # kopierten Builds behalten, sonst löscht die Bereinigung genau diese
+    # Lazy-Chunks und die Oberfläche bleibt mit einem leeren Chart-Rahmen stehen.
+    asset_dir = template_dir / "pi-assets"
+    keep = {child.relative_to(assets) for child in assets.rglob("*") if child.is_file()}
+    # Ein bereits geöffneter Tab lädt Lazy-Chunks erst nach dem Deploy. Die
+    # alten HTML-Referenzen allein schützen diese Imports nicht. Ein
+    # fehlerhaftes Bestandskript verhindert allenfalls die alte Generation,
+    # nie den neuen Build.
+    keep.update(_previous_asset_closure(asset_dir, retained_references))
     try:
-        for child in (template_dir / "pi-assets").iterdir():
-            if child.is_file() and child.name not in keep:
+        retention_tmp = retention_path.with_suffix(".json.new")
+        retention_tmp.write_text(
+            json.dumps(
+                {"references": [ref.as_posix() for ref in retained_references]},
+                separators=(",", ":"),
+            ),
+            encoding="utf-8",
+        )
+        retention_tmp.replace(retention_path)
+    except OSError:
+        pass  # Auch der Bestandsvermerk ist nur eine Best-Effort-Aufbewahrung.
+    try:
+        children = sorted(
+            asset_dir.rglob("*"), key=lambda path: len(path.parts), reverse=True
+        )
+        for child in children:
+            relative = child.relative_to(asset_dir)
+            if child.is_dir() and not child.is_symlink():
+                try:
+                    child.rmdir()  # nur bereits leere, verwaiste Ordner
+                except OSError:
+                    pass
+            elif (child.is_file() or child.is_symlink()) and relative not in keep:
                 child.unlink()
     except OSError:
         pass  # Aufräumen darf keinen sichtbaren Deploy blockieren

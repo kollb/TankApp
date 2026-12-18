@@ -1,5 +1,14 @@
-import { Component, useEffect, useMemo, useState, type ReactNode } from "react";
+import {
+  Component,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type PointerEvent as ReactPointerEvent,
+  type ReactNode,
+} from "react";
 import { Fuel, RefreshCw } from "lucide-react";
+import type { ApexMarkers, ApexOptions } from "apexcharts";
 import {
   ageLabel,
   applyAppTheme,
@@ -10,6 +19,12 @@ import {
 import {
   freshnessOf,
   hourLabel,
+  priceChartModel,
+  priceChartPointerIndex,
+  priceChartScaleTickIndex,
+  priceChartTickLabels,
+  priceChartTooltipLabels,
+  priceChartYBounds,
   splitStations,
   validityReasonLabel,
   validityReasonsOf,
@@ -17,7 +32,6 @@ import {
 } from "../src/rp2/readModel";
 import { BottomSheet } from "../src/components/BottomSheet";
 import { ApexChart } from "../src/components/charts";
-import type { ApexOptions } from "apexcharts";
 
 // Deliberately a separate contract: no NAS decision hooks, writes or service
 // worker. A Pi tab stays pi-v1 even after the NAS becomes ready again.
@@ -56,10 +70,12 @@ type SeriesPoint = { value: number | null; at: string | null; timestamp?: string
 type SeriesHour = {
   hour: string;
   date?: string;
+  /** Absoluter Zellenbeginn; bei der doppelten DST-Stunde mit Offset eindeutig. */
+  start?: string | null;
   value: number | null;
   at?: string | null;
 };
-type Series = {
+export type Series = {
   /** Ortsdatum des Fensterendes — ältere Zellen tragen ein eigenes `date`. */
   day?: string;
   window?: { from: string; to: string };
@@ -680,9 +696,9 @@ export function ReadEdition() {
         ) : (
           <>
             <div className="grid grid-cols-3 gap-2 sm:grid-cols-6">
-              {series.hours.map((h) => (
+              {series.hours.map((h, index) => (
                 <div
-                  key={`${h.date ?? ""} ${h.hour}`}
+                  key={`${h.start ?? `${h.date ?? ""} ${h.hour}`} ${index}`}
                   className="rounded-lg bg-slate-800 p-2"
                 >
                   <span className="text-xs text-slate-400">
@@ -787,7 +803,7 @@ function StationRow({
 const GRAPH_ARIA_LABEL =
   "Gemeldete Preise der letzten 24 Stunden; Stunden ohne Meldung bleiben Lücke";
 
-class PriceChartBoundary extends Component<
+export class PriceChartBoundary extends Component<
   { children: ReactNode },
   { failed: boolean }
 > {
@@ -800,95 +816,286 @@ class PriceChartBoundary extends Component<
   render() {
     if (this.state.failed) {
       return (
-        <div className="mt-2 h-[205px]" role="img" aria-label={GRAPH_ARIA_LABEL} />
+        <div
+          className="mt-2 flex h-[205px] items-center justify-center text-sm text-slate-400"
+          role="img"
+          aria-label={GRAPH_ARIA_LABEL}
+        >
+          Preisverlauf gerade nicht darstellbar.
+        </div>
       );
     }
     return this.props.children;
   }
 }
 
-function PriceSparkline({ series }: { series: Series }) {
+export function PriceSparkline({ series }: { series: Series }) {
   const hours = series.hours;
-  const labels = useMemo(
-    () => hours.map((h) => hourLabel(h.hour, h.date, series.day)),
+  const chartFrame = useRef<HTMLDivElement>(null);
+  const hoverIndex = useRef(-1);
+  const [pointerTooltip, setPointerTooltip] = useState<{
+    index: number;
+    alignLeft: boolean;
+  } | null>(null);
+  const [tickInterval, setTickInterval] = useState(3);
+  const [compactTicks, setCompactTicks] = useState(false);
+  const [shortTicks, setShortTicks] = useState(false);
+  const [tickFontSize, setTickFontSize] = useState(12);
+  const tooltipLabels = useMemo(
+    () => priceChartTooltipLabels(hours, series.day),
     [hours, series.day],
   );
-  const windowStart = Date.parse(series.window?.from ?? "");
-  const first = hours[0];
-  const localStart = first
-    ? new Date(`${first.date ?? series.day ?? "1970-01-01"}T${first.hour}:00:00`).getTime()
-    : Number.NaN;
-  const start = Number.isFinite(windowStart) ? windowStart : localStart;
-  const points = useMemo(
-    () => hours.map((h, index) => ({
-      x: start + index * 60 * 60 * 1000,
-      y: h.value,
-    })),
-    [hours, start],
+  const tickLabels = useMemo(
+    () => priceChartTickLabels(hours, series.day, tickInterval, !compactTicks, shortTicks),
+    [hours, series.day, tickInterval, compactTicks, shortTicks],
   );
-  const values = useMemo(
-    () => hours.flatMap((h) => h.value == null ? [] : [h.value]),
+  const chartModel = useMemo(
+    () => priceChartModel(hours, series.window, series.day),
+    [hours, series.window, series.day],
+  );
+  const { start, end, points: chartPoints, hasDrawableData, hasError } = chartModel;
+  const hasSinglePoint = hasDrawableData && chartPoints.length === 1;
+  const pointTimes = useMemo(
+    () => hasDrawableData ? chartPoints.map((point) => point.x) : [],
+    [chartPoints, hasDrawableData],
+  );
+  const yBounds = useMemo(
+    () => priceChartYBounds(hours.map((h) => h.value)),
     [hours],
   );
-  const low = values.length ? Math.min(...values) : 0;
-  const high = values.length ? Math.max(...values) : 1;
-  const padding = Math.max((high - low) * 0.12, 0.004);
-  const chartSeries = useMemo(() => [{ name: "Gemeldeter Preis", data: points }], [points]);
+  const chartSeries = useMemo(
+    () => [{ name: "Gemeldeter Preis", data: hasDrawableData ? chartPoints : [] }],
+    [chartPoints, hasDrawableData],
+  );
+  const isolatedMarkers = useMemo<NonNullable<ApexMarkers["discrete"]>>(() => {
+    const reported = (value: number | null | undefined) =>
+      typeof value === "number" && Number.isFinite(value);
+    return hours.flatMap((hour, index) => {
+      const isolated = reported(hour.value) &&
+        (index === 0 || !reported(hours[index - 1].value)) &&
+        (index === hours.length - 1 || !reported(hours[index + 1].value));
+      return isolated
+        ? [{ seriesIndex: 0, dataPointIndex: index, size: 3, fillColor: "#4ADE80", strokeColor: "#4ADE80" }]
+        : [];
+    });
+  }, [hours]);
+
+  useEffect(() => {
+    hoverIndex.current = -1;
+    setPointerTooltip(null);
+  }, [hours]);
+
+  useEffect(() => {
+    const frame = chartFrame.current;
+    if (!frame) return;
+    const updateTickDensity = () => {
+      // Die Intervalle bleiben bei 2–3 Stunden. Erst die Labelform wird
+      // responsiv: lange Datumswerte erst ab genug Platz, HHh auf schmalen
+      // Displays; der Tooltip behält stets volles Datum und Uhrzeit.
+      if (frame.clientWidth > 0) {
+        const width = frame.clientWidth;
+        setCompactTicks(width < 900);
+        setShortTicks(width < 480);
+        setTickFontSize(width < 240 ? 8 : width < 480 ? 10 : 12);
+        setTickInterval(width >= 340 && width < 480 ? 2 : 3);
+      }
+    };
+    updateTickDensity();
+    if (typeof ResizeObserver === "undefined") return;
+    const observer = new ResizeObserver(updateTickDensity);
+    observer.observe(frame);
+    return () => observer.disconnect();
+  }, []);
+
+  // ApexCharts sucht bei einer Zeitachse sonst den nächsten *gültigen*
+  // Punkt und kann bei führenden Nullzellen sogar ganz ohne Tooltip bleiben.
+  // Die Capture-Phase kennt die tatsächliche Zelle; die eigene Pointer-Anzeige
+  // darunter nennt auch „Keine Meldung“. Tastatur-Navigation nutzt weiterhin
+  // den Apex-Index im custom-Tooltip.
+  const locateHour = (event: ReactPointerEvent<HTMLDivElement>) => {
+    const frame = chartFrame.current;
+    const plot = frame?.querySelector<SVGGraphicsElement>(".apexcharts-grid");
+    if (!frame || !plot) {
+      hoverIndex.current = -1;
+      setPointerTooltip(null);
+      return;
+    }
+    const rect = plot.getBoundingClientRect();
+    const index = priceChartPointerIndex(
+      event.clientX,
+      rect.left,
+      rect.width,
+      pointTimes,
+    );
+    const hourIndex = index < 0 ? -1 : Math.min(index, hours.length - 1);
+    hoverIndex.current = hourIndex;
+    if (hourIndex < 0) {
+      setPointerTooltip(null);
+      return;
+    }
+    const frameRect = frame.getBoundingClientRect();
+    const alignLeft = event.clientX - frameRect.left < frameRect.width / 2;
+    setPointerTooltip((current) =>
+      current?.index === hourIndex && current.alignLeft === alignLeft
+        ? current
+        : { index: hourIndex, alignLeft },
+    );
+  };
+
+  const resetPointer = () => {
+    hoverIndex.current = -1;
+    setPointerTooltip(null);
+  };
+
   const options = useMemo<ApexOptions>(() => ({
-    chart: { type: "area", toolbar: { show: false }, zoom: { enabled: false } },
+    // Bewusst kein unbekannter connectNulls-Schalter: Die gelockte Apex-
+    // Version kennt ihn nicht. Die null-Werte bleiben unangetastet; das
+    // semantische Lückenverhalten ist nicht als wörtliche Option auszugeben.
+    chart: {
+      type: "area",
+      toolbar: { show: false },
+      zoom: { enabled: false },
+      animations: { enabled: false, dynamicAnimation: { enabled: false } },
+    },
+    // Das 600-px-Profil des gemeinsamen Wrappers würde unsere feinere
+    // Tick-Schrift überschreiben. Grid/Y-Achse werden hier explizit geführt.
+    responsive: [],
     colors: ["#4ADE80"],
-    stroke: { curve: "stepline", width: 2 },
+    // Apex erzwingt bei genau einem Datenpunkt einen Zusatzmarker aus der
+    // Liniendicke. Ohne Linie ist diese Dicke null; unser diskreter Marker
+    // bleibt der einzige sichtbare Punkt auch am exakten Fensterende.
+    stroke: { curve: "stepline", width: hasSinglePoint ? 0 : 2 },
     fill: { type: "solid", opacity: 0.12 },
-    markers: { size: 0, hover: { size: 4 } },
+    markers: {
+      size: 0,
+      showNullDataPoints: false,
+      discrete: hasDrawableData ? isolatedMarkers : [],
+      // Bei size=0 und sizeOffset=3 bleibt ein 3-px-Diskretmarker beim Hover
+      // sichtbar; Radius-0-Punkte (Nullzellen/Endpunkt) bleiben Radius 0.
+      hover: { sizeOffset: 3 },
+    },
     dataLabels: { enabled: false },
     legend: { show: false },
-    grid: { padding: { left: 8, right: 8, top: 4, bottom: 0 } },
+    grid: { padding: { left: compactTicks ? 2 : 8, right: compactTicks ? 4 : 8, top: 4, bottom: 0 } },
     xaxis: {
-      type: "datetime",
+      // Numerische Epoch-Werte vermeiden bei dieser Apex-Version das
+      // Datetime-spezifische Verwerfen des letzten Labels. Die Formatierung
+      // und alle Punkte bleiben absolute Ortszeiten.
+      type: "numeric",
       min: start,
-      max: start + Math.max(0, hours.length - 1) * 60 * 60 * 1000,
-      tickAmount: Math.max(1, Math.floor(hours.length / 3)),
+      max: end,
+      tickAmount: Math.max(1, Math.ceil((hours.length - 1) / tickInterval)),
       labels: {
+        show: hasDrawableData,
         datetimeUTC: false,
-        formatter: (_value: string, timestamp?: number) => {
-          if (timestamp == null) return "";
-          const index = Math.round((timestamp - start) / (60 * 60 * 1000));
-          return index >= 0 && index < labels.length && index % 3 === 0
-            ? labels[index].replace(" Uhr", ":00")
-            : "";
+        style: { fontSize: `${tickFontSize}px` },
+        formatter: (value: string | number) => {
+          const tickTime = typeof value === "number" ? value : Date.parse(value);
+          if (start === undefined || !Number.isFinite(tickTime) || !hours.length) return "";
+          // Apex übergibt tickAmount+1 Scale-Ticks einschließlich beider
+          // Fenstergrenzen; opts.i zählt diese Ticks, nicht die Stundenzellen.
+          // Floor bildet jeden Tick auf seine linke Zelle ab. Bei 25 Zellen
+          // ergeben 8 beziehungsweise 12 Intervalle so exakt 3-/2-h-Schritte,
+          // auch im angebrochenen Fenster; Round erzeugt dagegen 4-/2-Sprünge.
+          // Der reine Endpunkt gehört zur letzten Zelle.
+          const index = priceChartScaleTickIndex(tickTime, start, hours.length);
+          return index < 0 ? "" : tickLabels[index] ?? "";
         },
       },
       tooltip: { enabled: false },
-      title: { text: "Ortszeit · 24-h-Fenster", style: { color: "#929EAD", fontSize: "10px", fontWeight: 400 } },
+      title: { text: hasDrawableData && tickFontSize > 8 ? "Ortszeit · 24-h-Fenster" : "", style: { color: "#929EAD", fontSize: "10px", fontWeight: 400 } },
     },
     yaxis: {
-      min: values.length ? low - padding : undefined,
-      max: values.length ? high + padding : undefined,
+      min: yBounds.min,
+      max: yBounds.max,
       tickAmount: 3,
-      labels: { formatter: (value: number) => euroPerLiter(value) },
-      title: { text: "Preis (€/L)", style: { color: "#929EAD", fontSize: "10px", fontWeight: 400 } },
+      decimalsInFloat: yBounds.decimals,
+      labels: {
+        show: hasDrawableData,
+        style: { fontSize: compactTicks ? "10px" : "11px" },
+        formatter: (value: number) => euroPerLiter(value, yBounds.decimals),
+      },
+      title: { text: hasDrawableData ? "Preis in €/L" : "", style: { color: "#929EAD", fontSize: "10px", fontWeight: 400 } },
     },
     tooltip: {
       shared: false,
       intersect: false,
-      x: { formatter: (_value: number, context?: { dataPointIndex?: number }) => {
-        const index = context?.dataPointIndex ?? -1;
-        return index >= 0 && index < labels.length ? labels[index] : "";
-      } },
-      y: { formatter: (value: number | null) => value == null ? "Keine Meldung" : euroPerLiter(value) },
+      custom: ({ dataPointIndex }) => {
+        const pointerIndex = hoverIndex.current;
+        const requestedIndex = pointerIndex >= 0 && pointerIndex < hours.length
+          ? pointerIndex
+          : Number(dataPointIndex);
+        if (!Number.isInteger(requestedIndex) || requestedIndex < 0 || !hours.length) return "";
+        // Der reine Fensterendpunkt gehört zur letzten Stundenzelle.
+        const index = Math.min(requestedIndex, hours.length - 1);
+        const value = hours[index].value;
+        const content = document.createElement("div");
+        content.style.padding = "2px 4px";
+        const label = document.createElement("div");
+        label.style.fontWeight = "600";
+        label.style.marginBottom = "2px";
+        label.textContent = tooltipLabels[index];
+        const price = document.createElement("div");
+        price.textContent = typeof value === "number" && Number.isFinite(value)
+          ? euroPerLiter(value)
+          : "Keine Meldung";
+        content.append(label, price);
+        return content;
+      },
     },
-    noData: { text: "Keine Meldungen in den letzten 24 Stunden." },
-  }), [high, hours.length, labels, low, padding, start, values.length]);
+    noData: {
+      text: hasError
+        ? "Preisverlauf gerade nicht darstellbar."
+        : "Keine Meldungen in den letzten 24 Stunden.",
+    },
+  }), [end, hours, start, hasSinglePoint, hasDrawableData, hasError, isolatedMarkers, tickInterval, compactTicks, tickFontSize, tickLabels, tooltipLabels, yBounds]);
+  const visiblePointerTooltip = pointerTooltip && hasDrawableData &&
+    Number.isInteger(pointerTooltip.index) &&
+    pointerTooltip.index >= 0 &&
+    pointerTooltip.index < hours.length
+    ? pointerTooltip
+    : null;
+  const pointerValue = visiblePointerTooltip
+    ? hours[visiblePointerTooltip.index]?.value
+    : null;
   return (
     <PriceChartBoundary>
-      <ApexChart
-        type="area"
-        height={205}
-        className="mt-2"
-        ariaLabel={GRAPH_ARIA_LABEL}
-        series={chartSeries}
-        options={options}
-      />
+      <div
+        ref={chartFrame}
+        className={`relative mt-2${visiblePointerTooltip ? " rp2-pointer-active" : ""}`}
+        onPointerMoveCapture={locateHour}
+        onPointerDownCapture={locateHour}
+        onPointerLeave={resetPointer}
+        onMouseLeave={resetPointer}
+      >
+        <ApexChart
+          type="area"
+          height={205}
+          className="rp2-price-chart"
+          ariaLabel={GRAPH_ARIA_LABEL}
+          series={chartSeries}
+          options={options}
+        />
+        {visiblePointerTooltip ? (
+          <div className="pointer-events-none absolute inset-x-2 top-2 z-20 flex">
+            <div
+              role="tooltip"
+              className={`max-w-full rounded-lg border border-slate-700 bg-slate-950/95 px-3 py-2 text-xs text-slate-100 shadow-lg ${
+                visiblePointerTooltip.alignLeft ? "mr-auto" : "ml-auto"
+              }`}
+            >
+              <div className="mb-0.5 font-semibold">
+                {tooltipLabels[visiblePointerTooltip.index]}
+              </div>
+              <div>
+                {typeof pointerValue === "number" && Number.isFinite(pointerValue)
+                  ? euroPerLiter(pointerValue)
+                  : "Keine Meldung"}
+              </div>
+            </div>
+          </div>
+        ) : null}
+      </div>
     </PriceChartBoundary>
   );
 }

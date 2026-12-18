@@ -516,7 +516,7 @@ def test_forecasts_endpoint_503_without_cache(tmp_path):
 # Tagesverlauf (`read_series` + /api/v1/series) + Snapshot-TTL-Cache
 # ---------------------------------------------------------------------------
 
-LOCAL_TZ = dt.datetime.now().astimezone().tzinfo
+LOCAL_TZ = rp2.local_tz()
 
 
 def local_iso(day: dt.date, hour: int, minute: int = 5) -> str:
@@ -635,6 +635,7 @@ def test_read_series_rolls_the_last_24_hours(tmp_path):
     assert by_cell[("2026-03-17", "08")] == {
         "hour": "08",
         "date": "2026-03-17",
+        "start": dt.datetime(2026, 3, 17, 8, tzinfo=LOCAL_TZ).isoformat(),
         "value": None,
         "at": None,
     }
@@ -709,6 +710,100 @@ def test_read_series_without_any_report_is_empty(tmp_path):
     assert out["last_reported_price"] is None
 
 
+def test_local_tz_preserves_berlin_dst_rules(monkeypatch):
+    """Die Systemzone darf nicht zu einem festen Winter-/Sommeroffset erstarren."""
+    from zoneinfo import ZoneInfo
+
+    monkeypatch.setenv("TZ", "Europe/Berlin")
+    zone = rp2.local_tz()
+    assert isinstance(zone, ZoneInfo)
+    assert zone.key == "Europe/Berlin"
+    assert dt.datetime(2026, 1, 15, tzinfo=zone).utcoffset() == dt.timedelta(hours=1)
+    assert dt.datetime(2026, 7, 15, tzinfo=zone).utcoffset() == dt.timedelta(hours=2)
+
+
+def test_read_series_spring_dst_uses_absolute_hours_and_all_touched_days(
+    tmp_path, monkeypatch
+):
+    """Am 29.03.2026 fehlt 02:00 in Berlin; der 30.03. erreicht den Vortag."""
+    from zoneinfo import ZoneInfo
+
+    berlin = ZoneInfo("Europe/Berlin")
+    monkeypatch.setattr(rp2, "local_tz", lambda: berlin)
+    poll_dir = tmp_path / "poll"
+    report_day = dt.date(2026, 3, 29)
+    report_at = dt.datetime(2026, 3, 29, 12, 30, tzinfo=berlin)
+    write_day_file(
+        poll_dir,
+        report_day,
+        [
+            {
+                "fetched_at": report_at.astimezone(UTC).isoformat(),
+                "prices": {UID_A: {"status": "open", "e10": 1.777}},
+            }
+        ],
+    )
+    now = dt.datetime(2026, 3, 30, 0, 30, tzinfo=berlin)
+
+    out = rp2.read_series(poll_dir, UID_A, "e10", now=now)
+
+    assert len(out["hours"]) == 25
+    assert out["window"]["from"] == "2026-03-28T23:00:00+01:00"
+    transition_day = [h for h in out["hours"] if h["date"] == "2026-03-29"]
+    assert len(transition_day) == 23
+    assert "02" not in {h["hour"] for h in transition_day}
+    assert next(h for h in transition_day if h["hour"] == "12")["value"] == 1.777
+    starts = [rp2.parse_ts(h["start"]) for h in out["hours"]]
+    assert all(
+        later - earlier == dt.timedelta(hours=1)
+        for earlier, later in zip(starts, starts[1:])
+    )
+
+
+def test_read_series_autumn_dst_keeps_both_fold_hours_distinct(tmp_path, monkeypatch):
+    """Beide realen 02:00-Stunden am 25.10.2026 behalten ihre eigene Meldung."""
+    from zoneinfo import ZoneInfo
+
+    berlin = ZoneInfo("Europe/Berlin")
+    monkeypatch.setattr(rp2, "local_tz", lambda: berlin)
+    poll_dir = tmp_path / "poll"
+    first = dt.datetime(2026, 10, 25, 2, 30, fold=0, tzinfo=berlin)
+    second = dt.datetime(2026, 10, 25, 2, 30, fold=1, tzinfo=berlin)
+    write_day_file(
+        poll_dir,
+        first.date(),
+        [
+            {
+                "fetched_at": stamp.astimezone(UTC).isoformat(),
+                "prices": {UID_A: {"status": "open", "e10": value}},
+            }
+            for stamp, value in [(first, 1.111), (second, 1.222)]
+        ],
+    )
+    now = dt.datetime(2026, 10, 25, 4, 30, tzinfo=berlin)
+
+    out = rp2.read_series(poll_dir, UID_A, "e10", now=now)
+
+    fold_cells = [
+        h for h in out["hours"] if h["date"] == "2026-10-25" and h["hour"] == "02"
+    ]
+    assert len(fold_cells) == 2
+    assert [h["value"] for h in fold_cells] == [1.111, 1.222]
+    assert [h["start"] for h in fold_cells] == [
+        "2026-10-25T02:00:00+02:00",
+        "2026-10-25T02:00:00+01:00",
+    ]
+    assert [h["at"] for h in fold_cells] == [
+        first.astimezone(UTC).isoformat(),
+        second.astimezone(UTC).isoformat(),
+    ]
+    assert out["day_min"]["value"] == 1.111
+    assert out["day_max"]["value"] == 1.222
+    assert out["last_reported_price"]["value"] == 1.222
+    assert out["last_reported_price"]["age_minutes"] == 120.0
+    assert out["window"]["from"] == "2026-10-24T05:00:00+02:00"
+
+
 def test_series_endpoint_returns_rolling_strip(tmp_path):
     lines = [
         recent_line(150, {"status": "open", "e10": 1.700}),
@@ -721,11 +816,15 @@ def test_series_endpoint_returns_rolling_strip(tmp_path):
         data = get_json(base, f"/api/v1/series?station={UID_A}&fuel=e10")
         assert data["station_id"] == UID_A
         assert len(data["hours"]) == 25
-        now = dt.datetime.now(LOCAL_TZ)
-        first = now.replace(minute=0, second=0, microsecond=0) - dt.timedelta(hours=24)
+        now_utc = dt.datetime.now(UTC)
+        now = now_utc.astimezone(LOCAL_TZ)
+        first = (
+            now_utc.replace(minute=0, second=0, microsecond=0) - dt.timedelta(hours=24)
+        ).astimezone(LOCAL_TZ)
         assert data["hours"][0] == {
             "hour": f"{first.hour:02d}",
             "date": first.date().isoformat(),
+            "start": first.isoformat(),
             "value": None,
             "at": None,
         }
@@ -1846,6 +1945,210 @@ def test_read_edition_install_keeps_current_and_previous_generation(tmp_path):
     assert not (target / "pi-assets/read-old.js").exists()  # jetzt zu alt
     assert not rp2.install_read_edition(target, tmp_path / "missing")
     assert (target / "index.html").read_bytes() == (build / "index.html").read_bytes()
+
+
+def test_read_edition_install_keeps_lazy_chunks_of_current_build(tmp_path):
+    build = tmp_path / "bundle"
+    assets = build / "pi-assets"
+    assets.mkdir(parents=True)
+    (assets / "read-new.js").write_text(
+        'import("./read-new-lazy.js")', encoding="utf-8"
+    )
+    (assets / "read-new-lazy.js").write_text("// ApexCharts", encoding="utf-8")
+    (build / "index.html").write_text(
+        '<script src="/pi-assets/read-new.js"></script>', encoding="utf-8"
+    )
+    target = tmp_path / "templates"
+    (target / "pi-assets").mkdir(parents=True)
+    (target / "pi-assets/read-older-lazy.js").write_text("// alt", encoding="utf-8")
+
+    assert rp2.install_read_edition(target, build)
+
+    # Dynamische Imports stehen nicht in index.html. Sie dürfen beim
+    # Aufräumen nicht als verwaiste Dateien gelöscht werden.
+    assert (target / "pi-assets/read-new.js").is_file()
+    assert (target / "pi-assets/read-new-lazy.js").is_file()
+    assert not (target / "pi-assets/read-older-lazy.js").exists()
+
+
+def test_read_edition_install_keeps_lazy_chunks_of_previous_generation(tmp_path):
+    build = tmp_path / "bundle"
+    assets = build / "pi-assets"
+    assets.mkdir(parents=True)
+    (assets / "read-new.js").write_text("// new", encoding="utf-8")
+    (build / "index.html").write_text(
+        '<script src="/pi-assets/read-new.js"></script>', encoding="utf-8"
+    )
+    target = tmp_path / "templates"
+    (target / "pi-assets").mkdir(parents=True)
+    (target / "index.html").write_text(
+        '<script src="/pi-assets/read-old.js"></script>', encoding="utf-8"
+    )
+    (target / "pi-assets/read-old.js").write_text(
+        "import(`./chunks/read-old-lazy.js`)", encoding="utf-8"
+    )
+    (target / "pi-assets/chunks").mkdir()
+    (target / "pi-assets/chunks/read-old-lazy.js").write_text(
+        "// old Apex", encoding="utf-8"
+    )
+    (target / "pi-assets/read-older-lazy.js").write_text("// older", encoding="utf-8")
+
+    assert rp2.install_read_edition(target, build)
+
+    assert (target / "pi-assets/read-old.js").is_file()
+    assert (target / "pi-assets/chunks/read-old-lazy.js").is_file()
+    assert not (target / "pi-assets/read-older-lazy.js").exists()
+    (target / "pi-assets/chunks/read-orphan.js").write_text(
+        "// orphan", encoding="utf-8"
+    )
+    # Ein Neustart mit demselben Build darf die noch offene ältere Generation
+    # nicht löschen; eine nicht referenzierte Datei wird trotzdem aufgeräumt.
+    assert rp2.install_read_edition(target, build)
+    assert (target / "pi-assets/chunks/read-old-lazy.js").is_file()
+    assert not (target / "pi-assets/chunks/read-orphan.js").exists()
+
+    # Erst der nächste echte Build-Wechsel darf die älteste Generation
+    # entfernen; die unmittelbar vorherige bleibt für ihre offenen Tabs.
+    (assets / "read-newer.js").write_text("// newer", encoding="utf-8")
+    (build / "index.html").write_text(
+        '<script src="/pi-assets/read-newer.js"></script>', encoding="utf-8"
+    )
+    assert rp2.install_read_edition(target, build)
+    assert (target / "pi-assets/read-new.js").is_file()
+    assert not (target / "pi-assets/read-old.js").exists()
+    assert not (target / "pi-assets/chunks/read-old-lazy.js").exists()
+
+
+def test_read_edition_retention_follows_static_and_nested_imports(tmp_path):
+    build = tmp_path / "bundle"
+    assets = build / "pi-assets"
+    assets.mkdir(parents=True)
+    (assets / "read-new.js").write_text("// new", encoding="utf-8")
+    (build / "index.html").write_text(
+        '<script src="/pi-assets/read-new.js"></script>', encoding="utf-8"
+    )
+    target = tmp_path / "templates"
+    (target / "pi-assets/entries").mkdir(parents=True)
+    (target / "pi-assets/chunks/nested").mkdir(parents=True)
+    (target / "index.html").write_text(
+        '<script src="/pi-assets/entries/read-old.js"></script>', encoding="utf-8"
+    )
+    (target / "pi-assets/entries/read-old.js").write_text(
+        'import { helper } from "../chunks/read-old-helper.js";', encoding="utf-8"
+    )
+    (target / "pi-assets/chunks/read-old-helper.js").write_text(
+        'import("./nested/read-old-lazy.js")', encoding="utf-8"
+    )
+    (target / "pi-assets/chunks/nested/read-old-lazy.js").write_text(
+        "// old lazy", encoding="utf-8"
+    )
+    (target / "pi-assets/chunks/nested/orphan.js").write_text(
+        "// orphan", encoding="utf-8"
+    )
+
+    assert rp2.install_read_edition(target, build)
+
+    assert (target / "pi-assets/entries/read-old.js").is_file()
+    assert (target / "pi-assets/chunks/read-old-helper.js").is_file()
+    assert (target / "pi-assets/chunks/nested/read-old-lazy.js").is_file()
+    assert not (target / "pi-assets/chunks/nested/orphan.js").exists()
+
+
+@pytest.mark.parametrize(
+    "stored",
+    [None, [], {}, {"references": None}, {"references": 42}, {"references": {}}],
+)
+def test_read_edition_install_ignores_malformed_retention(tmp_path, stored):
+    build = tmp_path / "bundle"
+    assets = build / "pi-assets"
+    assets.mkdir(parents=True)
+    (assets / "read-new.js").write_text("// new", encoding="utf-8")
+    index = '<script src="/pi-assets/read-new.js"></script>'
+    (build / "index.html").write_text(index, encoding="utf-8")
+    target = tmp_path / "templates"
+    (target / "pi-assets").mkdir(parents=True)
+    (target / "index.html").write_text(index, encoding="utf-8")
+    (target / "pi-assets/read-orphan.js").write_text("// alt", encoding="utf-8")
+    (target / ".read-edition-retention.json").write_text(
+        json.dumps(stored), encoding="utf-8"
+    )
+
+    assert rp2.install_read_edition(target, build)
+
+    assert (target / "pi-assets/read-new.js").is_file()
+    assert not (target / "pi-assets/read-orphan.js").exists()
+    assert json.loads(
+        (target / ".read-edition-retention.json").read_text(encoding="utf-8")
+    ) == {"references": ["read-new.js"]}
+
+
+def test_read_edition_retention_filters_entries_and_keeps_nested_imports(tmp_path):
+    build = tmp_path / "bundle"
+    assets = build / "pi-assets"
+    assets.mkdir(parents=True)
+    (assets / "read-new.js").write_text("// new", encoding="utf-8")
+    index = '<script src="/pi-assets/read-new.js"></script>'
+    (build / "index.html").write_text(index, encoding="utf-8")
+    target = tmp_path / "templates"
+    (target / "pi-assets/entries").mkdir(parents=True)
+    (target / "pi-assets/chunks").mkdir()
+    (target / "index.html").write_text(index, encoding="utf-8")
+    (target / "pi-assets/entries/read-old.js").write_text(
+        'import("../chunks/read-old-lazy.js")', encoding="utf-8"
+    )
+    (target / "pi-assets/chunks/read-old-lazy.js").write_text(
+        "// old Apex", encoding="utf-8"
+    )
+    outside = target / "outside.js"
+    outside.write_text("// outside", encoding="utf-8")
+    (target / ".read-edition-retention.json").write_text(
+        json.dumps(
+            {
+                "references": [
+                    "entries/read-old.js",
+                    None,
+                    42,
+                    "../outside.js",
+                    "/absolute.js",
+                ]
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    assert rp2.install_read_edition(target, build)
+
+    assert (target / "pi-assets/entries/read-old.js").is_file()
+    assert (target / "pi-assets/chunks/read-old-lazy.js").is_file()
+    assert outside.read_text(encoding="utf-8") == "// outside"
+    retained = json.loads(
+        (target / ".read-edition-retention.json").read_text(encoding="utf-8")
+    )["references"]
+    assert set(retained) == {"entries/read-old.js", "read-new.js"}
+
+
+def test_read_edition_install_prunes_previous_symlink_escaping_assets(tmp_path):
+    build = tmp_path / "bundle"
+    assets = build / "pi-assets"
+    assets.mkdir(parents=True)
+    (assets / "read-new.js").write_text("// new", encoding="utf-8")
+    (build / "index.html").write_text(
+        '<script src="/pi-assets/read-new.js"></script>', encoding="utf-8"
+    )
+    target = tmp_path / "templates"
+    (target / "pi-assets").mkdir(parents=True)
+    (target / "index.html").write_text(
+        '<script src="/pi-assets/escape.js"></script>', encoding="utf-8"
+    )
+    outside = tmp_path / "outside.js"
+    outside.write_text("// outside", encoding="utf-8")
+    (target / "pi-assets/escape.js").symlink_to(outside)
+
+    assert rp2.install_read_edition(target, build)
+
+    assert not (target / "pi-assets/escape.js").is_symlink()
+    assert outside.read_text(encoding="utf-8") == "// outside"
+    assert (target / "pi-assets/read-new.js").is_file()
 
 
 def test_read_edition_rejects_incomplete_bundle(tmp_path):

@@ -380,6 +380,14 @@ button.m3-chip:hover { filter: brightness(1.08); }
 
 /* ApexCharts M3 Dark Overrides */
 .m3-chart-frame { width: 100%; min-width: 0; overflow: hidden; }
+/* Apex erzeugt bei Nullwerten intern einen 0,1-px-Hilfspunkt (isVirtualPoint).
+ * Er ist keine Meldung und darf im RP2-Verlauf nicht als Marker erscheinen.
+ * Der Selektor ist absichtlich auf diesen Chart und Apex' festen Hilfspunkt
+ * beschränkt; echte diskrete Meldungen mit size=3 bleiben unverändert. */
+.rp2-price-chart .apexcharts-marker[default-marker-size="0.1"][rel="0"][j="0"] {
+  display: none;
+}
+.rp2-pointer-active .apexcharts-tooltip { display: none !important; }
 .apexcharts-tooltip.apexcharts-theme-dark {
   border: 1px solid var(--surface-2-border) !important;
   border-radius: 12px !important;
