@@ -272,6 +272,9 @@ def test_nas_up_reuses_influx_and_mounts_secrets_read_only(
     monkeypatch.setattr(nas, "ROOT", tmp_path)
     monkeypatch.setattr("tankapp.netrc_args", lambda *a: [])
     monkeypatch.setenv("TANKAPP_CITY_SUBDIVS", "Frankfurt:HE;Gütersloh:NW")
+    legacy_state = model_setup.archive / ".sync/state.json"
+    legacy_state.parent.mkdir(parents=True)
+    legacy_state.write_text(json.dumps({"archive_since": "2025-01-01"}))
     calls = []
 
     def command(cmd, **kwargs):
@@ -286,6 +289,9 @@ def test_nas_up_reuses_influx_and_mounts_secrets_read_only(
         runtime_dir=model_setup.runtime,
     )
     assert nas.up(args) == 0
+    assert calls[1][0] == [str(tmp_path / "ops/nas/influxdb/set-retention.sh")]
+    assert calls[1][1]["env"]["TANKAPP_INFLUX_ORG"] == "local"
+    assert calls[1][1]["env"]["TANKAPP_INFLUX_BUCKET"] == "tankapp"
     up = compose_up_call(calls)
     env = up[1]["env"]
     assert calls[-1][0] == ["docker", "image", "prune", "-f"]
@@ -294,7 +300,15 @@ def test_nas_up_reuses_influx_and_mounts_secrets_read_only(
     assert "TANKAPP_INFLUX_TOKEN" not in env
     stored = (tmp_path / "data/nas-settings.json").read_text()
     assert "private-token" not in stored
-    assert json.loads(stored)["history_days"] == 365
+    assert json.loads(stored)["history_days"] == 180
+    archive_state = json.loads(
+        (tmp_path / "data/runtime/jobs/archive-sync/state.json").read_text()
+    )
+    assert archive_state["archive_retention_days"] == 180
+    standalone_state = json.loads(
+        (model_setup.archive / ".sync/state.json").read_text()
+    )
+    assert standalone_state["archive_retention_days"] == 180
     assert model_setup.polling.read_text().count(UID) == 2  # no active-set changes
 
 

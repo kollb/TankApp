@@ -111,8 +111,45 @@ def date_files(directory, kind):
     return found
 
 
+def prune_history_archive(archive, cutoff: dt.date) -> int:
+    """Delete completed raw price/station days strictly before cutoff."""
+    archive = Path(archive)
+    removed = 0
+    for kind in ("prices", "stations"):
+        for path in archive.glob(f"{kind}/**/*-{kind}.csv*"):
+            if not path.name.endswith((".csv", ".csv.gz")):
+                continue
+            try:
+                day = dt.date.fromisoformat(path.name[:10])
+            except ValueError:
+                continue
+            if day < cutoff:
+                path.unlink()
+                removed += 1
+    return removed
+
+
+def prune_archive_cache(cache, cutoff: dt.date) -> int:
+    """Drop derived daily cache files for dates outside the retained archive."""
+    cache = Path(cache)
+    removed = 0
+    if not cache.exists():
+        return 0
+    for path in cache.rglob("*"):
+        if not path.is_file() or path.name.endswith(".tmp"):
+            continue
+        try:
+            day = dt.date.fromisoformat(path.name[:10])
+        except ValueError:
+            continue
+        if day < cutoff and path.suffix in {".json", ".gz", ".csv"}:
+            path.unlink()
+            removed += 1
+    return removed
+
+
 def history_sync(args, today=None):
-    """Pinned archive start + full-range gap scan, not merely 'fetch yesterday'."""
+    """Sync missing archive days, optionally enforcing a rolling retention window."""
     if not 1 <= args.days <= 7300:
         raise ValueError("--days muss zwischen 1 und 7300 liegen.")
     archive = args.archive_dir.resolve()
@@ -145,16 +182,33 @@ def history_sync(args, today=None):
         )
         if requested > stop:
             raise ValueError("Archivbeginn muss spätestens gestern sein.")
-        # Never move the start forward; old gaps remain eligible after months offline.
-        start = min(
-            requested, dt.date.fromisoformat(state.get("archive_since", str(requested)))
+        rolling_days = state.get("archive_retention_days")
+        rolling = (
+            not args.since
+            and isinstance(rolling_days, int)
+            and not isinstance(rolling_days, bool)
+            and 1 <= rolling_days <= 7300
         )
-        existing = date_files(archive, "prices")
-        if existing:
-            start = min(start, min(existing))
+        if rolling:
+            # nas-up established a bounded rolling window. Do not let a legacy
+            # CLI --days value, old watermark or older file recreate data
+            # outside it.
+            start = stop - dt.timedelta(days=rolling_days - 1)
+            prune_history_archive(archive, start)
+        else:
+            # Legacy/unbounded sync preserves old gaps unless the operator
+            # explicitly opted into the rolling retention policy via nas-up.
+            start = min(
+                requested,
+                dt.date.fromisoformat(state.get("archive_since", str(requested))),
+            )
+            existing = date_files(archive, "prices")
+            if existing:
+                start = min(start, min(existing))
         state.update(
             archive_since=str(start),
             requested_until=str(stop),
+            **({"archive_retention_days": rolling_days} if rolling else {}),
             status="running",
             last_attempt_at=dt.datetime.now(dt.timezone.utc).isoformat(),
         )

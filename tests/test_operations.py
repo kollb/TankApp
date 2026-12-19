@@ -82,6 +82,60 @@ def test_nas_sync_pins_start_and_recovers_old_gaps_after_offline(tmp_path, monke
     assert tankapp.date_files(tmp_path, "prices")[missing].exists()
 
 
+def test_rolling_archive_prune_keeps_cutoff_day_and_removes_older_raw_and_cache(
+    tmp_path,
+):
+    cutoff = dt.date(2026, 9, 5)
+    old_price = save_day(tmp_path / "archive", "prices", dt.date(2025, 1, 3))
+    boundary_price = save_day(tmp_path / "archive", "prices", cutoff)
+    old_station = save_day(tmp_path / "archive", "stations", dt.date(2025, 1, 3))
+    cache = tmp_path / "runtime/archive-cache/fingerprint"
+    cache.mkdir(parents=True)
+    old_cache = cache / "2025-01-03.csv.gz"
+    old_cache.write_bytes(b"derived")
+    kept_cache = cache / "2026-09-05.csv.gz"
+    kept_cache.write_bytes(b"derived")
+
+    assert tankapp.prune_history_archive(tmp_path / "archive", cutoff) == 2
+    assert tankapp.prune_archive_cache(tmp_path / "runtime/archive-cache", cutoff) == 1
+    assert not old_price.exists() and not old_station.exists()
+    assert boundary_price.exists()
+    assert not old_cache.exists() and kept_cache.exists()
+
+
+def test_rolling_sync_does_not_restore_files_before_retention_floor(
+    tmp_path, monkeypatch
+):
+    old = save_day(tmp_path, "prices", dt.date(2025, 1, 3))
+    state_dir = tmp_path / "runtime/archive-sync"
+    state_dir.mkdir(parents=True)
+    (state_dir / "state.json").write_text(
+        json.dumps(
+            {
+                "archive_since": "2025-01-03",
+                "archive_retention_days": 3,
+                "last_complete_until": "2026-09-06",
+            }
+        )
+    )
+    calls = []
+    monkeypatch.setattr(tankapp, "run_tool", fake_downloader(tmp_path, calls))
+    args = argparse.Namespace(
+        archive_dir=tmp_path,
+        days=365,
+        since=None,
+        netrc=None,
+        state_dir=state_dir,
+    )
+
+    assert tankapp.history_sync(args, dt.date(2026, 9, 8)) == 0
+    assert not old.exists()
+    assert calls[0][1][calls[0][1].index("--since") + 1] == dt.date(2026, 9, 5)
+    state = json.loads((state_dir / "state.json").read_text())
+    assert state["archive_since"] == "2026-09-05"
+    assert state["archive_retention_days"] == 3
+
+
 def test_failed_sync_keeps_files_and_last_success(tmp_path, monkeypatch):
     calls = []
     monkeypatch.setattr(tankapp, "run_tool", fake_downloader(tmp_path, calls))

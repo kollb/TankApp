@@ -37,7 +37,7 @@
 
 ```text
 Tankerkönig prices.php → Pi: Collector/RAM/Uploader → NAS: InfluxDB
-Tankerkönig Archiv ────────────────────────────────→ NAS: Preise + Stationen (≥1 Jahr)
+Tankerkönig Archiv ────────────────────────────────→ NAS: Preise + Stationen (180 Tage rollend)
                                                     │
                           NAS: Aufbereitung/Fits → API + Web-GUI (1355)
                                                     │
@@ -56,9 +56,9 @@ Produktprinzip: Aus Prognose-Quantilen wird eine Entscheidung mit Kalibrierungsa
 | Collector (1 Req/5min, Städte Round-Robin, 06–24) | **Pi** | 24/7 Bereitschaft |
 | Kurzzeit-Puffer | **Pi: tmpfs** `/dev/shm/tankapp` | RAM statt SD → SD-Schonung |
 | Heartbeat | **Pi: tmpfs** `meta/heartbeat.json` → InfluxDB `collector_status` | **B3.11** Livestatus ans NAS |
-| Langzeit-Speicher | **NAS: InfluxDB (Docker)** | Plattenplatz, Retention 1–5 Jahre (Default 5 Jahre, SSD-Tipp 1 Jahr, siehe SPEICHER.md) |
+| Langzeit-Speicher | **NAS: InfluxDB (Docker)** | Retention 180 Tage (4320h); bestehende Buckets per `set-retention.sh`, siehe SPEICHER.md |
 | Hosting API + Web-GUI | **NAS** | Gemeinsamer Daten-/App-Server |
-| Archiv für Engine | **NAS: komprimierte Tagesdateien, ≥1 Jahr** | Automatischer Sync stündlich |
+| Archiv für Engine | **NAS: komprimierte Tagesdateien, 180 Tage rollend** | Automatischer Sync stündlich, bereinigt ältere Tage samt Sync-Watermark |
 | Engine-Fits, Backtests, ACI, Decision-Kalibrierung, Selektion | **NAS (oder PC per WOL)** | Pi bleibt Collector/Uploader |
 | Episode-/Snapshot-/Fill-Log | NAS Tabelle | Advice-Settlement getrennt von Wallet |
 | 24/7-Zugang + Ausfall-GUI | **RP2/Pi: Port 8000** | proxyt das NAS, zeigt sonst Live-Preise + gecachte Prognosen → [RP2.md](../betrieb/RP2.md) |
@@ -227,7 +227,7 @@ Watermark bleibt gemerkt).
 
 ### InfluxDB
 
-- Bucket `tankapp`, Retention 5 Jahre (43800h) beim ersten Start, danach per `influx bucket update --retention 8760h` kürzbar — SSD-Tipp 1 Jahr, Details in [SPEICHER.md](../betrieb/SPEICHER.md)
+- Bucket `tankapp`, Retention 180 Tage (4320h) beim ersten Start; bestehende Buckets per `ops/nas/influxdb/set-retention.sh` aktualisieren — Details in [SPEICHER.md](../betrieb/SPEICHER.md)
 - Least-Privilege Token: read+write nur für diesen Bucket
 - URL aus Container erreichbar: NAS-LAN-Adresse, nicht localhost
 
@@ -235,7 +235,7 @@ Watermark bleibt gemerkt).
 
 - `tankapp.py history-sync` bei Start und stündlich, lädt Preis-/Stations-Tagesdateien bis gestern, holt Lücken nach
 - State/Sperre in Runtime (SSD), damit HDD im Sleep bleiben kann
-- Umfang Standard 365 Tage, via `--history-days 730` erweiterbar
+- Rollende Aufbewahrung: 180 Tage; `nas-up` entfernt ältere Preis-/Stationsdateien und Archiv-Caches, Sync setzt am Retentionsbeginn fort
 
 ### Modelle
 

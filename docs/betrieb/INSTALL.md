@@ -181,7 +181,7 @@ Weitere Hinweise in [BETRIEB.md](BETRIEB.md) Unraid Abschnitt.
 
 Keinen zusätzlichen cron einrichten. Gebündelter App-Dienst übernimmt Zeitplanung. Bereits eingerichtete history-sync/Modell cron deaktivieren, nicht zusätzlich laufen lassen. history-sync bleibt als Einzelwerkzeug für Installationen ohne App-Dienst.
 
-Archivumfang Standard 365 Tage, für 730 beim `nas-up` Aufruf `--history-days 730` ergänzen. Ein Jahr keine Obergrenze/Löschfrist: gespeicherter Beginn wird nicht nach vorn verschoben, ältere Rohdateien bleiben erhalten. Genug NAS-Speicher einplanen — nationales Tagesarchiv, nicht nur kleines Stationsset. Modelle verwenden kleineren abgeleiteten Ausschnitt.
+`nas-up` hält das nationale Roharchiv auf einem rollenden 180-Tage-Fenster (Preis- und Stations-Tagesdateien) und löscht ältere Dateien samt abgeleiteter Archiv-Caches. Der Sync-Zustand wird angepasst, damit gelöschte Tage nicht erneut geladen werden. Das Archiv dient dem 120-Tage-Modellfenster plus Reserve; Backups und manuell erzeugte Exporte bleiben davon unberührt.
 
 Modellumfang zunächst e10, bei Bedarf `--model-fuels e10,e5,diesel` ergänzen. Live-GUI unterstützt alle drei Kraftstoffe unabhängig. Kette liest InfluxDB, verarbeitet rohe Archiv-Änderungsereignisse mit exakten Zeitstempeln, erzeugt gemeinsamen Trainingsbestand, fittet/publiziert 24h Ausblick und 7-Tage retrospektiven Backtest. Kein zeitgetreuer Betriebs-Replay und kein Kalibrierungsnachweis.
 

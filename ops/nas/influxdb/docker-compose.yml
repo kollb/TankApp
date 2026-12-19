@@ -4,7 +4,7 @@
 # 192.168.178.61, Org gtwrlab mit smarthome-Bucket) → NICHTS hier starten
 # (Port 8086 belegt). Dann in der bestehenden Instanz nur Bucket + Token
 # anlegen (INSTALL.md §3.1):
-#   influx bucket create --org gtwrlab --name tankapp --retention 43800h
+#   influx bucket create --org gtwrlab --name tankapp --retention 4320h
 #   influx auth create --org gtwrlab --read-bucket tankapp \
 #       --write-bucket tankapp --description "tankapp-uploader (Pi)"
 #
@@ -14,9 +14,10 @@
 #   docker compose up -d
 #
 # Beim ERSTEN Start (leeres Volume) werden Org + Bucket aus der .env
-# automatisch angelegt (DOCKER_INFLUXDB_INIT_*) — mit 43800h ≈ 5 Jahre
-# Retention. Danach Token für den Pi anlegen (INSTALL.md §3.1) und
-# Uploader auf dem Pi testen (§3.3).
+# automatisch angelegt (DOCKER_INFLUXDB_INIT_*) — mit 4320h = 180 Tage
+# Retention. Bei bereits existierendem Bucket einmalig
+# ops/nas/influxdb/set-retention.sh auf dem NAS ausführen. Danach Token für
+# den Pi anlegen (INSTALL.md §3.1) und Uploader auf dem Pi testen (§3.3).
 #
 # Port 8086 ist nur für das lokale Netz (der Pi schiebt hier rein) — NICHT
 # ins Internet weiterleiten. Jeder Write braucht ein Token.
@@ -38,7 +39,7 @@ services:
       DOCKER_INFLUXDB_INIT_ADMIN_TOKEN: ${INFLUXDB_ADMIN_TOKEN}
       DOCKER_INFLUXDB_INIT_ORG: ${INFLUXDB_ORG}
       DOCKER_INFLUXDB_INIT_BUCKET: ${INFLUXDB_BUCKET}
-      DOCKER_INFLUXDB_INIT_RETENTION: "43800h"   # = 5 Jahre (5*365*24 h) — nur beim ersten Start; danach via CLI kürzbar, SSD-Tipp 1 Jahr (8760h), siehe docs/betrieb/SPEICHER.md
+      DOCKER_INFLUXDB_INIT_RETENTION: "4320h"    # = 180 Tage; nur beim ersten Start, bestehende Buckets per set-retention.sh aktualisieren
     volumes:
       - tankapp_influxdb_data:/var/lib/influxdb2
     healthcheck:
