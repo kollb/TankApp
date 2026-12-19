@@ -14,7 +14,8 @@ def fake_docker(tmp_path):
     docker = bindir / "docker"
     docker.write_text(
         '#!/bin/sh\nprintf \'%s\\n\' "$@" >> "$DOCKER_ARGS_LOG"\n'
-        'if [ "$1" = inspect ] && [ "${2:-}" = "${DOCKER_MISSING_CONTAINER:-}" ]; then exit 1; fi\n',
+        'if [ "$1" = inspect ] && [ "${2:-}" = "${DOCKER_MISSING_CONTAINER:-}" ]; then exit 1; fi\n'
+        'if [ "$1" = exec ] && [ "${4:-}" = bucket ] && [ "${5:-}" = list ]; then printf \'[{"id":"bucket-id-123","name":"%s"}]\\n\' "$9"; fi\n',
         encoding="utf-8",
     )
     docker.chmod(0o755)
@@ -37,16 +38,22 @@ def test_updates_live_bucket_with_180_day_default(tmp_path):
         "inspect",
         "Influxdb",
     ]
-    assert args[4:15] == [
+    assert args[4:11] == [
         "exec",
         "tankapp-influxdb",
         "influx",
         "bucket",
-        "update",
+        "list",
         "--org",
         "gtwrlab",
-        "--name",
-        "tankapp",
+    ]
+    assert args[11:15] == ["--name", "tankapp", "--json", "exec"]
+    update_at = args.index("update")
+    assert args[update_at - 1 : update_at + 5] == [
+        "bucket",
+        "update",
+        "--id",
+        "bucket-id-123",
         "--retention",
         "4320h",
     ]
