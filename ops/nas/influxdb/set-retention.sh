@@ -53,22 +53,41 @@ else
 fi
 
 echo "Updating InfluxDB bucket '$BUCKET' in org '$ORG' to retention $RETENTION (container: $CONTAINER)..."
+# Docker exec does not inherit the host's Influx credentials. Forward the
+# configured token as the CLI's standard INFLUX_TOKEN via a mode-600 temporary
+# env file, so the secret itself is not exposed in process listings. Keep
+# compatibility with a preconfigured CLI context for manual calls without one.
+if [[ -n "${TANKAPP_INFLUX_TOKEN:-}" ]]; then
+  umask 077
+  influx_auth_env="$(mktemp)"
+  printf 'INFLUX_TOKEN=%s\n' "$TANKAPP_INFLUX_TOKEN" >"$influx_auth_env"
+  trap 'rm -f "$influx_auth_env"' EXIT
+fi
+
+influx() {
+  if [[ -n "${influx_auth_env:-}" ]]; then
+    docker exec --env-file "$influx_auth_env" "$CONTAINER" influx "$@"
+  else
+    docker exec "$CONTAINER" influx "$@"
+  fi
+}
+
 # `influx bucket update` accepts a bucket ID, not an org. Resolve the ID with
 # the org-scoped list command first (the CLI's JSON mode is stable across versions).
-bucket_json="$(docker exec "$CONTAINER" influx bucket list --org "$ORG" --name "$BUCKET" --json)"
+bucket_json="$(influx bucket list --org "$ORG" --name "$BUCKET" --json)"
 bucket_id="$(python3 -c 'import json, sys; rows=json.load(sys.stdin); matches=[row for row in rows if row.get("name")==sys.argv[1]]; print(matches[0]["id"] if len(matches)==1 else "")' "$BUCKET" <<<"$bucket_json")"
 if [[ -z "$bucket_id" ]]; then
   echo "Expected exactly one bucket named '$BUCKET' in org '$ORG'; refusing to update." >&2
   exit 1
 fi
-docker exec "$CONTAINER" influx bucket update --id "$bucket_id" --retention "$RETENTION"
+influx bucket update --id "$bucket_id" --retention "$RETENTION"
 
 # Retention schedules expiry; it does not guarantee that existing expired
 # points disappear during this invocation. Explicitly delete them now as well.
 hours="${RETENTION%h}"
 cutoff="$(date -u -d "$hours hours ago" '+%Y-%m-%dT%H:%M:%SZ')"
 echo "Deleting existing points older than $cutoff from bucket '$BUCKET'..."
-docker exec "$CONTAINER" influx delete \
+influx delete \
   --org "$ORG" --bucket "$BUCKET" \
   --start 1970-01-01T00:00:00Z --stop "$cutoff"
 echo "Done. Retention is active and currently expired points were submitted for deletion."
