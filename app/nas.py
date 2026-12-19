@@ -6,11 +6,14 @@ import os
 import subprocess
 from pathlib import Path
 from urllib.parse import urlsplit
+from zoneinfo import ZoneInfo
 
 import tankapp
 import export_influx as influx
-from polling_plan import atomic_json, validate_sets
+from polling_plan import atomic_json, collector_lock, validate_sets
 from .config import ROOT
+
+ARCHIVE_RETENTION_DAYS = 180
 
 
 def _robust_json_load(path: Path) -> dict:
@@ -46,6 +49,42 @@ def _robust_json_load(path: Path) -> dict:
     raise ValueError(
         f"{path}: ungültiges JSON/Encoding (utf-8 erwartet, auch latin1 versucht)"
     )
+
+
+def _prune_historical_storage(
+    archive_dir: Path, runtime_dir: Path, uid: int, gid: int
+) -> dict:
+    """Keep only the rolling 180-day source archive/cache and move its sync floor."""
+    cutoff = dt.datetime.now(ZoneInfo("Europe/Berlin")).date() - dt.timedelta(
+        days=ARCHIVE_RETENTION_DAYS
+    )
+    state_dirs = (
+        runtime_dir / "jobs" / "archive-sync",
+        archive_dir / ".sync",
+    )
+    for state_dir in state_dirs:
+        state_path = state_dir / "state.json"
+        state_dir.mkdir(parents=True, exist_ok=True)
+        with collector_lock(state_dir, label="Archiv-Retention"):
+            state = _robust_json_load(state_path) if state_path.exists() else {}
+            if not isinstance(state, dict):
+                raise ValueError("Archiv-Sync-Zustand ist ungültig; nichts bereinigt.")
+            state.update(
+                archive_since=str(cutoff),
+                archive_retention_days=ARCHIVE_RETENTION_DAYS,
+            )
+            atomic_json(state_path, state)
+            if hasattr(os, "geteuid") and os.geteuid() == 0:
+                os.chown(state_dir, uid, gid)
+                os.chown(state_path, uid, gid)
+                os.chown(state_dir / ".collector.lock", uid, gid)
+    raw_removed = tankapp.prune_history_archive(archive_dir, cutoff)
+    cache_removed = tankapp.prune_archive_cache(runtime_dir / "archive-cache", cutoff)
+    return {
+        "cutoff": cutoff,
+        "raw_removed": raw_removed,
+        "cache_removed": cache_removed,
+    }
 
 
 def _warn_if_model_job_active(runtime_dir: Path) -> None:
@@ -123,7 +162,14 @@ def up(args):
         raise ValueError(
             "InfluxDB-URL muss aus dem App-Container erreichbar sein: NAS-LAN-Adresse statt localhost verwenden."
         )
-    port, days = int(chosen("port", 1355)), int(chosen("history_days", 365))
+    port = int(chosen("port", 1355))
+    requested_history_days = int(chosen("history_days", ARCHIVE_RETENTION_DAYS))
+    days = ARCHIVE_RETENTION_DAYS
+    if requested_history_days != days:
+        print(
+            f"NAS-Archiv-Aufbewahrung ist auf {days} Tage begrenzt "
+            f"(bisher/angefordert: {requested_history_days})."
+        )
     fuels = str(chosen("model_fuels", "e10"))
     default_uid = os.environ.get(
         "SUDO_UID", str(os.getuid() if hasattr(os, "getuid") else 1000)
@@ -168,6 +214,16 @@ def up(args):
         path.mkdir(parents=True, exist_ok=True)
         if not existed and hasattr(os, "geteuid") and os.geteuid() == 0:
             os.chown(path, uid, gid)
+
+    cleanup = _prune_historical_storage(
+        paths["archive_dir"], paths["runtime_dir"], uid, gid
+    )
+    print(
+        f"Archiv bereinigt: Dateien vor {cleanup['cutoff']} entfernt "
+        f"(Rohdaten: {cleanup['raw_removed']}, Cache: {cleanup['cache_removed']}); "
+        f"behalten werden {ARCHIVE_RETENTION_DAYS} Tage."
+    )
+
     if not access:
         netrc.parent.mkdir(parents=True, exist_ok=True)
         if not netrc.exists():

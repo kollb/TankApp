@@ -70,7 +70,7 @@ Auf Unraid typisch:
 |---|---|---|---|---|
 | `/mnt/user/appdata/tankapp` (Code + `data/runtime`) | **SSD** | `runtime/jobs/*.json`, `runtime/jobs/*.log` (500 Zeilen), `runtime/engine/current.json` (Prognosen), `runtime/selection/current.json`, `runtime/feedback/store.json` (Belege, Episoden, Wallet), `runtime/collector/heartbeat.json`, `runtime/training/*.csv.gz`, `runtime/backtest-cache/`, `runtime/archive-cache/`, `data/nas-settings.json` | klein (10–200 MB) | sehr häufig (jede API-Anfrage liest `current.json`, Jobs schreiben Logs) |
 | Docker Volume `tankapp_influxdb_data` | **SSD** (unter `/mnt/user/appdata` bzw. Docker-Default) | InfluxDB Bucket `tankapp`: Measurement `prices` (pro Station 1 Punkt/5 min, bis zu 3 Fuel-Felder) + `collector_status` | **3,38 GB** gemessen | **sehr häufig**: `/api/v1/stations` alle 30 s (letzte 2 Tage), `/api/v1/health` alle 60 s (Collector-Status), `/api/v1/overview` alle 30 s (Tageskurve 24 h), Heatmap bis 12 Wochen (84 Tage) on-the-fly, Modell-Export letzte 120 Tage täglich |
-| `/mnt/user/data/tankapp` (`--archive-dir`) | **HDD** | Roharchiv nationale Tagesdateien (mehrere GB, 365 Tage Standard) | groß (GB) | **selten**: bei Start + stündlich `history-sync` (State liegt auf SSD, damit HDD im Sleep bleiben kann), sowie beim täglichen Modell-Lauf (liest Archiv, wenn Live-Abdeckung < 90 Tage) |
+| `/mnt/user/data/tankapp` (`--archive-dir`) | **HDD** | Roharchiv nationale Tagesdateien (rollende 180 Tage) | groß (GB) | **selten**: bei Start + stündlich `history-sync` (State liegt auf SSD, damit HDD im Sleep bleiben kann), sowie beim täglichen Modell-Lauf (liest Archiv, wenn Live-Abdeckung < 90 Tage) |
 | `polling.json`, `influx.env`, `netrc` | SSD (bind-mount read-only) | private Konfiguration | winzig | nur beim Start |
 
 **Also: Nein, nicht alles persistent nur in Influx.** Influx hält nur die Live-Preise und den Collector-Herzschlag. Die persönliche Bilanz (Belege), Prognosen, Selektion, Job-Stände und das Roharchiv liegen außerhalb.
@@ -99,7 +99,7 @@ Wer SSD-Platz sparen muss:
 
 3. **Cache leeren**: `runtime/backtest-cache/` darf jederzeit gelöscht werden (nächster Lauf rechnet neu). `runtime/archive-cache/` ebenfalls.
 
-4. **Prune statt Downsampling**: `data-tools/prune_influx.py --older-than-days 365` löscht alte Punkte über die Influx-Delete-API (`--dry-run` zeigt vorher, was ginge; Default 365 Tage), ohne das Volume zu bewegen — die HDD bleibt schlafend, nur die SSD wird kleiner. Aufruf und Grenzen: [BETRIEB.md](BETRIEB.md#speichermanagement-pi-shm--nas-ssdhdd). Ein echtes Downsampling (stündliche Mittelwerte ab 120 Tagen) bleibt **nicht** gebaut: Der Modell-Export nutzt die letzten 120 Tage roh, ältere Daten gehen bei Bedarf aus dem Archiv nach.
+4. **Prune statt Downsampling**: `nas-up` begrenzt Influx und Roharchiv auf 180 Tage. Die Retention setzt den Influx-Delete-Auftrag; alte Rohdateien und zugehörige Archiv-Caches werden gelöscht, der Sync-Watermark wird mitverschoben, damit sie nicht wieder geladen werden. Der Backup-Bestand bleibt separat. Ein echtes Downsampling (stündliche Mittelwerte ab 120 Tagen) bleibt **nicht** gebaut: Der Modell-Export nutzt die letzten 120 Tage roh.
 
 ### Wenn Influx doch auf HDD soll
 

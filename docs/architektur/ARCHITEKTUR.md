@@ -37,7 +37,7 @@
 
 ```text
 Tankerkönig prices.php → Pi: Collector/RAM/Uploader → NAS: InfluxDB
-Tankerkönig Archiv ────────────────────────────────→ NAS: Preise + Stationen (≥1 Jahr)
+Tankerkönig Archiv ────────────────────────────────→ NAS: Preise + Stationen (180 Tage rollend)
                                                     │
                           NAS: Aufbereitung/Fits → API + Web-GUI (1355)
                                                     │
@@ -58,7 +58,7 @@ Produktprinzip: Aus Prognose-Quantilen wird eine Entscheidung mit Kalibrierungsa
 | Heartbeat | **Pi: tmpfs** `meta/heartbeat.json` → InfluxDB `collector_status` | **B3.11** Livestatus ans NAS |
 | Langzeit-Speicher | **NAS: InfluxDB (Docker)** | Retention 180 Tage (4320h); bestehende Buckets per `set-retention.sh`, siehe SPEICHER.md |
 | Hosting API + Web-GUI | **NAS** | Gemeinsamer Daten-/App-Server |
-| Archiv für Engine | **NAS: komprimierte Tagesdateien, ≥1 Jahr** | Automatischer Sync stündlich |
+| Archiv für Engine | **NAS: komprimierte Tagesdateien, 180 Tage rollend** | Automatischer Sync stündlich, bereinigt ältere Tage samt Sync-Watermark |
 | Engine-Fits, Backtests, ACI, Decision-Kalibrierung, Selektion | **NAS (oder PC per WOL)** | Pi bleibt Collector/Uploader |
 | Episode-/Snapshot-/Fill-Log | NAS Tabelle | Advice-Settlement getrennt von Wallet |
 | 24/7-Zugang + Ausfall-GUI | **RP2/Pi: Port 8000** | proxyt das NAS, zeigt sonst Live-Preise + gecachte Prognosen → [RP2.md](../betrieb/RP2.md) |
@@ -235,7 +235,7 @@ Watermark bleibt gemerkt).
 
 - `tankapp.py history-sync` bei Start und stündlich, lädt Preis-/Stations-Tagesdateien bis gestern, holt Lücken nach
 - State/Sperre in Runtime (SSD), damit HDD im Sleep bleiben kann
-- Umfang Standard 365 Tage, via `--history-days 730` erweiterbar
+- Rollende Aufbewahrung: 180 Tage; `nas-up` entfernt ältere Preis-/Stationsdateien und Archiv-Caches, Sync setzt am Retentionsbeginn fort
 
 ### Modelle
 

@@ -327,7 +327,7 @@ python3 tankapp.py nas-up --archive-dir /srv/tankapp/archive --runtime-dir /srv/
 
 Ohne Optionen: Archiv `data/raw`, Runtime `data/runtime` im Checkout, nicht im Container.
 
-Start und Updates bleiben derselbe Befehl, merkt sich Pfade in `data/nas-settings.json`, setzt vor dem App-Deploy die Influx-Retention auf 180 Tage und löscht ältere Punkte aus dem Bucket, baut dann das Image neu. Der Roharchiv-Ordner bleibt erhalten: Er dient zum Nachfüllen der letzten Modell-/Lückenfenster und wird durch Influx-Retention nicht verändert. Nach Austausch privater Dateien wiederholen (read-only bind mount).
+Start und Updates bleiben derselbe Befehl, merkt sich Pfade in `data/nas-settings.json`, setzt vor dem App-Deploy die Influx-Retention auf 180 Tage und löscht ältere Punkte aus dem Bucket. Zusätzlich entfernt es aus dem Roharchiv Preis-/Stationsdateien sowie abgeleitete Archiv-Caches vor dem rollenden 180-Tage-Fenster und verschiebt den Sync-Watermark, damit diese Daten nicht zurückgeladen werden. Das Fenster reicht für das 120-Tage-Modellfenster plus Reserve. Backups werden nicht automatisch verändert. Danach baut `nas-up` das Image neu. Nach Austausch privater Dateien wiederholen (read-only bind mount).
 
 Nur Heimnetz/VPN, keine Portfreigabe ins Internet, TLS via NAS Reverse Proxy.
 
@@ -403,7 +403,7 @@ Pfade sind interne Variablen, keine Einstellungen.
 
 Keinen zusätzlichen cron einrichten, gebündelter Dienst übernimmt Zeitplanung. Bereits eingerichtete history-sync/model cron deaktivieren. history-sync bleibt als Einzelwerkzeug.
 
-Archivumfang Standard 365 Tage, für 730: `--history-days 730`. Genug Speicher (nationale Tagesdateien). Modelle verwenden kleineren Ausschnitt (42 Tage Training, 120 Tage Export).
+`nas-up` hält das nationale Roharchiv auf 180 rollenden Tagen und löscht ältere Preis-/Stationsdateien plus alte Archiv-Caches. Der Sync-Watermark wird mitverschoben, damit gelöschte Dateien nicht wieder nachgeladen werden. Modelle verwenden daraus höchstens die letzten 120 Tage.
 
 Modellumfang: zunächst e10, bei Bedarf `--model-fuels e10,e5,diesel`.
 

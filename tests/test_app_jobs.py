@@ -295,7 +295,15 @@ def test_nas_up_reuses_influx_and_mounts_secrets_read_only(
     assert "TANKAPP_INFLUX_TOKEN" not in env
     stored = (tmp_path / "data/nas-settings.json").read_text()
     assert "private-token" not in stored
-    assert json.loads(stored)["history_days"] == 365
+    assert json.loads(stored)["history_days"] == 180
+    archive_state = json.loads(
+        (tmp_path / "data/runtime/jobs/archive-sync/state.json").read_text()
+    )
+    assert archive_state["archive_retention_days"] == 180
+    standalone_state = json.loads(
+        (model_setup.archive / ".sync/state.json").read_text()
+    )
+    assert standalone_state["archive_retention_days"] == 180
     assert model_setup.polling.read_text().count(UID) == 2  # no active-set changes
 
 
