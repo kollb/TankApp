@@ -5,6 +5,7 @@ import { describe, expect, it, vi } from "vitest";
 import type { ApexOptions } from "apexcharts";
 import type { ForecastResponse, ModelHistoryPointsResponse } from "../../api/types";
 import { M3_CHART_COLORS } from "../../components/charts";
+import { compressNight } from "../../components/charts/nightCompression";
 import { ForecastVsActualChart } from "./ForecastVsActualChart";
 
 const capture = vi.hoisted(() => ({ props: null as null | { series: ApexOptions["series"]; options: ApexOptions } }));
@@ -15,14 +16,10 @@ vi.mock("../../components/charts", async (importOriginal) => {
 
 const origin = "2026-11-29T09:00:00Z";
 const iso = (hours: number) => new Date(Date.parse(origin) + hours * 3600_000).toISOString();
-const visibleHours = (timestamps: string[]) => timestamps.filter((timestamp) => {
-  const hour = Number(new Intl.DateTimeFormat("en-GB", { timeZone: "Europe/Berlin", hour: "2-digit", hourCycle: "h23" }).formatToParts(new Date(timestamp)).find((part) => part.type === "hour")?.value);
-  return hour >= 6;
-});
 const chartPointCount = (timestamps: string[]) => {
-  const visible = visibleHours(timestamps);
   const day = (timestamp: string) => new Intl.DateTimeFormat("en-CA", { timeZone: "Europe/Berlin", year: "numeric", month: "2-digit", day: "2-digit" }).format(new Date(timestamp));
-  return visible.length + visible.slice(1).filter((timestamp, index) => day(timestamp) !== day(visible[index])).length;
+  // Night hours are no longer dropped, but a null break is inserted at day boundaries.
+  return timestamps.length + timestamps.slice(1).filter((timestamp, index) => day(timestamp) !== day(timestamps[index])).length;
 };
 
 async function renderForecast(forecast: ForecastResponse) {
@@ -74,7 +71,7 @@ describe("Prognose vs. Ist: blaue Median-Linie bleibt sichtbar", () => {
 
     const startLabel = props.options.annotations?.xaxis?.map((item) => item.label?.text ?? "") ?? [];
     expect(startLabel).toContain("Prognosestart");
-    const originMarker = props.options.annotations?.points?.find((item) => item.x === Date.parse(origin));
+    const originMarker = props.options.annotations?.points?.find((item) => item.x === compressNight(Date.parse(origin)));
     expect(originMarker).toBeTruthy();
     const discrete = props.options.markers?.discrete ?? [];
     expect(discrete.some((item) => item.seriesIndex === forecastIndex && item.size >= 4)).toBe(true);
@@ -105,7 +102,9 @@ it("zeigt historische und spätere Messungen sowie alle Medianpunkte in jedem Ho
       const list = capture.props!.series as Array<{ name: string; data: Array<{ x: number; y: unknown }> }>;
       const actual = list.find((s) => s.name === "Ist-Preis")!;
       const median = list.find((s) => s.name === "Prognose (Median)")!;
-      expect(actual.data.map((p) => p.x)).toEqual(visibleHours([iso(-2), iso(1), iso(2)]).map(Date.parse));
+      // All points remain (night compressed, not dropped); day-boundary null breaks apply.
+      expect(actual.data.map((p) => p.x)).toHaveLength(3);
+      expect(actual.data.map((p) => p.y)).toEqual([1.75, 1.72, 1.73]);
       expect(median.data).toHaveLength(chartPointCount(Array.from({ length: count }, (_, i) => iso(i))));
       const bandIndex = list.findIndex((s) => s.name === "95-%-Band");
       const actualIndex = list.indexOf(actual);
@@ -125,7 +124,7 @@ it("zeigt historische und spätere Messungen sowie alle Medianpunkte in jedem Ho
   }
 });
 
-it("blendet lokal 00:00–05:59 aus, zeigt 06:00 und lässt die Eingabedaten unangetastet", async () => {
+it("komprimiert lokal 00:00–05:59 auf der X-Achse, behält alle Punkte und lässt die Eingabedaten unangetastet", async () => {
   const host = document.createElement("div");
   document.body.append(host);
   const root = createRoot(host);
@@ -135,12 +134,20 @@ it("blendet lokal 00:00–05:59 aus, zeigt 06:00 und lässt die Eingabedaten una
   try {
     await act(async () => root.render(<ForecastVsActualChart forecast={{ origin: timestamps[0], points: source }} />));
     const list = capture.props!.series as Array<{ name: string; data: Array<{ x: number }> }>;
-    expect(list.find((item) => item.name === "Prognose (Median)")!.data.map((point) => point.x))
-      .toEqual([Date.parse(timestamps[2])]);
-    expect(list.find((item) => item.name === "Ist-Preis")!.data.map((point) => point.x))
-      .toEqual([Date.parse(timestamps[2])]);
+    const xs = list.find((item) => item.name === "Prognose (Median)")!.data.map((point) => point.x);
+    const actualXs = list.find((item) => item.name === "Ist-Preis")!.data.map((point) => point.x);
+    // No points dropped.
+    expect(xs).toHaveLength(3);
+    expect(actualXs).toHaveLength(3);
+    // Night window is compressed: the 2-hour span (04:00-06:00 Berlin) is much
+    // smaller than the real 2-hour gap in ms.
+    const realSpan = Date.parse(timestamps[2]) - Date.parse(timestamps[0]);
+    const displaySpan = xs[2] - xs[0];
+    expect(displaySpan).toBeGreaterThan(0);
+    expect(displaySpan).toBeLessThan(realSpan / 2);
+    // Source data untouched.
     expect(source).toHaveLength(3);
-    expect(capture.props!.options.annotations?.xaxis).toEqual([]);
+    expect(source[0].timestamp).toBe(timestamps[0]);
   } finally {
     await act(async () => root.unmount());
     host.remove();

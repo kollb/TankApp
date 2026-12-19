@@ -15,6 +15,7 @@ import {
   computeHistoryStats,
   M3_CHART_COLORS,
 } from "../../components/charts";
+import { compressNight, expandNight } from "../../components/charts/nightCompression";
 import { M3Card, SegmentedButton } from "../../components/ui/index";
 import { useAppContext } from "../../state/AppContext";
 import { ageLabel, centsPerLiter, clockLabel, euroPerLiter, percentLabel } from "../../utils/format";
@@ -57,7 +58,7 @@ export function PriceHistoryChart({ overview, stations = [], loading = false }: 
   // die der Nutzer gewählt hat — nicht stillschweigend die erste des Sets.
   const [selectedStationId] = useState(() => readSelectedStationId());
   const [horizon, setHorizon] = useState<Horizon>("today");
-  const [todayFull24h, setTodayFull24h] = useState(false);
+
   const [showDetails, setShowDetails] = useState(false);
   const [extendedSeries, setExtendedSeries] = useState<SeriesResponse | null>(null);
   const [seriesState, setSeriesState] = useState<LoadState>("idle");
@@ -68,45 +69,6 @@ export function PriceHistoryChart({ overview, stations = [], loading = false }: 
     return () => globalThis.clearInterval(timer);
   }, []);
   const [forecast, setForecast] = useState<ForecastResponse | null>(null);
-
-  const currentBerlinHour = useMemo(() => {
-    try {
-      const parts = new Intl.DateTimeFormat("de-DE", {
-        timeZone: "Europe/Berlin",
-        hour: "numeric",
-        hour12: false,
-      }).formatToParts(new Date());
-      const h = Number(parts.find((p) => p.type === "hour")?.value);
-      return Number.isFinite(h) ? h : 12;
-    } catch {
-      return 12;
-    }
-  }, []);
-
-  const berlin6amToday = useMemo(() => {
-    try {
-      const now = new Date();
-      const datePart = new Intl.DateTimeFormat("en-CA", {
-        timeZone: "Europe/Berlin",
-        year: "numeric",
-        month: "2-digit",
-        day: "2-digit",
-      }).format(now);
-      const dummy = new Date(`${datePart}T06:00:00Z`);
-      const h = Number(
-        new Intl.DateTimeFormat("de-DE", {
-          timeZone: "Europe/Berlin",
-          hour: "numeric",
-          hour12: false,
-        })
-          .formatToParts(dummy)
-          .find((p) => p.type === "hour")?.value ?? 6,
-      );
-      return dummy.getTime() - (h - 6) * 3600_000;
-    } catch {
-      return Date.now() - 14 * 3600_000;
-    }
-  }, []);
 
   // P0 (IST-Preise in Charts): Ist-Verlauf und Prognose gehören zur
   // **selben** Station. Vorher fiel der Identitäts-Lookup still auf
@@ -216,7 +178,7 @@ export function PriceHistoryChart({ overview, stations = [], loading = false }: 
   const dayStation = typeof daySeries?.station_id === "string" ? daySeries.station_id : "";
   const dayMismatch = Boolean(preferredStationId && dayStation && dayStation !== preferredStationId);
 
-  const activeActualPoints = useMemo(
+  const activeActualPointsReal = useMemo(
     () =>
       actualPointsFor(
         horizon,
@@ -224,6 +186,12 @@ export function PriceHistoryChart({ overview, stations = [], loading = false }: 
         horizon === "today" || dayMismatch ? null : extendedSeries?.points,
       ),
     [horizon, dayMismatch, daySeries?.points, extendedSeries?.points],
+  );
+  // Display x-axis compresses 00:00–06:00 Berlin so the night window takes little space.
+  // Real timestamps stay intact for gap/phase/stat calculations.
+  const activeActualPoints = useMemo(
+    () => activeActualPointsReal.map((p) => ({ ...p, x: compressNight(p.x) })),
+    [activeActualPointsReal],
   );
 
   const forecastHorizon = FORECAST_HORIZON_HOURS[horizon];
@@ -247,14 +215,19 @@ export function PriceHistoryChart({ overview, stations = [], loading = false }: 
       }
     }
     const fromCurve = forecastSeries(sliced);
-    if (fromCurve.median.length > 0) return fromCurve;
+    if (fromCurve.median.length > 0) {
+      return {
+        median: fromCurve.median.map((p) => ({ ...p, x: compressNight(p.x) })),
+        band: fromCurve.band.map((p) => ({ ...p, x: compressNight(p.x) })),
+      };
+    }
     // Ohne Kurve: nur die echten Entscheidungsfenster, nie eine erfundene Linie.
     const windows =
       horizon === "today"
         ? overview?.decide?.windows_today ?? overview?.decide?.windows_week
         : overview?.decide?.windows_week ?? overview?.decide?.windows_today;
     return {
-      median: windowForecast(windows, nowMs, forecastHorizon),
+      median: windowForecast(windows, nowMs, forecastHorizon).map((p) => ({ ...p, x: compressNight(p.x) })),
       band: [] as Array<{ x: number; y: [number, number] }>,
     };
   }, [
@@ -276,9 +249,29 @@ export function PriceHistoryChart({ overview, stations = [], loading = false }: 
     () => chartWindow(activeActualPoints, forecastData),
     [activeActualPoints, forecastData],
   );
+  // Gap/phase semantics are about real elapsed time, not display distance.
+  const realForecastForGaps = useMemo(() => {
+    // Rebuild a real-time forecast series for gap reporting only.
+    const candidates =
+      horizon === "today"
+        ? [forecast?.points, forecast?.points_3d, forecast?.points_7d]
+        : horizon === "3d"
+          ? [forecast?.points_3d, forecast?.points_7d, forecast?.points]
+          : [forecast?.points_7d, forecast?.points_3d, forecast?.points];
+    const modelMs = Date.parse(forecast?.origin || forecast?.published_at || forecast?.generated_at || "");
+    const startMs = Number.isFinite(modelMs) && modelMs <= nowMs ? modelMs : nowMs;
+    for (const raw of candidates) {
+      if (!raw?.length) continue;
+      const next = sliceForecastPoints(raw, startMs, FORECAST_HORIZON_HOURS[horizon] + (nowMs - startMs) / 3600_000);
+      if (next.length > 0) return forecastSeries(next);
+    }
+    return { median: [] as Array<{ x: number; y: number }>, band: [] as Array<{ x: number; y: [number, number] }> };
+  }, [forecast?.origin, forecast?.published_at, forecast?.generated_at, nowMs, forecast?.points, forecast?.points_3d, forecast?.points_7d, horizon]);
+  // Real-time window for phase/gap semantics and annotation placement logic.
+  const realWindow = useMemo(() => chartWindow(activeActualPointsReal, realForecastForGaps), [activeActualPointsReal, realForecastForGaps]);
   const gaps = useMemo(
-    () => largestGap(activeActualPoints, forecastData),
-    [activeActualPoints, forecastData],
+    () => largestGap(activeActualPointsReal, realForecastForGaps),
+    [activeActualPointsReal, realForecastForGaps],
   );
 
   const forecastMin = useMemo(() => {
@@ -329,23 +322,23 @@ export function PriceHistoryChart({ overview, stations = [], loading = false }: 
 
   const options = useMemo<ApexOptions>(() => {
     const recWindow = overview?.decide?.primary?.recommended_window;
-    const recStart = recWindow?.start ? Date.parse(recWindow.start) : NaN;
-    const recEnd = recWindow?.end ? Date.parse(recWindow.end) : NaN;
+    const recStart = recWindow?.start ? compressNight(Date.parse(recWindow.start)) : NaN;
+    const recEnd = recWindow?.end ? compressNight(Date.parse(recWindow.end)) : NaN;
     // Grün ist eine Empfehlung und darf nur die Freigabe tragen
     // (decision_ready + aktive Handlung); sonst bleibt das Fenster eine
     // neutrale Modellannahme ohne Empfehlungs-Charakter.
     const recMode = recommendationWindowMode(overview?.decide);
 
     const xaxisAnnotations: NonNullable<ApexOptions["annotations"]>["xaxis"] = [];
-    if (showDetails && window) {
+    if (showDetails && realWindow) {
       // Detailzustand: 12-Uhr-Marke je sichtbarem Tag aus dem Berliner
       // Kalender — im 7d-Modus also eine Marke pro Tag statt nur „heute“.
-      const noons = berlinNoonsBetween(window.min, window.max);
+      const noons = berlinNoonsBetween(realWindow.min, realWindow.max);
       const labelled = noons.length <= 2 ? noons : noons.slice(1, -1);
       for (const noonMs of noons) {
         const showLabel = noons.length <= 2 || labelled.includes(noonMs);
         xaxisAnnotations.push({
-          x: noonMs,
+          x: compressNight(noonMs),
           borderColor: M3_CHART_COLORS.border,
           strokeDashArray: 4,
           label: {
@@ -407,10 +400,10 @@ export function PriceHistoryChart({ overview, stations = [], loading = false }: 
     }
 
     const origin = Date.parse(forecast?.origin || forecast?.published_at || forecast?.generated_at || "");
-    for (const flag of clockFlags({ originMs: origin, nowMs, window: window ?? null })) {
+    for (const flag of clockFlags({ originMs: origin, nowMs, window: realWindow ?? null })) {
       const color = flag.role === "now" ? M3_CHART_COLORS.neutral : M3_CHART_COLORS.wait;
       xaxisAnnotations.push({
-        x: flag.x,
+        x: compressNight(flag.x),
         borderColor: color,
         strokeDashArray: 4,
         label: {
@@ -473,12 +466,14 @@ export function PriceHistoryChart({ overview, stations = [], loading = false }: 
     // unveränderter Preis ist eine Aussage, lange ohne Meldung eine Lücke —
     // vorher pauschal „Nachtruhe / keine Änderung“. Datenlücken nur als
     // Fläche; der Text sitzt unter dem Chart („Bestandslücke im Verlauf“).
-    for (const run of phaseRuns(activeActualPoints)) {
+    // Phasen werden in Echtzeit erkannt (Dauer/Lücke), dann für die Anzeige
+    // auf die komprimierte Nacht-Achse abgebildet.
+    for (const run of phaseRuns(activeActualPointsReal)) {
       const isGap = run.kind === "gap";
-      const layout = phaseBandLabel(run, window ?? null);
+      const layout = phaseBandLabel(run, realWindow ?? null);
       xaxisAnnotations.push({
-        x: run.start,
-        x2: run.end,
+        x: compressNight(run.start),
+        x2: compressNight(run.end),
         fillColor: isGap ? M3_CHART_COLORS.amber : M3_CHART_COLORS.neutral,
         opacity: isGap ? 0.1 : 0.08,
         borderColor: isGap ? M3_CHART_COLORS.amber : M3_CHART_COLORS.neutral,
@@ -522,12 +517,6 @@ export function PriceHistoryChart({ overview, stations = [], loading = false }: 
       ? (["straight", istCurve, "smooth"] as const)
       : ([istCurve, "smooth"] as const);
 
-    const canFocusToday = horizon === "today" && currentBerlinHour >= 10;
-    const effectiveXMin =
-      canFocusToday && !todayFull24h && window && window.max > berlin6amToday
-        ? Math.max(berlin6amToday, window.min)
-        : window?.min;
-
     return {
       chart: {
         id: "overview-price-history",
@@ -561,11 +550,22 @@ export function PriceHistoryChart({ overview, stations = [], loading = false }: 
       },
       xaxis: {
         type: "datetime",
-        min: effectiveXMin,
+        min: window?.min,
         max: window?.max,
         labels: {
           datetimeUTC: false,
           format: horizon === "today" ? "HH:mm" : "dd.MM HH:mm",
+          formatter: (value: string, timestamp?: number) => {
+            const ts = typeof timestamp === "number" && Number.isFinite(timestamp) ? timestamp : Number(value);
+            if (!Number.isFinite(ts)) return String(value ?? "");
+            const real = expandNight(ts);
+            return new Intl.DateTimeFormat("de-DE", {
+              timeZone: "Europe/Berlin",
+              ...(horizon === "today"
+                ? { hour: "2-digit", minute: "2-digit", hourCycle: "h23" as const }
+                : { day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit", hourCycle: "h23" as const }),
+            }).format(new Date(real));
+          },
         },
       },
       yaxis: {
@@ -579,7 +579,17 @@ export function PriceHistoryChart({ overview, stations = [], loading = false }: 
       },
       tooltip: {
         x: {
-          format: "dd.MM. HH:mm",
+          formatter: (value: number) => {
+            const real = expandNight(typeof value === "number" ? value : Number(value));
+            return new Intl.DateTimeFormat("de-DE", {
+              timeZone: "Europe/Berlin",
+              day: "2-digit",
+              month: "2-digit",
+              hour: "2-digit",
+              minute: "2-digit",
+              hourCycle: "h23",
+            }).format(new Date(real));
+          },
         },
         y: {
           formatter: (val: number) => euroPerLiter(val),
@@ -602,15 +612,14 @@ export function PriceHistoryChart({ overview, stations = [], loading = false }: 
     nowMs,
     overview?.decide?.primary?.station?.price_now,
     activeActualPoints,
+    activeActualPointsReal,
     forecastData,
     window,
+    realWindow,
     stats,
     horizon,
     yBounds.min,
     yBounds.max,
-    currentBerlinHour,
-    berlin6amToday,
-    todayFull24h,
     showDetails,
   ]);
 
@@ -645,9 +654,11 @@ export function PriceHistoryChart({ overview, stations = [], loading = false }: 
   const lastObservation = (() => {
     const last = activeActualPoints.at(-1);
     if (!last) return null;
-    const ageMinutes = Math.max(0, Math.round((nowMs - last.x) / 60_000));
+    const realLastMs = Date.parse(last.timestamp);
+    if (!Number.isFinite(realLastMs)) return null;
+    const ageMinutes = Math.max(0, Math.round((nowMs - realLastMs) / 60_000));
     if (ageMinutes < 120) return null;
-    return `letzte Messung ${ageLabel(new Date(last.x).toISOString(), nowMs)}`;
+    return `letzte Messung ${ageLabel(last.timestamp, nowMs)}`;
   })();
 
   const gapHint =
@@ -702,17 +713,6 @@ export function PriceHistoryChart({ overview, stations = [], loading = false }: 
           >
             {showDetails ? "Details verbergen" : "Details"}
           </button>
-          {horizon === "today" && currentBerlinHour >= 10 && (
-            <button
-              type="button"
-              className="inline-link"
-              onClick={() => setTodayFull24h((prev) => !prev)}
-              title="Zwischen Fokus ab 06:00 Uhr und vollen 24 Stunden umschalten"
-              style={{ fontSize: "11px" }}
-            >
-              {todayFull24h ? "Fokus ab 06:00" : "Volle 24h"}
-            </button>
-          )}
           <SegmentedButton
             options={HORIZON_OPTIONS}
             value={horizon}

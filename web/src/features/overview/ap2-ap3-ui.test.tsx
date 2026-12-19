@@ -246,7 +246,7 @@ describe("AP2 — Preisverlauf 3d/7d ohne Mehrtages-Lücke", () => {
     expect(host!.textContent).toContain("Prognose bleibt sichtbar");
   });
 
-  it("bietet im Tagesmodus nach 10 Uhr einen Toggle für Fokus ab 06:00 vs. volle 24h", async () => {
+  it("zeigt im Tagesmodus keinen 06:00-Fokus-Toggle mehr, weil die Nachtstunden komprimiert dargestellt werden", async () => {
     vi.spyOn(api, "get").mockImplementation(async <T,>(path: string) => {
       if (path.startsWith("forecast")) return forecastPayload() as T;
       return {} as T;
@@ -271,14 +271,9 @@ describe("AP2 — Preisverlauf 3d/7d ohne Mehrtages-Lücke", () => {
     await settle();
 
     const toggle = Array.from(host!.querySelectorAll("button")).find(
-      (btn) => btn.textContent?.includes("Volle 24h") || btn.textContent?.includes("Fokus"),
+      (btn) => btn.textContent?.includes("Volle 24h") || btn.textContent?.includes("Fokus ab 06:00"),
     );
-    if (toggle) {
-      expect(toggle.textContent).toMatch(/Volle 24h|Fokus ab 06:00/);
-      await act(async () => toggle.click());
-      await settle();
-      expect(toggle.textContent).toMatch(/Volle 24h|Fokus ab 06:00/);
-    }
+    expect(toggle).toBeUndefined();
   });
   it("behält im 95-%-Band-Modus eine sichtbare Ist-Preis-Linie (strokeWidth > 0) und nutzt im 3d-Modus points_3d", async () => {
     const requested: string[] = [];
