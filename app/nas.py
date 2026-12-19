@@ -209,6 +209,10 @@ def up(args):
         **os.environ,
         "TANKAPP_INFLUX_ORG": cfg.org,
         "TANKAPP_INFLUX_BUCKET": cfg.bucket,
+        # The retention helper runs the Influx CLI inside the DB container;
+        # Docker exec does not inherit this host process's auth environment.
+        # Pass the already-validated configured token without logging it.
+        "TANKAPP_INFLUX_TOKEN": cfg.token,
     }
     subprocess.run(
         [str(ROOT / "ops/nas/influxdb/set-retention.sh")],
