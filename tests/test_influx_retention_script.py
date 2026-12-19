@@ -12,7 +12,8 @@ def fake_docker(tmp_path):
     log = tmp_path / "docker-args"
     docker = bindir / "docker"
     docker.write_text(
-        '#!/bin/sh\nprintf \'%s\\n\' "$@" >> "$DOCKER_ARGS_LOG"\n',
+        '#!/bin/sh\nprintf \'%s\\n\' "$@" >> "$DOCKER_ARGS_LOG"\n'
+        'if [ "$1" = inspect ] && [ "${2:-}" = "${DOCKER_MISSING_CONTAINER:-}" ]; then exit 1; fi\n',
         encoding="utf-8",
     )
     docker.chmod(0o755)
@@ -42,6 +43,16 @@ def test_updates_live_bucket_with_180_day_default(tmp_path):
         "--retention",
         "4320h",
     ]
+
+
+def test_auto_detects_shared_influxdb_container_name(tmp_path):
+    env, log = fake_docker(tmp_path)
+    env["DOCKER_MISSING_CONTAINER"] = "tankapp-influxdb"
+    result = subprocess.run([str(SCRIPT)], env=env, capture_output=True, text=True)
+
+    assert result.returncode == 0, result.stderr
+    assert "Influxdb" in log.read_text(encoding="utf-8").splitlines()
+    assert result.stdout.count("container: Influxdb") == 1
 
 
 def test_accepts_custom_settings_and_rejects_invalid_retention(tmp_path):

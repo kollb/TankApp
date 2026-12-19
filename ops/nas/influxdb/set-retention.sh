@@ -4,7 +4,7 @@
 # expires data outside the retention window automatically.
 set -euo pipefail
 
-CONTAINER="${TANKAPP_INFLUX_CONTAINER:-tankapp-influxdb}"
+CONTAINER="${TANKAPP_INFLUX_CONTAINER:-}"
 ORG="${TANKAPP_INFLUX_ORG:-gtwrlab}"
 BUCKET="${TANKAPP_INFLUX_BUCKET:-tankapp}"
 RETENTION="${TANKAPP_INFLUX_RETENTION:-4320h}"
@@ -30,8 +30,23 @@ if [[ ! "$RETENTION" =~ ^[0-9]+h$ ]] || (( ${RETENTION%h} < 1 )); then
 fi
 
 command -v docker >/dev/null || { echo "docker not found; run this on the NAS host." >&2; exit 1; }
-docker inspect "$CONTAINER" >/dev/null 2>&1 || { echo "Container '$CONTAINER' not found." >&2; exit 1; }
+if [[ -n "$CONTAINER" ]]; then
+  docker inspect "$CONTAINER" >/dev/null 2>&1 || { echo "Container '$CONTAINER' not found." >&2; exit 1; }
+else
+  # Support both this repo's standalone compose name and the existing shared
+  # InfluxDB container name documented for the NAS installation.
+  for candidate in tankapp-influxdb Influxdb; do
+    if docker inspect "$candidate" >/dev/null 2>&1; then
+      CONTAINER="$candidate"
+      break
+    fi
+  done
+  [[ -n "$CONTAINER" ]] || {
+    echo "No InfluxDB container found (tried tankapp-influxdb and Influxdb). Set TANKAPP_INFLUX_CONTAINER if it has another name." >&2
+    exit 1
+  }
+fi
 
-echo "Updating InfluxDB bucket '$BUCKET' in org '$ORG' to retention $RETENTION..."
+echo "Updating InfluxDB bucket '$BUCKET' in org '$ORG' to retention $RETENTION (container: $CONTAINER)..."
 docker exec "$CONTAINER" influx bucket update --org "$ORG" --name "$BUCKET" --retention "$RETENTION"
 echo "Done. InfluxDB will automatically expire points older than this retention."

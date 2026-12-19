@@ -91,7 +91,7 @@ Wer SSD-Platz sparen muss:
    ```bash
    bash ops/nas/influxdb/set-retention.sh
    ```
-   Das aktualisiert den bestehenden Bucket `tankapp` in Org `gtwrlab` auf `4320h` (180 Tage). Für künftige **Neuinstallationen** ist derselbe Wert in `DOCKER_INFLUXDB_INIT_RETENTION` hinterlegt. Diese Init-Variable ändert bestehende Buckets nicht. Andere Frist/Org/Bucket/Container lassen sich als Positionsargumente übergeben, z. B. `bash ops/nas/influxdb/set-retention.sh 8760h gtwrlab tankapp tankapp-influxdb`.
+   Das aktualisiert den bestehenden Bucket `tankapp` in Org `gtwrlab` auf `4320h` (180 Tage). Das Skript erkennt automatisch den Container `tankapp-influxdb` oder `Influxdb`; bei einem anderen Namen `TANKAPP_INFLUX_CONTAINER` setzen. Für künftige **Neuinstallationen** ist derselbe Wert in `DOCKER_INFLUXDB_INIT_RETENTION` hinterlegt. Diese Init-Variable ändert bestehende Buckets nicht. Andere Frist/Org/Bucket/Container lassen sich als Positionsargumente übergeben, z. B. `bash ops/nas/influxdb/set-retention.sh 8760h gtwrlab tankapp tankapp-influxdb`.
 
    InfluxDB setzt die Retention automatisch durch; kein Cronjob und kein regelmäßiger Aufruf von `prune_influx.py` ist nötig. Die tatsächliche Platzrückgabe kann verzögert erfolgen, während InfluxDB abgelaufene Shards bereinigt. Retention ist keine Archivierung: vor dem Setzen prüfen, dass das Archiv vorhanden ist, und bedenken, dass es keine Live-Poll-Auflösung nachbildet.
 
