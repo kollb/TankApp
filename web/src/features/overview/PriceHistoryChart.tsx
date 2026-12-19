@@ -654,9 +654,11 @@ export function PriceHistoryChart({ overview, stations = [], loading = false }: 
   const lastObservation = (() => {
     const last = activeActualPoints.at(-1);
     if (!last) return null;
-    const ageMinutes = Math.max(0, Math.round((nowMs - last.x) / 60_000));
+    const realLastMs = Date.parse(last.timestamp);
+    if (!Number.isFinite(realLastMs)) return null;
+    const ageMinutes = Math.max(0, Math.round((nowMs - realLastMs) / 60_000));
     if (ageMinutes < 120) return null;
-    return `letzte Messung ${ageLabel(new Date(last.x).toISOString(), nowMs)}`;
+    return `letzte Messung ${ageLabel(last.timestamp, nowMs)}`;
   })();
 
   const gapHint =

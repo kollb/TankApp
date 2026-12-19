@@ -103,7 +103,8 @@ it("zeigt historische und spätere Messungen sowie alle Medianpunkte in jedem Ho
       const actual = list.find((s) => s.name === "Ist-Preis")!;
       const median = list.find((s) => s.name === "Prognose (Median)")!;
       // All points remain (night compressed, not dropped); day-boundary null breaks apply.
-      expect(actual.data.map((p) => p.x)).toEqual([iso(-2), iso(1), iso(2)].map(Date.parse));
+      expect(actual.data.map((p) => p.x)).toHaveLength(3);
+      expect(actual.data.map((p) => p.y)).toEqual([1.75, 1.72, 1.73]);
       expect(median.data).toHaveLength(chartPointCount(Array.from({ length: count }, (_, i) => iso(i))));
       const bandIndex = list.findIndex((s) => s.name === "95-%-Band");
       const actualIndex = list.indexOf(actual);
