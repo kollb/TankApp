@@ -26,13 +26,18 @@ def fake_docker(tmp_path):
 
 def test_updates_live_bucket_with_180_day_default(tmp_path):
     env, log = fake_docker(tmp_path)
+    env["DOCKER_MISSING_CONTAINER"] = "Influxdb"
     result = subprocess.run([str(SCRIPT)], env=env, capture_output=True, text=True)
 
     assert result.returncode == 0, result.stderr
     args = log.read_text(encoding="utf-8").splitlines()
-    assert args[:13] == [
+    assert args[:4] == [
         "inspect",
         "tankapp-influxdb",
+        "inspect",
+        "Influxdb",
+    ]
+    assert args[4:15] == [
         "exec",
         "tankapp-influxdb",
         "influx",
@@ -65,6 +70,15 @@ def test_updates_live_bucket_with_180_day_default(tmp_path):
     assert abs((cutoff - expected_cutoff).total_seconds()) < 5
 
 
+def test_refuses_to_guess_when_both_influxdb_containers_are_running(tmp_path):
+    env, log = fake_docker(tmp_path)
+    result = subprocess.run([str(SCRIPT)], env=env, capture_output=True, text=True)
+
+    assert result.returncode == 1
+    assert "Both tankapp-influxdb and Influxdb" in result.stderr
+    assert "update" not in log.read_text(encoding="utf-8").splitlines()
+
+
 def test_auto_detects_shared_influxdb_container_name(tmp_path):
     env, log = fake_docker(tmp_path)
     env["DOCKER_MISSING_CONTAINER"] = "tankapp-influxdb"
@@ -86,6 +100,17 @@ def test_accepts_custom_settings_and_rejects_invalid_retention(tmp_path):
     assert result.returncode == 0, result.stderr
     assert "influx-custom" in log.read_text(encoding="utf-8")
     assert "8760h" in log.read_text(encoding="utf-8")
+
+    env["TANKAPP_INFLUX_ORG"] = "custom-org"
+    env["TANKAPP_INFLUX_BUCKET"] = "custom-bucket"
+    env["DOCKER_MISSING_CONTAINER"] = "Influxdb"
+    env_log = tmp_path / "env-docker-args"
+    env["DOCKER_ARGS_LOG"] = str(env_log)
+    configured = subprocess.run([str(SCRIPT)], env=env, capture_output=True, text=True)
+    assert configured.returncode == 0, configured.stderr
+    configured_args = env_log.read_text(encoding="utf-8").splitlines()
+    assert "custom-org" in configured_args
+    assert "custom-bucket" in configured_args
 
     invalid = subprocess.run(
         [str(SCRIPT), "0h"], env=env, capture_output=True, text=True

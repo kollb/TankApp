@@ -186,6 +186,7 @@ def history_sync(args, today=None):
         rolling = (
             not args.since
             and isinstance(rolling_days, int)
+            and not isinstance(rolling_days, bool)
             and 1 <= rolling_days <= 7300
         )
         if rolling:

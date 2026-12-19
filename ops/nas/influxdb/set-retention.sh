@@ -33,18 +33,23 @@ command -v docker >/dev/null || { echo "docker not found; run this on the NAS ho
 if [[ -n "$CONTAINER" ]]; then
   docker inspect "$CONTAINER" >/dev/null 2>&1 || { echo "Container '$CONTAINER' not found." >&2; exit 1; }
 else
-  # Support both this repo's standalone compose name and the existing shared
-  # InfluxDB container name documented for the NAS installation.
+  # Support both known deployment names, but never guess if both are running:
+  # the configured TankApp bucket might exist in only one of them.
+  found=()
   for candidate in tankapp-influxdb Influxdb; do
     if docker inspect "$candidate" >/dev/null 2>&1; then
-      CONTAINER="$candidate"
-      break
+      found+=("$candidate")
     fi
   done
-  [[ -n "$CONTAINER" ]] || {
+  if (( ${#found[@]} == 1 )); then
+    CONTAINER="${found[0]}"
+  elif (( ${#found[@]} > 1 )); then
+    echo "Both tankapp-influxdb and Influxdb are running. Set TANKAPP_INFLUX_CONTAINER to the one serving the configured URL." >&2
+    exit 1
+  else
     echo "No InfluxDB container found (tried tankapp-influxdb and Influxdb). Set TANKAPP_INFLUX_CONTAINER if it has another name." >&2
     exit 1
-  }
+  fi
 fi
 
 echo "Updating InfluxDB bucket '$BUCKET' in org '$ORG' to retention $RETENTION (container: $CONTAINER)..."

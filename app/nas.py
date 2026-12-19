@@ -58,10 +58,13 @@ def _prune_historical_storage(
     cutoff = dt.datetime.now(ZoneInfo("Europe/Berlin")).date() - dt.timedelta(
         days=ARCHIVE_RETENTION_DAYS
     )
-    state_dirs = (
-        runtime_dir / "jobs" / "archive-sync",
-        archive_dir / ".sync",
-    )
+    state_dirs = [runtime_dir / "jobs" / "archive-sync"]
+    # Older standalone syncs may have put their state on the archive HDD. Keep
+    # such an existing watermark in sync, but do not create new bookkeeping on
+    # the HDD for the normal App-service path (which keeps state on SSD).
+    legacy_state_dir = archive_dir / ".sync"
+    if (legacy_state_dir / "state.json").is_file():
+        state_dirs.append(legacy_state_dir)
     for state_dir in state_dirs:
         state_path = state_dir / "state.json"
         state_dir.mkdir(parents=True, exist_ok=True)
@@ -202,9 +205,15 @@ def up(args):
 
     # Ensure the existing Influx bucket is brought to the configured retention
     # before deploying the app; shortening retention also deletes old points.
+    retention_env = {
+        **os.environ,
+        "TANKAPP_INFLUX_ORG": cfg.org,
+        "TANKAPP_INFLUX_BUCKET": cfg.bucket,
+    }
     subprocess.run(
         [str(ROOT / "ops/nas/influxdb/set-retention.sh")],
         cwd=ROOT,
+        env=retention_env,
         check=True,
     )
 
