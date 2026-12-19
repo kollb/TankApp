@@ -1,4 +1,4 @@
-﻿# Abarbeitung: Belege/Bilanz entfernen, Prognose verbessern, 0-6-Uhr-Korridor
+# Abarbeitung: Belege/Bilanz entfernen, Prognose verbessern, 0-6-Uhr-Korridor
 
 > Stand: 16.12.2026 · App-Version 0.90.0
 > Arbeits-Checkliste. Kanonische Aufgabenliste bleibt `docs/planung/TODO.md`.

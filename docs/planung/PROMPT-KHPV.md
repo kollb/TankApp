@@ -5,6 +5,20 @@
 > 02.12.2026. Der Entwurf ist nicht die bestätigte Rechtslage; die App bildet
 > ihn technisch ab und erfindet keine Werte.
 
+## Inhaltsverzeichnis
+
+- [1. Ziel](#1-ziel)
+- [2. Rechtslage, die die App abbilden muss](#2-rechtslage-die-die-app-abbilden-muss)
+- [3. Ein einziges Steuerungsmodell](#3-ein-einziges-steuerungsmodell)
+- [4. Integration in den bestehenden Regime-Kalender](#4-integration-in-den-bestehenden-regime-kalender)
+- [5. Entscheidungslogik](#5-entscheidungslogik)
+- [6. API, Health und UI](#6-api-health-und-ui)
+- [7. CLI `tankapp.py khpv`](#7-cli-tankapppy-khpv)
+- [8. Optionale Formel (nur mit lizenzierten Daten)](#8-optionale-formel-nur-mit-lizenzierten-daten)
+- [9. Tests (mindestens)](#9-tests-mindestens)
+- [10. Doku](#10-doku)
+- [11. Abnahmekriterien](#11-abnahmekriterien)
+- [12. Arbeitsweise](#12-arbeitsweise)
 ## 1. Ziel
 
 Baue **eine einzige, schaltbare KHPV-Schicht** in TankApp:

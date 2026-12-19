@@ -25,6 +25,8 @@ spätere Versionen nachgeführt.
 | Dokument | Letzter angegebener Prüfstand |
 |---|---|
 | [0003-MODELL-UND-FREIGABE.md](../adr/0003-MODELL-UND-FREIGABE.md) | 0.70.0 |
+| [ABARBEITUNG-BELEGE-KORRIDOR.md](../planung/ABARBEITUNG-BELEGE-KORRIDOR.md) | 0.90.0 |
+| [ABARBEITUNG-RP2-FALLBACK.md](../planung/ABARBEITUNG-RP2-FALLBACK.md) | 0.90.0 |
 | [AB-NIVEAU.md](../referenz/AB-NIVEAU.md) | 0.89.0 |
 | [ANALYSE.md](../referenz/ANALYSE.md) | 0.80.0 |
 | [API.md](../referenz/API.md) | 0.78.0 |
