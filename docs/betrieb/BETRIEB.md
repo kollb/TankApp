@@ -327,7 +327,7 @@ python3 tankapp.py nas-up --archive-dir /srv/tankapp/archive --runtime-dir /srv/
 
 Ohne Optionen: Archiv `data/raw`, Runtime `data/runtime` im Checkout, nicht im Container.
 
-Start und Updates bleiben derselbe Befehl, merkt sich Pfade in `data/nas-settings.json`, baut Image neu. Nach Austausch privater Dateien wiederholen (read-only bind mount).
+Start und Updates bleiben derselbe Befehl, merkt sich Pfade in `data/nas-settings.json`, setzt vor dem App-Deploy die Influx-Retention auf 180 Tage und löscht ältere Punkte aus dem Bucket, baut dann das Image neu. Der Roharchiv-Ordner bleibt erhalten: Er dient zum Nachfüllen der letzten Modell-/Lückenfenster und wird durch Influx-Retention nicht verändert. Nach Austausch privater Dateien wiederholen (read-only bind mount).
 
 Nur Heimnetz/VPN, keine Portfreigabe ins Internet, TLS via NAS Reverse Proxy.
 

@@ -153,6 +153,15 @@ def up(args):
         raise ValueError(
             "Docker mit Compose v2 wird auf dem NAS benötigt. Kein Python-venv-Setup erforderlich."
         ) from None
+
+    # Ensure the existing Influx bucket is brought to the configured retention
+    # before deploying the app; shortening retention also deletes old points.
+    subprocess.run(
+        [str(ROOT / "ops/nas/influxdb/set-retention.sh")],
+        cwd=ROOT,
+        check=True,
+    )
+
     for name in ("archive_dir", "runtime_dir"):
         path = paths[name]
         existed = path.exists()

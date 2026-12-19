@@ -286,6 +286,7 @@ def test_nas_up_reuses_influx_and_mounts_secrets_read_only(
         runtime_dir=model_setup.runtime,
     )
     assert nas.up(args) == 0
+    assert calls[1][0] == [str(tmp_path / "ops/nas/influxdb/set-retention.sh")]
     up = compose_up_call(calls)
     env = up[1]["env"]
     assert calls[-1][0] == ["docker", "image", "prune", "-f"]

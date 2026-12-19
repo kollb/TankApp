@@ -87,7 +87,7 @@ Wer SSD-Platz sparen muss:
 
 1. **Retention automatisch auf 180 Tage setzen.** Das genügt für den dokumentierten 120-Tage-Modell-Export mit 60 Tagen Reserve. Ältere Live-Punkte laufen danach automatisch aus; das Tankerkönig-Archiv bleibt separat bestehen und hat Tagesauflösung, nicht 5-Minuten-Auflösung.
 
-   Auf dem NAS-Host einmalig ausführen, auch wenn InfluxDB bereits läuft:
+   Bei jedem `python3 tankapp.py nas-up` wird die Retention vor dem App-Deploy gesetzt und vorhandene ältere Punkte werden aktiv zur Löschung an InfluxDB übergeben. Das separat ausführbare Skript kann auch direkt auf dem NAS-Host verwendet werden:
    ```bash
    bash ops/nas/influxdb/set-retention.sh
    ```

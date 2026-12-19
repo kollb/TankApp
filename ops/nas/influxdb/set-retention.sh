@@ -49,4 +49,13 @@ fi
 
 echo "Updating InfluxDB bucket '$BUCKET' in org '$ORG' to retention $RETENTION (container: $CONTAINER)..."
 docker exec "$CONTAINER" influx bucket update --org "$ORG" --name "$BUCKET" --retention "$RETENTION"
-echo "Done. InfluxDB will automatically expire points older than this retention."
+
+# Retention schedules expiry; it does not guarantee that existing expired
+# points disappear during this invocation. Explicitly delete them now as well.
+hours="${RETENTION%h}"
+cutoff="$(date -u -d "$hours hours ago" '+%Y-%m-%dT%H:%M:%SZ')"
+echo "Deleting existing points older than $cutoff from bucket '$BUCKET'..."
+docker exec "$CONTAINER" influx delete \
+  --org "$ORG" --bucket "$BUCKET" \
+  --start 1970-01-01T00:00:00Z --stop "$cutoff"
+echo "Done. Retention is active and currently expired points were submitted for deletion."

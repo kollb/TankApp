@@ -1,5 +1,6 @@
 import os
 import subprocess
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -28,7 +29,8 @@ def test_updates_live_bucket_with_180_day_default(tmp_path):
     result = subprocess.run([str(SCRIPT)], env=env, capture_output=True, text=True)
 
     assert result.returncode == 0, result.stderr
-    assert log.read_text(encoding="utf-8").splitlines() == [
+    args = log.read_text(encoding="utf-8").splitlines()
+    assert args[:13] == [
         "inspect",
         "tankapp-influxdb",
         "exec",
@@ -43,6 +45,24 @@ def test_updates_live_bucket_with_180_day_default(tmp_path):
         "--retention",
         "4320h",
     ]
+    delete_at = args.index("delete")
+    assert args[delete_at - 3 : delete_at + 9] == [
+        "exec",
+        "tankapp-influxdb",
+        "influx",
+        "delete",
+        "--org",
+        "gtwrlab",
+        "--bucket",
+        "tankapp",
+        "--start",
+        "1970-01-01T00:00:00Z",
+        "--stop",
+        args[delete_at + 8],
+    ]
+    cutoff = datetime.fromisoformat(args[delete_at + 8].replace("Z", "+00:00"))
+    expected_cutoff = datetime.now(timezone.utc) - timedelta(days=180)
+    assert abs((cutoff - expected_cutoff).total_seconds()) < 5
 
 
 def test_auto_detects_shared_influxdb_container_name(tmp_path):
