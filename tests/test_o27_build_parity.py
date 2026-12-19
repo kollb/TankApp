@@ -126,7 +126,7 @@ def test_pipeline_faehrt_die_suite_im_bild():
     text = TESTS_YML.read_text(encoding="utf-8")
     start = text.index("  nas-image:")
     job = text[start:]
-    assert "docker/build-push-action@v6" in job
+    assert "docker/build-push-action@v7" in job
     assert "file: ops/nas/app/Dockerfile" in job
     assert "cache-from: type=gha,scope=nas-image" in job
     assert "Suite im Bild" in job, "der Job nennt den Nachweis nicht beim Namen"
@@ -282,4 +282,4 @@ def test_image_full_suite_is_scheduled_and_push_uses_smoke_only():
     assert (
         'python -m pytest -q -p no:cacheprovider -n auto --dist loadfile"' in scheduled
     )
-    assert "docker/build-push-action@v6" in scheduled
+    assert "docker/build-push-action@v7" in scheduled
