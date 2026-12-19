@@ -15,7 +15,7 @@ def fake_docker(tmp_path):
     docker.write_text(
         '#!/bin/sh\nprintf \'%s\\n\' "$@" >> "$DOCKER_ARGS_LOG"\n'
         'if [ "$1" = inspect ] && [ "${2:-}" = "${DOCKER_MISSING_CONTAINER:-}" ]; then exit 1; fi\n'
-        'if [ "$1" = exec ] && [ "${4:-}" = bucket ] && [ "${5:-}" = list ]; then echo \'[{"id":"bucket-id-123","name":"tankapp"}]\'; fi\n',
+        'if [ "$1" = exec ] && [ "${4:-}" = bucket ] && [ "${5:-}" = list ]; then printf \'[{"id":"bucket-id-123","name":"%s"}]\\n\' "$9"; fi\n',
         encoding="utf-8",
     )
     docker.chmod(0o755)
