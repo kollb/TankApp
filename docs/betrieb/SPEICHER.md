@@ -85,13 +85,15 @@ Influx wird **alle 30 s** gelesen (Stationspreise, Tagesstreifen, Health). Läge
 
 Wer SSD-Platz sparen muss:
 
-1. **Retention kürzen**: Standard 5 Jahre (43800 h) → 1 Jahr (8760 h) oder 180 Tage (4320 h). Die alten Preise sind über das Tankerkönig-Archiv rekonstruierbar (Tagesauflösung, nicht 5-min, aber für Modelle reicht es nach 90 Tagen Live-Polling).  
+1. **Retention automatisch auf 180 Tage setzen.** Das genügt für den dokumentierten 120-Tage-Modell-Export mit 60 Tagen Reserve. Ältere Live-Punkte laufen danach automatisch aus; das Tankerkönig-Archiv bleibt separat bestehen und hat Tagesauflösung, nicht 5-Minuten-Auflösung.
+
+   Auf dem NAS-Host einmalig ausführen, auch wenn InfluxDB bereits läuft:
    ```bash
-   # bestehendes Bucket ändern (im Influx-Container)
-   docker exec tankapp-influxdb influx bucket update --org gtwrlab --name tankapp --retention 8760h
-   # oder per API: DELETE /api/v2/delete mit start/stop
+   bash ops/nas/influxdb/set-retention.sh
    ```
-   In `ops/nas/influxdb/docker-compose.yml` ist die Retention nur beim **ersten** Start wirksam (`DOCKER_INFLUXDB_INIT_RETENTION`). Danach via CLI ändern.
+   Das aktualisiert den bestehenden Bucket `tankapp` in Org `gtwrlab` auf `4320h` (180 Tage). Für künftige **Neuinstallationen** ist derselbe Wert in `DOCKER_INFLUXDB_INIT_RETENTION` hinterlegt. Diese Init-Variable ändert bestehende Buckets nicht. Andere Frist/Org/Bucket/Container lassen sich als Positionsargumente übergeben, z. B. `bash ops/nas/influxdb/set-retention.sh 8760h gtwrlab tankapp tankapp-influxdb`.
+
+   InfluxDB setzt die Retention automatisch durch; kein Cronjob und kein regelmäßiger Aufruf von `prune_influx.py` ist nötig. Die tatsächliche Platzrückgabe kann verzögert erfolgen, während InfluxDB abgelaufene Shards bereinigt. Retention ist keine Archivierung: vor dem Setzen prüfen, dass das Archiv vorhanden ist, und bedenken, dass es keine Live-Poll-Auflösung nachbildet.
 
 2. **Backups auf HDD**: `ops/nas/backup.sh` (runtime) und Influx-Tar-Backup bereits auf HDD legen, nicht auf SSD. Cron-Ziel auf `/mnt/user/data/...` setzen.
 
@@ -107,7 +109,7 @@ Technisch möglich, aber Spindown-Ziel dann aufgeben:
 - Oder Docker-Directory generell auf HDD (Unraid Settings → Docker → Docker Directory → `/mnt/user/data/docker`) — betrifft dann alle Container.
 - Folge: HDD wacht alle 30 s auf. Wer das will, sollte in Unraid den Spindown für dieses Array deaktivieren oder ein SSD-Cache-Pool mit `prefer` nutzen (Influx bleibt auf SSD, wird aber bei Bedarf auf HDD ausgelagert).
 
-Empfehlung: **Influx auf SSD lassen**, Retention auf 1 Jahr kürzen, Backups auf HDD. So bleibt die 3,38 GB stabil statt wachsend, und die HDD kann schlafen.
+Empfehlung: **Influx auf SSD lassen**, Retention auf 180 Tage setzen, Backups auf HDD. So bleibt der Influx-Bestand begrenzt und die HDD kann schlafen.
 
 ### Feedback-Store und -Archiv: zwei Dateien, ein Vertrag (A21-B3.1)
 
@@ -153,7 +155,7 @@ Stornos und Beleg-Fingerabdruck. Betrieb und Cron-Eintrag:
 ## 4) Checkliste für den Betreiber
 
 - [ ] Pi: `collect_prices.py` aktualisieren (`git pull`), Dienst neu starten — ab dann weniger tmpfs.
-- [ ] NAS: Influx-Retention prüfen und ggf. auf 1 Jahr setzen (siehe oben).
+- [ ] NAS: Influx-Retention mit `bash ops/nas/influxdb/set-retention.sh` auf 180 Tage setzen (siehe oben).
 - [ ] Backups: `TANKAPP_BACKUP_DIR` auf HDD legen, nicht auf SSD.
 - [ ] Bei Platzmangel: `runtime/backtest-cache/` löschen, `docker system prune` für alte Images.
 - [ ] HDD-Spindown: `archive` bleibt auf HDD, `runtime` und Influx auf SSD — so wacht HDD nur stündlich + beim Modell-Lauf auf.

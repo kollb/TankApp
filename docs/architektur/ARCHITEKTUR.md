@@ -56,7 +56,7 @@ Produktprinzip: Aus Prognose-Quantilen wird eine Entscheidung mit Kalibrierungsa
 | Collector (1 Req/5min, Städte Round-Robin, 06–24) | **Pi** | 24/7 Bereitschaft |
 | Kurzzeit-Puffer | **Pi: tmpfs** `/dev/shm/tankapp` | RAM statt SD → SD-Schonung |
 | Heartbeat | **Pi: tmpfs** `meta/heartbeat.json` → InfluxDB `collector_status` | **B3.11** Livestatus ans NAS |
-| Langzeit-Speicher | **NAS: InfluxDB (Docker)** | Plattenplatz, Retention 1–5 Jahre (Default 5 Jahre, SSD-Tipp 1 Jahr, siehe SPEICHER.md) |
+| Langzeit-Speicher | **NAS: InfluxDB (Docker)** | Retention 180 Tage (4320h); bestehende Buckets per `set-retention.sh`, siehe SPEICHER.md |
 | Hosting API + Web-GUI | **NAS** | Gemeinsamer Daten-/App-Server |
 | Archiv für Engine | **NAS: komprimierte Tagesdateien, ≥1 Jahr** | Automatischer Sync stündlich |
 | Engine-Fits, Backtests, ACI, Decision-Kalibrierung, Selektion | **NAS (oder PC per WOL)** | Pi bleibt Collector/Uploader |
@@ -227,7 +227,7 @@ Watermark bleibt gemerkt).
 
 ### InfluxDB
 
-- Bucket `tankapp`, Retention 5 Jahre (43800h) beim ersten Start, danach per `influx bucket update --retention 8760h` kürzbar — SSD-Tipp 1 Jahr, Details in [SPEICHER.md](../betrieb/SPEICHER.md)
+- Bucket `tankapp`, Retention 180 Tage (4320h) beim ersten Start; bestehende Buckets per `ops/nas/influxdb/set-retention.sh` aktualisieren — Details in [SPEICHER.md](../betrieb/SPEICHER.md)
 - Least-Privilege Token: read+write nur für diesen Bucket
 - URL aus Container erreichbar: NAS-LAN-Adresse, nicht localhost
 

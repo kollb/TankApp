@@ -260,7 +260,7 @@ Wenn InfluxDB bereits läuft (z. B. `smarthome` Bucket vorhanden), **keine zweit
 ```bash
 docker ps | grep -i influx
 docker exec Influxdb influx config set-token <ADMIN-TOKEN>
-docker exec Influxdb influx bucket create --org gtwrlab --name tankapp --retention 43800h
+docker exec Influxdb influx bucket create --org gtwrlab --name tankapp --retention 4320h
 docker exec Influxdb influx auth create --org gtwrlab --read-bucket tankapp --write-bucket tankapp --description "tankapp-uploader (Pi)"
 docker exec Influxdb influx bucket list --org gtwrlab
 docker exec Influxdb influx auth list --org gtwrlab
@@ -1921,7 +1921,7 @@ Siehe ausführlich [SPEICHER.md](SPEICHER.md) — Kurzfassung:
 
 - **3,38 GB auf `/mnt/user/appdata` (SSD)**: Influx-Volume + Runtime. Auf HDD verschieben würde bedeuten: HDD wacht alle 30 s auf (Stations-Poll, Health, Overview-Tageskurve, Heatmap). Spindown wäre aus. Deshalb **Influx auf SSD lassen**, Archiv auf HDD (State liegt auf SSD, damit HDD nur bei Bedarf wacht).
 
-- **SSD sparen**: Retention von 5 Jahren (43800h) auf 1 Jahr (8760h) kürzen (`docker exec tankapp-influxdb influx bucket update --org gtwrlab --name tankapp --retention 8760h`), Backups (`ops/nas/backup.sh` + Influx-Tar) auf HDD legen, `runtime/backtest-cache/` darf jederzeit gelöscht werden, optional `data-tools/prune_influx.py --older-than-days 365` für Delete-API.
+- **SSD sparen**: Influx-Retention auf 180 Tage setzen (bestehender Bucket: `bash ops/nas/influxdb/set-retention.sh`; neue Buckets erhalten den Wert aus Compose), Backups (`ops/nas/backup.sh` + Influx-Tar) auf HDD legen und `runtime/backtest-cache/` bei Bedarf löschen. InfluxDB entfernt abgelaufene Daten automatisch; ein Prune-Cronjob ist nicht nötig.
 
 Details, Befehle und HDD-Spindown-Checkliste: [SPEICHER.md](SPEICHER.md).
 
@@ -1941,7 +1941,7 @@ Beide Dienste 14 Tage unbeaufsichtigt laufen lassen; wöchentlich Betrieb & Kont
 
 - **3,38 GB auf `/mnt/user/appdata` (SSD)**: Influx-Volume + Runtime. Auf HDD verschieben würde bedeuten: HDD wacht alle 30 s auf (Stations-Poll, Health, Overview-Tageskurve, Heatmap). Spindown wäre aus. Deshalb **Influx auf SSD lassen**, Archiv auf HDD (State liegt auf SSD, damit HDD nur bei Bedarf wacht).
 
-- **SSD sparen**: Retention von 5 Jahren (43800h) auf 1 Jahr (8760h) kürzen (`docker exec tankapp-influxdb influx bucket update --org gtwrlab --name tankapp --retention 8760h`), Backups (`ops/nas/backup.sh` + Influx-Tar) auf HDD legen, `runtime/backtest-cache/` darf jederzeit gelöscht werden, optional `data-tools/prune_influx.py --older-than-days 365` für Delete-API.
+- **SSD sparen**: Influx-Retention auf 180 Tage setzen (bestehender Bucket: `bash ops/nas/influxdb/set-retention.sh`; neue Buckets erhalten den Wert aus Compose), Backups (`ops/nas/backup.sh` + Influx-Tar) auf HDD legen und `runtime/backtest-cache/` bei Bedarf löschen. InfluxDB entfernt abgelaufene Daten automatisch; ein Prune-Cronjob ist nicht nötig.
 
 Details, Befehle und HDD-Spindown-Checkliste: [SPEICHER.md](SPEICHER.md).
 

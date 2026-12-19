@@ -1,0 +1,37 @@
+#!/usr/bin/env bash
+# Set TankApp's existing InfluxDB bucket retention (default: 180 days).
+# Run on the NAS host; this updates the live bucket immediately. InfluxDB then
+# expires data outside the retention window automatically.
+set -euo pipefail
+
+CONTAINER="${TANKAPP_INFLUX_CONTAINER:-tankapp-influxdb}"
+ORG="${TANKAPP_INFLUX_ORG:-gtwrlab}"
+BUCKET="${TANKAPP_INFLUX_BUCKET:-tankapp}"
+RETENTION="${TANKAPP_INFLUX_RETENTION:-4320h}"
+
+usage() {
+  echo "Usage: $0 [retention] [org] [bucket] [container]" >&2
+  echo "Defaults: 4320h (180 days), gtwrlab, tankapp, tankapp-influxdb" >&2
+}
+
+if [[ "${1:-}" == "-h" || "${1:-}" == "--help" ]]; then
+  usage
+  exit 0
+fi
+[[ $# -le 4 ]] || { usage; exit 2; }
+RETENTION="${1:-$RETENTION}"
+ORG="${2:-$ORG}"
+BUCKET="${3:-$BUCKET}"
+CONTAINER="${4:-$CONTAINER}"
+
+if [[ ! "$RETENTION" =~ ^[0-9]+h$ ]] || (( ${RETENTION%h} < 1 )); then
+  echo "Retention must be a positive number of hours, e.g. 4320h." >&2
+  exit 2
+fi
+
+command -v docker >/dev/null || { echo "docker not found; run this on the NAS host." >&2; exit 1; }
+docker inspect "$CONTAINER" >/dev/null 2>&1 || { echo "Container '$CONTAINER' not found." >&2; exit 1; }
+
+echo "Updating InfluxDB bucket '$BUCKET' in org '$ORG' to retention $RETENTION..."
+docker exec "$CONTAINER" influx bucket update --org "$ORG" --name "$BUCKET" --retention "$RETENTION"
+echo "Done. InfluxDB will automatically expire points older than this retention."
