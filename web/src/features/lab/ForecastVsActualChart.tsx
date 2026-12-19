@@ -14,6 +14,7 @@ import {
   M3_CHART_COLORS,
   mapHistoryPoints,
 } from "../../components/charts";
+import { compressNight, expandNight } from "../../components/charts/nightCompression";
 import { M3Card, SegmentedButton } from "../../components/ui/index";
 import { euroPerLiter } from "../../utils/format";
 
@@ -67,7 +68,7 @@ function horizonRaw(
   return sliceHorizon(source?.points, 24, origin);
 }
 
-/** Keep only locally observable daytime hours; this is presentation-only. */
+/** Local calendar day key in Europe/Berlin (used to keep day boundaries visible). */
 const BERLIN_DAY_FORMAT = new Intl.DateTimeFormat("en-CA", {
   timeZone: "Europe/Berlin",
   year: "numeric",
@@ -77,16 +78,6 @@ const BERLIN_DAY_FORMAT = new Intl.DateTimeFormat("en-CA", {
 
 function berlinDay(timestamp: string): string {
   return BERLIN_DAY_FORMAT.format(new Date(timestamp));
-}
-
-function isVisibleChartHour(timestamp: string): boolean {
-  const parts = new Intl.DateTimeFormat("en-GB", {
-    timeZone: "Europe/Berlin",
-    hour: "2-digit",
-    hourCycle: "h23",
-  }).formatToParts(new Date(timestamp));
-  const hour = Number(parts.find((part) => part.type === "hour")?.value);
-  return Number.isFinite(hour) && hour >= 6;
 }
 
 type QuantilePoint = {
@@ -101,12 +92,24 @@ function isQuantilePoint(point: QuantilePoint | { x: number; y: null; timestamp:
   return !("y" in point);
 }
 
-/** Insert null breaks at local-day boundaries; never visually bridge overnight. */
-function breakOvernight<T extends { x: number }>(points: T[]): Array<T | { x: number; y: null; timestamp: string }> {
+/**
+ * Insert null breaks at local-day boundaries; never visually bridge overnight.
+ * `dayKey` reads the real (uncompressed) timestamp when provided.
+ */
+function breakOvernight<T extends { x: number; realX?: number }>(
+  points: T[],
+): Array<T | { x: number; y: null; timestamp: string }> {
   const result: Array<T | { x: number; y: null; timestamp: string }> = [];
   for (const point of points) {
-    const previous = result[result.length - 1] as T | undefined;
-    if (previous && berlinDay(new Date(previous.x).toISOString()) !== berlinDay(new Date(point.x).toISOString())) {
+    const previous = result[result.length - 1] as (T & { realX?: number }) | undefined;
+    const prevReal = (previous as { realX?: number } | undefined)?.realX ?? previous?.x;
+    const currReal = (point as { realX?: number }).realX ?? point.x;
+    if (
+      previous &&
+      typeof prevReal === "number" &&
+      typeof currReal === "number" &&
+      berlinDay(new Date(prevReal).toISOString()) !== berlinDay(new Date(currReal).toISOString())
+    ) {
       result.push({ x: previous.x + 1, y: null, timestamp: new Date(previous.x + 1).toISOString() });
     }
     result.push(point);
@@ -114,13 +117,19 @@ function breakOvernight<T extends { x: number }>(points: T[]): Array<T | { x: nu
   return result;
 }
 
+/**
+ * Map forecast points to chart coordinates. The 00:00–06:00 Berlin window is
+ * compressed on the x-axis (display only) instead of hidden, so no data is
+ * dropped and the axis keeps a small night marker.
+ */
 function mapQuantilePoints(raw: ForecastPoint[] | undefined): Array<QuantilePoint | { x: number; y: null; timestamp: string }> {
-  const visible = (raw ?? [])
+  const points = (raw ?? [])
     .map((pt) => {
-      const x = Date.parse(pt.timestamp);
-      if (!Number.isFinite(x)) return null;
+      const realX = Date.parse(pt.timestamp);
+      if (!Number.isFinite(realX)) return null;
       return {
-        x,
+        x: compressNight(realX),
+        realX,
         q50: typeof pt.q50 === "number" && Number.isFinite(pt.q50) ? pt.q50 : null,
         q025: typeof pt.q025 === "number" && Number.isFinite(pt.q025) ? pt.q025 : null,
         q975: typeof pt.q975 === "number" && Number.isFinite(pt.q975) ? pt.q975 : null,
@@ -131,9 +140,8 @@ function mapQuantilePoints(raw: ForecastPoint[] | undefined): Array<QuantilePoin
             : null,
       };
     })
-    .filter((pt): pt is NonNullable<typeof pt> => pt !== null)
-    .filter((pt) => isVisibleChartHour(new Date(pt.x).toISOString()));
-  return breakOvernight(visible);
+    .filter((pt): pt is NonNullable<typeof pt> => pt !== null);
+  return breakOvernight(points);
 }
 
 
@@ -193,13 +201,13 @@ export function ForecastVsActualChart({
     ) {
       return [];
     }
-    // Exclude 00:00–05:59 in Europe/Berlin from display only. Do not alter
-    // source actuals used by backtests or learning, and do not connect across
-    // the closed-night gap (stepLineConnect remains disabled for this chart).
-    const visible = mapHistoryPoints(observedSeries?.points, hours).filter((point) =>
-      isVisibleChartHour(point.timestamp),
-    );
-    return breakOvernight(visible);
+    // Night hours (00:00–05:59 Berlin) are compressed on the x-axis (display only).
+    // Source actuals remain unchanged; do not connect across the closed-night gap.
+    const mapped = mapHistoryPoints(observedSeries?.points, hours).map((point) => ({
+      ...point,
+      x: compressNight(point.x),
+    }));
+    return breakOvernight(mapped);
   }, [observedSeries, horizon, selectedStationId]);
 
   const observedStats = useMemo(() => computeHistoryStats(observedPoints), [observedPoints]);
@@ -302,14 +310,13 @@ export function ForecastVsActualChart({
   }, [chartSeries]);
 
   const originMs = forecast?.origin ? Date.parse(forecast.origin) : Number.NaN;
-  const originVisible = Number.isFinite(originMs) && isVisibleChartHour(new Date(originMs).toISOString());
+  const originDisplayMs = Number.isFinite(originMs) ? compressNight(originMs) : Number.NaN;
 
   const options = useMemo<ApexOptions>(() => {
     const forecastIndex = chartSeries.findIndex((s) => s.name === "Prognose (Median)");
-    const originPointIndex = originVisible ? chartModel.medianData.reduce((best, pt, idx) => {
+    const originPointIndex = Number.isFinite(originDisplayMs) ? chartModel.medianData.reduce((best, pt, idx) => {
       if (pt.y == null) return best;
-      if (best < 0 || (Number.isFinite(originMs) &&
-        Math.abs(pt.x - originMs) < Math.abs(chartModel.medianData[best].x - originMs))) return idx;
+      if (best < 0 || Math.abs(pt.x - originDisplayMs) < Math.abs(chartModel.medianData[best].x - originDisplayMs)) return idx;
       return best;
     }, -1) : -1;
     const originY =
@@ -364,10 +371,10 @@ export function ForecastVsActualChart({
             : [],
       },
       annotations: {
-        xaxis: originVisible
+        xaxis: Number.isFinite(originDisplayMs)
           ? [
               {
-                x: originMs,
+                x: originDisplayMs,
                 borderColor: M3_CHART_COLORS.wait,
                 strokeDashArray: 4,
                 label: {
@@ -382,10 +389,10 @@ export function ForecastVsActualChart({
             ]
           : [],
         points:
-          originVisible && typeof originY === "number"
+          Number.isFinite(originDisplayMs) && typeof originY === "number"
             ? [
                 {
-                  x: originMs,
+                  x: originDisplayMs,
                   y: originY,
                   marker: {
                     size: 5,
@@ -402,6 +409,17 @@ export function ForecastVsActualChart({
         labels: {
           datetimeUTC: false,
           format: horizon === "24h" ? "HH:mm" : "dd.MM HH:mm",
+          formatter: (value: string, timestamp?: number) => {
+            const ts = typeof timestamp === "number" && Number.isFinite(timestamp) ? timestamp : Number(value);
+            if (!Number.isFinite(ts)) return String(value ?? "");
+            const real = expandNight(ts);
+            return new Intl.DateTimeFormat("de-DE", {
+              timeZone: "Europe/Berlin",
+              ...(horizon === "24h"
+                ? { hour: "2-digit", minute: "2-digit", hourCycle: "h23" as const }
+                : { day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit", hourCycle: "h23" as const }),
+            }).format(new Date(real));
+          },
         },
       },
       yaxis: {
@@ -414,7 +432,19 @@ export function ForecastVsActualChart({
         },
       },
       tooltip: {
-        x: { format: "dd.MM. HH:mm" },
+        x: {
+          formatter: (value: number) => {
+            const real = expandNight(typeof value === "number" ? value : Number(value));
+            return new Intl.DateTimeFormat("de-DE", {
+              timeZone: "Europe/Berlin",
+              day: "2-digit",
+              month: "2-digit",
+              hour: "2-digit",
+              minute: "2-digit",
+              hourCycle: "h23",
+            }).format(new Date(real));
+          },
+        },
         y: { formatter: (val: number) => euroPerLiter(val) },
       },
       legend: {
@@ -423,7 +453,7 @@ export function ForecastVsActualChart({
         horizontalAlign: "right",
       },
     };
-  }, [horizon, yBounds.min, yBounds.max, originMs, originVisible, chartSeries, chartModel]);
+  }, [horizon, yBounds.min, yBounds.max, originDisplayMs, chartSeries, chartModel]);
 
   return (
     <M3Card
