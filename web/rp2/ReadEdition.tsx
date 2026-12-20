@@ -32,6 +32,7 @@ import {
 } from "../src/rp2/readModel";
 import { BottomSheet } from "../src/components/BottomSheet";
 import { ApexChart } from "../src/components/charts";
+import { compressNight, expandNight } from "../src/components/charts/nightCompression";
 
 // Deliberately a separate contract: no NAS decision hooks, writes or service
 // worker. A Pi tab stays pi-v1 even after the NAS becomes ready again.
@@ -853,7 +854,15 @@ export function PriceSparkline({ series }: { series: Series }) {
     () => priceChartModel(hours, series.window, series.day),
     [hours, series.window, series.day],
   );
-  const { start, end, points: chartPoints, hasDrawableData, hasError } = chartModel;
+  const { start, end, points: realChartPoints, hasDrawableData, hasError } = chartModel;
+  // Wie in der NAS-GUI: 00–06 Uhr Berliner Ortszeit beanspruchen nur
+  // 30 Minuten auf der Anzeigeachse. Datenwerte und Tooltip-Zeit bleiben real.
+  const chartPoints = useMemo(
+    () => realChartPoints.map((point) => ({ ...point, x: compressNight(point.x) })),
+    [realChartPoints],
+  );
+  const displayStart = start === undefined ? undefined : compressNight(start);
+  const displayEnd = end === undefined ? undefined : compressNight(end);
   const hasSinglePoint = hasDrawableData && chartPoints.length === 1;
   const pointTimes = useMemo(
     () => hasDrawableData ? chartPoints.map((point) => point.x) : [],
@@ -980,17 +989,18 @@ export function PriceSparkline({ series }: { series: Series }) {
     xaxis: {
       // Numerische Epoch-Werte vermeiden bei dieser Apex-Version das
       // Datetime-spezifische Verwerfen des letzten Labels. Die Formatierung
-      // und alle Punkte bleiben absolute Ortszeiten.
+      // und Tooltip/Tick-Beschriftung bleibt in absoluten Ortszeiten.
       type: "numeric",
-      min: start,
-      max: end,
+      min: displayStart,
+      max: displayEnd,
       tickAmount: Math.max(1, Math.ceil((hours.length - 1) / tickInterval)),
       labels: {
         show: hasDrawableData,
         datetimeUTC: false,
         style: { fontSize: `${tickFontSize}px` },
         formatter: (value: string | number) => {
-          const tickTime = typeof value === "number" ? value : Date.parse(value);
+          const displayTickTime = typeof value === "number" ? value : Date.parse(value);
+          const tickTime = expandNight(displayTickTime);
           if (start === undefined || !Number.isFinite(tickTime) || !hours.length) return "";
           // Apex übergibt tickAmount+1 Scale-Ticks einschließlich beider
           // Fenstergrenzen; opts.i zählt diese Ticks, nicht die Stundenzellen.
