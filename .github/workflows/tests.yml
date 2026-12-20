@@ -51,22 +51,9 @@ jobs:
           find tests -type f \( -name 'test_*.py' -o -name '*_test.py' \) | sort | awk -v shard='${{ matrix.shard }}' '(NR-1)%3 == shard' > "$RUNNER_TEMP/test-files.txt"
           test -s "$RUNNER_TEMP/test-files.txt"
           mapfile -t files < "$RUNNER_TEMP/test-files.txt"
-          python -m pytest -q -n auto --dist loadfile "${files[@]}" 2>&1 | tee "$RUNNER_TEMP/pytest.log"
+          python -m pytest -q -n auto --dist loadfile "${files[@]}"
         env:
           OPENBLAS_NUM_THREADS: '1'
-      # Diagnose (temporär): Logs sind im abgeschotteten Sandkasten nicht
-      # abrufbar; die Check-Run-Annotationen dagegen über die API.
-      - name: Fehlgeschlagene Tests als Annotation
-        if: failure()
-        run: |
-          log="$RUNNER_TEMP/pytest.log"
-          if [ ! -f "$log" ]; then echo "kein pytest.log"; exit 0; fi
-          grep -aE '^(FAILED|ERROR) ' "$log" | head -10 | while IFS= read -r line; do
-            echo "::error title=Fehlgeschlagener Test::$line"
-          done || true
-          tail -25 "$log" | tr '\n' '~' | cut -c1-3500 | while IFS= read -r line; do
-            echo "::error title=Log-Tail::$line"
-          done
 
   web:
     runs-on: ubuntu-latest

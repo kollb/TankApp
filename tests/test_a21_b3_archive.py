@@ -397,8 +397,13 @@ def test_wiederanlauf_nach_unterbrechung_verliert_nichts(tmp_path, monkeypatch):
         raise RuntimeError("Abbruch nach Archiv-Publikation")
 
     monkeypatch.setattr(feedback, "save_store", crash)
+    # ``now=NOW`` pinnt die Retention an die Zeitachse des Tests: Ohne den
+    # Parameter rechnet ``_prune_and_archive`` mit der Wanduhr. Sobald die
+    # Wanduhr 90 Tage hinter ``NOW`` liegt, gilt auch ``first`` als alt, wird
+    # ausgelagert — der Store bleibt dann unverändert und ``save_store`` wird
+    # gar nicht erst aufgerufen (der Test meldete „DID NOT RAISE“).
     with pytest.raises(RuntimeError):
-        with locked_store(settings) as store:
+        with locked_store(settings, now=NOW) as store:
             store["fills"] = [aged, first]
 
     # Der bereits committete Bestand bleibt vollständig: aged liegt
@@ -409,7 +414,7 @@ def test_wiederanlauf_nach_unterbrechung_verliert_nichts(tmp_path, monkeypatch):
     # Wiederanlauf: derselbe Beleg wird erneut ausgelagert (er stand noch im
     # abgebrochenen Store) — keine Dublette im Archiv, der neue Beleg landet.
     monkeypatch.undo()
-    with locked_store(settings) as store:
+    with locked_store(settings, now=NOW) as store:
         store["fills"] = [aged, retry]
 
     lines = feedback_archive_path(settings).read_text(encoding="utf-8").splitlines()
