@@ -201,7 +201,7 @@ export function ForecastVsActualChart({
     ) {
       return [];
     }
-    // Night hours (00:00–05:59 Berlin) are compressed on the x-axis (display only).
+    // Night hours (00:00?05:59 Berlin) are compressed on the x-axis (display only).
     // Source actuals remain unchanged; do not connect across the closed-night gap.
     const mapped = mapHistoryPoints(observedSeries?.points, hours).map((point) => ({
       ...point,
@@ -278,7 +278,7 @@ export function ForecastVsActualChart({
       fillOpacity.push(1);
     }
 
-    // Alt-Kurve (Modellstand-Historie): eigene Median-Linie ohne Band —
+    // Alt-Kurve (Modellstand-Historie): eigene Median-Linie ohne Band ?
     // dünner und weniger stark gestrichelt als der neue Median, damit
     // Legende und Tooltip die Kurven unterscheiden.
     const comparisonData = comparisonPoints.map((p) => ({ x: p.x, y: isQuantilePoint(p) ? p.q50 : null }));

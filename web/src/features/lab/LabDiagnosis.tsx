@@ -427,21 +427,24 @@ export function LabDiagnosis({
               role="group"
               aria-label="Historie nachrechnen"
             >
-              {REPLAY_OPTIONS.map((option) => (
-                <button
-                  key={option.fromDate}
-                  type="button"
-                  className="secondary-action"
-                  disabled={
-                    jobsEnabled !== true ||
-                    replayPending !== null ||
-                    activeJobEntry?.key === "replay"
-                  }
-                  onClick={() => void startReplay(option.fromDate)}
-                >
-                  {replayPending === option.fromDate ? "Startet …" : option.label}
-                </button>
-              ))}
+              {(() => {
+                const option = REPLAY_OPTIONS[0];
+                return (
+                  <button
+                    key={option.fromDate}
+                    type="button"
+                    className="secondary-action"
+                    disabled={
+                      jobsEnabled !== true ||
+                      replayPending !== null ||
+                      activeJobEntry?.key === "replay"
+                    }
+                    onClick={() => void startReplay(option.fromDate)}
+                  >
+                    {replayPending === option.fromDate ? "Startet ?" : option.label}
+                  </button>
+                );
+              })()}
             </div>
             {replayNote && (
               <p className="muted-line" role="status" style={{ marginTop: 4, fontSize: "11px" }}>

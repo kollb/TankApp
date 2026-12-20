@@ -105,6 +105,10 @@ it("zeigt historische und spätere Messungen sowie alle Medianpunkte in jedem Ho
       // All points remain (night compressed, not dropped); day-boundary null breaks apply.
       expect(actual.data.map((p) => p.x)).toHaveLength(3);
       expect(actual.data.map((p) => p.y)).toEqual([1.75, 1.72, 1.73]);
+      // X values are display-compressed (night hours collapsed) but stay monotonic.
+      const xs = actual.data.map((p) => p.x as number);
+      expect(xs[1]).toBeGreaterThan(xs[0]);
+      expect(xs[2]).toBeGreaterThan(xs[1]);
       expect(median.data).toHaveLength(chartPointCount(Array.from({ length: count }, (_, i) => iso(i))));
       const bandIndex = list.findIndex((s) => s.name === "95-%-Band");
       const actualIndex = list.indexOf(actual);
