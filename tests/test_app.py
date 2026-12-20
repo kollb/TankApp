@@ -597,6 +597,37 @@ def test_health_nennt_alle_staedte_auch_bei_stadtfilter(app_settings):
     ]
 
 
+def test_api_health_und_stations_nennen_beide_staedte(app_settings):
+    """Abnahme am HTTP-Rand: Genau das liefert die GUI ihre zwei Ebenen.
+
+    `/api/v1/health` nennt `city_options` (Städte des Polling-Sets, unabhängig
+    vom Filter), `/api/v1/stations?city=Frankfurt` bleibt bei einer gefilterten
+    Zeilenliste, trägt aber weiterhin beide `cities`. Der Test prüft den schon
+    serialisierten Payload — nicht nur die Python-Rückgabe.
+    """
+    live = LiveData(app_settings, query=lambda *_: [raw()], clock=lambda: NOW)
+    server = make_server(app_settings, "127.0.0.1", 0, live)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    base = f"http://127.0.0.1:{server.server_port}"
+    try:
+        with urllib.request.urlopen(base + "/api/v1/health", timeout=10) as response:
+            health = json.load(response)
+        assert health["city_options"] == [
+            {"value": "Frankfurt", "label": "Frankfurt"},
+            {"value": "Gütersloh", "label": "Gütersloh"},
+        ]
+        with urllib.request.urlopen(
+            base + "/api/v1/stations?fuel=e10&city=Frankfurt", timeout=10
+        ) as response:
+            stations = json.load(response)
+        assert stations["cities"] == ["Frankfurt", "Gütersloh"]
+        assert {row["city"] for row in stations["stations"]} == {"Frankfurt"}
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
 def test_city_options_use_the_set_key_when_a_label_is_missing(tmp_path):
     """Ohne `label` ist der Set-Key die sichtbare Stadt — wie in `stations()`."""
     polling = tmp_path / "polling.json"
