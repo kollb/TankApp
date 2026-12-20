@@ -1407,6 +1407,83 @@ def test_stations_cities_stay_label_city_even_with_short_set_key(tmp_path):
         server.server_close()
 
 
+def test_health_lists_configured_cities_without_live_prices(tmp_path):
+    """Ortswahl vor dem ersten Poll: der RAM-Puffer ist nach einem Reboot leer.
+
+    Vorher leitete `/api/v1/health` die Optionen nur aus den Preiszeilen ab —
+    ohne Puffer blieb allein „Alle Städte“ übrig, obwohl `polling.json` beide
+    Sets kennt. Jetzt zählt das Polling-Set (wie beim NAS-Fix), die Zeilen
+    liefern weiterhin nur die tatsächlich beobachteten Städte.
+    """
+    server, _ = start_fallback_server(tmp_path, with_forecast=False)
+    base = f"http://127.0.0.1:{server.server_port}"
+    try:
+        health = get_json(base, "/api/v1/health")
+        assert health["prices"]["available"] is False
+        assert health["city_options"] == [
+            {"value": "Frankfurt", "label": "Frankfurt"},
+            {"value": "Gütersloh", "label": "Gütersloh"},
+        ]
+        assert health["cities"] == ["Frankfurt", "Gütersloh"]
+        # Die Stations-Antwort bleibt ehrlich: keine Zeilen, keine `cities`.
+        data = get_json(base, "/api/v1/stations?fuel=e10")
+        assert data["stations"] == []
+        assert data["cities"] == []
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
+def test_health_lists_unpolled_sets_with_short_keys(tmp_path):
+    """Kurzkeys (FRA/GT) aus dem Set bleiben Option, auch ohne Preiszeile."""
+    meta_path = tmp_path / "polling.json"
+    meta_path.write_text(
+        json.dumps(
+            {
+                "sets": {
+                    "FRA": {
+                        "label": "Frankfurt",
+                        "stations": [{"uuid": UID_B, "name": "Station Beta"}],
+                    },
+                    "GT": {
+                        "label": "Gütersloh",
+                        "stations": [{"uuid": UID_A, "name": "Station Alpha"}],
+                    },
+                }
+            },
+            ensure_ascii=False,
+        ),
+        encoding="utf-8",
+    )
+    # Nur Frankfurt hat inzwischen einen Preis; Gütersloh ist noch nicht dran.
+    lines = [
+        {
+            "fetched_at": now_iso(5),
+            "city": "Frankfurt",
+            "prices": {UID_B: {"status": "open", "e10": 1.740}},
+        }
+    ]
+    ctx = make_ctx(tmp_path, poll_lines=lines, with_forecast=False, with_meta=False)
+    ctx.meta.paths = [meta_path]
+    server = rp2.make_server(ctx, "127.0.0.1", 0)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    base = f"http://127.0.0.1:{server.server_port}"
+    try:
+        health = get_json(base, "/api/v1/health")
+        assert health["city_options"] == [
+            {"value": "FRA", "label": "Frankfurt"},
+            {"value": "GT", "label": "Gütersloh"},
+        ]
+        assert health["cities"] == ["FRA", "GT"]
+        # Filter über Kurzkey und ausgeschriebenes Label bleiben gültig.
+        fra = get_json(base, "/api/v1/stations?fuel=e10&city=FRA")
+        assert [row["station_id"] for row in fra["stations"]] == [UID_B]
+        assert get_json(base, "/api/v1/stations?fuel=e10&city=GT")["stations"] == []
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
 def test_series_accepts_the_app_station_id(tmp_path):
     """``station_id`` (App) und ``station`` (Template) meinen dieselbe UUID."""
     lines = [

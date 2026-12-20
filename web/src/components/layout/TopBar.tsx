@@ -12,38 +12,57 @@ const FUEL_OPTIONS: Array<{ value: Fuel; label: string; shortLabel?: string }> =
   { value: "diesel", label: "Diesel", shortLabel: "DSL" },
 ];
 
-function cityOptions(
+/**
+ * Stadtauswahl im Kopfbereich — Quellen in dieser Reihenfolge:
+ *
+ * 1. `health.city_options` (NAS `/api/v1/health`, RP2-Fallback): die Städte
+ *    des Polling-Sets, unabhängig vom aktiven Stadtfilter.
+ * 2. `cities` der Stations-Antwort (dokumentierter Vertrag,
+ *    `docs/referenz/API.md`): ebenfalls ungefiltert.
+ * 3. `stations[].city`: letzter Rückfall — die Zeilen sind bereits gefiltert,
+ *    decken also nur die gerade gewählte Stadt ab.
+ * 4. Die gespeicherte/verlinkte Stadt, damit das Select nie auf einem Wert
+ *    ohne Option steht.
+ *
+ * Werte werden getrimmt und über `value` dedupliziert.
+ */
+export function cityOptions(
   health: HealthResponse | null,
+  stationCities: string[] | undefined,
   stations: Station[] | undefined,
   selectedCity: string,
 ): Array<{ value: string; label: string }> {
+  const options: Array<{ value: string; label: string }> = [];
+  const seen = new Set<string>();
+  const add = (rawValue: unknown, rawLabel?: unknown) => {
+    const value = typeof rawValue === "string" ? rawValue.trim() : "";
+    if (!value || seen.has(value)) return;
+    seen.add(value);
+    const label = typeof rawLabel === "string" ? rawLabel.trim() : "";
+    options.push({ value, label: label || value });
+  };
+
   const items = health?.city_options;
-  const options = Array.isArray(items)
-    ? items.flatMap((item) => {
-      if (!item || typeof item !== "object") return [];
-      const value = (item as { value?: unknown }).value;
-      const label = (item as { label?: unknown }).label;
-      return typeof value === "string" ? [{ value, label: typeof label === "string" ? label : value }] : [];
-    })
-    : [];
-  if (options.length === 0 && Array.isArray(stations)) {
-    const seen = new Set<string>();
-    for (const station of stations) {
-      if (typeof station.city === "string" && station.city.trim() && !seen.has(station.city)) {
-        seen.add(station.city);
-        options.push({ value: station.city, label: station.city });
-      }
+  if (Array.isArray(items)) {
+    for (const item of items) {
+      if (!item || typeof item !== "object") continue;
+      add((item as { value?: unknown }).value, (item as { label?: unknown }).label);
     }
   }
-  if (selectedCity && !options.some((option) => option.value === selectedCity)) {
-    options.push({ value: selectedCity, label: selectedCity });
+  if (options.length === 0 && Array.isArray(stationCities)) {
+    for (const city of stationCities) add(city);
   }
+  if (options.length === 0 && Array.isArray(stations)) {
+    for (const station of stations) add(station.city);
+  }
+  add(selectedCity);
   return options;
 }
 
 export function TopBar({
   health,
   stations,
+  stationCities,
   generatedAt,
   loading = false,
   offline,
@@ -51,6 +70,7 @@ export function TopBar({
 }: {
   health: HealthResponse | null;
   stations?: Station[];
+  stationCities?: string[];
   generatedAt?: string | null;
   loading?: boolean;
   offline: boolean;
@@ -58,7 +78,7 @@ export function TopBar({
 }) {
   const app = useAppContext();
   const [profileError, setProfileError] = useState(false);
-  const cities = cityOptions(health, stations, app.city);
+  const cities = cityOptions(health, stationCities, stations, app.city);
 
   return (
     <header className="topbar">

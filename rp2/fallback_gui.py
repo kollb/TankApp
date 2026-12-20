@@ -1374,6 +1374,26 @@ def make_server(ctx: Context, host: str = "0.0.0.0", port: int = 8000):
             ]
 
         @staticmethod
+        def _merge_city_options(*groups: list[dict]) -> list[dict]:
+            """Optionslisten zusammenführen; der erste Wert je Key gewinnt.
+
+            Reihenfolge der Gruppen = Priorität: Live-Zeilen vor dem
+            Polling-Set. Ein Set, das noch keine Preise im Puffer hat, bleibt
+            damit trotzdem wählbar.
+            """
+            by_value: dict[str, str] = {}
+            for group in groups:
+                for entry in group:
+                    value = str(entry.get("value") or "").strip()
+                    if not value:
+                        continue
+                    by_value.setdefault(value, str(entry.get("label") or "").strip())
+            return [
+                {"value": value, "label": label or value}
+                for value, label in sorted(by_value.items(), key=lambda item: item[0])
+            ]
+
+        @staticmethod
         def _fuel(query: dict) -> str:
             values = query.get("fuel", ["e10"])
             fuel = values[0].lower() if values else "e10"
@@ -1383,7 +1403,15 @@ def make_server(ctx: Context, host: str = "0.0.0.0", port: int = 8000):
             snap = ctx.snapshot()
             stations = snap["stations"]
             forecasts = snap["forecasts"]
-            city_options = self._city_options(stations)
+            # Dieselbe Herkunft wie beim NAS (`Data.health`): Die wählbaren
+            # Städte stehen im Polling-Set, nicht nur in den Preiszeilen. Nach
+            # einem Reboot ist der RAM-Puffer leer und ein noch nicht gepolltes
+            # Set fehlt in den Zeilen — vorher schrumpfte das Dropdown dann auf
+            # die Städte, für die gerade ein Preis vorlag.
+            city_options = self._merge_city_options(
+                self._city_options(stations),
+                self._city_options(list(ctx.meta.load().values())),
+            )
             cities = [entry["value"] for entry in city_options]
             price_now = utcnow()
             newest = None

@@ -354,7 +354,7 @@ Im Fallback-Modus beantwortet der RP2 dieselben Pfade selbst (JSON, nur lesend):
 |---|---|
 | `/` | Fallback-GUI (HTML) bzw. proxyste NAS-GUI |
 | `/?fallback=1` | Fallback erzwingen, auch bei erreichbarem NAS |
-| `/api/v1/health` | Status: NAS, Preise, Prognosen, Metadaten, Collector |
+| `/api/v1/health` | Status: NAS, Preise, Prognosen, Metadaten, Collector, Städte (`cities` + `city_options` aus Puffer **und** `polling.json`) |
 | `/api/v1/stations?fuel=e10` | alle Stationen mit Preisen und echtem Datenalter (`age_minutes`, `last_seen_ts`, `freshness`, `rank_group`; dazu `fresh_max_minutes` und die Zählung `groups: {fresh, older_closed}`) |
 | `/api/v1/forecasts?fuel=e10` | gecachte Prognosen + 24-h-Zusammenfassung; je Prognose `valid_for_display` sowie `validity`/`validity_reasons` (Anzeige-, keine Entscheidungsfreigabe) |
 | `/api/v1/decide?fuel=e10&liters=40` | Preisvergleich; `action=no_advice`, `decision_ready=false`, keine Fenster |

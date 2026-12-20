@@ -4,6 +4,23 @@ Alle nennenswerten Änderungen ab jetzt. Format lose an
 [Keep a Changelog](https://keepachangelog.com/de/1.1.0/) angelehnt;
 Version folgt [Semantic Versioning](https://semver.org/lang/de/).
 
+## [0.91.1] – 2026-12-20
+
+- **Stadtauswahl:** `/api/v1/health` nennt `city_options`
+  (`[{"value", "label"}]`, alphabetisch, ohne Dubletten) aus dem Polling-Set.
+  Vorher leitete das Dropdown die Städte aus den bereits gefilterten
+  Stations-Zeilen ab: Mit gespeicherter Stadt (`tankapp.v2.city`) oder
+  `?city=…` verschwand die jeweils andere Stadt aus der Auswahl. „Alle Städte“
+  bleibt unverändert und zeigt weiterhin alle Stationen.
+- **GUI-Rückfall:** `TopBar` nutzt `health.city_options` → `cities` der
+  Stations-Antwort → `stations[].city` → gespeicherte Stadt (getrimmt, nach
+  Wert dedupliziert). Damit greift wieder der dokumentierte Vertrag
+  „Die React-App liest `cities` für die Ortswahl“ auch gegen ein älteres NAS.
+- **RP2-Fallback:** `city_options` kommen zusätzlich aus `polling.json`. Ein
+  leerer RAM-Puffer (Reboot) oder ein noch nicht gepolltes Set ließ die andere
+  Stadt bisher aus dem Dropdown verschwinden; Filter über Set-Key (`FRA`) und
+  Label (`Frankfurt`) bleiben gleichwertig.
+
 ## [0.91.0] – 2026-12-16
 
 - **Belege/Walletoverview entfernt:** Navigation, Füllformular, Receipt-Outbox,

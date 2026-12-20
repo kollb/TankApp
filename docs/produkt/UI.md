@@ -62,7 +62,10 @@
 
 Die aktuelle Kopfzeile (`web/src/components/layout/TopBar.tsx`) bietet
 beschriftete Auswahlfelder für Stadt und Kraftstoff, den Profilwechsel, den
-Datenstands-/Offline-Hinweis und „Daten aktualisieren“. Sie enthält weder den
+Datenstands-/Offline-Hinweis und „Daten aktualisieren“. Die Stadtliste kommt
+aus `health.city_options`, danach aus `cities` der Stations-Antwort (beides
+ungefiltert), erst zuletzt aus den Stationszeilen — eine gespeicherte Stadt
+verdrängt deshalb keine andere aus der Auswahl. Sie enthält weder den
 früheren Kontext-Chip noch ein separates Auswahlblatt für diese Filter. Der
 Tagesverlauf steht als Karte direkt auf der Übersicht; ohne Stadt- und
 Stationsfilter bleibt er als ehrlicher Leerzustand sichtbar.
