@@ -267,10 +267,12 @@ describe("A21-B5.4 — Historie nachrechnen im Labor", () => {
     expect(text).toContain("davon 30 aus dem Replay");
     expect(text).toContain("12 live");
     expect(text).toContain("Historie nachrechnen (seit 01.07.2026)");
-    expect(text).toContain("ab 01.04.2026");
+    // Nur ein Startknopf: der weitere Rückgriff ab 01.04.2026 ist entfernt
+    // (frühere Zeiträume bleiben der API/CLI vorbehalten).
+    expect(text).not.toContain("01.04.2026");
   });
 
-  it("startet den Replay über POST /api/lab/replay mit dem gewählten Startdatum", async () => {
+  it("startet den Replay über POST /api/lab/replay mit dem Startdatum der Option", async () => {
     vi.spyOn(api, "get").mockResolvedValue({ jobs_enabled: true, jobs: {} });
     const post = vi.spyOn(api, "post").mockResolvedValue({ status: "started" });
     host = document.createElement("div");
@@ -280,7 +282,7 @@ describe("A21-B5.4 — Historie nachrechnen im Labor", () => {
     await settle();
 
     const button = Array.from(host.querySelectorAll("button")).find((node) =>
-      (node.textContent ?? "").includes("01.04.2026"),
+      (node.textContent ?? "").includes("01.07.2026"),
     );
     expect(button).not.toBeUndefined();
     await act(async () => {
@@ -289,8 +291,8 @@ describe("A21-B5.4 — Historie nachrechnen im Labor", () => {
     });
     await settle();
 
-    expect(post).toHaveBeenCalledWith("lab/replay", { from_date: "2026-04-01" }, expect.any(AbortSignal));
-    expect(host.textContent).toContain("Replay seit 2026-04-01 gestartet");
+    expect(post).toHaveBeenCalledWith("lab/replay", { from_date: "2026-07-01" }, expect.any(AbortSignal));
+    expect(host.textContent).toContain("Replay seit 2026-07-01 gestartet");
   });
 
   it("zeigt ohne Job-Betrieb keinen Startknopf, sondern den Grund", async () => {

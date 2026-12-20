@@ -104,7 +104,7 @@ P vorher transformieren, prüfte das Gate seine eigene Ausgabe. Steht so in
 | `app/progress.py` | `JOB_PHASE_SCHEDULES["replay"]` | Phasen Export/Simulation/Ablage/Kalibrierung mit Gewichten |
 | `app/data.py:2022` | `jobs_status` | Replay erscheint neben den Intervall-Jobs (`ON_DEMAND_JOBS`) |
 | `web/src/features/lab/logic.ts:328` | `gateStageLabel` | dieselbe Stufen-Sprache wie der Server |
-| `web/src/features/lab/logic.ts:347` | `REPLAY_OPTIONS` | `2026-07-01`, `2026-04-01` |
+| `web/src/features/lab/logic.ts:347` | `REPLAY_OPTIONS` | `2026-07-01` (einzige Option; `2026-04-01` nur noch API/CLI) |
 | `web/src/features/lab/LabDiagnosis.tsx:112` | `startReplay` | `api.post("lab/replay")`; 409 → „Es läuft bereits ein Replay“ |
 | `web/src/features/lab/LabDiagnosis.tsx:313` | Chip | Stufe + Herkunftszeile („davon 30 aus dem Replay, 12 live“) |
 | `web/src/features/lab/LabDiagnosis.tsx:336` | Knopfgruppe | immer im DOM, `disabled` ohne Job-Betrieb (Layout-Sprung vermeiden) |

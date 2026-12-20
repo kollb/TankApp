@@ -2,8 +2,25 @@
 import "fake-indexeddb/auto";
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
-import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
+import type { ApexOptions } from "apexcharts";
 import { CalibrationChart } from "./CalibrationChart";
+
+// RAW-Options vor createM3ApexOptions abgreifen — Vertragstest wie in
+// forecastVsActualChart.test.tsx.
+const capture = vi.hoisted(() => ({
+  props: null as null | { series?: ApexOptions["series"]; options?: ApexOptions },
+}));
+vi.mock("../../components/charts", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../../components/charts")>();
+  return {
+    ...actual,
+    ApexChart: (props: typeof capture.props) => {
+      capture.props = props;
+      return null;
+    },
+  };
+});
 
 let root: Root | null = null;
 let host: HTMLDivElement | null = null;
@@ -98,5 +115,38 @@ describe("AP3 — Kalibrierungs-Chart: Vorläufig-Hinweis im Subtitle", () => {
     expect(summary).not.toBeNull();
     expect(summary?.textContent).toContain("80 % Treffer");
     expect(summary?.textContent).not.toContain("0 % Prognose-Sicherheit");
+  });
+
+  it("zeigt den Tooltip punktuell statt als Panel über den ganzen Graphen", async () => {
+    await renderCard([
+      { lo: 0.1, hi: 0.2, p: 0.15, rate: 0.667, n: 25 },
+      { lo: 0.4, hi: 0.5, p: 0.45, rate: 0.8, n: 20 },
+      { lo: 0.7, hi: 0.8, p: 0.75, rate: null, n: 0 },
+    ]);
+    const options = capture.props!.options!;
+    // Gemeinsames Panel würde alle drei Reihen pro Bin über die volle
+    // Chart-Höhe ziehen; die Box folgt dem gehovernten Punkt (fixed aus).
+    expect(options.tooltip).toMatchObject({
+      shared: false,
+      intersect: true,
+      fixed: { enabled: false },
+    });
+    const xFormatter = options.tooltip!.x!.formatter as unknown as (
+      val: number,
+      ctx?: { dataPointIndex?: number },
+    ) => string;
+    expect(xFormatter(0, { dataPointIndex: 0 })).toBe("0,1–0,2");
+    expect(xFormatter(0, { dataPointIndex: 99 })).toBe("");
+    const yFormatter = options.tooltip!.y!.formatter as unknown as (
+      val: number,
+      ctx?: { seriesIndex?: number; dataPointIndex?: number },
+    ) => string;
+    // Leeres Bin: sichtbar „—“ statt erfundener Null.
+    expect(yFormatter(null as unknown as number, { seriesIndex: 0, dataPointIndex: 2 })).toBe("—");
+    // Volles Bin: Stichprobe bei der Säule, Reihen-Benennung bei den Linien.
+    expect(yFormatter(66.7, { seriesIndex: 0, dataPointIndex: 0 })).toBe("66,7 % (n = 25)");
+    expect(yFormatter(75, { seriesIndex: 1, dataPointIndex: 2 })).toBe("75 %");
+    expect(yFormatter(15, { seriesIndex: 1, dataPointIndex: 0 })).toBe("15 % prognostiziert (n = 25)");
+    expect(yFormatter(37.5, { seriesIndex: 2, dataPointIndex: 0 })).toBe("37,5 % (Ziel-Ideal)");
   });
 });

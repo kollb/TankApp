@@ -139,6 +139,14 @@ export function CalibrationChart({ bins, id }: CalibrationChartProps) {
         },
       },
       tooltip: {
+        // Punktuell statt Multi-Serien-Panel: shared+intersect würden auf
+        // 250 px Höhe alle drei Reihen pro Bin als Block über den ganzen
+        // Graphen ziehen. Der Zeiger sitzt auf einer konkreten Säule bzw.
+        // einem Punkt; die Legende erklärt die übrigen Reihen. `fixed`
+        // explizit aus — die Box bleibt am gehovernten Punkt.
+        shared: false,
+        intersect: true,
+        fixed: { enabled: false },
         x: {
           formatter: (_val: number, ctx?: { dataPointIndex?: number }) => {
             const index = ctx?.dataPointIndex ?? -1;

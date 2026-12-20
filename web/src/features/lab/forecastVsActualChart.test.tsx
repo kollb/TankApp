@@ -347,6 +347,53 @@ describe("Vergleichskurve aus der Modellstand-Historie (Paket C)", () => {
     expect(comparisonData[0].y).toBeCloseTo(1.75, 5);
   });
 
+  it("setzt Zoom/Toolbar lokal und hängt den Tooltip am Zeiger", async () => {
+    const { captured } = await renderChart({ forecast: forecast150 });
+    const options = captured.options;
+    // Lokal in der Karte (nicht im globalen apexTheme): Zoom nur auf der
+    // X-Achse, Werkzeugleiste mit Pan/Zoom/Reset, Download bewusst aus —
+    // kein Datei-Export aus der Karte.
+    expect(options.chart?.zoom).toMatchObject({ enabled: true, type: "x" });
+    expect(options.chart?.toolbar).toMatchObject({
+      show: true,
+      tools: {
+        download: false,
+        selection: true,
+        zoom: true,
+        zoomin: true,
+        zoomout: true,
+        pan: true,
+        reset: true,
+      },
+    });
+    // Bubble am Zeiger statt fix links oben; shared/intersect bleiben.
+    expect(options.tooltip).toMatchObject({
+      shared: true,
+      intersect: false,
+      followCursor: true,
+      fixed: { enabled: false },
+    });
+  });
+
+  it("übersetzt Tooltip-X über expandNight zurück in Ortszeit und zeigt Euro-Preise", async () => {
+    const { captured } = await renderChart({ forecast: forecast150 });
+    const xFormatter = captured.options.tooltip?.x?.formatter as unknown as (value: number) => string;
+    const yFormatter = captured.options.tooltip?.y?.formatter as unknown as (value: number) => string;
+    // Ohne expandNight würde der komprimierte Anzeigewert als falsche
+    // Ortszeit gerendert (14:00 Berlin ↔ 10:56 auf der Nachtskala).
+    const noon = Date.parse("2026-07-02T12:00:00Z"); // 14:00 Europe/Berlin
+    expect(xFormatter(compressNight(noon))).toContain("14:00");
+    expect(yFormatter(1.865)).toBe("1,865 €/L");
+    // Die Achse trägt komprimierte Epoch-Werte in den Serienpunkten; ohne
+    // expandNight würde der komprimierte Tageswert (04:43Z statt 09:00Z)
+    // als 05:43 gerendert — der erste Punkt ist der Origin (10:00 Berlin).
+    const median = (captured.series as Array<{ name: string; data: Array<{ x: number }> }>).find(
+      (item) => item.name === "Prognose (Median)",
+    );
+    expect(median?.data?.[0]?.x).toBeTypeOf("number");
+    expect(xFormatter(median!.data[0]!.x)).toContain("10:00");
+  });
+
   it("schneidet beide Kurven beim Horizontwechsel", async () => {
     // Eigener Render-Zyklus: die Horizontwechsel-Klicks brauchen den
     // komponenteneigenen Zustand (renderChart unmountet nach dem ersten Bild).

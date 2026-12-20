@@ -1,6 +1,7 @@
 import { test, expect, type Locator, type Page } from "@playwright/test";
 import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
 import { createInterface } from "node:readline";
+import { compressNight } from "../src/components/charts/nightCompression";
 
 // Real NAS and Pi handlers. The Python controller only cuts/restores their
 // transport. No page.route, API response stubs, browser online event or remount.
@@ -75,7 +76,12 @@ function hourCenterX(
   const cellStart = history.from + index * hour;
   const cellEnd = Math.min(cellStart + hour, history.to);
   const center = (cellStart + cellEnd) / 2;
-  return plot.x + plot.width * ((center - history.from) / (history.to - history.from));
+  // Die RP2-Achse komprimiert 00–06 Uhr Berlin wie die NAS-GUI auf 30 min;
+  // die Pixelposition der Zelle liegt auf dieser Anzeigeskala (xaxis.min/max
+  // sind die komprimierten Fenstergrenzen).
+  const from = compressNight(history.from);
+  const to = compressNight(history.to);
+  return plot.x + plot.width * ((compressNight(center) - from) / (to - from));
 }
 
 async function settleChartWidth(page: Page, chart: Locator) {
@@ -167,6 +173,12 @@ test("React-Leseausgabe zeigt bei einer Einzelmeldung genau einen Marker ohne Nu
   expect(history.hours).toHaveLength(25);
   expect(history.hours.filter((hour) => hour.value !== null)).toHaveLength(1);
   await chart.scrollIntoViewIfNeeded();
+  // Erst den Apex-Redraw abwarten, dann messen: Der Resize-Observer setzt
+  // Tick-Dichte/Schrift nach, und ein Options-Update zeichnet den Plot neu.
+  // Eine davor gemessene Box würde den Zeiger außerhalb des Plots platzieren
+  // (position > 1 → kein Zelltreffer → das Pointer-Overlay bliebe weg und
+  // die Apex-Box stünde ungedeckt da).
+  await settleChartWidth(page, chart);
   const plot = await chart.locator(".apexcharts-grid").boundingBox();
   expect(plot).not.toBeNull();
   const pointerY = plot!.y + plot!.height / 2;
@@ -221,10 +233,15 @@ test("Chart-Geometrie bleibt von 300 bis 1000 px ohne Kollision nutzbar", async 
     for (let index = 1; index < labels.length; index += 1) {
       expect(labels[index]!.left).toBeGreaterThanOrEqual(labels[index - 1]!.right - 1);
     }
+    // Mit komprimierter Nacht sind die Zellensprünge nicht mehr gleich
+    // 2–3 h: Ein Tick kann in der Nacht landen, wo 6 reale Stunden auf 30
+    // Anzeige-Minuten sitzen (Sprung bis 8 h). Umgekehrt muss jeder Sprung
+    // mindestens eine Zelle betragen — gleiche Zelle dreifach wäre Stille.
     const tickHours = labels.map((label) => Number(label.text.slice(0, 2)));
     for (let index = 1; index < tickHours.length; index += 1) {
       const elapsed = (tickHours[index]! - tickHours[index - 1]! + 24) % 24 || 24;
-      expect([2, 3]).toContain(elapsed);
+      expect(elapsed).toBeGreaterThanOrEqual(1);
+      expect(elapsed).toBeLessThanOrEqual(8);
     }
     const plot = await chart.locator(".apexcharts-grid").boundingBox();
     expect(plot).not.toBeNull();
@@ -311,10 +328,14 @@ test("React-Leseausgabe lädt lokale Assets, bleibt lesend und zeigt echte Puffe
   if (chartBox!.width >= 900) {
     expect(xLabels.some((label) => label.includes(" · "))).toBe(true);
   }
+  // Wie in der Breitenmatrix: die Zellensprünge sind durch die
+  // Nachtkompression ungleichmäßig (1 bis 8 Stunden), aber strikt
+  // fortschreitend — nie 0 (gleiche Zelle) und nie mehr als 8.
   const tickHours = xLabels.map((label) => Number(label.slice(0, 2)));
   for (let index = 1; index < tickHours.length; index += 1) {
     const elapsed = (tickHours[index]! - tickHours[index - 1]! + 24) % 24 || 24;
-    expect([2, 3]).toContain(elapsed);
+    expect(elapsed).toBeGreaterThanOrEqual(1);
+    expect(elapsed).toBeLessThanOrEqual(8);
   }
   const labelBoxes = await readXLabels(chart);
   expect(labelBoxes).toHaveLength(chartBox!.width >= 340 && chartBox!.width < 480 ? 13 : 9);
@@ -349,6 +370,9 @@ test("React-Leseausgabe lädt lokale Assets, bleibt lesend und zeigt echte Puffe
   // Auf schmalen Viewports liegt der Chart sonst unterhalb des Viewports;
   // page.mouse.move allein würde dort nicht scrollen.
   await chart.scrollIntoViewIfNeeded();
+  // Wie im Marker-Test: erst den Apex-Redraw abwarten, dann die Plot-Box
+  // messen — sonst wandert der Zeiger relativ zur gemessenen Box.
+  await settleChartWidth(page, chart);
   const plot = await chart.locator(".apexcharts-grid").boundingBox();
   expect(plot).not.toBeNull();
   expect(labelBoxes.length).toBe(xLabels.length);

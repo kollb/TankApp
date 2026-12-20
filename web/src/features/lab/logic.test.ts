@@ -240,11 +240,10 @@ describe("A21-B5.4 — Stufen des Gates", () => {
     expect(gateStageLabel("raw", 36)).toBe("Kalibrierung ausstehend (n=36)");
   });
 
-  it("bietet die beiden Replay-Startpunkte als benannte Optionen", () => {
-    expect(REPLAY_OPTIONS.map((option) => option.fromDate)).toEqual([
-      "2026-07-01",
-      "2026-04-01",
-    ]);
+  it("bietet genau den einen Replay-Startpunkt als benannte Option", () => {
+    expect(REPLAY_OPTIONS.map((option) => option.fromDate)).toEqual(["2026-07-01"]);
     expect(REPLAY_OPTIONS[0].label).toContain("01.07.2026");
+    // Der weitere Rückgriff (01.04.2026) ist bewusst kein Knopf mehr.
+    expect(REPLAY_OPTIONS.map((option) => option.fromDate)).not.toContain("2026-04-01");
   });
 });
