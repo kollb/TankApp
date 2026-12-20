@@ -6,6 +6,10 @@
 .lab-chart-slot { display:flex; flex-direction:column; justify-content:center; min-width:0; }
 .lab-chart-slot-250 { height:250px; min-height:250px; }
 .lab-chart-slot-260 { height:260px; min-height:260px; }
+/* Lab-Prognosechart: Apex pinnt die Zoom-Toolbar per Inline-Style rechts
+ * oben — dort steht aber die rechtsbündige Legende. Die Legendenzeile ist
+ * links frei; !important gegen die Inline-Position. */
+.lab-chart-slot-forecast .apexcharts-toolbar { left:3px !important; right:auto !important; }
 .lab-chart-empty { display:grid; place-items:center; height:100%; width:100%; margin:0; color:var(--text-muted); font-size:12px; text-align:center; }
 .lab-chart-actions {
   display: flex;

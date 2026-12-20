@@ -2,6 +2,7 @@
 import { renderToStaticMarkup } from "react-dom/server";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { M3ApexChartProps } from "../components/charts";
+import { compressNight } from "../components/charts/nightCompression";
 import {
   PriceChartBoundary,
   PriceSparkline,
@@ -69,28 +70,34 @@ describe("PriceSparkline Wrapper-Vertrag", () => {
     expect(data).toHaveLength(26);
     expect(data[5].y).toBeNull();
     expect(data.at(-1)?.y).toBe(data[24].y);
-    expect(props.options?.xaxis?.min).toBe(Date.parse(FROM));
-    expect(props.options?.xaxis?.max).toBe(Date.parse(TO));
+    expect(props.options?.xaxis?.min).toBe(compressNight(Date.parse(FROM)));
+    expect(props.options?.xaxis?.max).toBe(compressNight(Date.parse(TO)));
+    // 00:00 bis 06:00 Berlin werden wie in der NAS-GUI auf 30 min verkürzt.
+    expect(data[8].x - data[2].x).toBe(30 * 60_000);
     const formatTick = props.options?.xaxis?.labels?.formatter as unknown as (
       value: string | number,
     ) => string | string[];
-    const start = Date.parse(FROM);
-    const end = Date.parse(TO);
+    const start = compressNight(Date.parse(FROM));
+    const end = compressNight(Date.parse(TO));
     expect(props.options?.xaxis?.tickAmount).toBe(8);
     const scaleLabels = Array.from({ length: 9 }, (_, index) =>
       formatTick(start + (end - start) * index / 8),
     );
+    // Die Scale-Ticks liegen auf der komprimierten Skala und münden
+    // ungleichmäßig in reale Stundenzellen (Nachtrand sitzt in der Nacht:
+    // der zweite Tick zeigt 05:00 statt 01:00).
     expect(scaleLabels).toEqual([
       "22:00 · 16.12.",
-      "01:00 · 17.12.",
-      "04:00",
-      "07:00",
+      "05:00",
+      "08:00",
       "10:00",
       "13:00",
-      "16:00",
-      "19:00",
+      "15:00",
+      "17:00",
+      "20:00",
       "22:00",
     ]);
+    expect(scaleLabels.filter(Boolean)).toHaveLength(9);
     expect(tooltip(props, 5)).toBe("03:00 Uhr · 17.12.2026Keine Meldung");
     expect(tooltip(props, 4)).toBe("02:00 Uhr · 17.12.20261,700 €/L");
   });

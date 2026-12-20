@@ -380,10 +380,12 @@ export function gateStageLabel(
 }
 
 /**
- * Startpunkte des Labor-Knopfs. Der Standard ist die aktive Regime-Kante; der
- * zweite Wert geht bis zur Bodenkante der 12-Uhr-Regel zurück.
+ * Startpunkt des Labor-Knopfs: die aktive Regime-Kante. Frühere Zeiträume
+ * (z. B. 01.04.2026) bleiben der API vorbehalten — `validate_from_date` in
+ * `app/replay_job.py` prüft weiterhin jeden Zeitraum bis gestern —, aber kein
+ * zweiter gleichwertiger Knopf mehr (weniger Rauschen in „Gate-Status &
+ * Pipeline“).
  */
 export const REPLAY_OPTIONS = [
   { fromDate: "2026-07-01", label: "Historie nachrechnen (seit 01.07.2026)" },
-  { fromDate: "2026-04-01", label: "ab 01.04.2026" },
 ] as const;

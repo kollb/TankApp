@@ -328,7 +328,27 @@ export function ForecastVsActualChart({
       chart: {
         id: "lab-forecast-vs-actual",
         type: "line",
-        toolbar: { show: false },
+        // X-Zoom nur in dieser Karte: Die Theme-Basis hält zoom/toolbar
+        // global aus (Calibration, Heatmap und Verlauf brauchen das nicht).
+        // Die Achse läuft auf der komprimierten Nachtskala; Reset greift auf
+        // dieselben x-Werte zurück, die wir liefern (Apex verwaltet sie).
+        zoom: { enabled: true, type: "x" },
+        toolbar: {
+          show: true,
+          // Klein und ohne Download/Teilen: Der Kartenkopf trägt schon
+          // Station-Select und Horizont-Wähler; die Icons liegen links
+          // oben (`.lab-chart-slot-forecast` in feature-pages.css), damit
+          // sie nicht auf der rechtsbündigen Legende kleben.
+          tools: {
+            download: false,
+            selection: true,
+            zoom: true,
+            zoomin: true,
+            zoomout: true,
+            pan: true,
+            reset: true,
+          },
+        },
         parentHeightOffset: 0,
         dropShadow: {
           enabled: forecastIndex >= 0,
@@ -432,6 +452,17 @@ export function ForecastVsActualChart({
         },
       },
       tooltip: {
+        // Hover-Info als Bubble am Zeiger, nicht fix links oben: Ohne
+        // Ankerpunkt (Lücke, kürzere Ist-Reihe) bliebe Apex' Box sonst auf
+        // ihrem CSS-Default left:0/top:0 stehen. `followCursor` hängt sie am
+        // Cursor; `fixed` ist explizit aus. shared/intersect bleiben wie
+        // gehabt — alle sichtbaren Reihen zum selben Zeitstempel. Crosshair
+        // und Hover-Marker zeigen weiterhin die Datenposition (bei
+        // folgendem Cursor ohne Pfeil).
+        shared: true,
+        intersect: false,
+        followCursor: true,
+        fixed: { enabled: false },
         x: {
           formatter: (value: number) => {
             const real = expandNight(typeof value === "number" ? value : Number(value));
@@ -486,7 +517,7 @@ export function ForecastVsActualChart({
         </div>
       }
     >
-      <div className="lab-chart-slot lab-chart-slot-250">
+      <div className="lab-chart-slot lab-chart-slot-250 lab-chart-slot-forecast">
         {chartSeries.length > 0 ? (
           <ApexChart
             type="line"

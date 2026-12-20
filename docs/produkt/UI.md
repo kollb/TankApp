@@ -193,15 +193,16 @@ Die Karte „Gate-Status & Pipeline“ nennt die Stufe neben „Tage bis n = 100
   Conformal-Weitung sind aktiv, die Freigabe ist ausdrücklich vorläufig.
 - `Aktiv (voll kalibriert)` — volle Stufe ab `n = 100`.
 
-Unter der Stufe stehen zwei Startknöpfe („Historie nachrechnen (seit
-01.07.2026)“ und „ab 01.04.2026“). Ein Lauf zeigt den Fortschritt als
+Unter der Stufe steht ein Startknopf („Historie nachrechnen (seit
+01.07.2026)“); frühere Zeiträume wie 01.04.2026 bleiben der API/CLI
+vorbehalten. Ein Lauf zeigt den Fortschritt als
 „Historie nachrechnen: Tag 45/150 · 2026-08-14“ mit Prozentbalken — derselbe
 Balken wie bei den Modell-Jobs — und lädt die Kennzahlen (n, Kalibrierungs-
 Chart, PICP, Stufe) nach Abschluss automatisch neu. Die Herkunft der Zählung
 steht als Satz darunter („davon 30 aus dem Replay, 12 live“), damit ein
 gemeinsamer Zähler nicht als reiner Live-Betrieb gelesen wird.
 
-Ohne Job-Betrieb (oder mit `TANKAPP_GUI_JOB_START=0`) existieren die Knöpfe
+Ohne Job-Betrieb (oder mit `TANKAPP_GUI_JOB_START=0`) existiert der Knopf
 nicht; ein zweiter Start meldet statt eines Fehlers „Es läuft bereits ein
 Replay — Fortschritt oben.“.
 
