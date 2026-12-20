@@ -1,6 +1,6 @@
 # Projektstand und Grenzen
 
-> Stand: 16.12.2026 · App-Version 0.91.0
+> Stand: 20.12.2026 · App-Version 0.91.1
 > Abgleich von Produktkonzept, Konfiguration und Release-Stand.
 > Kein Nachweis eines neuen Hardwaretests oder einer neuen Live-Daten-Messung.
 
@@ -183,6 +183,7 @@ Qualitätsregel erzeugt ohne Parameteränderung keine zusätzliche Aufgabe.
 | A21-B5.3 Replay-Freigabe | Der Walk-forward-/Replay-Harness misst Produktionsketten-Ausgänge gegen vorab festgelegte Margen; der Ersatzbestand (Rolle synthetic) ist Regression, **kein** Abnahmebeweis. Offen: einmaliger Freigabelauf mit äußerem, zeitlich unangetastetem Abnahmeset (Rolle acceptance) — bis dahin sind alle Replay-Zahlen Entwicklungsstand |
 | A21-B5.4 NAS/Pi-Betriebsabnahme | **Blocker: fehlender Zugang ist ein Blocker, kein erfolgreicher Test.** Messrezept/Tooling liegen vor (`docs/betrieb/BETRIEBSABNAHME.md`, `data-tools/ops_acceptance.py`); gemessen ist nichts — weder p95 ≤ 300 ms LAN noch Pollkadenz noch RPO/RTO. Der Audit-Befund Overview p95 2,00 s bleibt die einzige bekannte Messung |
 | A21-B5.2 Missingness | Die Ablation ist reproduzierbar, aber synthetisch (Einzelrealisierung, PICP unter Nominal); seit 0.70.0 fährt sie echte Lückenmuster (`--gap-pattern-from`, `real_gaps`) und mehrere Seeds, und die Publikation trägt `data_quality`. Kein Policy-Wechsel ohne robusten Nachweis über echte Lückenmuster — Default bleibt zero_fill |
+| Stadtauswahl Frankfurt + Gütersloh (0.91.1) | `/api/v1/health` nennt `city_options` (NAS aus `polling.json`, RP2 zusätzlich aus dem Polling-Set), und die GUI liest sie vor `cities` und den Stationszeilen. Belegt sind Unit-/API-Tests und ein lokaler HTTP-Lauf; **offen** bleiben der Feldnachweis nach `nas-up` (`curl …/health | jq .city_options`, „Alle Städte“ = 20 Stationen, je Stadt 10) sowie die Pi-Prüfung mit zwei Sets — Softwaretests sind kein Betriebsnachweis. |
 | A21-B4 Betriebsabnahme | DST-/Restfenster-/Mengen-/Nutzenverträge sind synthetisch regressionsgeprüft. Eine Hardware-/NAS-Feldabnahme, reale Draw-Abdeckung und ein belastbarer Live-Nettonutzen bleiben separat offen; der Code-Fix ist kein Betriebsnachweis. |
 | B0-Referenz | PICP/MASE je Station und Brier global nach P-Quelle; ein stationsweiser Brier ist bei geringer Advice-Zahl nicht belastbar |
 | ACI | Mindestens vier Wochen Live-Betrieb und belastbare Scores vor einer Aktivierungsentscheidung |

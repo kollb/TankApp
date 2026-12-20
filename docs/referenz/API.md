@@ -43,7 +43,7 @@
 - [Fehlercodes](#fehlercodes)
 - [Beispiele](#beispiele)
 
-> Historische Release-Notizen folgen. Neu seit 0.77.0: jede Veröffentlichung trägt `bootstrap_mode` (`default`|`regime_short`), der als `+bootstrap=…` in `model_contract` eingeht. Neu seit 0.76.0: `/decide` liefert höchstens fünf Alternativen, mit `price_fresh` und `ref_price_fresh`; `station_id` setzt den Bezugsanker. InfluxDB-Readiness ist eine interne Betriebswartefunktion, kein API-Endpunkt. Neu seit 0.70.0 (A70): Vertrags-/Regime-Gates, Health-Verfügbarkeit. Neu seit 0.68.1: Modell-Parameter
+> Historische Release-Notizen folgen. Neu seit 0.91.1: `/health` nennt `city_options` — die Städte des Polling-Sets, unabhängig vom Stadtfilter (NAS und RP2-Fallback). Neu seit 0.77.0: jede Veröffentlichung trägt `bootstrap_mode` (`default`|`regime_short`), der als `+bootstrap=…` in `model_contract` eingeht. Neu seit 0.76.0: `/decide` liefert höchstens fünf Alternativen, mit `price_fresh` und `ref_price_fresh`; `station_id` setzt den Bezugsanker. InfluxDB-Readiness ist eine interne Betriebswartefunktion, kein API-Endpunkt. Neu seit 0.70.0 (A70): Vertrags-/Regime-Gates, Health-Verfügbarkeit. Neu seit 0.68.1: Modell-Parameter
 > im Forecast-Payload (`beta`, `ar_phi` u. a.). Neu seit 0.68.0 (A21-B5):
 > Vertragskohorten-Gate (`gate_context`), Vertrags-Pooling in stats/summary und Schicht-B-Provenienz. Neu seit 0.67.0 (A21-B4):
 > DST-sichere lokale Forecast-Blöcke mit UTC-Identität, echte Restfenster bis
@@ -1034,6 +1034,10 @@ Antwort:
   "commit": "35c737234d9d",
   "polling_error": null,
   "station_count": 20,
+  "city_options": [
+    {"value": "Frankfurt", "label": "Frankfurt"},
+    {"value": "Gütersloh", "label": "Gütersloh"}
+  ],
   "influx_configured": true,
   "archive_configured": true,
   "jobs_enabled": true,
@@ -1111,6 +1115,17 @@ Antwort:
 `ops/nas/app/compose.yml` reicht die Variable als Build-Argument durch, der
 CI-Job `nas-image` setzt `$GITHUB_SHA`. Beide Werte stehen im GUI-Footer; sie beantworten bei drei
 Oberflächen (NAS, RP2-Proxy/Fallback, Pi) die Frage „was läuft hier?“.
+
+**`city_options`** (0.91.1): wählbare Städte des Polling-Sets als
+`[{"value": …, "label": …}]`, alphabetisch sortiert und ohne Dubletten. Die
+Quelle sind die Metadaten aus `polling.json` (`label`, sonst der Set-Key), nicht
+die Preiszeilen einer Anfrage — die Werte sind deshalb unabhängig vom
+Stadtfilter und nennen immer **alle** Städte des Sets, auch wenn gerade
+`?city=` gesetzt ist. Der RP2-Fallback liefert dasselbe Feld, dort mit dem
+Set-Key als `value` (`FRA`, `GT`). Fehlt oder bricht `polling.json`, ist die
+Liste leer (`[]`) und `polling_error` nennt den Grund. `stations()` liefert
+dieselben Labels als `cities`; die GUI (`web/src/components/layout/TopBar.tsx`)
+liest `city_options` zuerst, dann `cities`, dann die Zeilen.
 
 **`model_history` / `history_write_failed`** (A, 0.90.0): Schreibzustand der
 Modellstand-Historie (`data/runtime/model-history.sqlite3`). Die Historie ist
@@ -1329,7 +1344,8 @@ antwortet auf dem Pi auch der RP2-Fallback (`<RP2-IP>:8000`,
 `cities` (deduplizierte Ortslabel seiner Zeilen), je Zeile `observed_at` als
 Alias auf `fetched_at` und ausdrücklich `calibrated`/`decision_ready: false`
 (Quantile statt M7-Posterior). Die React-App liest `cities` für die Ortswahl
-(`SystemPage.tsx`, `LabPage.tsx`); die frühere Erkennung „Antwort kommt vom
+(`TopBar.tsx` als Rückfall hinter `health.city_options`, `SystemPage.tsx`,
+`LabPage.tsx`); die frühere Erkennung „Antwort kommt vom
 Pi-Fallback“ (`usableStations`, `nas_status`) hat keinen Leser mehr in
 `web/src`. Der Fallback beantwortet nur seine sieben Pfade — alles
 andere ist `404`; im Fallback-Modus (gebaute GUI per `TEMPLATE_DIR`) steht das

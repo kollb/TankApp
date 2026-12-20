@@ -58,6 +58,10 @@ export function AppShell() {
   const { city, fuel, refreshKey } = useAppContext();
   const overview = useOverview();
   const [stations, setStations] = useState<Station[]>([]);
+  // `cities` der Stations-Antwort ist ungefiltert (alle Städte des
+  // Polling-Sets) und trägt damit die Ortswahl, wenn `health.city_options`
+  // fehlt — z. B. bei einem älteren NAS-Build.
+  const [stationCities, setStationCities] = useState<string[]>([]);
   const [stationsLoading, setStationsLoading] = useState(true);
 
   useEffect(() => {
@@ -72,11 +76,15 @@ export function AppShell() {
     api.get<StationsResponse>(withQuery("stations", { fuel, city }), controller.signal)
       .then((payload) => {
         setStations(Array.isArray(payload.stations) ? payload.stations : []);
+        setStationCities(Array.isArray(payload.cities) ? payload.cities : []);
         setStationsLoading(false);
       })
       .catch(() => {
         if (!controller.signal.aborted) {
           setStations([]);
+          // `stationCities` bleibt auf dem letzten bekannten Stand: Eine
+          // fehlgeschlagene Aktualisierung ist kein Grund, die Ortswahl zu
+          // leeren (das Dropdown bliebe sonst ohne Auswahl).
           setStationsLoading(false);
         }
       });
@@ -163,6 +171,7 @@ export function AppShell() {
         <TopBar
           health={overview.health}
           stations={stations}
+          stationCities={stationCities}
           generatedAt={dataAge}
           loading={overview.loading && !overview.overview}
           offline={overview.offline}

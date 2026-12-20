@@ -185,7 +185,10 @@ def test_missing_setup_is_explicit_and_does_not_call_network(app_settings):
     live = LiveData(settings, query=lambda *_: pytest.fail("network"))
     data = live.stations()
     assert data["connection_error"] == "polling_missing" and not data["stations"]
-    assert live.health()["app"] == "online"
+    health = live.health()
+    assert health["app"] == "online"
+    # Kein Polling-Set → keine Stadtoptionen (und kein erfundener Eintrag).
+    assert health["city_options"] == []
     settings = replace(app_settings, influx_env=app_settings.data / "missing.env")
     live = LiveData(settings, query=lambda *_: pytest.fail("network"))
     assert live.stations()["connection_error"] == "influx_not_configured"
@@ -568,6 +571,85 @@ def test_health_does_not_wait_for_router(tmp_path, monkeypatch):
     assert time.monotonic() - start < 2.0  # Healthcheck-Budget: 3–5 s
     assert health["app"] == "online"
     assert health["station_count"] == 1
+
+
+def test_health_nennt_alle_staedte_auch_bei_stadtfilter(app_settings):
+    """`city_options` kommt aus dem Polling-Set, nicht aus den Preiszeilen.
+
+    Vorher leitete die GUI ihre Stadtauswahl nur aus den (gefilterten)
+    Stations-Antworten ab: Mit gespeicherter Stadt `Frankfurt` verschwand
+    `Gütersloh` aus dem Dropdown. `/api/v1/health` nennt deshalb alle Städte
+    des Polling-Sets — unabhängig davon, welche Stadt gerade abgefragt wird.
+    """
+    live = LiveData(app_settings, query=lambda *_: [raw()], clock=lambda: NOW)
+
+    # Gegenprobe: Die gefilterte Antwort zeigt nur Frankfurt, kennt aber beide
+    # Städte weiterhin in `cities`.
+    filtered = live.stations("e10", "Frankfurt")
+    assert filtered["cities"] == ["Frankfurt", "Gütersloh"]
+    assert {station["city"] for station in filtered["stations"]} == {"Frankfurt"}
+
+    health = live.health()
+    assert health["station_count"] == 2
+    assert health["city_options"] == [
+        {"value": "Frankfurt", "label": "Frankfurt"},
+        {"value": "Gütersloh", "label": "Gütersloh"},
+    ]
+
+
+def test_api_health_und_stations_nennen_beide_staedte(app_settings):
+    """Abnahme am HTTP-Rand: Genau das liefert die GUI ihre zwei Ebenen.
+
+    `/api/v1/health` nennt `city_options` (Städte des Polling-Sets, unabhängig
+    vom Filter), `/api/v1/stations?city=Frankfurt` bleibt bei einer gefilterten
+    Zeilenliste, trägt aber weiterhin beide `cities`. Der Test prüft den schon
+    serialisierten Payload — nicht nur die Python-Rückgabe.
+    """
+    live = LiveData(app_settings, query=lambda *_: [raw()], clock=lambda: NOW)
+    server = make_server(app_settings, "127.0.0.1", 0, live)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    base = f"http://127.0.0.1:{server.server_port}"
+    try:
+        with urllib.request.urlopen(base + "/api/v1/health", timeout=10) as response:
+            health = json.load(response)
+        assert health["city_options"] == [
+            {"value": "Frankfurt", "label": "Frankfurt"},
+            {"value": "Gütersloh", "label": "Gütersloh"},
+        ]
+        with urllib.request.urlopen(
+            base + "/api/v1/stations?fuel=e10&city=Frankfurt", timeout=10
+        ) as response:
+            stations = json.load(response)
+        assert stations["cities"] == ["Frankfurt", "Gütersloh"]
+        assert {row["city"] for row in stations["stations"]} == {"Frankfurt"}
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
+def test_city_options_use_the_set_key_when_a_label_is_missing(tmp_path):
+    """Ohne `label` ist der Set-Key die sichtbare Stadt — wie in `stations()`."""
+    polling = tmp_path / "polling.json"
+    polling.write_text(
+        json.dumps(
+            {
+                "sets": {
+                    "GT": {"stations": [{"uuid": UID, "name": "Ohne Label"}]},
+                    "Frankfurt": {
+                        "label": "Frankfurt",
+                        "stations": [{"uuid": OTHER, "name": "Mit Label"}],
+                    },
+                }
+            }
+        )
+    )
+    settings = Settings(data=tmp_path / "data", polling=polling)
+    health = LiveData(settings, query=lambda *_: []).health()
+    assert health["city_options"] == [
+        {"value": "Frankfurt", "label": "Frankfurt"},
+        {"value": "GT", "label": "GT"},
+    ]
 
 
 # --- 0.24.0: Stations-Preise, Stale-While-Revalidate ------------------------

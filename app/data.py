@@ -2231,6 +2231,18 @@ class LiveData:
         job_errors = self.job_errors.copy()
         trigger_stats = self.trigger_info()
         metas, problem = metadata(self.settings)
+        # Stadtauswahl: Die Optionen kommen aus dem Polling-Set (alle Städte
+        # mit Metadaten), nicht aus den Preiszeilen einer gefilterten
+        # Stations-Antwort. Sonst verschwände die jeweils andere Stadt aus dem
+        # GUI-Dropdown, sobald `?city=`/`tankapp.v2.city` eine Stadt setzt.
+        # `stations()` liefert dieselben Labels als `cities`.
+        city_names = sorted(
+            {
+                str(meta["city"]).strip()
+                for meta in metas.values()
+                if str(meta.get("city") or "").strip()
+            }
+        )
         archive = read_json(
             self.settings.runtime / "jobs" / "archive-sync" / "state.json", None
         )
@@ -2430,6 +2442,9 @@ class LiveData:
             # B21: Pfad für „Polling-Set fehlt“-Diagnose im GUI (System.tsx)
             "polling_path": str(self.settings.polling),
             "station_count": len(metas),
+            # Wählbare Städte für das GUI-Dropdown — stabil, unabhängig vom
+            # aktuellen Stadtfilter (siehe `city_names` oben).
+            "city_options": [{"value": name, "label": name} for name in city_names],
             "influx_configured": self.settings.influx_env.is_file(),
             "archive_configured": self.settings.netrc.is_file()
             and self.settings.netrc.stat().st_size > 0,
