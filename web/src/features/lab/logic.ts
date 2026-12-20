@@ -381,9 +381,10 @@ export function gateStageLabel(
 
 /**
  * Startpunkt des Labor-Knopfs: die aktive Regime-Kante. Frühere Zeiträume
- * (z. B. 01.04.2026) bleiben der API/CLI vorbehalten — `app/replay.py`
- * akzeptiert weiterhin beliebige `from_date` —, aber kein zweiter
- * gleichwertiger Knopf mehr (weniger Rauschen in „Gate-Status & Pipeline“).
+ * (z. B. 01.04.2026) bleiben der API vorbehalten — `validate_from_date` in
+ * `app/replay_job.py` prüft weiterhin jeden Zeitraum bis gestern —, aber kein
+ * zweiter gleichwertiger Knopf mehr (weniger Rauschen in „Gate-Status &
+ * Pipeline“).
  */
 export const REPLAY_OPTIONS = [
   { fromDate: "2026-07-01", label: "Historie nachrechnen (seit 01.07.2026)" },
