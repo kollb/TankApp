@@ -44,7 +44,11 @@ function readStoredTankPercent(): number | null {
   }
 }
 function normalizeCity(value: unknown): string {
-  return typeof value === "string" ? value.slice(0, 120) : "";
+  // Leerzeichen aus URL/Storage abschneiden: Die NAS-API vergleicht die Stadt
+  // exakt (`unknown_city` bei „ Frankfurt“), und die Stadtauswahl in
+  // `TopBar` vergibt getrimmte `value`s — ohne diese Normalisierung stünde das
+  // Select auf einem Wert ohne passende Option.
+  return typeof value === "string" ? value.trim().slice(0, 120) : "";
 }
 function normalizeProfile(value: unknown): string {
   return typeof value === "string" ? value.slice(0, 80) : "";

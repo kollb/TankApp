@@ -63,4 +63,21 @@ describe("Persistierte App-Einstellungen", () => {
       window.history.replaceState(null, "", previousUrl);
     }
   });
+
+  it("trimmt Leerzeichen der Stadt aus URL und Speicher", () => {
+    // Die NAS-API vergleicht Städte exakt (sonst `unknown_city`), und die
+    // Stadtauswahl vergibt getrimmte Optionen — „ Frankfurt“ darf deshalb
+    // nicht als eigener Wert im Request landen.
+    localStorage.clear();
+    localStorage.setItem("tankapp.v2.city", JSON.stringify("  Gütersloh "));
+    expect(renderedPreferences().querySelector('[data-setting="city"]')?.textContent).toBe("Gütersloh");
+
+    const previousUrl = `${window.location.pathname}${window.location.search}${window.location.hash}`;
+    window.history.replaceState(null, "", "/?city=%20Frankfurt%20");
+    try {
+      expect(renderedPreferences().querySelector('[data-setting="city"]')?.textContent).toBe("Frankfurt");
+    } finally {
+      window.history.replaceState(null, "", previousUrl);
+    }
+  });
 });

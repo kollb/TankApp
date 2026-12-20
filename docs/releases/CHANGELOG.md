@@ -16,6 +16,9 @@ Version folgt [Semantic Versioning](https://semver.org/lang/de/).
   Stations-Antwort → `stations[].city` → gespeicherte Stadt (getrimmt, nach
   Wert dedupliziert). Damit greift wieder der dokumentierte Vertrag
   „Die React-App liest `cities` für die Ortswahl“ auch gegen ein älteres NAS.
+  Die gespeicherte/verlinkte Stadt wird beim Laden ebenfalls getrimmt, sonst
+  stünde das Select auf einem Wert ohne Option und der Request liefe in
+  `unknown_city`.
 - **RP2-Fallback:** `city_options` kommen zusätzlich aus `polling.json`. Ein
   leerer RAM-Puffer (Reboot) oder ein noch nicht gepolltes Set ließ die andere
   Stadt bisher aus dem Dropdown verschwinden; Filter über Set-Key (`FRA`) und
