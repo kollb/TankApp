@@ -134,7 +134,8 @@ export function ReadEdition() {
   const [series, setSeries] = useState<Series | null>(null);
   const [detailError, setDetailError] = useState(false);
   // Streifen für die Übersicht — gleiche Datenquelle wie das Detail-Sheet
-  // (`/api/v1/series`), nur eben für die aktuell relevante Station.
+  // (`/api/v1/series`), nur eben für die günstigste Station (die Auswahl
+  // in der Stationen-Ansicht beeinflusst diesen Streifen nicht).
   const [overview, setOverview] = useState<{
     key: string;
     data: Series | null;

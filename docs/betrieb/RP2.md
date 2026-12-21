@@ -300,7 +300,9 @@ http://<RP2-IP>:8000
   24-h-Verlauf und Stationsliste mit Fresh-first-Ranking: frische Meldungen
   (offen, Preis, ≤ 30 Min) zuerst nach Preis, danach der eingeklappte
   Abschnitt „Ältere / geschlossene Meldungen“. Die Übersicht zeigt unter dem
-  Vergleich einen kompakten 24-h-Ist-Graphen aus dem lokalen Puffer
+  Vergleich einen kompakten 24-h-Ist-Graphen der günstigsten Station (die
+  Auswahl in der Stationen-Ansicht beeinflusst ihn nicht) aus dem lokalen
+  Puffer
   („Letzte 24 Stunden (lokaler Puffer)“ / „Gemeldete Preise, keine
   Bewertung“), derselbe Streifen liegt im Detail-Sheet. Der Übersichtsgraph
   ist ein kompakter ApexCharts-Stepped-Line/Area-Chart mit Ortszeit- und
