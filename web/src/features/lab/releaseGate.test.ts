@@ -1,10 +1,11 @@
 import { describe, expect, it } from "vitest";
 import type { DecisionResponse, LiveAdviceStats } from "../../api/types";
-import { buildReleaseChecks, firstUnmetReleaseCheck } from "./releaseGate";
+import { buildReleaseChecks, firstUnmetReleaseCheck, validGateTarget } from "./releaseGate";
 
 const live: LiveAdviceStats = {
   gate_skill_ok: false,
-  gate_skill_diff_ci: [-0.02, 0.04],
+  gate_skill_diff: -0.01,
+  gate_skill_diff_ci: [-0.05, 0.17],
   gate_reliability_ok: true,
   gate_bias_ok: true,
   provenance_complete: true,
@@ -25,8 +26,12 @@ describe("Freigabe-Checkliste", () => {
       ["regime", false],
       ["release", false],
     ]);
+    expect(checks[0].detail).toBe("115 / 100 erreicht.");
     expect(checks[1].detail).toBe(
-      "Brier-Skill-Intervall enthält 0 — die Güte ist noch nicht besser als die Referenz.",
+      "Noch nicht klar besser als Vergleich. Δ -0,01, Unsicherheit bis +0,17 (muss komplett unter 0 sein).",
+    );
+    expect(checks[5].detail).toBe(
+      "≥ 10 Anstiege außerhalb 12:00. Betreiber (du) prüfen: Datenfehler oder echte Regeländerung.",
     );
     expect(firstUnmetReleaseCheck(checks)?.id).toBe("skill");
   });
@@ -52,8 +57,16 @@ describe("Freigabe-Checkliste", () => {
     );
     expect(checks.find(({ id }) => id === "provenance")).toMatchObject({
       passed: false,
-      detail: "Datenherkunft ist nicht vollständig bestätigt.",
+      detail: "Datenherkunft unvollständig.",
     });
+  });
+
+  it("setzt nur fehlende Gate-Ziele auf den Standard und behandelt ungültige Ziele als unbekannt", () => {
+    expect(validGateTarget(null)).toBe(100);
+    expect(validGateTarget(100)).toBe(100);
+    expect(validGateTarget(0)).toBeNull();
+    expect(validGateTarget(-1)).toBeNull();
+    expect(validGateTarget(Number.NaN)).toBeNull();
   });
 
   it("erkennt eine explizit leere Sperrliste als bestandene Regimeprüfung", () => {

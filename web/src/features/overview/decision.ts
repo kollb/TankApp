@@ -32,8 +32,8 @@ export interface DecisionView {
 
 const BLOCKING_REASON_LABELS: Record<string, string> = {
   quality_missing: "Prognosegüte wird noch aufgebaut — reiner Preisvergleich aktiv.",
-  m7_pending: "Kalibrierungsfreigabe steht aus — reiner Preisvergleich aktiv.",
-  regime_check_pending: "Markt-Regimeprüfung läuft — reiner Preisvergleich aktiv.",
+  m7_pending: "Statistische Freigabe fehlt.",
+  regime_check_pending: "Marktregel prüfen (Betreiber).",
   price_cap_unknown:
     "Höchstpreis ist aktiv, aber der amtliche Wert fehlt — keine Handlungsempfehlung.",
   price_cap_stale:
@@ -102,12 +102,19 @@ export function blockingReasonItems(reasons: string[] | null | undefined): Array
 }> {
   return (reasons ?? [])
     .filter((reason) => typeof reason === "string" && reason.trim().length > 0)
+    .slice(0, 2)
     .map((code) => ({
       code,
-      text: formatBlockingReason(code),
+      text: code === "regime_check_pending"
+        ? "Marktregel prüfen (Betreiber)"
+        : code === "m7_pending"
+          ? "Statistische Freigabe fehlt"
+          : formatBlockingReason(code).replace(/ — reiner Preisvergleich aktiv\.$/, ""),
       detail: code === "regime_check_pending"
-        ? "Gehäufte Anstiege außerhalb der 12-Uhr-Regel — Prüfung durch den Betreiber."
-        : null,
+        ? "Viele Preissprünge außerhalb 12:00. Daten oder Regel prüfen."
+        : code === "m7_pending"
+          ? "Stichprobe reicht, Nachweis noch nicht."
+          : null,
     }));
 }
 

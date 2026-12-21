@@ -40,22 +40,23 @@ describe("Übersicht: Entscheidungszustände", () => {
   });
   it("übersetzt technische Sperrcodes in verständliche Hinweise", () => {
     expect(formatBlockingReason("quality_missing")).toContain("Prognosegüte");
-    expect(formatBlockingReason("m7_pending")).toContain("Kalibrierungsfreigabe");
+    expect(formatBlockingReason("m7_pending")).toBe("Statistische Freigabe fehlt.");
     expect(formatBlockingReason("Kalibrierungsfreigabe steht aus.")).toBe("Kalibrierungsfreigabe steht aus.");
   });
-  it("zeigt sämtliche aktiven Sperrgründe und erklärt die Regimeprüfung", () => {
+  it("zeigt kompakte Gründe, erklärt die Regimeprüfung und begrenzt sie auf zwei", () => {
     expect(blockingReasonItems(["m7_pending", "regime_check_pending"])).toEqual([
       {
         code: "m7_pending",
-        text: "Kalibrierungsfreigabe steht aus — reiner Preisvergleich aktiv.",
-        detail: null,
+        text: "Statistische Freigabe fehlt",
+        detail: "Stichprobe reicht, Nachweis noch nicht.",
       },
       {
         code: "regime_check_pending",
-        text: "Markt-Regimeprüfung läuft — reiner Preisvergleich aktiv.",
-        detail: "Gehäufte Anstiege außerhalb der 12-Uhr-Regel — Prüfung durch den Betreiber.",
+        text: "Marktregel prüfen (Betreiber)",
+        detail: "Viele Preissprünge außerhalb 12:00. Daten oder Regel prüfen.",
       },
     ]);
+    expect(blockingReasonItems(["m7_pending", "regime_check_pending", "quality_missing"])).toHaveLength(2);
     expect(blockingReasonItems(["", "   "])).toEqual([]);
   });
   it("unterscheidet engen Preisbereich von Preisvergleich", () => {
