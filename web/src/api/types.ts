@@ -513,11 +513,23 @@ export interface LiveAdviceStats {
   provisional?: boolean;
   estimated_days_remaining?: number | null;
   gate_n?: number | null;
+  gate_wins?: number | null;
+  gate_hit_rate?: number | null;
   gate_brier?: number | null;
   gate_ref_base?: number | null;
   gate_ref_climate?: number | null;
   gate_reliability_slope?: number | null;
+  gate_reliability_slope_ci?: [number, number] | number[] | null;
   gate_reliability_ok?: boolean;
+  gate_bias?: number | null;
+  gate_bias_ci?: [number, number] | number[] | null;
+  gate_bias_ok?: boolean;
+  gate_skill_diff?: number | null;
+  gate_skill_diff_ci?: [number, number] | number[] | null;
+  gate_skill_ok?: boolean;
+  provenance_complete?: boolean;
+  gate_provenance_complete?: boolean;
+  statistical_verdict?: boolean;
   gate_status?: string | null;
   // A21-B5.4: Zwei-Stufen-Freigabe (raw / calibrated_early / calibrated) und
   // die ehrliche Aufteilung der Gate-Zeilen nach Herkunft.

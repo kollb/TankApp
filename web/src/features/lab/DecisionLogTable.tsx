@@ -39,6 +39,11 @@ export function DecisionLogTable({
   onOutcomeChange,
 }: DecisionLogTableProps) {
   const entries = diary?.entries ?? [];
+  const timestampCounts = new Map<string, number>();
+  for (const entry of entries) {
+    const stamp = entry.settled_at ?? entry.emitted_at;
+    if (stamp) timestampCounts.set(stamp, (timestampCounts.get(stamp) ?? 0) + 1);
+  }
 
   return (
     <M3Card
@@ -89,7 +94,12 @@ export function DecisionLogTable({
                 return (
                   <tr key={String(entry.snapshot_id ?? i)}>
                     <td className="numeric" title={entry.station_name ?? undefined}>
-                      {stamp ? `${dateLabel(stamp)} · ${clockLabel(stamp)}` : "—"}
+                      <span>{stamp ? `${dateLabel(stamp)} · ${clockLabel(stamp)}` : "—"}</span>
+                      {stamp && (timestampCounts.get(stamp) ?? 0) > 1 && (
+                        <small className="muted-line">
+                          {countLabel(timestampCounts.get(stamp))} Stations-/Vertragssnapshots am selben Zeitpunkt
+                        </small>
+                      )}
                     </td>
                     <td title={entry.decline_reason ?? undefined}>{actionLabel}</td>
                     <td className="numeric">{euroPerLiter(forecastPrice)}</td>

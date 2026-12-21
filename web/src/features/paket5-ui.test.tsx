@@ -366,6 +366,7 @@ describe("Paket 1–5 M3 UI & Payload-Verträge", () => {
             n_void: 1,
             min_recommendations: 100,
             gate_n: 8,
+            gate_wins: 6,
             brier_score: 0.162,
             provisional: true,
             estimated_days_remaining: 14,
@@ -393,8 +394,8 @@ describe("Paket 1–5 M3 UI & Payload-Verträge", () => {
     expect(host.textContent).toContain("0,162");
     expect(host.textContent).toContain("1,9 ct/L");
     expect(host.textContent).toContain("8 / 100");
-    expect(host.textContent).toContain("Gesamt-Tagebuch: 8 Tage (6 Treffer)");
-    expect(host.textContent).toContain("Freigabe in ~14 Tagen");
+    expect(host.textContent).toContain("6 / 8");
+    expect(host.textContent).toContain("Hochrechnung: ~14 Tage");
     expect(host.querySelector('select[aria-label="Station für Prognose wählen"]')).not.toBeNull();
   });
 
@@ -435,9 +436,9 @@ describe("Paket 1–5 M3 UI & Payload-Verträge", () => {
     await settle();
 
     expect(host.textContent).toContain("8 / 100");
-    expect(host.textContent).toContain("Aktuelle Serie: 8 von 100 Tagen");
+    expect(host.textContent).toContain("Aktuelle Stichprobe: 8 / 100 Empfehlungen");
     expect(host.textContent).not.toContain("Freigabe in");
-    expect(host.textContent).toContain("Resttage erst ab zwei Tagesblöcken schätzbar");
+    expect(host.textContent).toContain("Keine belastbare Tagesprognose");
   });
 
   it("lädt /api/v1/jobs im System-Tab, zeigt Fortschritt/Logs und startet Jobs via POST (Paket 4)", async () => {

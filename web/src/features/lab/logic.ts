@@ -256,12 +256,12 @@ export function noAdviceCauseLine(counts: Record<string, unknown> | undefined): 
 }
 
 export interface GateCountdown {
-  /** Bereits gezählte Empfehlungen der aktiven Kohorte. */
-  n: number;
+  /** Bereits gezählte Empfehlungen der aktiven Kohorte; `null` bei fehlendem Zähler. */
+  n: number | null;
   target: number;
-  /** Geschätzte Resttage bis n = 100 (`null`, wenn die Rate fehlt). */
+  /** Geschätzte Resttage bis zum Ziel (`null`, sobald das Ziel erreicht ist oder die Rate fehlt). */
   daysRemaining: number | null;
-  /** Einordnung, ab wann ein Wechsel auf kalibriert Sinn ergibt. */
+  /** Einordnung des Gate-Stands ohne eine zeitliche Freigabe zu versprechen. */
   text: string;
   /** `true`, sobald das Gate die Stichprobe erreicht hat. */
   complete: boolean;
@@ -270,48 +270,56 @@ export interface GateCountdown {
 }
 
 /**
- * Resttage bis n = 100 aus dem Ledger — nicht aus der Kalenderzeit.
- *
- * Ohne belastbare, positive Fallrate aus abgeschlossenen Tagen (weniger als
- * zwei Tagesblöcke oder keine Rate) existiert keine Zahl; dann bleibt
- * `daysRemaining` leer und der Text nennt keine Hochrechnung. Erst das
- * Erreichen der Stichprobe selbst meldet 0 Resttage.
+ * Resttage bis zum Stichprobenziel aus dem Ledger — nicht aus der Kalenderzeit.
+ * Bei erreichter Stichprobe endet die Tagesprognose: Die Statistik kann noch
+ * offen sein und dafür gibt es kein seriöses Datum.
  */
 export function gateCountdown(input: {
   n: number | null;
   target?: number | null;
   estimatedDaysRemaining?: number | null;
   noAdviceCount?: number | null;
+  releaseReady?: boolean | null;
 }): GateCountdown {
-  const n = Math.max(0, Math.round(input.n ?? 0));
   const target =
     input.target != null && Number.isFinite(input.target) && input.target > 0
-      ? Math.round(input.target)
+      ? Math.max(1, Math.round(input.target))
       : GATE_TARGET_N;
+  if (input.n == null || !Number.isFinite(input.n) || input.n < 0) {
+    const text = input.releaseReady === true
+      ? "Freigegeben — Stichprobenstand nicht verfügbar."
+      : "Stichprobenstand nicht verfügbar — keine Tagesprognose.";
+    return { n: null, target, daysRemaining: null, text, complete: false };
+  }
+  const n = Math.max(0, Math.round(input.n));
   const complete = n >= target;
   const estimate = input.estimatedDaysRemaining;
   const days =
     complete
-      ? 0
+      ? null
       : estimate != null && Number.isFinite(estimate) && estimate > 0
-        ? Math.max(0, Math.round(estimate))
+        ? Math.max(1, Math.round(estimate))
         : null;
   const parts: string[] = [];
   if (complete) {
-    parts.push(`Gate-Stichprobe erreicht (${n} / ${target})`);
+    parts.push(input.releaseReady === true
+      ? `Freigegeben · Stichprobe erreicht (${n} / ${target})`
+      : input.releaseReady === false
+        ? `Statistik offen — keine Tagesprognose (${n} / ${target} erreicht)`
+        : `Stichprobe erreicht (${n} / ${target}) — Freigabestatus nicht verfügbar; keine Tagesprognose`);
   } else {
     parts.push(`${n} / ${target} Empfehlungen gezählt`);
     parts.push(
       days != null
-        ? `noch ~${days} Tage bei gleichbleibender Rate`
-        : "Resttage erst ab zwei Tagesblöcken schätzbar",
+        ? `Hochrechnung: ~${days} Tage bei gleichbleibender Rate`
+        : "Keine belastbare Tagesprognose",
     );
     if (n >= GATE_EARLY_N) {
       parts.push(
-        `ab n ≥ ${GATE_EARLY_N} ist die Kurve grob belastbar — voll kalibriert erst ab n = ${target}`,
+        `ab n ≥ ${GATE_EARLY_N} ist die Kurve grob belastbar — volle Prüfung ab n = ${target}`,
       );
     } else {
-      parts.push(`frühe Einschätzung ab n ≥ ${GATE_EARLY_N}, Freigabe ab n = ${target}`);
+      parts.push(`frühe Einschätzung ab n ≥ ${GATE_EARLY_N}, Prüfung ab n = ${target}`);
     }
   }
 

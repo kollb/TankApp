@@ -188,13 +188,14 @@ Ein globaler Statushinweis erklärt eine Gesperrt- oder Offline-Situation ohne
 
 ### Labor: Kalibrierungsstufe und „Historie nachrechnen“ (seit 0.81.0)
 
-Die Karte „Gate-Status & Pipeline“ nennt die Stufe neben „Tage bis n = 100“
-(§8 der [Microcopy](MICROCOPY.md#8-kalibrierungsstufen-und-historie-nachrechnen-seit-0810)):
-
-- `Sammeln läuft (n=12/30)` — unkalibriert, die Preise bleiben vergleichbar.
-- `Aktiv (vorläufig kalibriert · n=42/100)` — Isotonic-Kurve und
-  Conformal-Weitung sind aktiv, die Freigabe ist ausdrücklich vorläufig.
-- `Aktiv (voll kalibriert)` — volle Stufe ab `n = 100`.
+Die Karte „Gate-Status & Pipeline“ nennt den Gate-Stand bei „Gate-Stichprobe“;
+die Tageshochrechnung endet mit erreichter Stichprobe. Dann steht dort
+„Statistik offen — keine Tagesprognose“, solange `release_ready` nicht wahr
+ist. In der Labor-Hauptfläche benennt „Lernfortschritt“ die Zustände
+„Sammelt Daten“, „Prüfung offen“ und „Freigegeben“; die Stückzahl allein wird
+nie als Freigabe ausgegeben. Die Freigabe-Checkliste zeigt sieben Nachweise,
+fehlende Werte bleiben `—`. Einzelheiten: §8 der
+[Microcopy](MICROCOPY.md#8-kalibrierungsstufen-und-historie-nachrechnen-seit-0810).
 
 Unter der Stufe steht ein Startknopf („Historie nachrechnen (seit
 01.07.2026)“); frühere Zeiträume wie 01.04.2026 bleiben der API/CLI

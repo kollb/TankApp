@@ -1,6 +1,6 @@
 import type { Page, Route } from "@playwright/test";
 
-type MockOptions = { blocked?: boolean };
+type MockOptions = { blocked?: boolean; gateReached?: boolean };
 
 export interface MockApiState {
   requests: string[];
@@ -72,7 +72,7 @@ function stations(fuel: string, generatedAt: string) {
   ];
 }
 
-function decision(blocked: boolean, generatedAt: string) {
+function decision(blocked: boolean, generatedAt: string, gateReached: boolean) {
   const action = blocked ? "wait" : "refuel_now";
   const base = Date.parse(generatedAt);
   return {
@@ -106,9 +106,12 @@ function decision(blocked: boolean, generatedAt: string) {
     valid_until: new Date(base + 180 * 60_000).toISOString(),
     decision_ready: !blocked,
     calibrated: false,
-    gate_n: 13,
+    gate_n: gateReached ? 115 : 13,
     min_recommendations: 100,
-    blocking_reasons: blocked ? ["Kalibrierungsfreigabe steht aus."] : [],
+    release_ready: !blocked,
+    blocking_reasons: blocked
+      ? ["m7_pending", ...(gateReached ? ["regime_check_pending"] : [])]
+      : [],
     tank: { range_km: 520, reserve_range_km: 70, state: "normal" },
   };
 }
@@ -124,7 +127,9 @@ async function fulfillJson(route: Route, payload: unknown): Promise<void> {
 export async function mockApi(page: Page, options: MockOptions = {}): Promise<MockApiState> {
   const state: MockApiState = { requests: [], activeProfileId: "commuter" };
   const now = new Date().toISOString();
-  const decide = decision(options.blocked ?? false, now);
+  const blocked = options.blocked ?? false;
+  const gateReached = options.gateReached ?? false;
+  const decide = decision(blocked, now, gateReached);
 
   await page.route("**/api/v1/**", async (route) => {
     const request = route.request();
@@ -217,10 +222,19 @@ export async function mockApi(page: Page, options: MockOptions = {}): Promise<Mo
           n: 6,
           brier: 0.14,
           n_brier: 6,
-          gate_n: 13,
-          min_recommendations: 100,
+          gate_n: gateReached ? 115 : 13,
+          gate_wins: gateReached ? 71 : 3,
+          gate_hit_rate: gateReached ? 71 / 115 : 3 / 13,
+          gate_skill_diff: blocked ? 0.01 : -0.03,
+          gate_skill_diff_ci: blocked ? [-0.02, 0.04] : [-0.06, -0.01],
+          gate_skill_ok: !blocked,
+          gate_reliability_ok: !blocked,
+          gate_bias_ok: !blocked,
+          gate_provenance_complete: !blocked,
+          statistical_verdict: !blocked,
+          release_ready: !blocked,
           estimated_days_remaining: 84,
-          gate_status: "Diagnosewerte verfügbar",
+          gate_status: "Diagnosewerte verfügbar (vollständiger Demo-Status)",
           gate_context_key: "demo",
           gate_context: { fuel: "e10", calibration_mode: "raw", decision_contract: "decision-v1-sliding-60m" },
           gate_reliability_bins: [{ lo: 0, hi: 0.2, p: 0.1, rate: 0.5, n: 2 }],

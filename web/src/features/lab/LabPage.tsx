@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import { ApiError, withQuery } from "../../api/client";
 import type {
   AdviceDiaryResponse,
+  DecisionResponse,
   ForecastResponse,
   HeatmapResponse,
   ModelHistoryPointsResponse,
@@ -18,6 +19,8 @@ import { WeeklyHeatmapChart } from "./WeeklyHeatmapChart";
 import { CalibrationChart } from "./CalibrationChart";
 import { DecisionLogTable } from "./DecisionLogTable";
 import { LabDiagnosis } from "./LabDiagnosis";
+import { ReleaseChecklist } from "./ReleaseChecklist";
+import { buildReleaseChecks, firstUnmetReleaseCheck } from "./releaseGate";
 import { ModelHistoryCard } from "./ModelHistoryCard";
 import { useLabResource } from "./useLabResource";
 import {
@@ -70,7 +73,13 @@ function useLabStage(): { stageKeys: Set<LabResourceKey>; unlocked: boolean } {
   return { stageKeys: labStageKeys(anchor), unlocked };
 }
 
-export function LabPage() {
+export function LabPage({
+  decision,
+  decisionStale = false,
+}: {
+  decision?: DecisionResponse | null;
+  decisionStale?: boolean;
+}) {
   const { city, fuel, refreshKey, pollingInterval } = useAppContext();
   const [heatKind, setHeatKind] = useState<"level" | "probability">("level");
   const [heatModeChosen, setHeatModeChosen] = useState(false);
@@ -147,6 +156,7 @@ export function LabPage() {
   );
   const { data: stats } = statsResource;
   const { data: diary } = diaryResource;
+  const gateDecision = decisionStale ? null : decision ?? null;
   const { data: selection } = selectionResource;
   const { data: forecast } = forecastResource;
   const { data: series } = seriesResource;
@@ -160,7 +170,8 @@ export function LabPage() {
   const backtest = obj(stats?.backtest);
   const backtestTotals = obj(backtest.totals);
   const qualityMetrics = obj(stats?.quality_metrics);
-  const live = obj(stats?.live_advice ?? stats?.live ?? stats?.advice);
+  const liveStats = stats?.live_advice ?? stats?.live ?? stats?.advice;
+  const live = obj(liveStats);
   const bins = Array.isArray(live.reliability)
     ? (live.reliability as Obj[])
     : Array.isArray(live.gate_reliability_bins)
@@ -175,14 +186,7 @@ export function LabPage() {
     .filter((value): value is string => typeof value === "string" && value.length > 0)
     .join(" · ");
   const gateStatus = typeof live.gate_status === "string" ? live.gate_status : "";
-  const gateStatusSummary = gateStatus.split(" (")[0];
-
-  const wins = num(live.wins ?? backtest.wins);
-  const totalDays = num(live.n ?? backtestTotals.n ?? backtest.daysEval);
-  const hitRatePct =
-    wins != null && totalDays != null && totalDays > 0
-      ? percentLabel((wins / totalDays) * 100, 1)
-      : undefined;
+  const gateStatusSummary = gateStatus;
 
   const brierValue = num(
     live.brier_score ??
@@ -203,12 +207,22 @@ export function LabPage() {
   const isProvisional = Boolean(
     live.provisional ?? backtestTotals.provisional ?? qualityMetrics.provisional,
   );
-  const sampleN = num(live.gate_n ?? live.n_brier ?? backtestTotals.n ?? backtest.n) ?? 0;
-  const cohortWins = num(live.gate_wins);
-  const cohortHitRate = num(live.gate_hit_rate ?? (sampleN > 0 && cohortWins != null ? cohortWins / sampleN : null));
-  const cohortMae = num(live.gate_mae_ct);
-  const cohortMaeN = num(live.gate_mae_n) ?? 0;
+  const gateNValue = num(live.gate_n);
+  const gateN = gateNValue !== null && gateNValue >= 0 ? gateNValue : null;
+  const sampleN = gateN;
+  const cohortWinsValue = num(live.gate_wins);
+  const cohortWins =
+    cohortWinsValue !== null && cohortWinsValue >= 0 && gateN !== null && cohortWinsValue <= gateN
+      ? cohortWinsValue
+      : null;
+  const cohortHitRate =
+    gateN != null && gateN > 0 && cohortWins != null && cohortWins <= gateN
+      ? cohortWins / gateN
+      : null;
   const gateTarget = num(live.min_recommendations ?? live.gate_min_n ?? live.gate_target_n) ?? 100;
+  const releaseReady = typeof live.release_ready === "boolean" ? live.release_ready : null;
+  const releaseChecks = buildReleaseChecks(liveStats, gateDecision, gateN, gateTarget);
+  const firstUnmetCheck = firstUnmetReleaseCheck(releaseChecks);
   const estimatedDaysRemaining = num(
     live.estimated_days_remaining ??
       gateContext.estimated_days_remaining ??
@@ -252,7 +266,7 @@ export function LabPage() {
     estimatedDaysRemaining != null &&
     Number.isFinite(estimatedDaysRemaining) &&
     estimatedDaysRemaining > 0
-      ? Math.round(estimatedDaysRemaining)
+      ? Math.max(1, Math.round(estimatedDaysRemaining))
       : null;
   const calibrationMode =
     typeof gateContext.calibration_mode === "string" && gateContext.calibration_mode
@@ -261,7 +275,7 @@ export function LabPage() {
   const picpDisplay =
     picp95 != null
       ? `${percentLabel(picp95, 1)} (Ziel: ≥ 90 %${
-          calibrationMode === "raw" || sampleN < gateTarget
+          calibrationMode === "raw" || sampleN === null || sampleN < gateTarget
             ? " · unkalibrierter Roh-Modus"
             : ""
         })`
@@ -272,22 +286,18 @@ export function LabPage() {
       <h2 className="sr-only">Empirische Güte</h2>
       <div className="lab-kpi-row">
         <StatTile
-          label="Trefferquote"
+          label="Trefferquote (aktive Kohorte)"
           value={
-            totalDays != null && totalDays > 0
-              ? `${metric(wins, 0)} / ${metric(totalDays, 0)}`
-              : "Noch offen"
+            gateN != null && cohortWins != null
+              ? `${countLabel(cohortWins)} / ${countLabel(gateN)}`
+              : "—"
           }
-          delta={hitRatePct}
-          deltaTone={wins != null && totalDays != null && wins / Math.max(1, totalDays) >= 0.5 ? "go" : "neutral"}
+          delta={cohortHitRate != null ? percentLabel(cohortHitRate * 100, 1) : undefined}
+          deltaTone="neutral"
           detail={
-            totalDays != null && totalDays > 0
-              ? `Gesamt-Tagebuch: ${countLabel(totalDays)} Tage (${countLabel(wins ?? 0)} Treffer)${
-                  num(live.n_pending) != null && (num(live.n_pending) ?? 0) > 0
-                    ? ` · ${countLabel(num(live.n_pending))} noch offen`
-                    : ""
-                }`
-              : "Noch keine abgeschlossenen Empfehlungen"
+            cohortHitRate != null
+              ? "Bewertete Fälle der aktiven Kohorte."
+              : "Aktive Kohorte nicht verfügbar."
           }
         />
         <StatTile
@@ -296,7 +306,7 @@ export function LabPage() {
           delta={brierValue != null && isProvisional ? "vorläufig" : undefined}
           deltaTone="neutral"
           detail={
-            sampleN < gateTarget
+            sampleN === null || sampleN < gateTarget
               ? "Vorhersage-Genauigkeit wird aufgebaut · kleiner ist besser"
               : "Genauigkeit der Wahrscheinlichkeiten · kleiner ist besser"
           }
@@ -308,7 +318,7 @@ export function LabPage() {
           deltaTone="neutral"
           detail={
             maeCtValue != null
-              ? sampleN < gateTarget
+              ? sampleN === null || sampleN < gateTarget
                 ? "Durchschnittliche Abweichung in Cent · Lernphase"
                 : "Durchschnittliche Abweichung zwischen Prognose und Preis"
               : "Messung wird aufgebaut"
@@ -317,19 +327,33 @@ export function LabPage() {
         <StatTile
           label="Lernfortschritt"
           value={`${countLabel(sampleN)} / ${countLabel(gateTarget)}`}
-          delta={sampleN >= gateTarget ? "Bereit" : "Sammelt Daten"}
-          deltaTone={sampleN >= gateTarget ? "go" : "neutral"}
+          delta={
+            releaseReady === true
+              ? "Freigegeben"
+              : sampleN === null
+                ? "Status unbekannt"
+                : sampleN >= gateTarget
+                  ? releaseReady === false ? "Prüfung offen" : "Status unbekannt"
+                  : "Sammelt Daten"
+          }
+          deltaTone={releaseReady === true ? "go" : "neutral"}
           detail={
-            sampleN >= gateTarget
-              ? "Mindeststichprobe für verlässliche Empfehlungen erreicht"
-              : `Aktuelle Serie: ${countLabel(sampleN)} von ${countLabel(gateTarget)} Tagen${
-                  remainingDays != null
-                    ? ` · Freigabe in ~${countLabel(remainingDays)} Tagen`
-                    : " · Zeitliche Hochrechnung erst mit belastbarer Tagesrate"
-                }`
+            releaseReady === true
+              ? "Freigegeben."
+              : sampleN === null
+                ? "Stichprobenstand nicht verfügbar."
+                : sampleN >= gateTarget
+                  ? releaseReady === false
+                    ? `Statistik offen — keine Tagesprognose. Stichprobe erreicht. ${firstUnmetCheck?.detail ?? "Freigabe noch nicht bestätigt."}`
+                    : "Freigabestatus nicht verfügbar."
+                  : `Aktuelle Stichprobe: ${countLabel(sampleN)} / ${countLabel(gateTarget)} Empfehlungen${
+                      remainingDays != null
+                        ? ` · Hochrechnung: ~${countLabel(remainingDays)} Tage`
+                        : " · Keine belastbare Tagesprognose"
+                    }`
           }
           progress={{
-            value: sampleN,
+            value: sampleN ?? 0,
             max: gateTarget,
             label: `Gate ${countLabel(sampleN)} / ${countLabel(gateTarget)}`,
           }}
@@ -358,7 +382,7 @@ export function LabPage() {
           }}
         />
         <CalibrationChart id="lab-calibration" bins={bins} />
-        <M3Card eyebrow="Bilanz" title="Ergebnis-Aufschlüsselung">
+        <M3Card eyebrow="Bilanz" title="Allzeitbilanz · Ergebnis-Aufschlüsselung">
           <dl className="kv-list">
             <div>
               <dt title="Empfehlung traf zu">Richtig</dt>
@@ -413,6 +437,15 @@ export function LabPage() {
         onComparisonChange={setComparison}
       />
 
+      <M3Card eyebrow="Freigabe" title="Nachweise im Überblick">
+        <ReleaseChecklist
+          live={liveStats}
+          decision={gateDecision}
+          gateN={gateN}
+          target={gateTarget}
+        />
+      </M3Card>
+
       <M3Card>
         <details>
           <summary>Modell-Pipeline &amp; Vertrag</summary>
@@ -426,9 +459,6 @@ export function LabPage() {
               Regime: stats?.regime ?? gateContext.regime_ref,
               Kalibrierung: gateStatusSummary,
               Kohorte: cohortSummary,
-              "Aktive Kohorte": sampleN > 0
-                ? `${metric(cohortWins, 0)} / ${countLabel(sampleN)}${cohortHitRate != null ? ` (${percentLabel(cohortHitRate * 100, 1)})` : ""}${num(live.gate_brier) != null ? ` · Brier ${metric(live.gate_brier, 3)}` : ""}${cohortMae != null ? ` · MAE ${centsPerLiter(cohortMae)} (n=${countLabel(cohortMaeN)})` : ""}`
-                : null,
               "Basisreferenz (Brier)": live.gate_ref_base != null ? metric(live.gate_ref_base, 3) : null,
               "Gate-Status": live.gate_status
                 ? `${String(live.gate_status)} — Zähler startet nach Modell-/Vertragswechsel kohortenrein bei 0`

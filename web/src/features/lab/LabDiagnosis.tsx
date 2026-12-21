@@ -262,8 +262,9 @@ export function LabDiagnosis({
   }, [stats]);
   const gateContext = useMemo(() => obj(live.gate_context ?? stats?.gate_context), [live, stats]);
 
-  const n = num(live.gate_n ?? live.n);
-  const target = num(live.min_recommendations ?? live.gate_target_n) ?? GATE_TARGET_N;
+  const n = num(live.gate_n);
+  const target = num(live.min_recommendations ?? live.gate_min_n ?? live.gate_target_n) ?? GATE_TARGET_N;
+  const releaseReady = typeof live.release_ready === "boolean" ? live.release_ready : null;
   const noAdviceCount = num(
     obj(live.void_reason_counts).no_advice ?? obj(live.void_reason_counts_all).no_advice,
   );
@@ -272,6 +273,7 @@ export function LabDiagnosis({
     target,
     estimatedDaysRemaining: num(live.estimated_days_remaining),
     noAdviceCount,
+    releaseReady,
   });
   const gateStage = text(live.gate_stage);
   const stageText =
@@ -394,8 +396,8 @@ export function LabDiagnosis({
           </dd>
         </div>
         <div>
-          <dt title="Zähler der aktiven Kohorte: gezählt werden nur bewertbare Settlements (win/loss/tie).">
-            <Timer size={13} aria-hidden="true" /> Tage bis n = 100
+          <dt title="Zähler der aktiven Kohorte: gezählt werden nur bewertbare Empfehlungen.">
+            <Timer size={13} aria-hidden="true" /> Gate-Stichprobe
           </dt>
           <dd>
             {countdown.text}

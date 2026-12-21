@@ -381,7 +381,7 @@ describe("Prüfstand-Waage: Freigabe, Sperre und Offline bleiben getrennt", () =
 
     const bench = host!.querySelector("#lab-pruefstand")!;
     expect(bench.textContent).toContain("Gate: freigegeben · 34 / 100");
-    expect(bench.textContent).toContain("8 / 12 · 66,7 %");
+    expect(bench.textContent).toContain("22 / 34 · 64,7 %");
     expect(bench.textContent).toContain("0,143");
     expect(bench.textContent).toContain("91,2 %");
     expect(bench.textContent).toContain("1,6 ct/L");
