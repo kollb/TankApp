@@ -187,7 +187,10 @@ describe("Paket 1–5 M3 UI & Payload-Verträge", () => {
     );
     await settle();
 
-    const banner = host.querySelector('[role="status"]');
+    const banner = host.querySelector(".scale-status-banner");
+    expect(banner?.querySelector('[role="status"]')?.textContent).toBe(
+      "Keine Empfehlung · nur Preisvergleich",
+    );
     expect(banner?.textContent).toContain("Prognosegüte wird noch aufgebaut");
     expect(banner?.textContent).not.toContain("quality_missing");
   });
