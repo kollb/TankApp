@@ -66,7 +66,9 @@ und ein echter 24-Stunden-Verlauf (inkl. Randzeiten) statt einer
   vorhandene lokale Puffer über `/api/v1/series` (gleiche Datenbasis wie
   Detail-Sheet).
 - [ ] In Übersicht einen kompakten Graph für die aktuell relevante Station
-  (günstigste offene/frische Station; bei Auswahl dieselbe Station) anzeigen.
+  (günstigste offene/frische Station — auch bei einer Auswahl in der
+  Stationen-Ansicht; diese beeinflusst den Übersichtsgraphen nicht)
+  anzeigen.
 - [ ] Umsetzung leichtgewichtig: einfache SVG-Sparkline/Step-Line in
   `ReadEdition.tsx` (kein ApexCharts-Import, damit RP2-Bundle klein bleibt).
 - [ ] Leere Stunden als Lücken (`null`) darstellen, nicht verbinden.

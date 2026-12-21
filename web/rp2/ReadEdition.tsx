@@ -263,11 +263,12 @@ export function ReadEdition() {
   const freshPrices = freshStations.length;
   const ready = health?.nas.online;
   const configured = health?.nas.configured ?? Boolean(health?.nas.base_url);
-  // A2: Kleiner 24-h-Preisgraph auf der Übersicht — dieselbe Station wie der
-  // aktuelle Vergleich (bei offener Auswahl die ausgewählte), gleiche
-  // Endpunkt-Datenbasis wie das Detail-Sheet. Neu geholt, sobald neue
-  // Puffermeldungen da sind (`prices.fetched_at`), nicht nur bei Klick.
-  const graphStation = tab === "Übersicht" ? (selected ?? cheapest) : null;
+  // A2: Kleiner 24-h-Preisgraph auf der Übersicht — immer die günstigste
+  // frische Station, unabhängig davon, welche Station in der Stationen-Ansicht
+  // gewählt ist; gleiche Endpunkt-Datenbasis wie das Detail-Sheet. Neu
+  // geholt, sobald neue Puffermeldungen da sind (`prices.fetched_at`), nicht
+  // nur bei Klick.
+  const graphStation = tab === "Übersicht" ? cheapest : null;
   const graphStationId = graphStation?.station_id ?? null;
   const graphKey = graphStationId ? `${graphStationId}|${fuel}` : null;
   const pricesFetchedAt = health?.prices.fetched_at ?? null;
