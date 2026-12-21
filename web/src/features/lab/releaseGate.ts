@@ -29,12 +29,12 @@ export function validGateTarget(value: unknown, fallback = 100): number | null {
 function skillDetail(live: LiveAdviceStats): string {
   if (live.gate_skill_ok === true) return "Das gesamte Intervall liegt unter 0.";
   if (live.gate_skill_ok !== false) return "Noch nicht gemessen.";
-  const difference = finite(live.gate_skill_diff) ? `Δ ${deNumber(live.gate_skill_diff, 2)}, ` : "";
+  const difference = finite(live.gate_skill_diff) ? `Δ ${deNumber(live.gate_skill_diff, 3)}, ` : "";
   const interval = live.gate_skill_diff_ci;
   const upper = Array.isArray(interval) && finite(interval[1])
-    ? `Unsicherheit bis ${signedNumber(interval[1])}`
+    ? `Unsicherheit reicht bis ${signedNumber(interval[1])}`
     : "Intervall aktuell nicht verfügbar";
-  return `Noch nicht klar besser als Vergleich. ${difference}${upper} (muss komplett unter 0 sein).`;
+  return `Prognose nicht sicher besser als Vergleich. ${difference}${upper}; erst komplett unter 0 ist frei.`;
 }
 
 export function buildReleaseChecks(
@@ -102,7 +102,7 @@ export function buildReleaseChecks(
       detail: provenanceComplete === true
         ? "Datenherkunft vollständig."
         : provenanceComplete === false
-          ? "Datenherkunft unvollständig."
+          ? "Datenherkunft nicht vollständig bestätigt."
           : "Noch nicht gemessen.",
     },
     {
@@ -113,7 +113,7 @@ export function buildReleaseChecks(
       detail: regimeStatus === null
         ? "Status nicht verfügbar."
         : regimePending
-          ? "≥ 10 Anstiege außerhalb 12:00. Betreiber (du) prüfen: Datenfehler oder echte Regeländerung."
+          ? "≥ 10 Preissprünge außerhalb 12:00. Als Betreiber: Daten prüfen oder echte Regeländerung per A14 bestätigen."
           : "Keine Regime-Sperre.",
     },
     {
@@ -124,7 +124,7 @@ export function buildReleaseChecks(
       detail: live?.release_ready === true
         ? "Freigegeben."
         : live?.release_ready === false
-          ? "Erst frei, wenn alle anderen Zeilen grün sind."
+          ? "Erst frei, wenn alle anderen Nachweise grün sind."
           : "Status nicht verfügbar.",
     },
   ];

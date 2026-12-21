@@ -17,6 +17,7 @@ import { TopBar } from "./TopBar";
 import { useOverview } from "../../state/useOverview";
 import { UpdateBanner } from "../UpdateBanner";
 import { routeFromSearch, urlForTab, type TabId } from "../../routing";
+import { isDecisionReleased } from "../../features/overview/decision";
 import { ageLabel, clockLabel } from "../../utils/format";
 
 const tabs: Array<{ id: TabId; label: string; Icon: typeof Home }> = [
@@ -121,6 +122,10 @@ export function AppShell() {
     overview.health?.collector?.last_poll_at ??
     overview.health?.generated_at ??
     null;
+  const releaseActive =
+    !overview.offline &&
+    !overview.loading &&
+    isDecisionReleased(overview.overview?.decide);
 
   return (
     <div className={`app-shell ${tab === "overview" ? "app-shell-overview" : ""}`}>
@@ -157,6 +162,10 @@ export function AppShell() {
                   ? "Backend erreichbar"
                   : "Daten werden geladen …"}
             </span>
+          </div>
+          <div className={`sidebar-status-row sidebar-release-row ${releaseActive ? "is-active" : ""}`}>
+            <span className={`status-dot ${releaseActive ? "online" : ""}`} aria-hidden="true" />
+            <span>{releaseActive ? "Freigabe aktiv" : "Freigabe offen"}</span>
           </div>
           <span className="sidebar-status-meta numeric">
             {dataAge

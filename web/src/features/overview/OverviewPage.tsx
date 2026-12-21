@@ -4,6 +4,7 @@ import {
   ArrowUpRight,
   CalendarClock,
   CheckCircle2,
+  ChevronDown,
   Clock3,
   FlaskConical,
   Info,
@@ -184,6 +185,7 @@ function StatusBanner({
   const blockerItems = blockingReasonItems(decide?.blocking_reasons);
   const expired = decide?.decision_ready === true && expiredDecision(decide);
   const showBlockers = state === "blocked" && !expired && blockerItems.length > 0;
+  const showDetails = state === "blocked" && !expired;
 
   if (state === "loading") {
     text = "Daten werden geladen …";
@@ -192,7 +194,10 @@ function StatusBanner({
     text = "Backend offline — letzter gemeldeter Stand, nur orientieren. Es entsteht keine neue Freigabe.";
     Icon = WifiOff;
   } else if (state === "approved") {
-    text = "Freigabe aktiv. Die Modellprognose ist eine Erwartung, keine Garantie.";
+    const validUntil = validStamp(decide?.valid_until);
+    text = validUntil
+      ? `Freigabe aktiv · Empfehlung bis ${clockLabel(validUntil)} Uhr.`
+      : "Freigabe aktiv.";
     Icon = CheckCircle2;
   } else if (state === "blocked") {
     const rawValidity = decide?.valid_until;
@@ -200,11 +205,11 @@ function StatusBanner({
       const reason = rawValidity != null && rawValidity !== "" && !validStamp(rawValidity)
         ? "Der Gültigkeitszeitpunkt ist ungültig."
         : "Diese Entscheidung ist abgelaufen.";
-      text = `Freigabe gesperrt: ${reason} Kein Vorteil, keine Empfehlung.`;
+      text = `${reason} Keine Empfehlung · nur Preisvergleich.`;
     } else {
-      text = "Freigabe gesperrt — nur Preisvergleich, keine Empfehlung.";
+      text = "Keine Empfehlung · nur Preisvergleich";
     }
-    Icon = WifiOff;
+    Icon = Info;
   } else {
     const hasAdviceWindow = decide?.decision_ready === true && supportedWindow(decide);
     if (hasAdviceWindow && !hasValidUntil(decide)) {
@@ -227,32 +232,47 @@ function StatusBanner({
     Icon = Info;
   }
 
-  const tone = state === "approved" ? "approved" : state === "offline" || state === "blocked" ? "risk" : "neutral";
+  const tone = state === "approved" ? "approved" : state === "offline" ? "risk" : "neutral";
   return (
-    <div className={`status-banner scale-status-banner scale-status-${tone}`} role="status" data-scale-state={state}>
-      <Icon size={16} className={state === "loading" ? "spin-icon" : ""} aria-hidden="true" />
-      <div className="scale-status-copy">
-        <span>{text}</span>
-        {showBlockers && (
-          <ul className="scale-status-blockers">
-            {blockerItems.map((item, index) => (
-              <li key={`${item.code}-${index}`}>
-                {item.text}
-                {item.detail && <small>{item.detail}</small>}
-              </li>
-            ))}
-          </ul>
-        )}
-        {state === "blocked" && !expired && (
-          <button
-            className="scale-status-lab-link"
-            type="button"
-            onClick={() => navigate("labor", "lab-release-checklist")}
-          >
-            Details im Labor
-          </button>
-        )}
+    <div className={`status-banner scale-status-banner scale-status-${tone}`} data-scale-state={state}>
+      <div className="scale-status-main" role="status">
+        <Icon size={state === "offline" ? 16 : 15} className={state === "loading" ? "spin-icon" : ""} aria-hidden="true" />
+        <span className="scale-status-text">{text}</span>
       </div>
+      {showDetails && (
+        <details className="scale-status-details">
+          <summary className="scale-status-summary">
+            <span>Warum?</span>
+            <ChevronDown size={14} className="scale-status-chevron" aria-hidden="true" />
+          </summary>
+          <div className="scale-status-panel">
+            {showBlockers ? (
+              <ul className="scale-status-blockers">
+                {blockerItems.map((item, index) => (
+                  <li key={`${item.code}-${index}`}>
+                    {item.detail ? (
+                      <>
+                        <strong>{item.text}:</strong> {item.detail}
+                      </>
+                    ) : (
+                      item.text
+                    )}
+                  </li>
+                ))}
+              </ul>
+            ) : (
+              <p className="scale-status-empty">Keine einzelnen Sperrgründe gemeldet.</p>
+            )}
+            <button
+              className="scale-status-lab-link"
+              type="button"
+              onClick={() => navigate("labor", "lab-release-checklist")}
+            >
+              Details im Labor <span aria-hidden="true">→</span>
+            </button>
+          </div>
+        </details>
+      )}
     </div>
   );
 }
@@ -754,7 +774,7 @@ function EvidenceBench({
             ) : !decision ? (
               <p>Blockierungsdetails nicht verfügbar.</p>
             ) : decision.decision_ready === false || decision.primary.action === "no_advice" ? (
-              <p>Freigabe gesperrt; die API meldet keine einzelnen Gründe.</p>
+              <p>Freigabe offen; die API meldet keine einzelnen Gründe.</p>
             ) : (
               <p>Keine einzelnen Blockierungsgründe gemeldet.</p>
             )}
@@ -1129,7 +1149,9 @@ export function OverviewPage({
                   ? `Letzter Stand: ${observedPriceText}. Backend offline — keine neue Freigabe.`
                   : scaleState === "loading"
                     ? "Beobachtete Preise und Freigabestatus werden abgerufen."
-                    : `Beobachtet: ${observedPriceText}. ${scaleState === "blocked" ? "Kein Vorteil und keine Empfehlung." : invalidApprovedReason ?? (blockReason ? formatBlockingReason(blockReason) : "Kein Vorteil und keine Empfehlung.")}`}
+                    : scaleState === "blocked"
+                      ? `Beobachtet: ${observedPriceText}.`
+                      : `Beobachtet: ${observedPriceText}.${invalidApprovedReason ? ` ${invalidApprovedReason}` : blockReason ? ` ${formatBlockingReason(blockReason)}` : ""}`}
             </p>
             {isApproved && decisionReasonLine && (
               <p className="verdict-model-detail" data-testid="decision-bias">{decisionReasonLine}</p>

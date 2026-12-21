@@ -206,6 +206,8 @@ a { color: inherit; }
   gap: 4px;
 }
 .sidebar-status-row { display: flex; align-items: center; gap: 7px; font-weight: 600; color: var(--text-primary); }
+.sidebar-release-row { font-weight: 500; color: var(--text-secondary); }
+.sidebar-release-row.is-active { font-weight: 600; color: var(--accent-go); }
 .sidebar-status-meta { padding-left: 15px; color: var(--text-muted); font-size: 11px; }
 .status-dot { display: inline-block; width: 8px; height: 8px; border-radius: 50%; background: var(--accent-neutral); flex-shrink: 0; }
 .status-dot.online { background: var(--accent-go); box-shadow: 0 0 8px rgb(74 222 128 / 45%); }

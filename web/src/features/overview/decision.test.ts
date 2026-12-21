@@ -5,6 +5,7 @@ import {
   blockingReasonItems,
   formatBlockingReason,
   getDecisionView,
+  isDecisionReleased,
   priceAgeLabel,
   recommendationWindowMode,
   validityLabel,
@@ -43,21 +44,53 @@ describe("Übersicht: Entscheidungszustände", () => {
     expect(formatBlockingReason("m7_pending")).toBe("Statistische Freigabe fehlt.");
     expect(formatBlockingReason("Kalibrierungsfreigabe steht aus.")).toBe("Kalibrierungsfreigabe steht aus.");
   });
-  it("zeigt kompakte Gründe, erklärt die Regimeprüfung und begrenzt sie auf zwei", () => {
+  it("zeigt kompakte Gründe, erklärt die Regimeprüfung ohne Betreiber-Hinweis und begrenzt sie auf zwei", () => {
     expect(blockingReasonItems(["m7_pending", "regime_check_pending"])).toEqual([
       {
         code: "m7_pending",
-        text: "Statistische Freigabe fehlt",
-        detail: "Stichprobe reicht, Nachweis noch nicht.",
+        text: "Statistik",
+        detail: "Brier-Skill noch nicht sicher besser als Vergleich.",
       },
       {
         code: "regime_check_pending",
-        text: "Marktregel prüfen (Betreiber)",
-        detail: "Viele Preissprünge außerhalb 12:00. Daten oder Regel prüfen.",
+        text: "Marktregel",
+        detail: "Prüfung offen.",
       },
     ]);
     expect(blockingReasonItems(["m7_pending", "regime_check_pending", "quality_missing"])).toHaveLength(2);
     expect(blockingReasonItems(["", "   "])).toEqual([]);
+    expect(blockingReasonItems(["price_stale"])).toEqual([
+      {
+        code: "price_stale",
+        text: "Aktueller Preis ist veraltet",
+        detail: null,
+      },
+    ]);
+  });
+  it("erkennt eine aktive Freigabe nur mit gültigem Fenster und nicht abgelaufener Frist", () => {
+    const now = Date.parse("2026-11-28T10:00:00Z");
+    const released = response("wait", {
+      decision_ready: true,
+      primary: {
+        action: "wait",
+        station: { id: "a", name: "A", price_now: 1.70 },
+        recommended_window: {
+          start: "2026-11-28T11:00:00Z",
+          end: "2026-11-28T12:00:00Z",
+          expected_price: 1.65,
+        },
+        expected_saving_eur: 2,
+        p_correct: 0.7,
+        confidence_badge: "medium",
+        reason_short: "OK",
+      },
+      valid_until: "2026-11-28T10:30:00Z",
+    }).decide;
+    expect(isDecisionReleased(released, now)).toBe(true);
+    expect(isDecisionReleased(released, Date.parse("2026-11-28T10:30:00Z"))).toBe(false);
+    expect(isDecisionReleased({ ...released, decision_ready: false }, now)).toBe(false);
+    expect(isDecisionReleased({ ...released, valid_until: null }, now)).toBe(false);
+    expect(isDecisionReleased(undefined, now)).toBe(false);
   });
   it("unterscheidet engen Preisbereich von Preisvergleich", () => {
     expect(getDecisionView(response("no_advice"), false, stations).state).toBe("compare");

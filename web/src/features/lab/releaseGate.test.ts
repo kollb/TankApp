@@ -28,11 +28,12 @@ describe("Freigabe-Checkliste", () => {
     ]);
     expect(checks[0].detail).toBe("115 / 100 erreicht.");
     expect(checks[1].detail).toBe(
-      "Noch nicht klar besser als Vergleich. Δ -0,01, Unsicherheit bis +0,17 (muss komplett unter 0 sein).",
+      "Prognose nicht sicher besser als Vergleich. Δ -0,01, Unsicherheit reicht bis +0,17; erst komplett unter 0 ist frei.",
     );
     expect(checks[5].detail).toBe(
-      "≥ 10 Anstiege außerhalb 12:00. Betreiber (du) prüfen: Datenfehler oder echte Regeländerung.",
+      "≥ 10 Preissprünge außerhalb 12:00. Als Betreiber: Daten prüfen oder echte Regeländerung per A14 bestätigen.",
     );
+    expect(checks[6].detail).toBe("Erst frei, wenn alle anderen Nachweise grün sind.");
     expect(firstUnmetReleaseCheck(checks)?.id).toBe("skill");
   });
 
@@ -57,7 +58,7 @@ describe("Freigabe-Checkliste", () => {
     );
     expect(checks.find(({ id }) => id === "provenance")).toMatchObject({
       passed: false,
-      detail: "Datenherkunft unvollständig.",
+      detail: "Datenherkunft nicht vollständig bestätigt.",
     });
   });
 

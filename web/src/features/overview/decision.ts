@@ -31,24 +31,24 @@ export interface DecisionView {
 }
 
 const BLOCKING_REASON_LABELS: Record<string, string> = {
-  quality_missing: "Prognosegüte wird noch aufgebaut — reiner Preisvergleich aktiv.",
+  quality_missing: "Prognosegüte wird noch aufgebaut.",
   m7_pending: "Statistische Freigabe fehlt.",
-  regime_check_pending: "Marktregel prüfen (Betreiber).",
+  regime_check_pending: "Marktregel: Prüfung offen.",
   price_cap_unknown:
     "Höchstpreis ist aktiv, aber der amtliche Wert fehlt — keine Handlungsempfehlung.",
   price_cap_stale:
     "Höchstpreis ist aktiv, aber der amtliche Wert ist veraltet — keine Handlungsempfehlung.",
   price_cap_exceeded:
     "Stationspreis liegt über dem geltenden Höchstpreis — keine Handlungsempfehlung.",
-  paths_invalid: "Prognosepfade unvollständig — reiner Preisvergleich aktiv.",
+  paths_invalid: "Prognosepfade unvollständig.",
   paths_missing: "Keine vollständigen Prognosepfade verfügbar.",
   forecast_missing: "Für diese Station liegt noch keine Prognose vor.",
-  price_stale: "Aktueller Preis ist veraltet — Freigabe gesperrt.",
+  price_stale: "Aktueller Preis ist veraltet.",
   station_closed: "Station ist derzeit geschlossen.",
-  stale_data_at_origin: "Modelldaten sind veraltet — Freigabe gesperrt.",
+  stale_data_at_origin: "Modelldaten sind veraltet.",
   model_not_released: "Modellpfad ist nicht für Entscheidungen freigegeben.",
   quality_gate: "Prognosegüte liegt derzeit unter dem Freigabeschwellenwert.",
-  origin_unknown: "Datenherkunft der Prognose unbekannt — Freigabe gesperrt.",
+  origin_unknown: "Datenherkunft der Prognose unbekannt.",
   what_if_only: "Hypothetische Mengenangabe — keine Aktionsfreigabe.",
   tank_full: "Tank ist bereits voll — keine Tankempfehlung.",
 };
@@ -85,6 +85,23 @@ export function recommendationWindowMode(
   return "modeled";
 }
 
+export function isDecisionReleased(
+  decide: DecisionResponse | undefined | null,
+  now = Date.now(),
+): boolean {
+  const expectedPrice = decide?.primary?.recommended_window?.expected_price;
+  const rawValidity = decide?.valid_until;
+  const validUntil = typeof rawValidity === "string" ? Date.parse(rawValidity) : NaN;
+  return (
+    decide?.decision_ready === true &&
+    recommendationWindowMode(decide) === "advice" &&
+    typeof expectedPrice === "number" &&
+    Number.isFinite(expectedPrice) &&
+    Number.isFinite(validUntil) &&
+    validUntil > now
+  );
+}
+
 export function formatBlockingReason(
   reason: string | null | undefined,
   fallback = "Modell derzeit ohne belastbare Empfehlung.",
@@ -106,14 +123,16 @@ export function blockingReasonItems(reasons: string[] | null | undefined): Array
     .map((code) => ({
       code,
       text: code === "regime_check_pending"
-        ? "Marktregel prüfen (Betreiber)"
+        ? "Marktregel"
         : code === "m7_pending"
-          ? "Statistische Freigabe fehlt"
-          : formatBlockingReason(code).replace(/ — reiner Preisvergleich aktiv\.$/, ""),
+          ? "Statistik"
+          : formatBlockingReason(code)
+            .replace(/ — (?:reiner Preisvergleich aktiv|Freigabe gesperrt)\.$/, "")
+            .replace(/\.$/, ""),
       detail: code === "regime_check_pending"
-        ? "Viele Preissprünge außerhalb 12:00. Daten oder Regel prüfen."
+        ? "Prüfung offen."
         : code === "m7_pending"
-          ? "Stichprobe reicht, Nachweis noch nicht."
+          ? "Brier-Skill noch nicht sicher besser als Vergleich."
           : null,
     }));
 }

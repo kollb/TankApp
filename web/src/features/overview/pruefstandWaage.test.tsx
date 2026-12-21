@@ -184,8 +184,10 @@ describe("Prüfstand-Waage: Freigabe, Sperre und Offline bleiben getrennt", () =
   it("zeigt bei gültiger Freigabe beobachteten Jetzt-Preis, modelliertes Fenster und nur möglichen Vorteil", async () => {
     await renderPage({ overview: overview(true) });
 
-    expect(host!.querySelector('.scale-status-banner[data-scale-state="approved"]')?.textContent)
-      .toContain("Freigabe aktiv");
+    const banner = host!.querySelector('.scale-status-banner[data-scale-state="approved"]')!;
+    expect(banner.classList.contains("scale-status-approved")).toBe(true);
+    expect(banner.textContent).toContain("Freigabe aktiv · Empfehlung bis");
+    expect(banner.textContent).toContain("Uhr");
     expect(host!.textContent).toContain("Jetzt · Beobachtet");
     expect(host!.textContent).toContain("1,739 €/L");
     expect(host!.textContent).toContain("Später · Modelliert");
@@ -253,7 +255,7 @@ describe("Prüfstand-Waage: Freigabe, Sperre und Offline bleiben getrennt", () =
       .toBe("neutral");
   });
 
-  it("zeigt einen kompakten Sperrstatus mit höchstens zwei Gründen und Labor-Link", async () => {
+  it("zeigt einen ruhigen Sperrstatus mit Gründen hinter Warum?, ohne roten Alarm oder doppelten Urteilstext", async () => {
     const blocked = overview(false, "no_advice", {
       blocking_reasons: ["regime_check_pending", "m7_pending", "quality_missing"],
     });
@@ -261,15 +263,45 @@ describe("Prüfstand-Waage: Freigabe, Sperre und Offline bleiben getrennt", () =
     await renderPage({ overview: blocked }, { navigate });
 
     const banner = host!.querySelector('.scale-status-banner[data-scale-state="blocked"]')!;
-    expect(banner.textContent).toContain("Freigabe gesperrt — nur Preisvergleich, keine Empfehlung.");
+    expect(banner.classList.contains("scale-status-neutral")).toBe(true);
+    expect(banner.classList.contains("scale-status-risk")).toBe(false);
+    expect(banner.textContent).toContain("Keine Empfehlung · nur Preisvergleich");
+    expect(banner.textContent).not.toContain("Freigabe gesperrt");
+    expect(banner.textContent).not.toContain("Betreiber");
+    expect(banner.textContent).not.toContain("A14");
+    expect(banner.querySelector("svg.lucide-wifi-off")).toBeNull();
+    expect(banner.querySelector("svg.lucide-info")).not.toBeNull();
+
+    const details = banner.querySelector("details.scale-status-details")!;
+    expect(banner.getAttribute("role")).toBeNull();
+    expect(banner.querySelector(".scale-status-main")?.getAttribute("role")).toBe("status");
+    expect(details.hasAttribute("open")).toBe(false);
+    expect(details.querySelector("summary")?.textContent).toContain("Warum?");
     expect(banner.querySelectorAll(".scale-status-blockers li")).toHaveLength(2);
-    expect(banner.textContent).toContain("Marktregel prüfen (Betreiber)");
-    expect(banner.textContent).toContain("Statistische Freigabe fehlt");
+    expect(banner.textContent).toContain("Marktregel: Prüfung offen.");
+    expect(banner.textContent).toContain("Statistik: Brier-Skill noch nicht sicher besser als Vergleich.");
     expect(banner.textContent).not.toContain("Fehlt: Freigabe-Checkliste im Labor");
+
     const link = banner.querySelector<HTMLButtonElement>(".scale-status-lab-link")!;
-    expect(link.textContent).toBe("Details im Labor");
+    expect(link.textContent).toContain("Details im Labor");
     await act(async () => link.click());
     expect(navigate).toHaveBeenCalledWith("labor", "lab-release-checklist");
+
+    const verdictBand = host!.querySelector('[data-testid="verdict-band"]')!;
+    expect(verdictBand.textContent).toContain("Nur Preisvergleich");
+    expect(verdictBand.textContent).toContain("Beobachtet: 1,739 €/L");
+    expect(verdictBand.textContent).not.toContain("keine Empfehlung");
+    expect(verdictBand.textContent).not.toContain("Kein Vorteil");
+  });
+
+  it("zeigt bei fehlenden Sperrgründen weiterhin Warum? und den Labor-Link", async () => {
+    const blocked = overview(false, "no_advice", { blocking_reasons: [] });
+    await renderPage({ overview: blocked });
+
+    const banner = host!.querySelector('.scale-status-banner[data-scale-state="blocked"]')!;
+    expect(banner.querySelector("details.scale-status-details")).not.toBeNull();
+    expect(banner.textContent).toContain("Keine einzelnen Sperrgründe gemeldet.");
+    expect(banner.querySelector(".scale-status-lab-link")?.textContent).toContain("Details im Labor");
   });
 
   it("behandelt no_advice als gesperrt, auch wenn decision_ready widersprüchlich true ist", async () => {
@@ -356,8 +388,10 @@ describe("Prüfstand-Waage: Freigabe, Sperre und Offline bleiben getrennt", () =
   it("zeigt offline den letzten Stationsstand, aber keine neue Freigabe oder Modellzahlen", async () => {
     await renderPage({ overview: overview(true), offline: true });
 
-    expect(host!.querySelector('.scale-status-banner[data-scale-state="offline"]')?.textContent)
-      .toContain("nur orientieren");
+    const banner = host!.querySelector('.scale-status-banner[data-scale-state="offline"]')!;
+    expect(banner.classList.contains("scale-status-risk")).toBe(true);
+    expect(banner.querySelector("svg.lucide-wifi-off")).not.toBeNull();
+    expect(banner.textContent).toContain("nur orientieren");
     expect(host!.textContent).toContain("1,739 €/L");
     expect(host!.textContent).toContain("vor 11 Minuten");
     expect(host!.textContent).toContain("Nur orientieren");

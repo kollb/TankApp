@@ -19,8 +19,8 @@ function evidenceText(
   if (id === "skill" && finite(live?.gate_skill_diff)) {
     const interval = live.gate_skill_diff_ci;
     return Array.isArray(interval) && finite(interval[0]) && finite(interval[1])
-      ? `Δ ${deNumber(live.gate_skill_diff, 2)} · Intervall ${deNumber(interval[0], 2)} … ${deNumber(interval[1], 2)}`
-      : `Δ ${deNumber(live.gate_skill_diff, 2)}`;
+      ? `Δ ${deNumber(live.gate_skill_diff, 3)} · Intervall ${deNumber(interval[0], 3)} … ${deNumber(interval[1], 3)}`
+      : `Δ ${deNumber(live.gate_skill_diff, 3)}`;
   }
   if (id === "reliability" && finite(live?.gate_reliability_slope)) {
     return `Steigung ${deNumber(live.gate_reliability_slope, 3)}`;
@@ -31,8 +31,8 @@ function evidenceText(
       ? `Bias ${deNumber(live.gate_bias, 3)} · Intervall ${deNumber(interval[0], 3)} … ${deNumber(interval[1], 3)}`
       : `Bias ${deNumber(live.gate_bias, 3)}`;
   }
-  if (id === "provenance") return passed === true ? "vollständig" : passed === false ? "unvollständig" : "—";
-  if (id === "regime") return passed === true ? "keine Sperre" : passed === false ? "≥ 10 Anstiege außerhalb 12:00" : "—";
+  if (id === "provenance") return passed === true ? "vollständig" : passed === false ? "nicht vollständig" : "—";
+  if (id === "regime") return passed === true ? "keine Sperre" : passed === false ? "≥ 10 Preissprünge außerhalb 12:00" : "—";
   if (id === "release") return passed === true ? "freigegeben" : passed === false ? "gesperrt" : "—";
   return "—";
 }
