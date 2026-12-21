@@ -96,6 +96,24 @@ async function settleChartWidth(page: Page, chart: Locator) {
   }));
 }
 
+/**
+ * Plot-Box in denselben Koordinaten wie die App: `ReadEdition.locateHour`
+ * rechnet mit der in-Seite `getBoundingClientRect()` von `.apexcharts-grid`
+ * (strich-inklusiv). Playwrights `boundingBox()` liefert dagegen das
+ * CSS-Box-Modell (ohne den 0,5-px-Strich je Kante) — 1 px Unterschied. Für
+ * einen Tageszellen-Mittelpunkt unkritisch, aber die komprimierte Nacht
+ * packt sechs Zellen auf ~0,5 px: dort verschiebt ein Messunterschied den
+ * Zeiger in die Nachbarzelle und der Lücken-Test schlägt fehl.
+ */
+async function gridRect(chart: Locator): Promise<{
+  x: number; y: number; width: number; height: number;
+} | null> {
+  return chart.locator(".apexcharts-grid").evaluate((node) => {
+    const rect = node.getBoundingClientRect();
+    return { x: rect.left, y: rect.top, width: rect.width, height: rect.height };
+  }).catch(() => null);
+}
+
 async function readXLabels(chart: Locator) {
   return chart.locator(".apexcharts-xaxis-texts-g text").evaluateAll((nodes) =>
     nodes.map((node) => {
@@ -179,7 +197,7 @@ test("React-Leseausgabe zeigt bei einer Einzelmeldung genau einen Marker ohne Nu
   // (position > 1 → kein Zelltreffer → das Pointer-Overlay bliebe weg und
   // die Apex-Box stünde ungedeckt da).
   await settleChartWidth(page, chart);
-  const plot = await chart.locator(".apexcharts-grid").boundingBox();
+  const plot = await gridRect(chart);
   expect(plot).not.toBeNull();
   const pointerY = plot!.y + plot!.height / 2;
   const tooltip = page.getByRole("tooltip");
@@ -243,7 +261,7 @@ test("Chart-Geometrie bleibt von 300 bis 1000 px ohne Kollision nutzbar", async 
       expect(elapsed).toBeGreaterThanOrEqual(1);
       expect(elapsed).toBeLessThanOrEqual(8);
     }
-    const plot = await chart.locator(".apexcharts-grid").boundingBox();
+    const plot = await gridRect(chart);
     expect(plot).not.toBeNull();
     const firstLabel = labels[0]!;
     const lastLabel = labels[labels.length - 1]!;
@@ -373,7 +391,7 @@ test("React-Leseausgabe lädt lokale Assets, bleibt lesend und zeigt echte Puffe
   // Wie im Marker-Test: erst den Apex-Redraw abwarten, dann die Plot-Box
   // messen — sonst wandert der Zeiger relativ zur gemessenen Box.
   await settleChartWidth(page, chart);
-  const plot = await chart.locator(".apexcharts-grid").boundingBox();
+  const plot = await gridRect(chart);
   expect(plot).not.toBeNull();
   expect(labelBoxes.length).toBe(xLabels.length);
   const firstLabel = labelBoxes[0]!;
