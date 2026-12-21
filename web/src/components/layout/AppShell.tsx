@@ -191,7 +191,7 @@ export function AppShell() {
             ) : tab === "stationen" ? (
               <StationsPage />
             ) : tab === "labor" ? (
-              <LabPage />
+              <LabPage decision={overview.overview?.decide} decisionStale={overview.offline} />
             ) : tab === "system" ? (
               <SystemPage health={overview.health} stations={stations} />
             ) : tab === "einstellungen" ? (

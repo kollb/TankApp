@@ -157,13 +157,13 @@ describe("Labor: Gate-Countdown und Void-Diagnose (AP4)", () => {
     expect(early.text).toContain("13 / 100");
     expect(early.text).toContain("~87 Tage");
     expect(early.text).toContain("n ≥ 30");
-    expect(early.text).toContain("n = 100");
+    expect(early.text).toContain("Prüfung ab n = 100");
   });
 
   it("behauptet ohne Tagesrate keinen Termin", () => {
     const unknown = gateCountdown({ n: 3 });
     expect(unknown.daysRemaining).toBeNull();
-    expect(unknown.text).toContain("erst ab zwei Tagesblöcken");
+    expect(unknown.text).toContain("Keine belastbare Tagesprognose");
   });
 
   it("rechnet nur mit belastbarer, positiver Fallrate hoch", () => {
@@ -173,14 +173,25 @@ describe("Labor: Gate-Countdown und Void-Diagnose (AP4)", () => {
     expect(gateCountdown({ n: 3, estimatedDaysRemaining: 97 }).daysRemaining).toBe(97);
   });
 
-  it("meldet erreichte Stichprobe mit 0 Resttagen", () => {
-    expect(gateCountdown({ n: 100 })).toEqual({
+  it("meldet bei erreichter Stichprobe keine Tagesprognose, solange die Statistik offen ist", () => {
+    const open = gateCountdown({ n: 100, estimatedDaysRemaining: 0, releaseReady: false });
+    expect(open).toEqual({
       n: 100,
       target: 100,
-      daysRemaining: 0,
-      text: "Gate-Stichprobe erreicht (100 / 100)",
+      daysRemaining: null,
+      text: "Statistik offen — keine Tagesprognose (100 / 100 erreicht)",
       complete: true,
     });
+    expect(gateCountdown({ n: 115, releaseReady: true }).text).toContain("Freigegeben");
+    expect(gateCountdown({ n: 100 }).text).toContain("Freigabestatus nicht verfügbar");
+  });
+
+  it("behandelt einen fehlenden oder ungültigen Zähler als unbekannt", () => {
+    expect(gateCountdown({ n: null }).text).toBe(
+      "Stichprobenstand nicht verfügbar — keine Tagesprognose.",
+    );
+    expect(gateCountdown({ n: -1 }).n).toBeNull();
+    expect(gateCountdown({ n: 0, estimatedDaysRemaining: 0.1 }).daysRemaining).toBe(1);
   });
 
   it("erklärt 77,8 % PICP als Normalzustand des raw-Modus, nicht als Fehler", () => {

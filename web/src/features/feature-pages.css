@@ -2,7 +2,10 @@
 .feature-stack > *, .feature-grid > *, .lab-kpi-row > *, .stat-row-inline > * { min-width:0; max-width:100%; }
 .feature-grid { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:16px; min-width:0; }
 .lab-kpi-row { display:grid; grid-template-columns:repeat(4,minmax(0,1fr)); gap:12px; min-width:0; }
-.lab-kpi-row .m3-stat-tile { min-height:126px; align-content:start; }
+/* KPI-Texte kommen mit dem Statistikabruf. Reservierter Platz verhindert,
+   dass kürzere Lade-Platzhalter und die eigentlichen Gate-Nachweise die
+   Chartreihe beim ersten Paint verschieben. */
+.lab-kpi-row .m3-stat-tile { min-height:176px; align-content:start; }
 .lab-chart-slot { display:flex; flex-direction:column; justify-content:center; min-width:0; }
 .lab-chart-slot-250 { height:250px; min-height:250px; }
 .lab-chart-slot-260 { height:260px; min-height:260px; }

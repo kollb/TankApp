@@ -38,6 +38,7 @@ import {
 import type { OverviewState } from "../../state/useOverview";
 import {
   BIAS_TOLERANCE_CT,
+  blockingReasonItems,
   calibrationSample,
   calibrationTarget,
   biasLine,
@@ -178,6 +179,9 @@ function StatusBanner({
   const decide = data.overview?.decide;
   let text: string;
   let Icon: typeof Info | typeof WifiOff | typeof Loader2 | typeof CheckCircle2;
+  const blockerItems = blockingReasonItems(decide?.blocking_reasons);
+  const expired = decide?.decision_ready === true && expiredDecision(decide);
+  const showBlockers = state === "blocked" && !expired && blockerItems.length > 0;
 
   if (state === "loading") {
     text = "Daten werden geladen …";
@@ -190,12 +194,16 @@ function StatusBanner({
     Icon = CheckCircle2;
   } else if (state === "blocked") {
     const rawValidity = decide?.valid_until;
-    const reason = decide?.decision_ready === true && expiredDecision(decide)
-      ? rawValidity != null && rawValidity !== "" && !validStamp(rawValidity)
+    if (expired) {
+      const reason = rawValidity != null && rawValidity !== "" && !validStamp(rawValidity)
         ? "Der Gültigkeitszeitpunkt ist ungültig."
-        : "Diese Entscheidung ist abgelaufen."
-      : formatBlockingReason(decide?.blocking_reasons?.[0]);
-    text = `Freigabe gesperrt: ${reason} Kein Vorteil, keine Empfehlung.`;
+        : "Diese Entscheidung ist abgelaufen.";
+      text = `Freigabe gesperrt: ${reason} Kein Vorteil, keine Empfehlung.`;
+    } else if (blockerItems.length > 0) {
+      text = "Freigabe gesperrt. Reiner Preisvergleich aktiv; keine Empfehlung.";
+    } else {
+      text = `Freigabe gesperrt: ${formatBlockingReason(undefined)} Kein Vorteil, keine Empfehlung.`;
+    }
     Icon = WifiOff;
   } else {
     const hasAdviceWindow = decide?.decision_ready === true && supportedWindow(decide);
@@ -223,7 +231,22 @@ function StatusBanner({
   return (
     <div className={`status-banner scale-status-banner scale-status-${tone}`} role="status" data-scale-state={state}>
       <Icon size={16} className={state === "loading" ? "spin-icon" : ""} aria-hidden="true" />
-      <span>{text}</span>
+      <div className="scale-status-copy">
+        <span>{text}</span>
+        {showBlockers && (
+          <ul className="scale-status-blockers">
+            {blockerItems.map((item, index) => (
+              <li key={`${item.code}-${index}`}>
+                {item.text}
+                {item.detail && <small>{item.detail}</small>}
+              </li>
+            ))}
+          </ul>
+        )}
+        {state === "blocked" && !expired && (
+          <p className="scale-status-lab-hint">Fehlt: Freigabe-Checkliste im Labor.</p>
+        )}
+      </div>
     </div>
   );
 }
@@ -455,15 +478,7 @@ function EvidenceBench({
   const decision = data.overview?.decide;
   const decisionRecord = asRecord(decision);
 
-  const hitCandidates = [
-    { wins: nonnegativeNumber(live.wins), n: positiveNumber(live.n), rate: finiteNumber(live.hit_rate) },
-    { wins: nonnegativeNumber(backtest.wins), n: positiveNumber(totals.n ?? backtest.daysEval), rate: null },
-    { wins: nonnegativeNumber(live.gate_wins), n: positiveNumber(live.gate_n), rate: null },
-  ];
-  const hitMetric = hitCandidates.find(
-    (item) => item.wins !== null && item.n !== null && item.wins <= item.n,
-  );
-  const standaloneHitRate = probabilityPercent(finiteNumber(live.hit_rate));
+  const cohortWins = nonnegativeNumber(live.gate_wins);
   const brier = firstNumberInRange([
     live.brier_score,
     live.brier,
@@ -625,18 +640,13 @@ function EvidenceBench({
           : "Replay-Status wird geladen …";
   const gateSampleLabel = sample === null ? "—" : countLabel(sample);
   const gateTargetLabel = countLabel(target);
-  const liveSettledCount = finiteNumber(live.n);
-  const noSettledCases = liveSettledCount === 0;
-  const hitRate = hitMetric
-    ? probabilityPercent(hitMetric.rate) ?? (hitMetric.wins! / hitMetric.n!) * 100
-    : standaloneHitRate;
-  const hitValue = hitMetric
-    ? `${countLabel(hitMetric.wins)} / ${countLabel(hitMetric.n)} · ${percentLabel(hitRate, 1)}`
-    : hitRate !== null
-      ? percentLabel(hitRate, 1)
-      : noSettledCases
-        ? "Noch offen"
-        : "—";
+  const cohortSample = positiveNumber(live.gate_n);
+  const hitRate = cohortSample !== null && cohortWins !== null && cohortWins <= cohortSample
+    ? (cohortWins / cohortSample) * 100
+    : null;
+  const hitValue = hitRate === null || cohortSample === null || cohortWins === null
+    ? "—"
+    : `${countLabel(cohortWins)} / ${countLabel(cohortSample)} · ${percentLabel(hitRate, 1)}`;
   const missingMetricDetail = statsUnavailable
     ? "Messwert nicht verfügbar"
     : statsLoading
@@ -644,19 +654,15 @@ function EvidenceBench({
       : emptyStatsPayload
         ? "Im Statistikstand nicht enthalten"
         : "Noch nicht gemessen";
-  const hitDetail = hitMetric
-    ? "Abgeschlossene Treffer / Fälle"
-    : hitRate !== null
-      ? "Trefferquote aus der API"
-      : statsUnavailable
-        ? "Statistik nicht verfügbar"
-        : statsLoading
-          ? "Statistik wird geladen …"
-          : emptyStatsPayload
-            ? "Im Statistikstand nicht enthalten"
-            : noSettledCases
-              ? "Noch keine abgeschlossenen Empfehlungen"
-              : "Trefferquote nicht gemeldet";
+  const hitDetail = hitRate !== null
+    ? "Trefferquote der aktiven Kohorte (Gate-Fälle)."
+    : statsUnavailable
+      ? "Statistik nicht verfügbar"
+      : statsLoading
+        ? "Statistik wird geladen …"
+        : emptyStatsPayload
+          ? "Im Statistikstand nicht enthalten"
+          : "Aktive Kohorte noch nicht ausgewiesen.";
   const picpMode = rawMode ? "raw · unkalibriert" : calibratedEarly ? "vorläufig kalibriert" : calibrated === true ? "kalibriert" : "Modus nicht bestätigt";
   const picpDetail = picp === null
     ? `${missingMetricDetail} · Ziel ≥ ${percentLabel(90)} · ${picpMode}`
@@ -697,7 +703,7 @@ function EvidenceBench({
       <div className="bench-kpis">
         <StatTile
           className="bench-kpi"
-          label="Trefferquote"
+          label="Trefferquote (aktive Kohorte)"
           value={hitValue}
           detail={hitDetail}
         />

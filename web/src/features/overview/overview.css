@@ -340,8 +340,13 @@
 .scale-last-report strong { font-size: 13px; }
 .scale-last-report small { color: var(--text-muted); font-size: 11px; }
 .scale-last-report.is-offline strong { color: var(--accent-risk); }
-.scale-status-banner { align-items: center; min-height: 44px; border-radius: var(--radius-inset); }
+.scale-status-banner { align-items: flex-start; min-height: 44px; border-radius: var(--radius-inset); }
 .scale-status-banner > svg { flex: 0 0 auto; }
+.scale-status-copy { min-width: 0; }
+.scale-status-blockers { margin: 6px 0 0; padding-left: 18px; }
+.scale-status-blockers li + li { margin-top: 4px; }
+.scale-status-blockers small { display: block; color: var(--text-secondary); }
+.scale-status-lab-hint { margin: 6px 0 0; font-weight: 600; }
 .scale-status-approved { border-color: var(--accent-go); background: var(--accent-go-container); color: var(--text-primary); }
 .scale-status-approved > svg { color: var(--accent-go); }
 .scale-status-risk { border-color: var(--accent-risk); background: var(--accent-risk-container); color: var(--text-primary); }

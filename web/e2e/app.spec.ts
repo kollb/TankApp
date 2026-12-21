@@ -63,7 +63,7 @@ test("the overview keeps blocked prices neutral and hides modeled advice", async
   await page.goto("/");
   await expect(page.getByRole("heading", { level: 1, name: "TankApp · Prüfstand-Waage" })).toBeVisible();
   await expect(page.locator('.scale-status-banner[data-scale-state="blocked"]'))
-    .toContainText("Kalibrierungsfreigabe steht aus.");
+    .toContainText("Kalibrierungsfreigabe steht aus — reiner Preisvergleich aktiv.");
   await expect(page.locator(".balance-pan-observed .balance-price")).toHaveText("1,699 €/L");
   await expect(page.locator(".balance-model-price")).toHaveText("—");
   await expect(page.locator('[data-testid="balance-advantage"]')).toHaveCount(0);
@@ -77,6 +77,41 @@ test("the overview keeps blocked prices neutral and hides modeled advice", async
   await expect(lab).toContainText("Letzter Replay");
   await expect(lab).toContainText("Erfolgreich");
   await expect(page.locator(".price-curve")).toHaveCount(0);
+});
+
+test("the reached sample stays open until skill and regime checks pass", async ({ page }) => {
+  await mockApi(page, { blocked: true, gateReached: true });
+  await page.goto("/");
+  const banner = page.locator('.scale-status-banner[data-scale-state="blocked"]');
+  await expect(banner).toContainText("Kalibrierungsfreigabe steht aus");
+  await expect(banner).toContainText("Markt-Regimeprüfung läuft");
+  await expect(banner).toContainText("Gehäufte Anstiege außerhalb der 12-Uhr-Regel");
+  await expect(banner).toContainText("Fehlt: Freigabe-Checkliste im Labor.");
+
+  await page.goto("/?tab=labor");
+  const progress = page.locator(".m3-stat-tile").filter({ hasText: "Lernfortschritt" });
+  await expect(progress).toContainText("115 / 100");
+  await expect(progress).toContainText("Prüfung offen");
+  await expect(progress).toContainText("Statistik offen — keine Tagesprognose");
+  await expect(progress).not.toContainText("Bereit");
+  const checklist = page.locator(".release-checklist");
+  await expect(checklist.locator("tbody tr")).toHaveCount(7);
+  await expect(checklist.getByRole("row", { name: /Brier-Skill.*Nein/ })).toContainText("Brier-Skill-Intervall enthält 0");
+  await expect(checklist.getByRole("row", { name: /Regime.*Nein/ })).toBeVisible();
+});
+
+test("a released demo case shows release and an active action", async ({ page }) => {
+  await mockApi(page);
+  await page.goto("/?tab=labor");
+  const progress = page.locator(".m3-stat-tile").filter({ hasText: "Lernfortschritt" });
+  await expect(progress).toContainText("Freigegeben");
+  const checklist = page.locator(".release-checklist");
+  await expect(checklist.getByRole("row", { name: /Freigabe.*Ja/ })).toBeVisible();
+
+  await page.goto("/");
+  await expect(page.locator('.scale-status-banner[data-scale-state="approved"]'))
+    .toContainText("Freigabe aktiv");
+  await expect(page.locator(".verdict-band")).toContainText("Jetzt tanken");
 });
 
 test("activating a profile also updates the selected fuel for station requests", async ({ page }) => {

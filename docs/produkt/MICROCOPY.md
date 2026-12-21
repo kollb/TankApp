@@ -170,15 +170,17 @@ Automatisch geprüft ist nur die Zahlenkonvention: `web/src/format-convention.te
 
 ## 8. Kalibrierungsstufen und Historie nachrechnen (seit 0.81.0)
 
-Die Stufe steht als Chip neben „Tage bis n = 100“; sie nennt immer ihren
-Zähler, damit „Aktiv“ nicht wie eine Vollfreigabe aussieht.
+Die Stufe steht beim „Gate-Stichprobe“-Zähler; die Stückzahl allein wird nie
+als Freigabe ausgegeben. Unterhalb des Ziels darf eine belastbare Tagesrate
+eine Hochrechnung zeigen. Ab erreichter Stichprobe endet die Tagesprognose;
+bei offener Statistik steht „Statistik offen — keine Tagesprognose“.
 
 | Situation | Text |
 |---|---|
-| Stufe 1 (`n < 30`) | `Sammeln läuft (n=12/30)` |
-| Zähler reicht, Urteil fehlt | `Kalibrierung ausstehend (n=36)` |
-| Stufe 2 (`30 ≤ n < 100`) | `Aktiv (vorläufig kalibriert · n=42/100)` |
-| Stufe 3 (`n ≥ 100`) | `Aktiv (voll kalibriert)` |
+| `n < 100`, Gate sammelt | `Sammelt Daten` · `Aktuelle Stichprobe: 12 / 100 Empfehlungen · Hochrechnung: ~14 Tage` |
+| `n ≥ 100`, Freigabe offen | `Prüfung offen` · `Statistik offen — keine Tagesprognose` plus erster fehlender Nachweis |
+| Freigabe bestätigt (`release_ready`) | `Freigegeben` |
+| Nachweis unbekannt | `—` in der Checkliste; nie grün oder als erfüllt dargestellt |
 | Herkunft der Zählung | `davon 30 aus dem Replay, 12 live — gezählt wird gemeinsam, getrennt ausgewiesen.` |
 | Startknopf (einziger) | `Historie nachrechnen (seit 01.07.2026)` |
 | Nach dem Start | `Replay seit 2026-07-01 gestartet — Fortschritt oben.` |

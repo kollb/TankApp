@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import type { OverviewResponse, Station } from "../../api/types";
 import {
   biasLine,
+  blockingReasonItems,
   formatBlockingReason,
   getDecisionView,
   priceAgeLabel,
@@ -41,6 +42,21 @@ describe("Übersicht: Entscheidungszustände", () => {
     expect(formatBlockingReason("quality_missing")).toContain("Prognosegüte");
     expect(formatBlockingReason("m7_pending")).toContain("Kalibrierungsfreigabe");
     expect(formatBlockingReason("Kalibrierungsfreigabe steht aus.")).toBe("Kalibrierungsfreigabe steht aus.");
+  });
+  it("zeigt sämtliche aktiven Sperrgründe und erklärt die Regimeprüfung", () => {
+    expect(blockingReasonItems(["m7_pending", "regime_check_pending"])).toEqual([
+      {
+        code: "m7_pending",
+        text: "Kalibrierungsfreigabe steht aus — reiner Preisvergleich aktiv.",
+        detail: null,
+      },
+      {
+        code: "regime_check_pending",
+        text: "Markt-Regimeprüfung läuft — reiner Preisvergleich aktiv.",
+        detail: "Gehäufte Anstiege außerhalb der 12-Uhr-Regel — Prüfung durch den Betreiber.",
+      },
+    ]);
+    expect(blockingReasonItems(["", "   "])).toEqual([]);
   });
   it("unterscheidet engen Preisbereich von Preisvergleich", () => {
     expect(getDecisionView(response("no_advice"), false, stations).state).toBe("compare");

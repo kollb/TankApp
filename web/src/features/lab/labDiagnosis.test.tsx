@@ -135,8 +135,29 @@ describe("AP4 — Gate-Status & Pipeline im Labor", () => {
     );
     await settle();
 
-    expect(host.textContent).toContain("erst ab zwei Tagesblöcken");
+    expect(host.textContent).toContain("Keine belastbare Tagesprognose");
     expect(host.textContent).not.toContain("~0 Tage");
+  });
+
+  it("beendet die Hochrechnung bei erreichter Stichprobe und trennt offen von freigegeben", async () => {
+    vi.spyOn(api, "get").mockResolvedValue({ jobs_enabled: true, jobs: {} });
+    host = document.createElement("div");
+    document.body.append(host);
+    root = createRoot(host);
+    await act(async () => root?.render(
+      <LabDiagnosis stats={stats({ gate_n: 115, release_ready: false })} />,
+    ));
+    await settle();
+
+    expect(host.textContent).toContain("Statistik offen — keine Tagesprognose");
+    expect(host.textContent).not.toContain("~0 Tage");
+    expect(host.textContent).not.toContain("noch ~");
+
+    await act(async () => root?.render(
+      <LabDiagnosis stats={stats({ gate_n: 115, release_ready: true })} />,
+    ));
+    await settle();
+    expect(host.textContent).toContain("Freigegeben · Stichprobe erreicht (115 / 100)");
   });
 
   it("zeigt ohne Jobs-Zugriff einen lesbaren Hinweis statt zu schweigen", async () => {
@@ -515,6 +536,7 @@ describe("Stale-While-Revalidate Polling im Labor", () => {
             n: updatedN,
             wins: 34,
             gate_n: updatedN,
+            gate_wins: 34,
             min_recommendations: 100,
             brier: 0.142,
             mae: 0.018,

@@ -95,6 +95,22 @@ export function formatBlockingReason(
   return reason;
 }
 
+export function blockingReasonItems(reasons: string[] | null | undefined): Array<{
+  code: string;
+  text: string;
+  detail: string | null;
+}> {
+  return (reasons ?? [])
+    .filter((reason) => typeof reason === "string" && reason.trim().length > 0)
+    .map((code) => ({
+      code,
+      text: formatBlockingReason(code),
+      detail: code === "regime_check_pending"
+        ? "Gehäufte Anstiege außerhalb der 12-Uhr-Regel — Prüfung durch den Betreiber."
+        : null,
+    }));
+}
+
 export function khpvBanner(
   khpv: DecisionResponse["khpv"] | null | undefined,
   fuel: string | null | undefined,
