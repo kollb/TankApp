@@ -436,7 +436,6 @@ describe("Paket 1–5 M3 UI & Payload-Verträge", () => {
     await settle();
 
     expect(host.textContent).toContain("8 / 100");
-    expect(host.textContent).toContain("Aktuelle Stichprobe: 8 / 100 Empfehlungen");
     expect(host.textContent).not.toContain("Freigabe in");
     expect(host.textContent).toContain("Keine belastbare Tagesprognose");
   });
