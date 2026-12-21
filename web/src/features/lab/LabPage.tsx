@@ -20,7 +20,6 @@ import { CalibrationChart } from "./CalibrationChart";
 import { DecisionLogTable } from "./DecisionLogTable";
 import { LabDiagnosis } from "./LabDiagnosis";
 import { ReleaseChecklist } from "./ReleaseChecklist";
-import { buildReleaseChecks, firstUnmetReleaseCheck } from "./releaseGate";
 import { ModelHistoryCard } from "./ModelHistoryCard";
 import { useLabResource } from "./useLabResource";
 import {
@@ -221,8 +220,6 @@ export function LabPage({
       : null;
   const gateTarget = num(live.min_recommendations ?? live.gate_min_n ?? live.gate_target_n) ?? 100;
   const releaseReady = typeof live.release_ready === "boolean" ? live.release_ready : null;
-  const releaseChecks = buildReleaseChecks(liveStats, gateDecision, gateN, gateTarget);
-  const firstUnmetCheck = firstUnmetReleaseCheck(releaseChecks);
   const estimatedDaysRemaining = num(
     live.estimated_days_remaining ??
       gateContext.estimated_days_remaining ??
@@ -316,13 +313,7 @@ export function LabPage({
           value={centsPerLiter(maeCtValue)}
           delta={maeCtValue != null && isProvisional ? "vorläufig" : undefined}
           deltaTone="neutral"
-          detail={
-            maeCtValue != null
-              ? sampleN === null || sampleN < gateTarget
-                ? "Durchschnittliche Abweichung in Cent · Lernphase"
-                : "Durchschnittliche Abweichung zwischen Prognose und Preis"
-              : "Messung wird aufgebaut"
-          }
+          detail={maeCtValue != null ? "Abweichung in Cent pro Liter" : "Messung wird aufgebaut"}
         />
         <StatTile
           label="Lernfortschritt"
@@ -344,13 +335,11 @@ export function LabPage({
                 ? "Stichprobenstand nicht verfügbar."
                 : sampleN >= gateTarget
                   ? releaseReady === false
-                    ? `Statistik offen — keine Tagesprognose. Stichprobe erreicht. ${firstUnmetCheck?.detail ?? "Freigabe noch nicht bestätigt."}`
+                    ? "Statistik offen — keine Tagesprognose."
                     : "Freigabestatus nicht verfügbar."
-                  : `Aktuelle Stichprobe: ${countLabel(sampleN)} / ${countLabel(gateTarget)} Empfehlungen${
-                      remainingDays != null
-                        ? ` · Hochrechnung: ~${countLabel(remainingDays)} Tage`
-                        : " · Keine belastbare Tagesprognose"
-                    }`
+                  : remainingDays != null
+                    ? `Hochrechnung: ~${countLabel(remainingDays)} Tage`
+                    : "Keine belastbare Tagesprognose"
           }
           progress={{
             value: sampleN ?? 0,

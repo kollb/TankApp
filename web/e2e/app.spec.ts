@@ -93,11 +93,10 @@ test("the reached sample stays open until skill and regime checks pass", async (
   await expect(progress).toContainText("115 / 100");
   await expect(progress).toContainText("Prüfung offen");
   await expect(progress).toContainText("Statistik offen — keine Tagesprognose");
-  await expect(progress).toContainText("Brier-Skill-Intervall enthält 0");
   await expect(progress).not.toContainText("Bereit");
   const checklist = page.locator(".release-checklist");
   await expect(checklist.locator("tbody tr")).toHaveCount(7);
-  await expect(checklist.getByRole("row", { name: /Brier-Skill.*Nein/ })).toBeVisible();
+  await expect(checklist.getByRole("row", { name: /Brier-Skill.*Nein/ })).toContainText("Brier-Skill-Intervall enthält 0");
   await expect(checklist.getByRole("row", { name: /Regime.*Nein/ })).toBeVisible();
 });
 
