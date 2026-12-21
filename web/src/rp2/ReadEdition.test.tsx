@@ -1,11 +1,14 @@
 // @vitest-environment happy-dom
+import { act } from "react";
+import { createRoot, type Root } from "react-dom/client";
 import { renderToStaticMarkup } from "react-dom/server";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import type { M3ApexChartProps } from "../components/charts";
 import { compressNight } from "../components/charts/nightCompression";
 import {
   PriceChartBoundary,
   PriceSparkline,
+  ReadEdition,
   type Series,
 } from "../../rp2/ReadEdition";
 
@@ -196,5 +199,172 @@ describe("PriceSparkline Wrapper-Vertrag", () => {
     const html = renderToStaticMarkup(boundary.render());
     expect(html).toContain("Preisverlauf gerade nicht darstellbar.");
     expect(html).toContain('role="img"');
+  });
+});
+
+describe("Übersichtsgraph folgt immer der günstigsten Station", () => {
+  const cheapStation = {
+    station_id: "s-cheap",
+    name: "Günstige Tankstelle",
+    price: 1.699,
+    status: "open",
+    fresh: true,
+    observed_at: "2026-12-21T07:55:00+01:00",
+    maps_url: null,
+    age_minutes: 5,
+    last_seen_ts: "2026-12-21T07:55:00+01:00",
+    rank_group: "fresh",
+  };
+  const pricyStation = {
+    station_id: "s-pricy",
+    name: "Teure Tankstelle",
+    price: 1.799,
+    status: "open",
+    fresh: true,
+    observed_at: "2026-12-21T07:50:00+01:00",
+    maps_url: null,
+    age_minutes: 10,
+    last_seen_ts: "2026-12-21T07:50:00+01:00",
+    rank_group: "fresh",
+  };
+
+  let root: Root | null = null;
+  let host: HTMLDivElement | null = null;
+  let fetchCalls: Array<{ path: string; params: URLSearchParams }> = [];
+
+  function jsonResponse(body: unknown, ok = true): Response {
+    return { ok, json: async () => body } as Response;
+  }
+
+  function seriesStations(): Array<string | null> {
+    return fetchCalls
+      .filter((call) => call.path.endsWith("/series"))
+      .map((call) => call.params.get("station"));
+  }
+
+  /**
+   * Mehrere Runden: Jede Runde lässt die in der vorigen Runde gestarteten
+   * `piGet`-Promises innerhalb des Act-Fensters auflösen und die daraus
+   * folgenden State-Updates/effects zu Ende laufen.
+   */
+  async function settle(): Promise<void> {
+    for (let round = 0; round < 3; round += 1) {
+      await act(async () => {
+        await new Promise((resolve) => window.setTimeout(resolve, 0));
+      });
+    }
+  }
+
+  async function clickNav(label: string): Promise<void> {
+    const nav = host!.querySelector('nav[aria-label="Lesemodus"]');
+    const button = Array.from(nav?.querySelectorAll("button") ?? []).find(
+      (item) => item.textContent === label,
+    );
+    expect(button, `Navigationsknopf „${label}“ fehlt`).toBeTruthy();
+    await act(async () => button!.click());
+    await settle();
+  }
+
+  function graphCaption(): string | undefined {
+    return Array.from(host!.querySelectorAll("p"))
+      .find((p) => p.textContent?.includes("Gemeldete Preise, keine Bewertung"))
+      ?.textContent;
+  }
+
+  beforeAll(() => {
+    (globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT: boolean })
+      .IS_REACT_ACT_ENVIRONMENT = true;
+  });
+
+  afterAll(() => {
+    delete (globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT?: boolean })
+      .IS_REACT_ACT_ENVIRONMENT;
+  });
+
+  beforeEach(() => {
+    localStorage.clear();
+    fetchCalls = [];
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: unknown) => {
+        const url = new URL(String(input), "http://pi.test");
+        fetchCalls.push({
+          path: url.pathname,
+          params: new URLSearchParams(url.searchParams),
+        });
+        if (url.pathname.endsWith("/health")) {
+          return jsonResponse({
+            nas: { online: false, configured: false, state: "offline" },
+            city_options: [
+              { value: "Frankfurt", label: "Frankfurt" },
+              { value: "Gütersloh", label: "Gütersloh" },
+            ],
+            prices: { fetched_at: "2026-12-21T07:55:00+01:00" },
+          });
+        }
+        if (url.pathname.endsWith("/stations")) {
+          // Bewusst teuer zuerst: Die Reihenfolge der Antwort darf nicht über
+          // die günstigste Station entscheiden.
+          return jsonResponse({ stations: [pricyStation, cheapStation] });
+        }
+        if (url.pathname.endsWith("/forecasts")) {
+          return jsonResponse({
+            forecasts: [],
+            generated_at: null,
+            available: false,
+          });
+        }
+        if (url.pathname.endsWith("/series")) {
+          return jsonResponse(series(hours()));
+        }
+        return jsonResponse({}, false);
+      }),
+    );
+  });
+
+  afterEach(() => {
+    if (root) act(() => root?.unmount());
+    root = null;
+    host?.remove();
+    host = null;
+    vi.unstubAllGlobals();
+    localStorage.clear();
+  });
+
+  it("zeigt den Graphen der günstigsten Station, auch wenn eine andere gewählt ist", async () => {
+    host = document.createElement("div");
+    document.body.append(host);
+    root = createRoot(host);
+    await act(async () => root?.render(<ReadEdition />));
+    await settle();
+
+    // Ohne Auswahl zeigt die Übersicht die günstigste frische Station —
+    // unabhängig von der Reihenfolge der Stations-Antwort.
+    expect(graphCaption()).toContain("Günstige Tankstelle");
+    expect(seriesStations()).toContain("s-cheap");
+
+    await clickNav("Stationen");
+    const row = Array.from(host.querySelectorAll("li button")).find((button) =>
+      button.textContent?.includes("Teure Tankstelle"),
+    );
+    expect(row, "Zeile der teuren Station fehlt").toBeTruthy();
+    await act(async () => row!.click());
+    await settle();
+    // Der Detail-Sheet folgt der Auswahl — das bleibt unbestritten.
+    expect(seriesStations()).toContain("s-pricy");
+
+    await clickNav("Übersicht");
+
+    // Der Übersichtsgraph bleibt bei der günstigsten Station; die in der
+    // Stationen-Ansicht gewählte Station ändert ihn nicht (vorher
+    // `selected ?? cheapest` → der Graph wechselte zur teuren Station).
+    expect(graphCaption()).toContain("Günstige Tankstelle");
+    expect(graphCaption()).not.toContain("Teure Tankstelle");
+    // Genau eine series-Anfrage für die gewählte Station (vom Detail-Sheet);
+    // der Graph fordelt sie nicht zusätzlich an. Vorher waren es zwei.
+    expect(seriesStations().filter((id) => id === "s-pricy")).toHaveLength(1);
+    expect(
+      seriesStations().filter((id) => id === "s-cheap").length,
+    ).toBeGreaterThanOrEqual(2);
   });
 });

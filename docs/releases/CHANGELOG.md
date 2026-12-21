@@ -4,6 +4,14 @@ Alle nennenswerten Änderungen ab jetzt. Format lose an
 [Keep a Changelog](https://keepachangelog.com/de/1.1.0/) angelehnt;
 Version folgt [Semantic Versioning](https://semver.org/lang/de/).
 
+## [0.91.2] – 2026-12-21
+
+- **RP2-Übersichtsgraph:** Der 24-h-Preisgraph der Übersicht zeigt immer
+  die günstigste frische Station, auch wenn in der Stationen-Ansicht eine
+  andere Station gewählt ist. Vorher wechselte der Graph mit der Auswahl
+  (`selected ?? cheapest`). Nachtstunden 00:00–06:00 Uhr bleiben komprimiert,
+  das Stations-Detail zeigt weiterhin `—` bei fehlenden Meldungen.
+
 ## [0.91.1] – 2026-12-20
 
 - **Stadtauswahl:** `/api/v1/health` nennt `city_options`

@@ -1,6 +1,6 @@
 # Notwendige nächste Schritte
 
-> Stand: 20.12.2026 · App-Version 0.91.1
+> Stand: 21.12.2026 · App-Version 0.91.2
 
 ## Inhaltsverzeichnis
 

@@ -134,7 +134,8 @@ export function ReadEdition() {
   const [series, setSeries] = useState<Series | null>(null);
   const [detailError, setDetailError] = useState(false);
   // Streifen für die Übersicht — gleiche Datenquelle wie das Detail-Sheet
-  // (`/api/v1/series`), nur eben für die aktuell relevante Station.
+  // (`/api/v1/series`), nur eben für die günstigste Station (die Auswahl
+  // in der Stationen-Ansicht beeinflusst diesen Streifen nicht).
   const [overview, setOverview] = useState<{
     key: string;
     data: Series | null;
@@ -263,11 +264,12 @@ export function ReadEdition() {
   const freshPrices = freshStations.length;
   const ready = health?.nas.online;
   const configured = health?.nas.configured ?? Boolean(health?.nas.base_url);
-  // A2: Kleiner 24-h-Preisgraph auf der Übersicht — dieselbe Station wie der
-  // aktuelle Vergleich (bei offener Auswahl die ausgewählte), gleiche
-  // Endpunkt-Datenbasis wie das Detail-Sheet. Neu geholt, sobald neue
-  // Puffermeldungen da sind (`prices.fetched_at`), nicht nur bei Klick.
-  const graphStation = tab === "Übersicht" ? (selected ?? cheapest) : null;
+  // A2: Kleiner 24-h-Preisgraph auf der Übersicht — immer die günstigste
+  // frische Station, unabhängig davon, welche Station in der Stationen-Ansicht
+  // gewählt ist; gleiche Endpunkt-Datenbasis wie das Detail-Sheet. Neu
+  // geholt, sobald neue Puffermeldungen da sind (`prices.fetched_at`), nicht
+  // nur bei Klick.
+  const graphStation = tab === "Übersicht" ? cheapest : null;
   const graphStationId = graphStation?.station_id ?? null;
   const graphKey = graphStationId ? `${graphStationId}|${fuel}` : null;
   const pricesFetchedAt = health?.prices.fetched_at ?? null;
