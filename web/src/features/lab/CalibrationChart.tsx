@@ -209,33 +209,20 @@ export function CalibrationChart({ bins, id }: CalibrationChartProps) {
           </p>
         )}
       </div>
-      {summaryTile && (
-        <div
-          className="calibration-summary-tile"
-          style={{
-            display: "flex",
-            alignItems: "center",
-            justifyContent: "space-between",
-            flexWrap: "wrap",
-            gap: "6px",
-            padding: "8px 12px",
-            marginTop: "10px",
-            marginBottom: "6px",
-            borderRadius: "6px",
-            background: "var(--surface-high, #21262d)",
-            fontSize: "12px",
-          }}
-        >
-          <span>
-            <strong>Aktive Bins:</strong> {summaryTile.occupiedBins} von {summaryTile.totalBins} belegt ·{" "}
-            {summaryTile.hitRateStr} Treffer
-            {summaryTile.predSecStr !== "—" ? ` bei Ø ${summaryTile.predSecStr} Prognose-Sicherheit` : ""}
-          </span>
-          <span className="muted-line" style={{ fontSize: "11px" }}>
-            (0 Fälle = noch keine Prognosen in diesem Konfidenzbereich)
-          </span>
-        </div>
-      )}
+      <div className="calibration-summary-slot" aria-hidden={!summaryTile}>
+        {summaryTile && (
+          <div className="calibration-summary-tile">
+            <span>
+              <strong>Aktive Bins:</strong> {summaryTile.occupiedBins} von {summaryTile.totalBins} belegt ·{" "}
+              {summaryTile.hitRateStr} Treffer
+              {summaryTile.predSecStr !== "—" ? ` bei Ø ${summaryTile.predSecStr} Prognose-Sicherheit` : ""}
+            </span>
+            <span className="muted-line" style={{ fontSize: "11px" }}>
+              (0 Fälle = noch keine Prognosen in diesem Konfidenzbereich)
+            </span>
+          </div>
+        )}
+      </div>
       {/* Immer gerendert: Die Zeile trägt ab dem ersten Paint einen Text
           gleicher Höhe. Ein erst nach dem Laden eingefügter Absatz würde das
           Chart-Grid darunter verschieben (CLS-Budget 0,1 in

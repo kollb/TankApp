@@ -131,9 +131,26 @@
 .kv-list dd .m3-chip { margin-left:8px; }
 
 /* CLS-Budget (0,1): Die Kalibrierungskarte wächst nach dem asynchronen Laden
-   um eine Subtitle-Zeile und eine Fußzeile. Beide reservieren ihre Höhe ab
-   dem ersten Paint, statt das Chart-Grid darunter zu verschieben. */
+   um Subtitle, Kurzbilanz und Fußzeile. Für alle drei ist der Platz schon
+   beim ersten Paint reserviert, bevor Daten eintreffen. */
 #lab-calibration .m3-card-subtitle { min-height: 2.9em; }
+.calibration-summary-slot { min-height: 64px; margin: 10px 0 6px; }
+.calibration-summary-tile {
+  display: flex;
+  min-height: 64px;
+  box-sizing: border-box;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 6px;
+  padding: 8px 12px;
+  border-radius: 6px;
+  background: var(--surface-high, #21262d);
+  font-size: 12px;
+}
+@media(max-width:600px) {
+  .calibration-summary-slot, .calibration-summary-tile { min-height: 84px; }
+}
 .lab-note-slot { min-height: 2.9em; margin: 0; }
 /* CLS-Budget (0,1): Die Modellstand-Karte lädt spät (loadPlan) und
    reserviert ihre volle Höhe ab dem ersten Paint — Selects, Kennzahlen und

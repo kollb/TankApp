@@ -83,6 +83,9 @@ describe("AP3 — Kalibrierungs-Chart: Vorläufig-Hinweis im Subtitle", () => {
     expect(host!.querySelector(".lab-note-slot")?.textContent).toContain(
       "nach der ersten abgerechneten Empfehlung",
     );
+    // Die optionale Kurzbilanz belegt bereits vor dem Laden Datenhöhe.
+    expect(host!.querySelector(".calibration-summary-slot")).not.toBeNull();
+    expect(host!.querySelector(".calibration-summary-tile")).toBeNull();
   });
 
   it("zeigt ab 40 Beobachtungen wieder das 10-%-Raster", async () => {
