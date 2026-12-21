@@ -194,7 +194,6 @@ export function LabPage({
   ]
     .filter((value): value is string => typeof value === "string" && value.length > 0)
     .join(" · ");
-  const gateStatus = typeof live.gate_status === "string" ? live.gate_status : "";
 
   const brierValue = num(
     live.brier_score ??
@@ -242,7 +241,12 @@ export function LabPage({
         ? "Stichprobe wird gesammelt."
       : firstOpenCheck?.id === "skill"
         ? skillPendingDetail
-        : firstOpenCheck?.detail ?? (releaseReady === true ? "Freigegeben." : "Freigabestatus nicht verfügbar.");
+        : firstOpenCheck?.detail
+          ?? (releaseReady === true
+            ? "Freigegeben."
+            : releaseReady === false
+              ? "Prüfung offen."
+              : "Freigabestatus nicht verfügbar.");
   const estimatedDaysRemaining = num(
     live.estimated_days_remaining ??
       gateContext.estimated_days_remaining ??

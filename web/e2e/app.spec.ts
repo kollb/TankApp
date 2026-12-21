@@ -63,15 +63,24 @@ test("the overview keeps blocked prices neutral and hides modeled advice", async
   await page.goto("/");
   await expect(page.getByRole("heading", { level: 1, name: "TankApp · Prüfstand-Waage" })).toBeVisible();
   const banner = page.locator('.scale-status-banner[data-scale-state="blocked"]');
-  await expect(banner).toContainText("Freigabe gesperrt — nur Preisvergleich, keine Empfehlung.");
-  await expect(banner).toContainText("Statistische Freigabe fehlt");
+  await expect(banner).toHaveClass(/scale-status-neutral/);
+  await expect(banner).toContainText("Keine Empfehlung · nur Preisvergleich");
+  await expect(banner).not.toContainText("Freigabe gesperrt");
+  await expect(banner).not.toContainText("Betreiber");
   await expect(banner).toHaveCount(1);
+  const details = banner.locator("details.scale-status-details");
+  await expect(details).toHaveJSProperty("open", false);
+  await banner.locator("summary.scale-status-summary").click();
+  await expect(details).toHaveJSProperty("open", true);
   await expect(banner.locator(".scale-status-blockers li")).toHaveCount(1);
-  await expect(banner.getByRole("button", { name: "Details im Labor" })).toBeVisible();
+  await expect(banner.locator(".scale-status-blockers li").first()).toBeVisible();
+  await expect(banner).toContainText("Statistik: Brier-Skill noch nicht sicher besser als Vergleich.");
+  await expect(banner.getByRole("button", { name: /Details im Labor/ })).toBeVisible();
   await expect(page.locator(".balance-pan-observed .balance-price")).toHaveText("1,699 €/L");
   await expect(page.locator(".balance-model-price")).toHaveText("—");
   await expect(page.locator('[data-testid="balance-advantage"]')).toHaveCount(0);
   await expect(page.getByText("Nur Preisvergleich", { exact: true })).toBeVisible();
+  await expect(page.locator(".verdict-band")).not.toContainText("keine Empfehlung");
   await expect(page.locator(".balance-meter-track")).toHaveAttribute("aria-label", "Waage neutral: keine freigegebene Modellrichtung");
   const lab = page.locator("#lab-pruefstand");
   await expect(lab).toBeVisible();
@@ -87,14 +96,17 @@ test("the reached sample stays open until skill and regime checks pass", async (
   await mockApi(page, { blocked: true, gateReached: true });
   await page.goto("/");
   const banner = page.locator('.scale-status-banner[data-scale-state="blocked"]');
-  await expect(banner).toContainText("Freigabe gesperrt — nur Preisvergleich, keine Empfehlung.");
-  await expect(banner).toContainText("Statistische Freigabe fehlt");
-  await expect(banner).toContainText("Stichprobe reicht, Nachweis noch nicht.");
-  await expect(banner).toContainText("Marktregel prüfen (Betreiber)");
-  await expect(banner).toContainText("Viele Preissprünge außerhalb 12:00. Daten oder Regel prüfen.");
+  await expect(banner).toHaveClass(/scale-status-neutral/);
+  await expect(banner).toContainText("Keine Empfehlung · nur Preisvergleich");
+  await expect(banner).not.toContainText("Freigabe gesperrt");
+  await expect(banner).not.toContainText("Betreiber");
+  await expect(banner).not.toContainText("A14");
+  await banner.locator("summary.scale-status-summary").click();
+  await expect(banner).toContainText("Statistik: Brier-Skill noch nicht sicher besser als Vergleich.");
+  await expect(banner).toContainText("Marktregel: Prüfung offen.");
   await expect(banner.locator(".scale-status-blockers li")).toHaveCount(2);
   await expect(banner).not.toContainText("Fehlt: Freigabe-Checkliste im Labor.");
-  await expect(banner.getByRole("button", { name: "Details im Labor" })).toBeVisible();
+  await expect(banner.getByRole("button", { name: /Details im Labor/ })).toBeVisible();
 
   await page.goto("/?tab=labor");
   const progress = page.locator(".m3-stat-tile").filter({ hasText: "Lernfortschritt" });
@@ -106,9 +118,11 @@ test("the reached sample stays open until skill and regime checks pass", async (
   await expect(checklist.locator("tbody tr")).toHaveCount(7);
   const skillRow = checklist.getByRole("row", { name: /Brier-Skill.*Nein/ });
   await expect(skillRow).toContainText("Δ 0,01 · Intervall -0,02 … 0,04");
-  await expect(skillRow).toContainText("Unsicherheit bis +0,04 (muss komplett unter 0 sein).");
+  await expect(skillRow).toContainText("Unsicherheit reicht bis +0,04; erst komplett unter 0 ist frei.");
   await expect(page.locator(".release-open-summary")).toContainText("Offen: Brier-Skill (Intervall enthält 0).");
-  await expect(checklist.getByRole("row", { name: /Regime.*Nein/ })).toBeVisible();
+  const regimeRow = checklist.getByRole("row", { name: /Regime.*Nein/ });
+  await expect(regimeRow).toBeVisible();
+  await expect(regimeRow).toContainText("Als Betreiber: Daten prüfen oder echte Regeländerung per A14 bestätigen.");
 });
 
 test("a released demo case shows release and an active action", async ({ page }) => {

@@ -25,7 +25,7 @@ describe("Freigabe-Checkliste UI", () => {
     const live: LiveAdviceStats = {
       gate_skill_ok: false,
       gate_skill_diff: -0.01,
-      gate_skill_diff_ci: [-0.05, 0.17],
+      gate_skill_diff_ci: [-0.049, 0.168],
       gate_reliability_ok: false,
       gate_bias_ok: false,
       gate_bias: 0.03,
@@ -45,12 +45,15 @@ describe("Freigabe-Checkliste UI", () => {
       "Prüfung", "Aktuell", "Status",
     ]);
     expect(host.textContent).toContain("115 / 100");
-    expect(host.textContent).toContain("Noch nicht klar besser als Vergleich. Δ -0,01, Unsicherheit bis +0,17");
+    expect(host.textContent).toContain("Δ -0,01 · Intervall -0,049 … 0,168");
+    expect(host.textContent).toContain("Prognose nicht sicher besser als Vergleich. Δ -0,01, Unsicherheit reicht bis +0,17; erst komplett unter 0 ist frei.");
     expect(host.textContent).toContain("Trefferquote passt noch nicht stabil zur vorhergesagten Wahrscheinlichkeit.");
     expect(host.textContent).toContain("Systematische Abweichung noch nicht sicher um 0.");
-    expect(host.textContent).toContain("Datenherkunft unvollständig.");
-    expect(host.textContent).toContain("Betreiber (du) prüfen: Datenfehler oder echte Regeländerung.");
-    expect(host.textContent).toContain("Erst frei, wenn alle anderen Zeilen grün sind.");
+    expect(host.textContent).toContain("nicht vollständig");
+    expect(host.textContent).toContain("Datenherkunft nicht vollständig bestätigt.");
+    expect(host.textContent).toContain("≥ 10 Preissprünge außerhalb 12:00");
+    expect(host.textContent).toContain("Als Betreiber: Daten prüfen oder echte Regeländerung per A14 bestätigen.");
+    expect(host.textContent).toContain("Erst frei, wenn alle anderen Nachweise grün sind.");
     expect(host.textContent).not.toContain("Gate-Zähler");
     expect(host.textContent).not.toContain("Skill-Intervall");
     expect(host.querySelectorAll("tbody tr")[1].querySelector("strong")?.getAttribute("title"))
