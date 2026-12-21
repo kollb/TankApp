@@ -51,6 +51,7 @@
 }
 .feature-error { color:var(--accent-risk); font-size:13px; margin:0; }
 .muted-line { color:var(--text-muted); font-size:12px; }
+.release-open-summary { margin: 10px 0 0; font-weight: 650; color: var(--text-secondary); }
 
 .kv-list { margin:0; }
 .kv-list div { display:flex; justify-content:space-between; align-items:center; gap:12px; padding:10px 0; border-bottom:1px solid var(--surface-1-border); }

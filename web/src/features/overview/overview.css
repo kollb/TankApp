@@ -346,7 +346,9 @@
 .scale-status-blockers { margin: 6px 0 0; padding-left: 18px; }
 .scale-status-blockers li + li { margin-top: 4px; }
 .scale-status-blockers small { display: block; color: var(--text-secondary); }
-.scale-status-lab-hint { margin: 6px 0 0; font-weight: 600; }
+.scale-status-lab-link { margin-top: 6px; padding: 0; border: 0; color: inherit; background: transparent; font: inherit; font-weight: 650; text-decoration: underline; text-underline-offset: 2px; cursor: pointer; }
+.scale-status-lab-link:hover { text-decoration-thickness: 2px; }
+.scale-status-lab-link:focus-visible { outline: 2px solid currentColor; outline-offset: 3px; border-radius: 2px; }
 .scale-status-approved { border-color: var(--accent-go); background: var(--accent-go-container); color: var(--text-primary); }
 .scale-status-approved > svg { color: var(--accent-go); }
 .scale-status-risk { border-color: var(--accent-risk); background: var(--accent-risk-container); color: var(--text-primary); }

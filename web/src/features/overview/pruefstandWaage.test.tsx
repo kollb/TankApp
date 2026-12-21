@@ -111,7 +111,11 @@ async function renderPage(
     loading?: boolean;
     stations?: Station[];
   },
-  options: { emptyLab?: boolean; labStats?: Record<string, unknown> } = {},
+  options: {
+    emptyLab?: boolean;
+    labStats?: Record<string, unknown>;
+    navigate?: (tab: "stationen" | "labor", anchor?: string) => void;
+  } = {},
 ) {
   host = document.createElement("div");
   document.body.append(host);
@@ -154,7 +158,7 @@ async function renderPage(
             refresh: vi.fn(),
           }}
           stations={payload.stations ?? [station]}
-          navigate={vi.fn()}
+          navigate={options.navigate ?? vi.fn()}
         />
       </AppProvider>,
     );
@@ -247,6 +251,25 @@ describe("Prüfstand-Waage: Freigabe, Sperre und Offline bleiben getrennt", () =
     expect(host!.querySelector('[data-testid="balance-advantage"]')).toBeNull();
     expect(host!.querySelector('[data-testid="balance-needle"]')?.getAttribute("data-position"))
       .toBe("neutral");
+  });
+
+  it("zeigt einen kompakten Sperrstatus mit höchstens zwei Gründen und Labor-Link", async () => {
+    const blocked = overview(false, "no_advice", {
+      blocking_reasons: ["regime_check_pending", "m7_pending", "quality_missing"],
+    });
+    const navigate = vi.fn();
+    await renderPage({ overview: blocked }, { navigate });
+
+    const banner = host!.querySelector('.scale-status-banner[data-scale-state="blocked"]')!;
+    expect(banner.textContent).toContain("Freigabe gesperrt — nur Preisvergleich, keine Empfehlung.");
+    expect(banner.querySelectorAll(".scale-status-blockers li")).toHaveLength(2);
+    expect(banner.textContent).toContain("Marktregel prüfen (Betreiber)");
+    expect(banner.textContent).toContain("Statistische Freigabe fehlt");
+    expect(banner.textContent).not.toContain("Fehlt: Freigabe-Checkliste im Labor");
+    const link = banner.querySelector<HTMLButtonElement>(".scale-status-lab-link")!;
+    expect(link.textContent).toBe("Details im Labor");
+    await act(async () => link.click());
+    expect(navigate).toHaveBeenCalledWith("labor", "lab-release-checklist");
   });
 
   it("behandelt no_advice als gesperrt, auch wenn decision_ready widersprüchlich true ist", async () => {

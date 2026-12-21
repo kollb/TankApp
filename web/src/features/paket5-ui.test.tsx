@@ -309,6 +309,49 @@ describe("Paket 1–5 M3 UI & Payload-Verträge", () => {
     expect(host.querySelector("#lab-heatmap")).not.toBeNull();
   });
 
+  it("macht aktive Kohorte und offenen Brier-Skill in Lernfortschritt und Nachweisen sichtbar", async () => {
+    vi.spyOn(api, "get").mockImplementation(async <T,>(path: string) => {
+      if (path.startsWith("profiles")) return { profiles: [], active: "" } as T;
+      if (path.startsWith("stats/summary")) {
+        return {
+          live_advice: {
+            gate_n: 115,
+            gate_wins: 71,
+            min_recommendations: 100,
+            release_ready: false,
+            gate_skill_ok: false,
+            gate_skill_diff: -0.01,
+            gate_skill_diff_ci: [-0.05, 0.17],
+            gate_reliability_ok: true,
+            gate_bias_ok: true,
+            provenance_complete: true,
+            gate_status: "Gate offen (115 / 100)",
+          },
+        } as T;
+      }
+      return {} as T;
+    });
+
+    host = document.createElement("div");
+    document.body.append(host);
+    root = createRoot(host);
+    await act(async () => root?.render(<AppProvider><LabPage /></AppProvider>));
+    await settle();
+
+    const activeCohort = Array.from(host.querySelectorAll(".m3-stat-tile"))
+      .find((tile) => tile.querySelector(".m3-stat-label")?.textContent === "Aktive Kohorte");
+    const learning = Array.from(host.querySelectorAll(".m3-stat-tile"))
+      .find((tile) => tile.querySelector(".m3-stat-label")?.textContent === "Lernfortschritt");
+    expect(activeCohort?.textContent).toContain("71 / 115");
+    expect(activeCohort?.textContent).toContain("61,7 %");
+    expect(learning?.textContent).toContain("Prüfung offen");
+    expect(learning?.textContent).toContain(
+      "Stichprobe erreicht. Brier-Skill noch nicht nachgewiesen (Intervall enthält 0).",
+    );
+    expect(host.textContent).toContain("Offen: Brier-Skill (Intervall enthält 0).");
+    expect(host.textContent).not.toContain("Mindeststichprobe für verlässliche Empfehlungen erreicht");
+  });
+
   it("rendert SystemPage im M3-Design mit echten Health-Feldern", async () => {
     vi.spyOn(api, "get").mockResolvedValue({ profiles: [], active: "" });
     const health: HealthResponse = {

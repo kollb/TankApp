@@ -20,6 +20,7 @@ import { CalibrationChart } from "./CalibrationChart";
 import { DecisionLogTable } from "./DecisionLogTable";
 import { LabDiagnosis } from "./LabDiagnosis";
 import { ReleaseChecklist } from "./ReleaseChecklist";
+import { buildReleaseChecks, firstUnmetReleaseCheck, validGateTarget } from "./releaseGate";
 import { ModelHistoryCard } from "./ModelHistoryCard";
 import { useLabResource } from "./useLabResource";
 import {
@@ -36,6 +37,15 @@ const num = (v: unknown): number | null =>
   typeof v === "number" && Number.isFinite(v) ? v : null;
 const label = (v: unknown) => (v == null || v === "" ? "—" : String(v));
 const metric = (v: unknown, digits = 2) => deNumber(num(v), digits);
+
+function brierIntervalReason(live: Obj): string {
+  const interval = live.gate_skill_diff_ci;
+  if (!Array.isArray(interval)) return "Intervall nicht verfügbar";
+  const low = num(interval[0]);
+  const high = num(interval[1]);
+  if (low === null || high === null) return "Intervall nicht verfügbar";
+  return low <= 0 && high >= 0 ? "Intervall enthält 0" : "Nachweis noch offen";
+}
 
 const hasStations = (value: StationsResponse) => Array.isArray(value.stations);
 const hasSelection = (value: SelectionResponse) => Array.isArray(value.stations);
@@ -185,7 +195,6 @@ export function LabPage({
     .filter((value): value is string => typeof value === "string" && value.length > 0)
     .join(" · ");
   const gateStatus = typeof live.gate_status === "string" ? live.gate_status : "";
-  const gateStatusSummary = gateStatus;
 
   const brierValue = num(
     live.brier_score ??
@@ -218,8 +227,22 @@ export function LabPage({
     gateN != null && gateN > 0 && cohortWins != null && cohortWins <= gateN
       ? cohortWins / gateN
       : null;
-  const gateTarget = num(live.min_recommendations ?? live.gate_min_n ?? live.gate_target_n) ?? 100;
+  const rawGateTarget = num(live.min_recommendations ?? live.gate_min_n ?? live.gate_target_n);
+  const gateTarget = validGateTarget(rawGateTarget);
   const releaseReady = typeof live.release_ready === "boolean" ? live.release_ready : null;
+  const releaseChecks = buildReleaseChecks(liveStats, gateDecision, gateN, gateTarget);
+  const firstOpenCheck = firstUnmetReleaseCheck(releaseChecks);
+  const skillPendingReason = brierIntervalReason(live);
+  const skillPendingDetail = `Stichprobe erreicht. Brier-Skill noch nicht nachgewiesen (${skillPendingReason}).`;
+  const gateStatusSummary = gateN === null
+    ? "Stichprobenstand nicht verfügbar."
+    : gateTarget === null
+      ? "Stichprobenziel nicht verfügbar."
+      : gateN < gateTarget
+        ? "Stichprobe wird gesammelt."
+      : firstOpenCheck?.id === "skill"
+        ? skillPendingDetail
+        : firstOpenCheck?.detail ?? (releaseReady === true ? "Freigegeben." : "Freigabestatus nicht verfügbar.");
   const estimatedDaysRemaining = num(
     live.estimated_days_remaining ??
       gateContext.estimated_days_remaining ??
@@ -272,7 +295,7 @@ export function LabPage({
   const picpDisplay =
     picp95 != null
       ? `${percentLabel(picp95, 1)} (Ziel: ≥ 90 %${
-          calibrationMode === "raw" || sampleN === null || sampleN < gateTarget
+          calibrationMode === "raw" || sampleN === null || gateTarget === null || sampleN < gateTarget
             ? " · unkalibrierter Roh-Modus"
             : ""
         })`
@@ -283,7 +306,7 @@ export function LabPage({
       <h2 className="sr-only">Empirische Güte</h2>
       <div className="lab-kpi-row">
         <StatTile
-          label="Trefferquote (aktive Kohorte)"
+          label="Aktive Kohorte"
           value={
             gateN != null && cohortWins != null
               ? `${countLabel(cohortWins)} / ${countLabel(gateN)}`
@@ -293,7 +316,7 @@ export function LabPage({
           deltaTone="neutral"
           detail={
             cohortHitRate != null
-              ? "Bewertete Fälle der aktiven Kohorte."
+              ? "Bewertete Fälle der aktiven Kohorte; Trefferquote."
               : "Aktive Kohorte nicht verfügbar."
           }
         />
@@ -303,7 +326,7 @@ export function LabPage({
           delta={brierValue != null && isProvisional ? "vorläufig" : undefined}
           deltaTone="neutral"
           detail={
-            sampleN === null || sampleN < gateTarget
+            sampleN === null || gateTarget === null || sampleN < gateTarget
               ? "Vorhersage-Genauigkeit wird aufgebaut · kleiner ist besser"
               : "Genauigkeit der Wahrscheinlichkeiten · kleiner ist besser"
           }
@@ -321,7 +344,7 @@ export function LabPage({
           delta={
             releaseReady === true
               ? "Freigegeben"
-              : sampleN === null
+              : sampleN === null || gateTarget === null
                 ? "Status unbekannt"
                 : sampleN >= gateTarget
                   ? releaseReady === false ? "Prüfung offen" : "Status unbekannt"
@@ -331,11 +354,13 @@ export function LabPage({
           detail={
             releaseReady === true
               ? "Freigegeben."
-              : sampleN === null
-                ? "Stichprobenstand nicht verfügbar."
+              : sampleN === null || gateTarget === null
+                ? "Stichprobenstand oder Ziel nicht verfügbar."
                 : sampleN >= gateTarget
                   ? releaseReady === false
-                    ? "Statistik offen — keine Tagesprognose."
+                    ? firstOpenCheck?.id === "skill"
+                      ? skillPendingDetail
+                      : firstOpenCheck?.detail ?? "Prüfung offen."
                     : "Freigabestatus nicht verfügbar."
                   : remainingDays != null
                     ? `Hochrechnung: ~${countLabel(remainingDays)} Tage`
@@ -343,7 +368,7 @@ export function LabPage({
           }
           progress={{
             value: sampleN ?? 0,
-            max: gateTarget,
+            max: gateTarget ?? 100,
             label: `Gate ${countLabel(sampleN)} / ${countLabel(gateTarget)}`,
           }}
         />
@@ -433,6 +458,13 @@ export function LabPage({
           gateN={gateN}
           target={gateTarget}
         />
+        {firstOpenCheck && (
+          <p className="muted-line release-open-summary">
+            Offen: {firstOpenCheck.id === "skill"
+              ? `Brier-Skill (${skillPendingReason}).`
+              : `${firstOpenCheck.label} (${firstOpenCheck.detail})`}
+          </p>
+        )}
       </M3Card>
 
       <M3Card>

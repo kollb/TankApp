@@ -1,4 +1,5 @@
 import type { DecisionResponse, LiveAdviceStats } from "../../api/types";
+import { countLabel, deNumber } from "../../utils/format";
 
 export type ReleaseCheck = {
   id: string;
@@ -11,18 +12,29 @@ export type ReleaseCheck = {
 const finite = (value: unknown): value is number =>
   typeof value === "number" && Number.isFinite(value);
 
+function signedNumber(value: number): string {
+  const formatted = deNumber(value, 2);
+  return value >= 0 ? `+${formatted}` : formatted;
+}
+
 function boolCheck(value: unknown): boolean | null {
   return typeof value === "boolean" ? value : null;
 }
 
+export function validGateTarget(value: unknown, fallback = 100): number | null {
+  if (value == null) return fallback;
+  return finite(value) && value > 0 ? value : null;
+}
+
 function skillDetail(live: LiveAdviceStats): string {
-  if (live.gate_skill_ok === true) return "Das Intervall liegt vollständig unter 0.";
+  if (live.gate_skill_ok === true) return "Das gesamte Intervall liegt unter 0.";
   if (live.gate_skill_ok !== false) return "Noch nicht gemessen.";
+  const difference = finite(live.gate_skill_diff) ? `Δ ${deNumber(live.gate_skill_diff, 2)}, ` : "";
   const interval = live.gate_skill_diff_ci;
-  if (Array.isArray(interval) && finite(interval[1]) && interval[1] >= 0) {
-    return "Brier-Skill-Intervall enthält 0 — die Güte ist noch nicht besser als die Referenz.";
-  }
-  return "Brier-Skill-Prüfung ist noch nicht erfüllt.";
+  const upper = Array.isArray(interval) && finite(interval[1])
+    ? `Unsicherheit bis ${signedNumber(interval[1])}`
+    : "Intervall aktuell nicht verfügbar";
+  return `Noch nicht klar besser als Vergleich. ${difference}${upper} (muss komplett unter 0 sein).`;
 }
 
 export function buildReleaseChecks(
@@ -45,74 +57,74 @@ export function buildReleaseChecks(
     {
       id: "sample",
       label: "Stichprobe",
-      source: "Gate-Zähler",
+      source: "Zähler der aktiven Kohorte",
       passed: sampleStatus,
       detail: sampleStatus === null
         ? "Zähler oder Ziel nicht verfügbar."
         : sampleStatus
-          ? "Stichprobenziel erreicht."
-          : "Stichprobenziel noch nicht erreicht.",
+          ? `${countLabel(gateN)} / ${countLabel(target)} erreicht.`
+          : `${countLabel(gateN)} / ${countLabel(target)} gesammelt; Ziel noch offen.`,
     },
     {
       id: "skill",
       label: "Brier-Skill",
-      source: "Skill-Intervall",
+      source: "Brier-Skill-Differenz und Konfidenzintervall",
       passed: boolCheck(live?.gate_skill_ok),
       detail: live ? skillDetail(live) : "Noch nicht gemessen.",
     },
     {
       id: "reliability",
       label: "Reliability",
-      source: "Steigung",
+      source: "Reliability-Steigung",
       passed: boolCheck(live?.gate_reliability_ok),
       detail: live?.gate_reliability_ok === true
         ? "Prüfung erfüllt."
         : live?.gate_reliability_ok === false
-          ? "Reliability-Steigung erfüllt die Prüfung noch nicht."
+          ? "Trefferquote passt noch nicht stabil zur vorhergesagten Wahrscheinlichkeit."
           : "Noch nicht gemessen.",
     },
     {
       id: "bias",
       label: "Bias um 0",
-      source: "Bias-Intervall",
+      source: "Bias und Konfidenzintervall",
       passed: boolCheck(live?.gate_bias_ok),
       detail: live?.gate_bias_ok === true
         ? "Prüfung erfüllt."
         : live?.gate_bias_ok === false
-          ? "Bias um 0 ist noch nicht bestätigt."
+          ? "Systematische Abweichung noch nicht sicher um 0."
           : "Noch nicht gemessen.",
     },
     {
       id: "provenance",
       label: "Herkunft",
-      source: "Vertragskontext",
+      source: "Vollständigkeit der Datenherkunft",
       passed: provenanceComplete,
       detail: provenanceComplete === true
-        ? "Herkunft vollständig."
+        ? "Datenherkunft vollständig."
         : provenanceComplete === false
-          ? "Datenherkunft ist nicht vollständig bestätigt."
+          ? "Datenherkunft unvollständig."
           : "Noch nicht gemessen.",
     },
     {
       id: "regime",
       label: "Regime",
-      source: "Aktuelle Entscheidung",
+      source: "Regime-Sperrgründe der aktuellen Entscheidung",
       passed: regimeStatus,
       detail: regimeStatus === null
         ? "Status nicht verfügbar."
         : regimePending
-          ? "Gehäufte Anstiege außerhalb der 12-Uhr-Regel — Prüfung durch den Betreiber."
-          : "Keine Regime-Sperre gemeldet.",
+          ? "≥ 10 Anstiege außerhalb 12:00. Betreiber (du) prüfen: Datenfehler oder echte Regeländerung."
+          : "Keine Regime-Sperre.",
     },
     {
       id: "release",
       label: "Freigabe",
-      source: "Gate-Status",
+      source: "release_ready-Status",
       passed: boolCheck(live?.release_ready),
       detail: live?.release_ready === true
         ? "Freigegeben."
         : live?.release_ready === false
-          ? "Freigabe liegt noch nicht vor."
+          ? "Erst frei, wenn alle anderen Zeilen grün sind."
           : "Status nicht verfügbar.",
     },
   ];

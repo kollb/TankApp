@@ -162,6 +162,7 @@ function resolveScaleState(
 function StatusBanner({
   state,
   data,
+  navigate,
   hasObservedPrice,
   observationFresh,
   observationFreshnessKnown,
@@ -170,6 +171,7 @@ function StatusBanner({
 }: {
   state: ScaleState;
   data: OverviewState;
+  navigate: (tab: "stationen" | "labor", anchor?: string) => void;
   hasObservedPrice: boolean;
   observationFresh: boolean;
   observationFreshnessKnown: boolean;
@@ -199,10 +201,8 @@ function StatusBanner({
         ? "Der Gültigkeitszeitpunkt ist ungültig."
         : "Diese Entscheidung ist abgelaufen.";
       text = `Freigabe gesperrt: ${reason} Kein Vorteil, keine Empfehlung.`;
-    } else if (blockerItems.length > 0) {
-      text = "Freigabe gesperrt. Reiner Preisvergleich aktiv; keine Empfehlung.";
     } else {
-      text = `Freigabe gesperrt: ${formatBlockingReason(undefined)} Kein Vorteil, keine Empfehlung.`;
+      text = "Freigabe gesperrt — nur Preisvergleich, keine Empfehlung.";
     }
     Icon = WifiOff;
   } else {
@@ -244,7 +244,13 @@ function StatusBanner({
           </ul>
         )}
         {state === "blocked" && !expired && (
-          <p className="scale-status-lab-hint">Fehlt: Freigabe-Checkliste im Labor.</p>
+          <button
+            className="scale-status-lab-link"
+            type="button"
+            onClick={() => navigate("labor", "lab-release-checklist")}
+          >
+            Details im Labor
+          </button>
         )}
       </div>
     </div>
@@ -1011,6 +1017,7 @@ export function OverviewPage({
       <StatusBanner
         state={scaleState}
         data={data}
+        navigate={navigate}
         hasObservedPrice={observationPrice !== null}
         observationFresh={observation?.fresh === true}
         observationFreshnessKnown={typeof observation?.fresh === "boolean"}
