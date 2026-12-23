@@ -98,6 +98,8 @@ MODEL_PARAMETER_FIELDS = (
     "law_floor_active",
     "pre_law_points_excluded",
     "law_rise_outside_noon",
+    "law_rise_profile",
+    "regime_alignment",
     "ar_shrink_events",
     "ar_state_reset",
     "ar_detail",
@@ -146,6 +148,11 @@ def model_parameter_fields(model: dict[str, Any]) -> dict[str, Any]:
     drift = model.get("market_drift")
     if isinstance(drift, dict) and drift.get("level_anchor"):
         fields["level_anchor"] = drift["level_anchor"]
+        # 0.92.0: Stufenbereinigte Tagesniveau-Offsets verschieben Median und
+        # Flanken der Pfade und gehören damit zum Modellvertrag.
+        offsets = drift.get("level_offsets_eur")
+        if isinstance(offsets, dict) and offsets.get("steps"):
+            fields["level_offsets"] = offsets["steps"]
         # Veröffentlicht wird der Kern, der auch die Prognose trägt
         # (``profile_ar2``); fehlt er, der erste vorhandene Eintrag.
         level_map = drift.get("adaptive_level_eur") or {}
@@ -455,9 +462,19 @@ def _backtest(
                 calibration_rows["horizon_hours"].astype(float)
                 == float(DAILY_LEAD_HOURS)
             ]
-        if len(calibration_rows) and "regime_break_spanned" in calibration_rows:
+        # Ausgeschlossen wird nur, was eine **bestätigte** Kante überspannt.
+        # Ein angekündigter Termin bleibt Hinweis (``regime_warning``).
+        marker = next(
+            (
+                name
+                for name in ("regime_confirmed_spanned", "regime_break_spanned")
+                if name in calibration_rows
+            ),
+            None,
+        )
+        if len(calibration_rows) and marker:
             calibration_rows = calibration_rows.loc[
-                ~calibration_rows["regime_break_spanned"].astype(bool)
+                ~calibration_rows[marker].astype(bool)
             ]
         candidate_24h = assess_candidate(
             calibration_rows.get("pit", []), calibration_rows.get("origin", [])
@@ -834,7 +851,16 @@ def _run(task: tuple) -> dict[str, Any]:
             model["config"]["bootstrap_ew_half_life_days"] = regime_adjusted_half_life(
                 model["config"].get("bootstrap_ew_half_life_days"), True
             )
-            # Die frühere PIT-Kurve wurde mit anderem Bootstrap gemessen.
+            # Bestätigter Bruch: Die frühere PIT-Kurve wurde mit anderem
+            # Bootstrap gemessen und beschreibt die alte Marktlage. Einzelne,
+            # unbestätigte Anstiege kommen hier nicht an (regime_monitor).
+            calibration = None
+        if any(
+            entry.get("confirmed") and not entry.get("aligned")
+            for entry in model.get("regime_alignment") or []
+        ):
+            # Bestätigte Kante, aber zu wenige eigene Preise für die
+            # Angleichung: Die Kurve beschreibt dieses Modell nicht.
             calibration = None
         if calibration is not None:
             from engine.models import with_calibration

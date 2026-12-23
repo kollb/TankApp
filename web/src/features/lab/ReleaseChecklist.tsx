@@ -32,7 +32,10 @@ function evidenceText(
       : `Bias ${deNumber(live.gate_bias, 3)}`;
   }
   if (id === "provenance") return passed === true ? "vollständig" : passed === false ? "nicht vollständig" : "—";
-  if (id === "regime") return passed === true ? "keine Sperre" : passed === false ? "≥ 10 Preissprünge außerhalb 12:00" : "—";
+  if (id === "regime") return passed === true ? "keine Sperre" : passed === false ? "anhaltende Preissprünge außerhalb 12:00" : "—";
+  if (id === "release" && passed === true && live?.calibrated_early === true && live.calibrated !== true) {
+    return "vorläufig freigegeben";
+  }
   if (id === "release") return passed === true ? "freigegeben" : passed === false ? "gesperrt" : "—";
   return "—";
 }
@@ -73,9 +76,9 @@ export function ReleaseChecklist({
                   </td>
                   <td>
                     <M3Chip
-                      tone={check.passed === true ? "go" : check.passed === false ? "risk" : "neutral"}
+                      tone={check.partial ? "wait" : check.passed === true ? "go" : check.passed === false ? "risk" : "neutral"}
                     >
-                      {check.passed === true ? "Ja" : check.passed === false ? "Nein" : "—"}
+                      {check.partial ? (check.id === "release" ? "Vorläufig" : "Teilweise") : check.passed === true ? "Ja" : check.passed === false ? "Nein" : "—"}
                     </M3Chip>
                   </td>
                 </tr>

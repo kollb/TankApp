@@ -4,6 +4,84 @@ Alle nennenswerten Änderungen ab jetzt. Format lose an
 [Keep a Changelog](https://keepachangelog.com/de/1.1.0/) angelehnt;
 Version folgt [Semantic Versioning](https://semver.org/lang/de/).
 
+## [0.92.0] – 2026-12-22
+
+**Freigabe-Deadlock: Replay, Kalibrierung und Gate**
+
+- **Nach dem Update nötig:** Der Modellvertrag heißt jetzt
+  `…+level_offsets=step_adjusted`. Damit beginnt eine **neue Kohorte bei
+  null**; die bisherigen Belege bleiben als Historie sichtbar, öffnen aber
+  keine Freigabe. Auffüllen: „Historie nachrechnen“ im Labor oder
+  `data-tools/run_replay.py --backfill --first-day 2026-07-01`
+  ([REPLAY](../referenz/REPLAY.md#replay-als-kohorten-evidenz-a21-b54-seit-0810)).
+- **Replay ohne Fold-Fehler am Bestandsanfang:** Der Replay liest jetzt auch
+  das Preisarchiv. Vorher fehlten bis vier Wochen nach dem ersten Live-Preis
+  die 28 Trainingstage, jeder dieser Tage endete als Fehler. Tage ohne
+  Historie heißen jetzt „übersprungen“; echte Fehler nennen Phase und
+  Codestelle. Ein abgestürzter Rechenprozess kostet nur noch seinen Tag.
+- **Replay vor dem ersten Livepreis:** Ein Zeitraum ganz ohne Punkte in InfluxDB
+  rechnet jetzt aus dem Archiv, statt mit `waiting` zu enden. Bei echten
+  Zugriffsfehlern nennen Log und Kommandozeile den Grund.
+- **Replay meldet Teilausfälle:** Ist das Archiv nicht lesbar oder scheitert
+  der kalibrierte Durchgang, endet der Lauf mit `partial` und nennt den Grund
+  (`degraded`). Vorher stand dort `success`.
+- **Replay übersteht einen Abbruch:** Belege werden alle zehn Zeilen
+  gespeichert. Vorher ging bei einem Neustart der ganze Lauf verloren. Die
+  Anleitung nennt jetzt den richtigen Container.
+- **Zweiter Durchgang mit aktiver 24-h-Kurve:** Ein Replay-Tag liefert
+  zusätzlich einen Beleg für `pit_24h`, wenn die Kurve abgenommen ist. Beide
+  Kohorten bleiben getrennt.
+- **Steuerkanten kosten Tage statt Wochen:** Der Fit misst den Preisschritt
+  je Station nach zwei vollen Tagen und hebt die Historie auf das neue Niveau
+  (`regime_alignment`). Tagesform und 24-h-Kurve bleiben gültig; die
+  45-Tage-Sperre sinkt auf zwei Tage. Von 24 h vor der Kante bis zum ersten
+  Modelllauf ab dem dritten Tag danach gibt es keine Empfehlung
+  (`price_step`). Die Sperre endet von selbst. Das greift auch bei nur
+  angekündigten Terminen, als Nächstes am 01.01.2027.
+- **12-Uhr-Prüfung:** Statt „10 Anstiege in 42 Tagen“ zählt ein anhaltendes
+  Muster (Anstiege an ≥ 50 % der Tage im 14-Tage-Fenster). Einzelfälle sind
+  ein Hinweis ohne Sperre.
+- **Kurvenabnahme:** Drei Rechenfehler behoben: Preise unter allen Rohpfaden
+  zählten als abgedeckt, die Prüfbänder kamen aus den rohen statt den
+  kalibrierten Werten, und zu breite Rohbänder durften nicht auf 95 % verengt
+  werden. Neu verlangt die Abnahme einen belegten Gewinn auf den Prüftagen.
+  `failed_quantiles` nennt die Verfehlungen. Kurven, die nach der alten Regel
+  abgenommen wurden, aktiviert der erste Lauf nach dem Update nicht mehr
+  (`outdated_validation`).
+- **Vollfreigabe war rechnerisch kaum erreichbar:** Das Brier-Intervall zieht
+  Tage mehrfach, und die Klimatologie-Referenz kannte dabei die eigene Antwort.
+  Ein gut kalibriertes Testmodell bestand mit n = 200 in 0 % der Fälle, jetzt in
+  84 %. Ohne echten Vorsprung liegt die Fehlfreigabe bei 1 bis 3 %. Die Bedingung
+  „95-%-Intervall komplett unter 0“ ist unverändert. Das Intervall im Labor
+  ändert sich dadurch auch für bestehende Belege.
+- **Vorläufige Stufe:** Die Isotonic-Kurve war zwischen zwei Stützstellen
+  systematisch zu hoch und lehnte gute Reihen ab. Außerdem genügt jetzt, dass
+  die ausgespielte Wahrscheinlichkeit die Prüfung selbst besteht
+  (`accepted_by`). Zu sichere Wahrscheinlichkeiten scheitern auf beiden Wegen
+  (`overconfidence_z`, `overstatement`). In `pit_24h` bleibt die Stufe ab n = 100 erhalten, bis der
+  Vollnachweis steht. Sie endet, sobald die Belege Bias 0 ausschließen oder die
+  Steigung sicher unter 1 liegt. Gleiche Wahrscheinlichkeiten zählen als ein
+  Punkt; vorher hing die Kurve von der Zeilenreihenfolge ab. Jede Kohorte mit
+  n ≥ 30 bekommt ihr eigenes Artefakt, und die tägliche Kalibrierung läuft
+  wieder nur einmal am Tag.
+- **Überschätzung nach Preisrutschen:** Alte Tagesniveaus hoben den Median
+  nach einem Sprung um bis zu 10 ct. Niveaubrüche werden jetzt vorher
+  herausgerechnet.
+- **Labor springt beim Laden nicht mehr:** Kennzahlentext und Stationsauswahl
+  reservieren ihren Platz (Layout-Verschiebung bis 0,26, jetzt 0,03).
+- **Nachtfenster:** Das letzte Fenster vor der Nachtlücke galt als gekürzt und
+  verlor seine Wahrscheinlichkeit. Es zählt jetzt wieder.
+- **Preisfrische:** Schwelle = zwei Pollperioden plus 5 min Lieferweg
+  (10–30 min), gemeinsam für Entscheidung und Collector-Anzeige.
+- **Schattenmessung:** Bei rotem Güte-Gate wird weiter gemessen; angezeigt
+  wird weiterhin keine Empfehlung (`shadow_quality_gate`).
+- **Labor:** „Vorläufig“ und „Freigegeben“ sind getrennt. Reliability ist nur
+  grün, wenn auch der Bias passt. Das Diagramm nennt Kohorte oder
+  „Allzeitbilanz“ (213 gegen 123). Die Stichprobe zeigt zusätzlich die
+  wirksame Zahl der Tage. Die Modellauswahl nennt den Modellkern statt des
+  festen Formatnamens `harmonic_ar2-schema3`. Jeder Sperrgrund hat eigenen
+  Text. Die Heatmap bleibt nicht mehr auf „wird aktualisiert“ stehen.
+
 ## [0.91.2] – 2026-12-21
 
 - **RP2-Übersichtsgraph:** Der 24-h-Preisgraph der Übersicht zeigt immer

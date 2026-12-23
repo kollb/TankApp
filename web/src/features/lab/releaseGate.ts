@@ -7,6 +7,8 @@ export type ReleaseCheck = {
   source: string;
   passed: boolean | null;
   detail: string;
+  /** Nachweis trägt nur zum Teil — weder grün noch rot. */
+  partial?: boolean;
 };
 
 const finite = (value: unknown): value is number =>
@@ -47,6 +49,16 @@ export function buildReleaseChecks(
   const hasReasons = Array.isArray(reasons);
   const regimePending = hasReasons && reasons.includes("regime_check_pending");
   const regimeStatus = hasReasons ? !regimePending : null;
+  const warnings = decision?.warnings;
+  const regimeHint = Array.isArray(warnings) && warnings.includes("regime_scenario_pending");
+  // Steigung und Niveau sind zwei Nachweise: Eine passende Steigung bei
+  // verschobenem Mittel ist keine verlässliche Wahrscheinlichkeit.
+  const slopeOkLevelOff = live?.gate_reliability_ok === true && live.gate_bias_ok === false;
+  const early = live?.release_ready === true && live.calibrated_early === true && live.calibrated !== true;
+  const effective = live?.gate_n_effective;
+  const effectiveText = finite(effective) && finite(gateN) && effective < gateN
+    ? ` Mehrere Fälle je Tag zählen zusammen: wirksam rund ${countLabel(Math.round(effective))} Tage.`
+    : "";
   const provenanceComplete = boolCheck(live?.provenance_complete ?? live?.gate_provenance_complete);
   const sampleStatus =
     finite(gateN) && gateN >= 0 && finite(target) && target > 0
@@ -62,8 +74,8 @@ export function buildReleaseChecks(
       detail: sampleStatus === null
         ? "Zähler oder Ziel nicht verfügbar."
         : sampleStatus
-          ? `${countLabel(gateN)} / ${countLabel(target)} erreicht.`
-          : `${countLabel(gateN)} / ${countLabel(target)} gesammelt; Ziel noch offen.`,
+          ? `${countLabel(gateN)} / ${countLabel(target)} erreicht.${effectiveText}`
+          : `${countLabel(gateN)} / ${countLabel(target)} gesammelt; Ziel noch offen.${effectiveText}`,
     },
     {
       id: "skill",
@@ -76,8 +88,11 @@ export function buildReleaseChecks(
       id: "reliability",
       label: "Reliability",
       source: "Reliability-Steigung",
-      passed: boolCheck(live?.gate_reliability_ok),
-      detail: live?.gate_reliability_ok === true
+      passed: slopeOkLevelOff ? null : boolCheck(live?.gate_reliability_ok),
+      ...(slopeOkLevelOff ? { partial: true } : {}),
+      detail: slopeOkLevelOff
+        ? "Steigung passt, Niveau verschoben (siehe Bias)."
+        : live?.gate_reliability_ok === true
         ? "Prüfung erfüllt."
         : live?.gate_reliability_ok === false
           ? "Trefferquote passt noch nicht stabil zur vorhergesagten Wahrscheinlichkeit."
@@ -113,15 +128,20 @@ export function buildReleaseChecks(
       detail: regimeStatus === null
         ? "Status nicht verfügbar."
         : regimePending
-          ? "≥ 10 Preissprünge außerhalb 12:00. Als Betreiber: Daten prüfen oder echte Regeländerung per A14 bestätigen."
-          : "Keine Regime-Sperre.",
+          ? "Preissprünge außerhalb 12:00 an mindestens der Hälfte der letzten 14 Tage. Als Betreiber: Daten prüfen oder echte Regeländerung per A14 bestätigen."
+          : regimeHint
+            ? "Hinweis: einzelne Preissprünge außerhalb 12:00, unbestätigt. Sperrt nicht."
+            : "Keine Regime-Sperre.",
     },
     {
       id: "release",
       label: "Freigabe",
       source: "release_ready-Status",
       passed: boolCheck(live?.release_ready),
-      detail: live?.release_ready === true
+      ...(early ? { partial: true } : {}),
+      detail: early
+        ? "Vorläufig freigegeben. Die volle Freigabe braucht ein Brier-Intervall komplett unter 0."
+        : live?.release_ready === true
         ? "Freigegeben."
         : live?.release_ready === false
           ? "Erst frei, wenn alle anderen Nachweise grün sind."

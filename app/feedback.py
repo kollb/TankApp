@@ -19,6 +19,7 @@ import tempfile
 import threading
 import time
 import uuid
+from collections import Counter
 from contextlib import contextmanager
 from pathlib import Path
 from typing import Any
@@ -1619,6 +1620,8 @@ _GATE_VIEW_KEYS = (
     "gate_skill_ok",
     "gate_reliability_bins",
     "n_day_blocks",
+    "gate_n_effective",
+    "gate_max_day_share",
     "statistical_verdict",
     "calibrated",
     "calibrated_early",
@@ -1898,6 +1901,9 @@ def record_snapshot(
             "blocking_reasons": _blocking_reasons_input(
                 snapshot_data.get("blocking_reasons")
             ),
+            # Schattenmessung bei rotem Güte-Gate: Die Tabelle hat gerechnet,
+            # der Nutzer hat die Handlung aber nicht als Empfehlung gesehen.
+            "shadow_quality_gate": bool(snapshot_data.get("shadow_quality_gate")),
             "profile_id": _profile_id_input(snapshot_data.get("profile_id")),
             "p_besser": p_dist,
             "p_correct": p_besser,
@@ -2873,16 +2879,26 @@ def _reference_briers(
 
 
 def _loo_reference_briers(
-    outcomes: list[float], cells: list[tuple[Any, Any] | None]
+    outcomes: list[float],
+    cells: list[tuple[Any, Any] | None],
+    copies: list[int] | None = None,
 ) -> tuple[float | None, float | None]:
     """O(n)-Variante von ``_reference_briers`` für die Bootstrap-Ziehung.
 
     Wertgleich (Leave-one-out über Zellsummen statt Peer-Listen), aber ohne
     quadratischen Term — pro Ziehung wird sie ``GATE_BOOTSTRAP_SAMPLES``-mal
     ausgewertet. Leere Eingabe → (None, None).
+
+    ``copies`` nennt je Zeile, wie oft ihr Tagesblock gezogen wurde. „Leave one
+    out“ muss dann **alle** Kopien der Zeile weglassen. Bis 0.91.x fiel nur
+    eine weg: Die Klimatologie sah in jeder Mehrfachziehung die eigene Antwort
+    und war fast unschlagbar. Das Intervall lag neben dem Messwert, und ein
+    perfekt kalibriertes Modell (n = 200) bestand in 0 von 300 Fällen.
     """
     if not outcomes:
         return None, None
+    if copies is None:
+        copies = [1] * len(outcomes)
     n = len(outcomes)
     base_rate = sum(outcomes) / n
     ref_base = sum((base_rate - y) ** 2 for y in outcomes) / n
@@ -2894,10 +2910,10 @@ def _loo_reference_briers(
         cell_sum[cell] = cell_sum.get(cell, 0.0) + y
         cell_count[cell] = cell_count.get(cell, 0) + 1
     sq_sum = 0.0
-    for y, cell in zip(outcomes, cells):
+    for y, cell, own in zip(outcomes, cells, copies):
         count = cell_count.get(cell, 0) if cell is not None else 0
-        if count > 1:
-            forecast = (cell_sum[cell] - y) / (count - 1)
+        if count > own:
+            forecast = (cell_sum[cell] - own * y) / (count - own)
         else:
             forecast = base_rate
         sq_sum += (forecast - y) ** 2
@@ -2925,13 +2941,19 @@ def _block_bootstrap_skill_ci(
     diffs: list[float] = []
     for _ in range(samples):
         drawn: list[dict[str, Any]] = []
-        for _ in range(len(blocks)):
-            drawn.extend(blocks[rng.randrange(len(blocks))])
+        copies: list[int] = []
+        picks = [rng.randrange(len(blocks)) for _ in range(len(blocks))]
+        times = Counter(picks)
+        for pick in picks:
+            drawn.extend(blocks[pick])
+            copies.extend([times[pick]] * len(blocks[pick]))
         if not drawn:
             continue
         model = sum(row["sq"] for row in drawn) / len(drawn)
         ref_base, ref_climate = _loo_reference_briers(
-            [row["outcome"] for row in drawn], [row["cell"] for row in drawn]
+            [row["outcome"] for row in drawn],
+            [row["cell"] for row in drawn],
+            copies,
         )
         refs = [value for value in (ref_base, ref_climate) if value is not None]
         if not refs:
@@ -3118,6 +3140,16 @@ def _gate_stats_for_rows(
         bias_blocks.setdefault(key, []).append(row["outcome"] - row["p"])
         skill_blocks.setdefault(key, []).append(row)
     n_day_blocks = len(day_blocks)
+    # Pseudoreplikation: 14 Empfehlungen aus einem Abend sind ein Beleg, nicht
+    # 14. Die Intervalle rechnen längst über Tagesblöcke; der Zähler ``gate_n``
+    # verschwieg es. Kish-Maß über die Blockgrößen: gleich große Tage ergeben
+    # die Zahl der Tage, ein dominanter Tag drückt den Wert.
+    block_sizes = [len(values) for values in day_blocks.values()]
+    gate_n_effective = (
+        round(sum(block_sizes) ** 2 / sum(size * size for size in block_sizes), 1)
+        if block_sizes
+        else None
+    )
     if n_day_blocks >= GATE_MIN_DAY_BLOCKS:
         gate_ci_lo, gate_ci_hi = _block_bootstrap_ci(list(day_blocks.values()))
         gate_slope_ci_lo, gate_slope_ci_hi = _block_bootstrap_reliability_ci(
@@ -3284,8 +3316,20 @@ def _gate_stats_for_rows(
         and gate_skill_diff < 0
         and (gate_bias is None or abs(gate_bias) <= GATE_EARLY_MAX_BIAS)
     )
+    # Über n = 100 trägt die vorläufige Stufe nur, solange der Vollnachweis
+    # **offen** ist. Schließt das Intervall Bias 0 aus oder liegt die Steigung
+    # sicher unter 1 (zu extreme P), ist die Kalibrierung widerlegt, und mehr
+    # Evidenz muss die Freigabe wegnehmen. Eine Steigung über 1 heißt: zu
+    # vorsichtig. Das verspricht niemandem zu viel.
+    refuted = (gate_bias_ci_hi is not None and not gate_bias_ok) or (
+        gate_slope_ci_hi is not None
+        and gate_slope_ci_hi < GATE_RELIABILITY_SLOPE_TARGET
+    )
+    recalibrated = (context or {}).get("calibration_mode") == "pit_24h"
     calibrated_early = bool(
-        GATE_EARLY_MIN_N <= gate_n < M7_MIN_RECOMMENDATIONS
+        not calibrated
+        and gate_n >= GATE_EARLY_MIN_N
+        and (gate_n < M7_MIN_RECOMMENDATIONS or (recalibrated and not refuted))
         and provenance_complete
         and early_calibration_ready
         and early_statistics_ok
@@ -3297,9 +3341,9 @@ def _gate_stats_for_rows(
             f"n={gate_n} (voll ab {M7_MIN_RECOMMENDATIONS}), "
             f"Brier {_de(gate_brier)} < Basis {_de(gate_ref_base)} "
             f"/ Klima {_de(gate_ref_climate)}, Bias {_de(gate_bias)}; "
-            "Isotonic-Kurve und Conformal-Quantil sind zeitgetrennt "
-            "abgenommen (PICP ≥ 90 %). Ausgespielt wird weiter die "
-            "Verteilungs-P — die Kurve ändert das Urteil, nicht die Zahl. "
+            "die Wahrscheinlichkeit ist zeitgetrennt abgenommen "
+            "(PICP ≥ 90 %). Ausgespielt wird weiter die Verteilungs-P — "
+            "eine Kurve ändert das Urteil, nicht die Zahl. "
             "Das gilt bis zur vollen Stufe."
         )
     brier_score = gate_brier if gate_n >= PROVISIONAL_MIN_RECOMMENDATIONS else None
@@ -3355,6 +3399,10 @@ def _gate_stats_for_rows(
         "gate_skill_ok": gate_skill_ok,
         "gate_reliability_bins": _reliability_bins(rows),
         "n_day_blocks": n_day_blocks,
+        "gate_n_effective": gate_n_effective,
+        "gate_max_day_share": (
+            round(max(block_sizes) / gate_n, 4) if block_sizes else None
+        ),
         "provenance_complete": provenance_complete,
         "statistical_verdict": statistical_verdict,
         "calibrated": calibrated,
@@ -3373,6 +3421,7 @@ def _gate_stats_for_rows(
         "early_calibration": (
             {
                 "status": early_entry.get("status"),
+                "accepted_by": early_entry.get("accepted_by"),
                 "context_key": early_entry.get("context_key"),
                 "picp": early_entry.get("picp"),
                 "picp_target": early_entry.get("picp_target"),
@@ -4048,6 +4097,8 @@ def compute_advice_stats(
         # Binomialbändern) — die globale Steigung mittelt lokale Mängel.
         "gate_reliability_bins": selected["gate_reliability_bins"],
         "n_day_blocks": selected["n_day_blocks"],
+        "gate_n_effective": selected.get("gate_n_effective"),
+        "gate_max_day_share": selected.get("gate_max_day_share"),
         "min_day_blocks": GATE_MIN_DAY_BLOCKS,
         "block_days": GATE_BLOCK_DAYS,
         "bootstrap_samples": GATE_BOOTSTRAP_SAMPLES,

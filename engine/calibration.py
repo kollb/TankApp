@@ -34,6 +34,7 @@ MIN_PIT_SAMPLES = 500
 # B2-Abnahme: Die 95%-Abdeckung darf im zeitlich späteren Holdout um maximal
 # zwei Prozentpunkte fallen. Dieser Wert ist im Befund als Release-Gate genannt.
 MAX_PICP_DEGRADATION = 0.02
+TARGET_PICP = 0.95
 # Ein Kalibrierungs-Plot ist erst dann aussagekräftig, wenn die Fehlergrenze
 # die Stichprobengröße berücksichtigt. Die 2-pp-Untergrenze schützt zugleich
 # die äußeren 2,5-%-Quantile vor einer scheinpräzisen 1/1000-Aussage.
@@ -44,6 +45,15 @@ MIN_COVERAGE_BAND = 0.02
 # Freigabe (MAX_PICP_DEGRADATION 2 pp) entscheidend.
 PIT_LEVELS = tuple(float(value) for value in np.linspace(0.0, 1.0, 401))
 QUANTILE_LEVELS = (0.025, 0.10, 0.50, 0.90, 0.975)
+# Abnahme je Quantil (0.92.0): Die inneren Quantile tragen die Entscheidung und
+# müssen einzeln in ihr Tagesblock-Band. Die 2,5-%-Flanken stehen dagegen auf
+# wenigen Beobachtungen je Tag; ein einzelner Flankenpunkt knapp neben dem Band
+# darf eine im Holdout bessere Kurve nicht verwerfen. Für sie gilt der
+# gemeinsame Intervallnachweis (PICP95 ≥ roh − ``MAX_PICP_DEGRADATION``) und,
+# falls eine Flanke ihr Band verlässt, zusätzlich ein im Holdout **sinkender**
+# integrierter Brier-Score (``holdout_brier``).
+INNER_QUANTILES = (0.10, 0.50, 0.90)
+FLANK_QUANTILES = (0.025, 0.975)
 
 
 def _finite_pits(values: Any) -> np.ndarray:
@@ -145,7 +155,15 @@ def calibrated_pit(pits: Any, spec: dict[str, Any]) -> np.ndarray:
     cdf = np.asarray(spec["cdf"], dtype=float)
     out = values.copy()
     finite = np.isfinite(values)
-    out[finite] = np.interp(np.clip(values[finite], 0.0, 1.0), levels, cdf)
+    known = np.clip(values[finite], 0.0, 1.0)
+    mapped = np.interp(known, levels, cdf)
+    # ``calibrate_paths`` ordnet nur vorhandene Pfadwerte um. Ein Preis unter
+    # oder über **allen** Pfaden liegt danach immer noch außerhalb. ``H(0)`` ist
+    # aber der Anteil genau dieser Fälle in der Lernmenge; ohne die Ausnahme
+    # zählte die Abnahme sie als abgedeckt (gemessen: 95 % gemeldet, 41 % wahr).
+    mapped[known <= 0.0] = 0.0
+    mapped[known >= 1.0] = 1.0
+    out[finite] = mapped
     return out
 
 
@@ -248,17 +266,26 @@ def _effective_sample_size(blocks: list[np.ndarray]) -> float:
     return total * total / denominator if denominator > 0 else 0.0
 
 
+def _resampled_days(n_days: int, samples: int, seed: int) -> np.ndarray:
+    """Zählmatrix (Ziehung, Tag): wie oft jeder Tag in einer Ziehung vorkommt."""
+    rng = np.random.default_rng(seed)
+    drawn = rng.integers(0, n_days, (samples, n_days))
+    return np.stack([np.bincount(row, minlength=n_days) for row in drawn])
+
+
 def _coverage_bands_by_day(
     values: np.ndarray,
     origins: np.ndarray,
     samples: int = COVERAGE_BOOTSTRAP_SAMPLES,
     seed: int = COVERAGE_BOOTSTRAP_SEED,
 ) -> dict[str, list[float]]:
-    """95-%-Band je Quantilslevel: Tagesblöcke mit Zurücklegen ziehen.
+    """95-%-Zielband um jedes Quantilslevel aus Tagesblöcken der Kurve.
 
-    Der 2-pp-Floor (``MIN_COVERAGE_BAND``) bleibt als Untergrenze der
-    Bandbreite erhalten — identische Tage würden sonst ein degeneriert
-    schmales Band ergeben, das jede Kurve durchwinkt.
+    ``values`` sind die **kalibrierten** Holdout-PITs. Die Breite des Bandes
+    ist deren Streuung von Tag zu Tag, seine Mitte das Soll. Bis 0.92.0-dev
+    kam das Band aus den *rohen* PITs und lag damit um die rohe Abdeckung: Je
+    schlechter das Rohmodell, desto weiter die Toleranz für die Kurve.
+    ``MIN_COVERAGE_BAND`` bleibt die Untergrenze der Breite.
     """
     blocks = _day_blocks(values, origins)
     if len(blocks) < 2:
@@ -267,22 +294,67 @@ def _coverage_bands_by_day(
             for level in QUANTILE_LEVELS
             for lo, hi in [_coverage_band(level, int(len(values)))]
         }
-    rng = np.random.default_rng(seed)
-    n_blocks = len(blocks)
-    covers = np.empty((samples, len(QUANTILE_LEVELS)), dtype=float)
-    for sample in range(samples):
-        drawn = rng.integers(0, n_blocks, n_blocks)
-        pooled = np.concatenate([blocks[index] for index in drawn])
-        for column, level in enumerate(QUANTILE_LEVELS):
-            covers[sample, column] = float(np.mean(pooled <= level))
+    weights = _resampled_days(len(blocks), samples, seed)
+    sizes = np.array([len(block) for block in blocks], dtype=float)
     bands: dict[str, list[float]] = {}
-    for column, level in enumerate(QUANTILE_LEVELS):
-        lo = float(np.percentile(covers[:, column], 2.5))
-        hi = float(np.percentile(covers[:, column], 97.5))
-        lo = min(lo, level - MIN_COVERAGE_BAND)
-        hi = max(hi, level + MIN_COVERAGE_BAND)
-        bands[f"{level:g}"] = [round(max(0.0, lo), 4), round(min(1.0, hi), 4)]
+    for level in QUANTILE_LEVELS:
+        hits = np.array([float(np.sum(block <= level)) for block in blocks])
+        actual = hits.sum() / sizes.sum()
+        covers = (weights @ hits) / (weights @ sizes)
+        lo, hi = np.percentile(covers, [2.5, 97.5])
+        below = max(float(hi - actual), MIN_COVERAGE_BAND)
+        above = max(float(actual - lo), MIN_COVERAGE_BAND)
+        bands[f"{level:g}"] = [
+            round(max(0.0, level - below), 4),
+            round(min(1.0, level + above), 4),
+        ]
     return bands
+
+
+def _holdout_skill_upper(
+    pits: np.ndarray, origins: np.ndarray, spec: dict[str, Any]
+) -> float | None:
+    """Obere 95-%-Schranke von „Brier Kurve − Brier roh“ über Tagesblöcke.
+
+    Unter null heißt: Der Vorsprung der Kurve hält, auch wenn man andere Tage
+    aus derselben Zeit zieht. ``None`` bei weniger als zwei Tagen.
+    """
+    blocks = _day_blocks(pits, origins)
+    if len(blocks) < 2:
+        return None
+    grid = np.asarray(PIT_LEVELS, dtype=float)
+    cdf = calibrated_pit(grid, spec)
+    sizes = np.array([len(block) for block in blocks], dtype=float)
+    totals = []
+    for block in blocks:
+        observed = np.searchsorted(np.sort(block), grid, side="right") / len(block)
+        # E[(c − I)²] − E[(g − I)²] = c² − g² − 2·(c − g)·F(x)
+        gain = np.mean(cdf**2 - grid**2 - 2.0 * (cdf - grid) * observed)
+        totals.append(float(gain) * len(block))
+    weights = _resampled_days(
+        len(blocks), COVERAGE_BOOTSTRAP_SAMPLES, COVERAGE_BOOTSTRAP_SEED
+    )
+    differences = (weights @ np.array(totals)) / (weights @ sizes)
+    return round(float(np.percentile(differences, 95)), 6)
+
+
+def holdout_brier(pits: Any, spec: dict[str, Any] | None = None) -> float | None:
+    """Integrierter Brier-Score (CRPS) der Prognose-CDF auf der PIT-Achse.
+
+    Auf der PIT-Achse ist die Rohverteilung die Winkelhalbierende, die
+    kalibrierte ist H. Gemittelt wird ``(CDF(x) − 1{u ≤ x})²`` über das feste
+    401er-Gitter und alle Holdout-PITs. Das ist eine strikt eigentliche
+    Bewertung: Sie sinkt nur, wenn die Kurve die Verteilung wirklich besser
+    beschreibt, nicht wenn sie die Intervalle bloß weitet.
+    """
+    values = _finite_pits(pits)
+    if not len(values):
+        return None
+    grid = np.asarray(PIT_LEVELS, dtype=float)
+    cdf = grid if spec is None else calibrated_pit(grid, spec)
+    observed = np.searchsorted(np.sort(values), grid, side="right") / len(values)
+    # E[(c − 1{u≤x})²] = c² − 2·c·F_n(x) + F_n(x)
+    return round(float(np.mean(cdf**2 - 2.0 * cdf * observed + observed)), 6)
 
 
 def assess_candidate(
@@ -356,19 +428,33 @@ def assess_candidate(
     # effektive Stichprobengröße (Kish-ESS) der Holdout-Tage.
     test_blocks = _day_blocks(test, test_origins)
     ess_days = _effective_sample_size(test_blocks)
-    target_bands = _coverage_bands_by_day(test, test_origins)
-    target_ok = all(
-        target_bands[key][0] <= calibrated_coverage[key] <= target_bands[key][1]
-        for key in calibrated_coverage
-        if calibrated_coverage[key] is not None
-    )
+    target_bands = _coverage_bands_by_day(calibrated, test_origins)
+    failed_quantiles = [
+        level
+        for level in QUANTILE_LEVELS
+        if calibrated_coverage[f"{level:g}"] is not None
+        and not (
+            target_bands[f"{level:g}"][0]
+            <= calibrated_coverage[f"{level:g}"]
+            <= target_bands[f"{level:g}"][1]
+        )
+    ]
+    inner_ok = not any(level in INNER_QUANTILES for level in failed_quantiles)
+    flanks_in_band = not any(level in FLANK_QUANTILES for level in failed_quantiles)
     raw_picp = _interval_95(test)
     calibrated_picp = _interval_95(calibrated)
     picp_ok = (
         raw_picp is not None
         and calibrated_picp is not None
-        and calibrated_picp >= raw_picp - MAX_PICP_DEGRADATION
+        # Mehr als das Soll zu fordern verböte jede Korrektur eines zu breiten
+        # Rohbands: Wer 100 % abdeckt, muss auf 95 % fallen dürfen.
+        and calibrated_picp >= min(raw_picp, TARGET_PICP) - MAX_PICP_DEGRADATION
     )
+    raw_brier = holdout_brier(test)
+    calibrated_brier = holdout_brier(test, candidate)
+    # Nachweis statt Punktschätzung: Ein Drittel von 21 Tagen sind sieben Tage.
+    skill_upper = _holdout_skill_upper(test, test_origins, candidate)
+    skill_ok = skill_upper is not None and skill_upper < 0.0
     candidate.update(
         {
             "n_pit": int(len(train)),
@@ -392,12 +478,25 @@ def assess_candidate(
                 "raw_picp95": raw_picp,
                 "calibrated_picp95": calibrated_picp,
                 "max_picp_degradation_pp": int(MAX_PICP_DEGRADATION * 100),
-                "quantiles_in_target_band": bool(target_ok),
+                "quantiles_in_target_band": not failed_quantiles,
+                # Welche Quantile ihr Band verlassen haben — leer heißt „alle
+                # fünf im Band“. Eine Flanke darf hier stehen, ohne die Kurve
+                # zu verwerfen (siehe ``FLANK_QUANTILES``).
+                "failed_quantiles": failed_quantiles,
+                "inner_quantiles_in_band": bool(inner_ok),
+                "flanks_in_band": bool(flanks_in_band),
+                "flank_tolerance_used": bool(skill_ok and not flanks_in_band),
+                "raw_holdout_brier": raw_brier,
+                "calibrated_holdout_brier": calibrated_brier,
+                "holdout_skill_upper95": skill_upper,
+                "holdout_skill_proven": bool(skill_ok),
                 "picp_release_gate": bool(picp_ok),
             },
         }
     )
-    candidate["status"] = "accepted" if target_ok and picp_ok else "rejected_validation"
+    candidate["status"] = (
+        "accepted" if inner_ok and skill_ok and picp_ok else "rejected_validation"
+    )
     return candidate
 
 
@@ -405,6 +504,34 @@ def _provenance_fingerprint(parts: dict[str, Any]) -> str:
     """Stabiler SHA-256 über die Aktivierungs-Herkunft (M6)."""
     payload = json.dumps(parts, sort_keys=True, default=str)
     return hashlib.sha256(payload.encode("utf-8")).hexdigest()
+
+
+def _current_acceptance(spec: Any) -> bool:
+    """Stammt die Abnahme aus der heutigen Regel?
+
+    Kandidaten von vor 0.92.0 liegen nach dem Update noch auf der Platte. Sie
+    wurden mit falscher Abdeckung geprüft und auf anderen Pfaden gelernt. Der
+    erste Lauf danach würde sie sonst aktivieren und seine Belege der neuen
+    Kohorte zuschreiben.
+    """
+    checks = spec.get("validation") if isinstance(spec, dict) else None
+    return isinstance(checks, dict) and checks.get("holdout_skill_proven") is True
+
+
+def candidate_accepted(candidate: Any) -> bool:
+    """Trägt dieser Kandidat (Umschlag oder flache Kurve) die 24-h-Abnahme?"""
+    if not isinstance(candidate, dict):
+        return False
+    # Der veröffentlichte Umschlag trägt den Status nur je Horizont.
+    if candidate.get("status") not in (None, "accepted"):
+        return False
+    spec = candidate.get("24h") or (candidate.get("by_horizon") or {}).get("24h")
+    return (
+        isinstance(spec, dict)
+        and spec.get("status") == "accepted"
+        and valid_calibration(spec)
+        and _current_acceptance(spec)
+    )
 
 
 def calibration_envelope(
@@ -415,6 +542,7 @@ def calibration_envelope(
     shared_draws: bool,
     day_pair: bool = True,
     activation_blocked: bool = False,
+    regime_warning: bool = False,
 ) -> dict[str, Any]:
     """Macht einen geprüften Backtest-Kandidaten zum Modell-Artefakt.
 
@@ -428,6 +556,11 @@ def calibration_envelope(
     Modellkern, Verteilungsmodi, Horizontdefinition (24-h-Fenster am
     Vorlauf 0), Datenstand (``end_local``) und Regime-Referenz — dieselbe
     Kurve in anderer Herkunft bekommt einen anderen Fingerabdruck.
+
+    ``activation_blocked`` ist der **bestätigte** Regimebruch und verwirft die
+    Kurve. ``regime_warning`` ist der unbestätigte Hinweis (angekündigte
+    Kante, vereinzelte 12-Uhr-Verstöße): Die abgenommene Kurve bleibt aktiv,
+    die Hülle trägt den Hinweis sichtbar weiter.
     """
     base = {
         "schema_version": CALIBRATION_SCHEMA_VERSION,
@@ -438,6 +571,7 @@ def calibration_envelope(
         "model_kind": str(model_kind),
         "shared_draws": bool(shared_draws),
         "day_pair": bool(day_pair),
+        "regime_warning": bool(regime_warning),
     }
     if not enabled:
         return {**base, "status": "disabled"}
@@ -470,6 +604,8 @@ def calibration_envelope(
         return {**base, "status": "model_mismatch"}
     if not valid_calibration(spec):
         return {**base, "status": "invalid_candidate"}
+    if not _current_acceptance(spec):
+        return {**base, "status": "outdated_validation"}
     provenance = {
         "model_kind": str(model_kind),
         "shared_draws": bool(shared_draws),

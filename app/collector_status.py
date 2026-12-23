@@ -23,7 +23,19 @@ import json
 import os
 from pathlib import Path
 
+from .freshness import fresh_threshold_minutes
+
 UTC = dt.timezone.utc
+
+
+def heartbeat_fresh_minutes(settings) -> float:
+    """Herzschlag-Grenze: mindestens 15 min, sonst wie die Preisfrische.
+
+    Bei mehreren Polling-Sets dauert eine Runde länger als 15 Minuten; ein
+    fester Wert meldete dann einen gesunden Collector als veraltet, während
+    die Entscheidung denselben Preis noch als frisch behandelte.
+    """
+    return max(15.0, fresh_threshold_minutes(settings))
 
 
 def read_json(path, default=None):
@@ -139,7 +151,8 @@ def collector_status_from_influx(settings, query_func, clock):
             "available": True,
             "last_heartbeat_at": latest_time.isoformat() if latest_time else None,
             "age_minutes": round(age_minutes, 1) if age_minutes is not None else None,
-            "fresh": age_minutes is not None and age_minutes <= 15,
+            "fresh": age_minutes is not None
+            and age_minutes <= heartbeat_fresh_minutes(settings),
             "fields": fields,
             "raw_time": latest_time.isoformat() if latest_time else None,
         }
@@ -308,7 +321,7 @@ def build_collector_status(settings, query_func, clock, allow_influx=True):
         result["last_poll_at"] = nas["timestamp"]
         age = _age_minutes(nas["timestamp"], clock)
         result["age_minutes"] = age
-        result["fresh"] = age is not None and age <= 15
+        result["fresh"] = age is not None and age <= heartbeat_fresh_minutes(settings)
         result["tmpfs_used_bytes"] = nas.get("tmpfs_used_bytes")
         result["tmpfs_total_bytes"] = nas.get("tmpfs_total_bytes")
         result["tmpfs_free_bytes"] = None
@@ -325,7 +338,7 @@ def build_collector_status(settings, query_func, clock, allow_influx=True):
             )
             age = (clock() - lp).total_seconds() / 60
             result["age_minutes"] = round(age, 1)
-            result["fresh"] = age <= 15
+            result["fresh"] = age <= heartbeat_fresh_minutes(settings)
         except Exception:
             result["age_minutes"] = None
             result["fresh"] = False

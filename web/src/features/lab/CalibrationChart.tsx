@@ -7,11 +7,13 @@ import { calibrationBarLabel, calibrationBins } from "./logic";
 
 export interface CalibrationChartProps {
   bins: Array<Record<string, unknown>>;
+  /** Grundgesamtheit der Bins: aktive Kohorte oder alle Kohorten seit Beginn. */
+  scope?: "cohort" | "all";
   /** Anker für den Deep-Link aus der Übersicht (`#lab-calibration`). */
   id?: string;
 }
 
-export function CalibrationChart({ bins, id }: CalibrationChartProps) {
+export function CalibrationChart({ bins, id, scope = "cohort" }: CalibrationChartProps) {
   const aggregate = useMemo(() => calibrationBins(bins), [bins]);
   const { views, totalN, quartile, note } = aggregate;
 
@@ -66,10 +68,15 @@ export function CalibrationChart({ bins, id }: CalibrationChartProps) {
         type: "line",
         data: quartile
           ? [12.5, 37.5, 62.5, 87.5]
-          : [5, 15, 25, 35, 45, 55, 65, 75, 85, 95],
+          : bins.map((bin, index) =>
+              // Kohorten-Bins sind 20 % breit, Allzeit-Bins 10 %.
+              typeof bin.lo === "number" && typeof bin.hi === "number"
+                ? Math.round((bin.lo + bin.hi) * 500) / 10
+                : index * 10 + 5,
+            ),
       },
     ];
-  }, [views, hasData, quartile]);
+  }, [bins, views, hasData, quartile]);
 
   const options = useMemo<ApexOptions>(
     () => ({
@@ -126,7 +133,7 @@ export function CalibrationChart({ bins, id }: CalibrationChartProps) {
         type: "category",
         categories: views.map((view) => view.range),
         title: {
-          text: quartile ? "Prognostizierte P (Quartile)" : "Prognostizierte P (10-%-Bins)",
+          text: quartile ? "Prognostizierte P (Quartile)" : "Prognostizierte P (Bins)",
           style: { fontSize: "10px", color: M3_CHART_COLORS.textMuted },
         },
       },
@@ -180,7 +187,9 @@ export function CalibrationChart({ bins, id }: CalibrationChartProps) {
   // Der Vorläufig-Hinweis gehört in den Subtitle (Brief AP3): Dort steht die
   // Einordnung der Kurve, nicht nur die Fallzahl.
   const subtitleParts = [
-    totalN > 0 ? `Aktive Kohorte · n = ${countLabel(totalN)} bewertet` : "Aktive Kohorte · noch keine Bewertungen",
+    totalN > 0
+      ? `${scope === "cohort" ? "Aktive Kohorte" : "Allzeitbilanz"} · n = ${countLabel(totalN)} bewertet`
+      : "Aktive Kohorte · noch keine Bewertungen",
     quartile ? "4 Quartil-Bins (weniger als 40 Fälle)" : null,
     note,
   ].filter(Boolean);

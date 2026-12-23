@@ -537,17 +537,18 @@ def test_kaputte_huelle_faellt_auf_raw_und_sperrt_nicht(settings):
 def test_valid_until_grenzt_preisfrische_und_modellalter(settings):
     _seed_m7(settings)
     _publish(settings, _evidence_row())
-    # Alter Preis 8 min, Schwelle 10 min ⇒ Gültigkeit endet in 2 min —
+    # Alter Preis 8 min, Schwelle 15 min (0.92.0: +5 min Lieferweg) ⇒
+    # Gültigkeit endet in 7 min —
     # deutlich vor der Modellalter-Grenze (origin + 24 h).
     body = _decide(_live(settings, price_ts=NOW - dt.timedelta(minutes=8)))
     assert body["decision_ready"] is True
-    assert body["valid_until"] == (NOW + dt.timedelta(minutes=2)).isoformat()
+    assert body["valid_until"] == (NOW + dt.timedelta(minutes=7)).isoformat()
 
     _publish(settings, _evidence_row())
     body = _decide(_live(settings))
-    # Alter 5 min, Schwelle 10 min ⇒ Preisfrische endet in 5 min — vor dem
+    # Alter 5 min, Schwelle 15 min ⇒ Preisfrische endet in 10 min — vor dem
     # Modellalter (origin + 24 h).
-    assert body["valid_until"] == (NOW + dt.timedelta(minutes=5)).isoformat()
+    assert body["valid_until"] == (NOW + dt.timedelta(minutes=10)).isoformat()
 
 
 def test_release_still_valid_ist_fail_safe():

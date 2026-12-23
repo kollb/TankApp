@@ -26,16 +26,16 @@ def _calibrate_once_a_day(settings) -> dict | None:
     try:
         from zoneinfo import ZoneInfo
 
-        from .calibration_job import calibrated_early, run_calibration
+        from .calibration_job import latest_calibration_at, run_calibration
         from .config import engine_config
     except Exception as exc:
         raise CalibrationUnavailable(f"import:{type(exc).__name__}") from exc
     try:
-        current = calibrated_early(settings, None)
-        if isinstance(current, dict) and current.get("built_at"):
-            built = dt.datetime.fromisoformat(
-                str(current["built_at"]).replace("Z", "+00:00")
-            )
+        # Der jüngste Stand über alle Kohorten zählt. Vorher fragte der Schritt
+        # den Schlüssel ``None`` ab, fand nie etwas und rechnete jeden Lauf neu.
+        built_at = latest_calibration_at(settings)
+        if built_at:
+            built = dt.datetime.fromisoformat(built_at.replace("Z", "+00:00"))
             if built.tzinfo is None:
                 built = built.replace(tzinfo=dt.timezone.utc)
             # Zeitzone aus der Engine-Konfiguration (eine Quelle, O36) —

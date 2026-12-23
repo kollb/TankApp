@@ -26,10 +26,13 @@
 .lab-station-select {
   min-width: 0;
   max-width: 100%;
-  width: min(190px, 100%);
+  width: 190px;
   font-size: 12px;
   padding: 5px 8px;
 }
+/* Der Text unter den Kennzahlen wechselt beim Laden zwischen einer und zwei
+ * Zeilen und verschob die ganze Seite darunter (Lighthouse-CLS bis 0,145). */
+.lab-kpi-row .m3-stat-detail { min-height:2.8em; }
 .stat-row-inline { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:10px; margin-bottom:14px; }
 .m3-stat-tile, .m3-stat-value { min-width:0; overflow-wrap:anywhere; }
 

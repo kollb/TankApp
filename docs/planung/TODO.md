@@ -1,6 +1,6 @@
 # Notwendige nächste Schritte
 
-> Stand: 21.12.2026 · App-Version 0.91.2
+> Stand: 22.12.2026 · App-Version 0.92.0
 
 ## Inhaltsverzeichnis
 
@@ -93,7 +93,9 @@ Gegenproben des Befunds laufen als dauerhafte Regressionstests.
 abgelehnt.**
 
 - [ ] Auf dem NAS `POST /api/lab/replay` mit `{"from_date": "2026-07-01"}`
-  auslösen (oder `data-tools/run_replay.py … --record`). Abnahmekriterium:
+  auslösen (oder `data-tools/run_replay.py --backfill --first-day 2026-07-01`,
+  ab 0.92.0). Der Lauf ist nach dem Update auf 0.92.0 **erneut** nötig, weil
+  der Modellvertrag eine neue Kohorte beginnt. Abnahmekriterium:
   `GET /api/v1/jobs` → `jobs.replay.state` endet in `success`, und
   `stats/summary` meldet `gate_n_replay > 0` sowie `gate_n_live +
   gate_n_replay = gate_n`.

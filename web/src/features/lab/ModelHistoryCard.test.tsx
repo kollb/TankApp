@@ -181,6 +181,17 @@ describe("Modellstand-Karte: Alt/Neu-Auswahl und Kennzahlen", () => {
     expect(live?.getAttribute("aria-atomic")).toBe("true");
   });
 
+  it("nennt den gerechneten Modellkern statt des festen Formatnamens", async () => {
+    overrides.index = {
+      ...indexFixture,
+      models: (indexFixture.models ?? []).map((entry) => ({ ...entry, model_kind: "profile_ar2" })),
+    };
+    await renderCard();
+    const option = host.querySelector('#lab-modelhistory-alt option[value="mid_alt"]');
+    expect(option?.textContent).toContain("profile_ar2");
+    expect(option?.textContent).not.toContain("harmonic_ar2");
+  });
+
   it("formatiert ΔMAE/ΔRMSE über centsPerLiter und tarnt den Ton nach dem Vorzeichen", async () => {
     await renderCard();
     const result = host.querySelector(".lab-history-result");

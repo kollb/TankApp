@@ -56,6 +56,24 @@ def _active_cohort_key(rows: list[dict[str, Any]]) -> str | None:
     return min(counts, key=lambda key: (-counts[key], key))
 
 
+def _early_cohort_keys(rows: list[dict[str, Any]]) -> list[str]:
+    """Kohorten mit genug Evidenz und vollständiger Herkunft."""
+    from .feedback import gate_provenance_complete
+
+    counts: dict[str, int] = {}
+    contexts: dict[str, Any] = {}
+    for row in rows:
+        key = row.get("context_key")
+        if key:
+            counts[key] = counts.get(key, 0) + 1
+            contexts[key] = row.get("context")
+    return sorted(
+        key
+        for key, count in counts.items()
+        if count >= GATE_EARLY_MIN_N and gate_provenance_complete(contexts[key])
+    )
+
+
 def run_calibration(
     settings,
     *,
@@ -84,6 +102,30 @@ def run_calibration(
 
     rows = advice_gate_rows(store)
     key = context_key or _active_cohort_key(rows)
+    if context_key is None:
+        # Jede belegte Kohorte bekommt ihr eigenes Artefakt. Vorher baute der
+        # Job nur das der größten: Nach dem Wechsel ``raw`` → ``pit_24h`` blieb
+        # die neue Kohorte ohne Artefakt, bis sie die alte überholt hatte.
+        others = [
+            run_calibration(settings, context_key=other, now=now)
+            for other in _early_cohort_keys(rows)
+            if other != key
+        ]
+        result = (
+            run_calibration(settings, context_key=key, progress=progress, now=now)
+            if key is not None
+            else None
+        )
+        if result is not None:
+            result["cohorts"] = [
+                {
+                    "context_key": entry.get("context_key"),
+                    "status": entry.get("status"),
+                    "gate_n": entry.get("gate_n"),
+                }
+                for entry in [result, *others]
+            ]
+            return result
     if key is None:
         return {
             "status": "not_applicable",
@@ -162,3 +204,20 @@ def calibrated_early(settings, context_key: str | None) -> dict[str, Any] | None
     except Exception:
         return None
     return store_early_calibration(store, context_key)
+
+
+def latest_calibration_at(settings) -> str | None:
+    """Jüngster ``built_at``-Stempel aller Kohorten-Artefakte (nur lesend)."""
+    from .feedback import load_store
+
+    entries = load_store(settings).get("calibration")
+    if not isinstance(entries, dict):
+        return None
+    return max(
+        (
+            str(entry["built_at"])
+            for entry in entries.values()
+            if isinstance(entry, dict) and entry.get("built_at")
+        ),
+        default=None,
+    )

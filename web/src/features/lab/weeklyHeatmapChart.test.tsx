@@ -65,6 +65,20 @@ describe("AP2/AP3 — WeeklyHeatmapChart & CalibrationChart ApexOptions", () => 
     expect(host?.textContent).not.toContain("Keine Messwerte verfügbar");
   });
 
+  it("nennt vorhandene Daten beim Nachladen den letzten Stand", async () => {
+    await render(<WeeklyHeatmapChart heat={{ kind: "level", days: ["Mo"], hours: [6, 12], matrix: [[1.7, 1.6]], refreshing: true, stale: true } as HeatmapResponse} />);
+    expect(host?.querySelector('[role="status"]')?.textContent).toContain("Letzter Stand");
+  });
+
+  it("unterscheidet Kohorte und Allzeitbilanz im Untertitel", async () => {
+    const bins = [{ lo: 0.6, hi: 0.8, p: 0.7, rate: 0.7, n: 123 }];
+    await render(<CalibrationChart bins={bins} />);
+    expect(host?.textContent).toContain("Aktive Kohorte · n = 123");
+    await render(<CalibrationChart bins={[{ ...bins[0], n: 213 }]} scope="all" />);
+    expect(host?.textContent).toContain("Allzeitbilanz · n = 213");
+    expect(host?.textContent).not.toContain("Aktive Kohorte");
+  });
+
   it("filtert Nachtstunden standardmäßig aus, blendet sie per Toggle ein und überschreibt Preis-Formatter", async () => {
     const heat: HeatmapResponse = {
       kind: "level",

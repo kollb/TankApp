@@ -69,6 +69,30 @@ function replayStatus(run: ReplayRunRecord): { label: string; tone: "go" | "wait
   return { label: "Erfolgreich", tone: "go" };
 }
 
+const REPLAY_SKIP_TEXT: Record<string, string> = {
+  insufficient_data: "Zu wenig Historie",
+  outcome_void: "Fenster nicht abrechenbar",
+  fold_error: "Fold-Fehler",
+  no_advice: "Keine Empfehlung",
+};
+
+const REPLAY_PHASE_TEXT: Record<string, string> = {
+  prepare: "Vorbereitung",
+  refresh: "Modelllauf",
+  score: "Bewertung",
+  decide: "Entscheidung",
+  settle: "Abrechnung",
+  worker: "Rechenprozess",
+};
+
+/** Ein Fold-Fehler mit Phase und letzter Codestelle, soweit der Lauf sie nennt. */
+function replayErrorLine(error: Obj): string {
+  const phase = typeof error.phase === "string" ? REPLAY_PHASE_TEXT[error.phase] ?? error.phase : null;
+  const tail = Array.isArray(error.traceback_tail) ? error.traceback_tail : [];
+  const place = tail.length > 0 ? ` (${String(tail[tail.length - 1])})` : "";
+  return `${String(error.day ?? "Tag")}: ${phase ? `${phase} — ` : ""}${String(error.error ?? "Fehler")}${place}`;
+}
+
 function reasonSummary(reasons: unknown): string {
   const counts = obj(reasons);
   return Object.entries(counts)
@@ -550,8 +574,16 @@ export function LabDiagnosis({
             const skipped = num(run.evidence_skipped) ?? num(obj(run.evidence).skipped) ?? num(run.skipped) ?? 0;
             const logs = Array.isArray(run.logs) ? run.logs : [];
             const declines = reasonSummary(run.decline_reasons);
-            const skips = reasonSummary(run.skip_reasons);
+            const skips = Object.entries(obj(run.skip_reasons))
+              .filter((entry): entry is [string, number] => typeof entry[1] === "number")
+              .map(([reason, count]) => `${REPLAY_SKIP_TEXT[reason] ?? reason}: ${count}`)
+              .join(" · ");
+            const daysSkipped = num(run.days_skipped);
+            const skippedDays = Array.isArray(run.skipped_days) ? run.skipped_days.map(obj) : [];
+            const modes = reasonSummary(run.evidence_by_mode);
             const errorRows = Array.isArray(run.errors) ? run.errors : [];
+            const degraded = Array.isArray(run.degraded) ? run.degraded : [];
+            const calibratedErrors = Array.isArray(run.calibrated_errors) ? run.calibrated_errors : [];
             const started = text(run.started_at);
             const runKey = text(run.run_id) ?? `${started ?? "replay"}-${index}`;
             return (
@@ -570,7 +602,7 @@ export function LabDiagnosis({
                 <div className="replay-run-chips">
                   <M3Chip>Simuliert: {countLabel(ok)} / {countLabel(total)} Tage</M3Chip>
                   <M3Chip tone="go">Neue Evidenz: +{countLabel(written)}</M3Chip>
-                  <M3Chip tone="wait">Übersprungen: {countLabel(skipped)}</M3Chip>
+                  <M3Chip tone="wait">Übersprungen: {countLabel(daysSkipped ?? skipped)}</M3Chip>
                   <M3Chip tone="wait">Ohne Empfehlung: {countLabel(Object.values(obj(run.decline_reasons)).reduce<number>((sum, value) => sum + (typeof value === "number" ? value : 0), 0))}</M3Chip>
                   {errors > 0 && <M3Chip tone="risk">Fold-Fehler: {countLabel(errors)}</M3Chip>}
                 </div>
@@ -579,9 +611,14 @@ export function LabDiagnosis({
                   <dl className="kv-list replay-run-detail">
                     {declines && <div><dt>Ablehnungsgründe</dt><dd><code>{declines}</code></dd></div>}
                     {skips && <div><dt>Übersprungene Tage</dt><dd><code>{skips}</code></dd></div>}
-                    {errorRows.length > 0 && <div><dt>Fold-Fehler</dt><dd><code>{errorRows.map((error) => `${String(error.day ?? "Tag")}: ${String(error.error ?? "Fehler")}`).join(" · ")}</code></dd></div>}
+                    {skippedDays.length > 0 && <div><dt>Zuletzt übersprungen</dt><dd><code>{skippedDays.map((row) => `${String(row.day ?? "Tag")}: ${String(row.detail ?? row.reason ?? "ohne Angabe")}`).join(" · ")}</code></dd></div>}
+                    {modes && <div><dt>Evidenz je Kohorte</dt><dd><code>{modes}</code></dd></div>}
+                    {num(run.days_archive) ? <div><dt>Aus dem Preisarchiv</dt><dd>{countLabel(num(run.days_archive) ?? 0)} Tage</dd></div> : null}
+                    {degraded.length > 0 && <div><dt>Unvollständig</dt><dd>{degraded.join(" · ")}</dd></div>}
+                    {calibratedErrors.length > 0 && <div><dt>Fehler im kalibrierten Durchgang</dt><dd><code>{calibratedErrors.map((error) => replayErrorLine(obj(error))).join(" · ")}</code></dd></div>}
+                    {errorRows.length > 0 && <div><dt>Fold-Fehler</dt><dd><code>{errorRows.map((error) => replayErrorLine(obj(error))).join(" · ")}</code></dd></div>}
                   </dl>
-                  {logs.length > 0 ? <pre className="job-log-view">{logs.join("\\n")}</pre> : <p className="muted-line">Keine zusätzlichen Logzeilen vorhanden.</p>}
+                  {logs.length > 0 ? <pre className="job-log-view">{logs.join("\n")}</pre> : <p className="muted-line">Keine zusätzlichen Logzeilen vorhanden.</p>}
                 </details>
               </article>
             );

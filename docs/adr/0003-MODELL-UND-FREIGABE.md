@@ -27,7 +27,9 @@ kalibriert ist.
   respektiert deklarierte Kanten und fällt ohne zulässige Paare zurück.
 - PIT-Rekalibrierung gilt nur für 24 h, mit zeitlichem Holdout,
   Herkunftsprüfung und Anwendung frühestens im Folgelauf. Regime-Blackout:
-  45 lokale Tage.
+  Kantentag und zwei Folgetage bei einem **bestätigten** Bruch, danach gleicht
+  der Fit das Niveau an; ein unbestätigter Hinweis
+  lässt eine abgenommene Kurve aktiv und wird nur ausgewiesen (0.92.0).
 - `calibrated` ist ein technischer Zustand; `decision_ready` benötigt
   zusätzlich das M7-Gate auf abgerechneten Advice-Daten.
 - **Freigabekette (A21-B1.4, 0.64.0):** Auch ein bestandenes M7-Gate gibt
@@ -42,6 +44,13 @@ kalibriert ist.
   PIT bleibt wie zuvor nur ein Zustand der Pfade — `raw` und `pit_24h`
   können freigeben, eine kaputte Hülle wird zu `raw`, eine unbekannte
   Herkunft sperrt. Physische Tankwarnungen (A2) bleiben davon unberührt.
+- **Zwei Freigabestufen, nie vermischt (0.92.0):** Die Vollfreigabe
+  (`calibrated`) verlangt weiterhin ein 95-%-Intervall des Brier-Abstands
+  vollständig unter 0. Die vorläufige Freigabe (`calibrated_early`) verlangt
+  n ≥ 30, vollständige Herkunft, eine zeitgetrennte Abnahme, einen besseren
+  Punkt-Brier und höchstens 10 pp Bias. In der Kohorte `pit_24h` bleibt sie
+  auch ab n = 100 bestehen, solange der Vollnachweis offen ist. `raw` verliert
+  sie dort weiterhin.
 - Der Schwellennachzug verändert keine Prozent-Gates, um Güte künstlich
   passend zu machen.
 - 90 Tage Live-only-Handover bleiben vom M7-Zeitplan unabhängig. Eine Senkung

@@ -14,7 +14,12 @@ from .models import (
     utc_time,
     wall_clock_hour,
 )
-from .regimes import break_summary, breaks_within, regime_breaks_utc
+from .regimes import (
+    break_summary,
+    breaks_within,
+    distorting_breaks,
+    regime_breaks_utc,
+)
 
 PENDING = [
     "M3-Zweitmodell (ETS/Local-Level) und inverse-MASE-Ensemble",
@@ -734,8 +739,18 @@ def run_backtest(
                 paths[:, valid_positions], rows["actual"].to_numpy(dtype=float)
             )
             training_start = utc_time(model["training_start"], cfg.timezone)
+            fold_distortions = distorting_breaks(
+                station_breaks, model.get("regime_alignment") or [], origin
+            )
             rows["regime_break_spanned"] = _spanned(
                 station_breaks, training_start, rows.index
+            )
+            # B2: Aus der Kalibrierung fällt eine Zeile nur, wenn der Fit den
+            # Schritt nicht herausrechnen konnte (Kantentag und die zwei Tage
+            # danach). Vorher fiel jede Zeile weg, deren Trainingsfenster die
+            # Kante berührte, also sechs Wochen.
+            rows["regime_confirmed_spanned"] = _spanned(
+                fold_distortions, training_start, rows.index
             )
             # M1: Tagesfenster = Vorlauf 0 (Fensterlänge 24 h). Siehe
             # ``DAILY_LEAD_HOURS``; der NAS-Kandidat selektiert denselben Wert.
@@ -843,6 +858,9 @@ def run_backtest(
                 )
                 h_rows["regime_break_spanned"] = _spanned(
                     station_breaks, training_start, h_rows.index
+                )
+                h_rows["regime_confirmed_spanned"] = _spanned(
+                    fold_distortions, training_start, h_rows.index
                 )
                 horizon_predictions[horizon_hours].append(h_rows)
                 horizon_folds[horizon_hours]["evaluated"] += 1

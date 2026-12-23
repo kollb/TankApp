@@ -52,6 +52,7 @@ TECHNICAL_CODES = frozenset(
         "price_cap_stale",
         "price_cap_exceeded",
         "regime_check_pending",
+        "price_step",
         "tank_full",
         "what_if_only",
     }

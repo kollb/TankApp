@@ -400,9 +400,60 @@ describe("A21-B5.4 — Historie nachrechnen im Labor", () => {
     expect(text).toContain("Ohne Empfehlung: 2");
     expect(text).toContain("Fold-Fehler: 1");
     expect(text).toContain("quality_gate: 2");
-    expect(text).toContain("no_advice: 1");
+    expect(text).toContain("Keine Empfehlung: 1");
     expect(text).toContain("ValueError: invalid fold");
     expect(text).toContain("replay: Tag 4/5 · Fehler");
+  });
+
+  it("nennt übersprungene Tage mit Grund und Fehler mit Phase und Codestelle", async () => {
+    vi.spyOn(api, "get").mockResolvedValue({
+      jobs_enabled: true,
+      jobs: {
+        replay: {
+          state: "partial",
+          runs: [
+            {
+              run_id: "run-456",
+              status: "partial",
+              days_total: 6,
+              days_ok: 3,
+              days_error: 1,
+              days_skipped: 2,
+              days_archive: 3,
+              evidence_written: 5,
+              evidence_by_mode: { raw: 3, pit_24h: 2 },
+              skip_reasons: { insufficient_data: 2 },
+              degraded: ["Archiv nicht lesbar (OSError)"],
+              calibrated_errors: [{ day: "2026-07-05", phase: "decide", error: "KeyError: y" }],
+              skipped_days: [{ day: "2026-07-01", reason: "insufficient_data", detail: "3 von 28 Tagen" }],
+              errors: [
+                {
+                  day: "2026-07-04",
+                  error: "ValueError: x",
+                  phase: "refresh",
+                  traceback_tail: ["replay.py:840 run_fold", "models.py:12 fit"],
+                },
+              ],
+            },
+          ],
+        },
+      },
+    });
+    host = document.createElement("div");
+    document.body.append(host);
+    root = createRoot(host);
+    await act(async () => root?.render(<LabDiagnosis stats={stageStats()} />));
+    await settle();
+
+    const text = host.textContent ?? "";
+    expect(text).toContain("Archiv nicht lesbar (OSError)");
+    expect(text).toContain("2026-07-05: Entscheidung — KeyError: y");
+    expect(text).toContain("Übersprungen: 2");
+    expect(text).toContain("Zu wenig Historie: 2");
+    expect(text).toContain("2026-07-01: 3 von 28 Tagen");
+    expect(text).toContain("raw: 3 · pit_24h: 2");
+    expect(text).toContain("3 Tage");
+    expect(text).toContain("2026-07-04: Modelllauf — ValueError: x (models.py:12 fit)");
   });
 });
 

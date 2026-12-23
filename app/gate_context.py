@@ -103,6 +103,10 @@ CONFIRMED_REGIME_STATUSES = ("detected", "in_force")
 #   und Conformal-Weitung sind aktiv, die Freigabe ist ausdrücklich als
 #   vorläufig gekennzeichnet. Ein historischer Replay füllt diese Stufe in
 #   einem Lauf, statt Monate Live-Betrieb abzuwarten.
+#   Über n = 100 hinaus bleibt sie nur der **rekalibrierten** Kohorte
+#   (``pit_24h``) erhalten, solange der Vollnachweis (Intervall komplett
+#   unter 0) noch fehlt. Vorher fiel die Stufe bei n = 100 auf ``raw`` zurück:
+#   mehr Evidenz nahm eine bestehende Freigabe weg.
 # * ``calibrated``     — voll kalibriert (n ≥ 100): volle Freigabe.
 GATE_EARLY_MIN_N = 30
 GATE_FULL_MIN_N = 100
@@ -156,6 +160,8 @@ def gate_stage_label(
         n = 0
     if stage == GATE_STAGE_FULL:
         return "Aktiv (voll kalibriert)"
+    if stage == GATE_STAGE_EARLY and n >= full_min:
+        return f"Aktiv (vorläufig kalibriert · n={n}, Vollnachweis offen)"
     if stage == GATE_STAGE_EARLY:
         return f"Aktiv (vorläufig kalibriert · n={n}/{full_min})"
     if n >= early_min:
@@ -220,10 +226,16 @@ def model_contract_id(forecast: Any) -> str:
     if not kind or day_pair is None or shared is None or mode not in BOOTSTRAP_MODES:
         # Teilweise bekannte Alt-Artefakte erklären keinen Vertrag.
         return UNKNOWN
-    return (
+    contract = (
         f"{kind}+day_pair={int(bool(day_pair))}+shared={int(bool(shared))}"
         f"+bootstrap={mode}+level_anchor={level_anchor}"
     )
+    # 0.92.0: Artefakte mit stufenbereinigten Tagesniveau-Offsets haben eine
+    # andere Pfadverteilung. Alt-Artefakte ohne das Feld behalten ihre ID.
+    offsets = forecast.get("level_offsets")
+    if offsets:
+        contract += f"+level_offsets={str(offsets).strip().lower()}"
+    return contract
 
 
 def forecast_calibration_mode(forecast: Any) -> str:
@@ -304,6 +316,48 @@ def regime_ref_for(
     return (best[1] if best else None), scenario_pending
 
 
+# So lange vor und nach einer Steuerkante ist „günstiger als jetzt“ kein
+# Modellurteil: Vorher überspannt die 24-h-Prognose den Schritt, danach fehlen
+# dem Fit noch die Tage, um ihn zu messen (``engine/regimes.py``).
+PRICE_STEP_AHEAD_HOURS = 24
+PRICE_STEP_SETTLING_DAYS = 3
+
+
+def price_step_transition(
+    fuel: Any,
+    now: dt.datetime,
+    regimes: Any,
+    *,
+    model_origin: dt.datetime | None = None,
+) -> bool:
+    """Liegt ``now`` im Übergang einer Steuerkante, gleich welchen Status?
+
+    Die Uhr allein genügt nicht: Das Modell rechnet einmal am Tag. Am dritten
+    Tag um 0:00 gilt noch die Prognose vom Vortag, und die kennt erst einen
+    vollen Tag auf dem neuen Niveau. ``model_origin`` hält die Sperre bis zum
+    ersten Lauf, der beide Tage gesehen hat.
+
+    Kurz und selbst endend. Kohorten und Kalibrierung hängen nicht daran.
+    Preisdeckel haben eigene Sperrgründe (``price_cap_*``).
+    """
+    for entry in regimes or ():
+        if not isinstance(entry, dict) or not _fuel_matches(entry.get("fuel"), fuel):
+            continue
+        if str(entry.get("kind") or "tax_step").strip().lower() != "tax_step":
+            continue
+        if not entry.get("announced_value"):
+            continue
+        stamp = _regime_stamp(entry)
+        if stamp is None:
+            continue
+        settled = stamp + dt.timedelta(days=PRICE_STEP_SETTLING_DAYS)
+        if now < stamp - dt.timedelta(hours=PRICE_STEP_AHEAD_HOURS):
+            continue
+        if now < settled or (model_origin is not None and model_origin < settled):
+            return True
+    return False
+
+
 # Wie weit voraus / zurück ein Regime-Termin in der Oberfläche auftaucht: die
 # Wochenprognose reicht 7 Tage, nach der Kante braucht das Modell Tage bis
 # Wochen, bis sein Trainingsbestand das neue Niveau trägt (Detektionsfenster
@@ -322,8 +376,9 @@ def regime_notice_for(
 ) -> dict[str, Any] | None:
     """Nächster Preisniveau-Termin im Sichtfeld der Prognose — oder ``None``.
 
-    Die Engine **rechnet** nicht mit dem angekündigten Betrag (nur Marker,
-    ``engine/regimes.py``). Eine Prognose, die eine Kante überspannt, trägt
+    Die Engine rechnet nicht mit dem angekündigten Betrag; sie misst den
+    Schritt erst nach zwei vollen Tagen aus den Preisen
+    (``engine/regimes.py``). Eine Prognose, die eine Kante überspannt, trägt
     deshalb das alte Niveau weiter, und „günstiger als jetzt“ über die Kante
     hinweg ist kein Modellurteil. Dieser Hinweis macht das für die GUI
     sichtbar, ohne an Gates oder Kohorten etwas zu ändern (A14 bleibt die

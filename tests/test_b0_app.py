@@ -126,8 +126,8 @@ def _series_map(observations, cfg):
 def test_backtest_payload_traegt_die_messgrundlagen_und_ueberlebt_den_cache(
     observations, cfg, tmp_path
 ):
-    # Schema 8 (0.90.0, B1): Fold-Cache + scoring_end im Fingerabdruck.
-    assert backtest_cache.CACHE_SCHEMA_VERSION == 8
+    # Schema 10 (0.92.0): Niveaustufen bereinigt, Steuerkanten angeglichen.
+    assert backtest_cache.CACHE_SCHEMA_VERSION == 10
     assert {
         "pit",
         "regime_breaks_in_window",
@@ -137,7 +137,17 @@ def test_backtest_payload_traegt_die_messgrundlagen_und_ueberlebt_den_cache(
         "day_pair",
         "calibration_candidate",
     } <= set(backtest_cache.PAYLOAD_KEYS)
-    marked = Config(**{**cfg.to_dict(), "regimes": ("2026-07-31T00:00",)})
+    # Bestätigte Kante: Nur sie nimmt PIT-Werte aus der Kalibrierung (0.92.0);
+    # der angekündigte Termin steht in ``test_release_deadlock.py``.
+    edge = {
+        "announced_local": "2026-07-31T00:00",
+        "kind": "tax_step",
+        "fuel": None,
+        "announced_value": -17.0,
+        "status": "in_force",
+        "source": "Test-Kalender",
+    }
+    marked = Config(**{**cfg.to_dict(), "regimes": (edge,)})
     series_map = _series_map(observations, marked)
     key = next(iter(series_map))
     task = [("backtest", key, 5)]
@@ -164,12 +174,12 @@ def test_backtest_payload_traegt_die_messgrundlagen_und_ueberlebt_den_cache(
     assert set(fresh["pit"]["horizons"]) == {"24h", "72h", "168h"}
     assert fresh["pit"]["horizons"]["24h"]["all"]["n"] > 0
     # B2 darf die nur als ``24h`` bezeichnete Kurve nicht mit den anderen
-    # Vorhersagehorizonten trainieren. Regime-Fenster können die Menge nur
-    # weiter verkleinern.
-    assert (
-        candidate_24h["n_pit"] + candidate_24h.get("n_test", 0)
-        <= fresh["pit"]["horizons"]["24h"]["break_free"]["n"]
-    )
+    # Vorhersagehorizonten trainieren. Heraus fallen genau der Kantentag und
+    # die zwei Tage danach; ab dann hat der Fit den Schritt herausgerechnet.
+    horizon_24h = fresh["pit"]["horizons"]["24h"]
+    assert horizon_24h["break_free"]["n"] == 0
+    points_per_day = horizon_24h["all"]["n"] // 5
+    assert candidate_24h["n_pit"] == 2 * points_per_day
     regime = fresh["regime_breaks_in_window"]
     assert regime["count"] == 1 and regime["folds_spanning"] >= 1
     assert fresh["ar_shrink"]["folds_scored"] == regime["folds_scored"]
@@ -184,7 +194,7 @@ def test_backtest_payload_traegt_die_messgrundlagen_und_ueberlebt_den_cache(
     ):
         assert hit[field] == fresh[field], field
     stored = json.loads(next(cache_dir.glob("e10-*.json")).read_text(encoding="utf-8"))
-    assert stored["cache_schema"] == 8
+    assert stored["cache_schema"] == 10
     assert "pit" in stored["payload"] and "regime_breaks_in_window" in stored["payload"]
 
 

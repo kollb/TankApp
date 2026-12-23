@@ -16,6 +16,7 @@ import pandas as pd
 from .config import Config
 from .data import PriceSeries
 from .holidays import holiday_flags
+from .regimes import align_regime_levels
 from .storage import json_safe
 
 QUANTILES = (0.025, 0.10, 0.50, 0.90, 0.975)
@@ -238,6 +239,27 @@ ADAPTIVE_LEVEL_CAP_EUR = 0.30
 # Niveau- und Residuenbaustein dieselbe Plausibilitätsgrenze haben und die
 # 95-%-Quantile zusammen im Produktrahmen bleiben (≤ 15 ct über dem Median).
 ADAPTIVE_LEVEL_OFFSET_FENCE_EUR = 0.09
+# Stufenbereinigung der Tagesniveau-Offsets (0.92.0): Ein Niveaubruch (Steuer-
+# schritt, Rohölsturz) ist keine Tagesstreuung. Der Zaun allein begrenzte ihn
+# nur auf 9 ct; solange die Tage **vor** dem Bruch noch die Mehrheit der
+# Ziehgewichte stellten, hob das den veröffentlichten Median tagelang um
+# 8–9 ct über den (richtigen) Punktpfad — die Überschätzung am Abend nach
+# einem Preisrutsch. Eine Stufe zählt, wenn die Mediane der drei Tage davor
+# und danach um mehr als 5 ct auseinanderliegen (dieselbe Schwelle wie die
+# „letzte drei Tage“-Regel in ``_weighted_level_center``). Reihen ohne Stufe
+# bleiben bitgleich.
+#
+# Ein **wanderndes** Niveau ist keine Stufe: Dort liegen Dreitages-Mediane
+# ebenfalls oft über 5 ct auseinander, aber die Bewegung ist die echte
+# Tagesunsicherheit und gehört ins Band. Eine Stufe muss deshalb zusätzlich
+# (a) ein Vielfaches der gewöhnlichen Tag-zu-Tag-Änderung dieser Reihe sein
+# und (b) zum größten Teil binnen zwei Tagen entstehen.
+LEVEL_STEP_THRESHOLD_EUR = 0.05
+LEVEL_STEP_NOISE_MULTIPLE = 5.0
+LEVEL_STEP_SUDDEN_SHARE = 0.7
+LEVEL_STEP_WINDOW_DAYS = 3
+LEVEL_STEP_MAX = 4
+LEVEL_OFFSETS_METHOD = "step_adjusted"
 # Mittagssprung-Schutz: 12:00–13:30 Uhr ist der volatile Peak. Ein einzelner
 # Tick zählt dort nur mit 35 % — eine echte, anhaltende Niveauanhebung lernt
 # der Zustand in den Stunden danach trotzdem, eine steile 12-Uhr-Spitze wird
@@ -465,6 +487,86 @@ def adaptive_level_detail(
     return detail
 
 
+# Gleitendes Fenster des 12-Uhr-Monitors (``app/regime_monitor.py``).
+LAW_RISE_WINDOW_DAYS = 14
+
+
+def law_rise_profile(local_days, irregular, observed) -> dict:
+    """Verletzungen der 12-Uhr-Regel je **Tag** im gleitenden 14-Tage-Fenster.
+
+    ``days_observed`` zählt Kalendertage mit mindestens einem prüfbaren
+    Beobachtungspaar, ``days_with_rise`` davon die mit mindestens einem Anstieg
+    außerhalb 12:00. Erst die Quote sagt, ob ein Muster vorliegt: zehn
+    Anstiege an einem Tag sind ein Datenfehler, einer an zehn Tagen nicht.
+    """
+    days = pd.DatetimeIndex(local_days)
+    irregular = np.asarray(irregular, dtype=bool)
+    observed = np.asarray(observed, dtype=bool)
+    if not len(days):
+        seen = hit = 0
+        rises = 0
+    else:
+        recent = np.asarray(
+            days > days[-1] - pd.DateOffset(days=LAW_RISE_WINDOW_DAYS), dtype=bool
+        )
+        seen = int(days[recent & observed].nunique())
+        hit = int(days[recent & irregular].nunique())
+        rises = int((recent & irregular).sum())
+    return {
+        "window_days": LAW_RISE_WINDOW_DAYS,
+        "days_observed": seen,
+        "days_with_rise": hit,
+        "rises": rises,
+        "rate": round(hit / seen, 4) if seen else None,
+    }
+
+
+def _remove_level_steps(levels: np.ndarray) -> np.ndarray:
+    """Tagesniveaus auf das Niveau **nach** jedem Bruch umrechnen.
+
+    Gesucht wird wiederholt die größte Stufe (Median der drei Tage danach
+    minus Median der drei Tage davor); liegt sie über
+    ``LEVEL_STEP_THRESHOLD_EUR`` **und** hebt sie sich als plötzliche Bewegung
+    vom üblichen Wandern der Reihe ab, werden alle älteren Tage um sie
+    verschoben.
+    Die gewöhnliche Tag-zu-Tag-Streuung bleibt auf beiden Seiten erhalten.
+    Ein Bruch, der jünger als drei Tage ist, bleibt unverändert — er ist noch
+    nicht von einem Ausreißer zu unterscheiden, und das Zentrum liegt dann
+    ohnehin bei den alten Tagen.
+    """
+    out = np.array(levels, dtype=float, copy=True)
+    width = LEVEL_STEP_WINDOW_DAYS
+    if len(out) < 2 * width:
+        return out
+    # Median der absoluten Tagesänderungen: robust gegen die Stufen selbst.
+    noise = float(np.median(np.abs(np.diff(out))))
+    threshold = max(LEVEL_STEP_THRESHOLD_EUR, LEVEL_STEP_NOISE_MULTIPLE * noise)
+    for _ in range(LEVEL_STEP_MAX):
+        steps = np.array(
+            [
+                np.median(out[cut : cut + width]) - np.median(out[cut - width : cut])
+                for cut in range(width, len(out) - width + 1)
+            ]
+        )
+        size = np.abs(steps)
+        largest = float(size.max())
+        if not largest > threshold:
+            break
+        # Eine harte Kante erreicht ihr Maximum an mehreren Schnitten; der
+        # Schnitt mit dem größten direkten Tagessprung ist die Kante.
+        candidates = np.flatnonzero(size >= largest - 0.01) + width
+        cut = int(max(candidates, key=lambda day: abs(out[day] - out[day - 1])))
+        sudden = max(
+            abs(out[cut] - out[cut - 1]),
+            abs(out[cut + 1] - out[cut - 1]),
+            abs(out[cut] - out[cut - 2]),
+        )
+        if sudden < LEVEL_STEP_SUDDEN_SHARE * largest:
+            break
+        out[:cut] += steps[cut - width]
+    return out
+
+
 def _daily_level_offsets(
     trace: np.ndarray, day_codes: np.ndarray, cfg: Config | None = None
 ) -> tuple[np.ndarray, np.ndarray]:
@@ -481,7 +583,8 @@ def _daily_level_offsets(
       **ziehungsgewichteten** Median der Tagesniveaus (dieselben
       Exponentialgewichte wie die Tagesblöcke, mit derselben Regel für einen
       frischen Regimewechsel wie ``_sanitize_residual_blocks``) und an
-      fehlenden Tagen 0. Das ist die ehrliche *Unsicherheit* über das
+      fehlenden Tagen 0. Niveaubrüche sind vorher herausgerechnet
+      (``_remove_level_steps``). Das ist die ehrliche *Unsicherheit* über das
       Tagesniveau: Streuung wie die historische Streuung der Tagesniveaus,
       Median 0 **unter der Ziehung** — sie verschiebt also keinen Punktpfad,
       sondern nur die Verteilung.
@@ -515,12 +618,22 @@ def _daily_level_offsets(
     finite = np.isfinite(day_level)
     if not finite.any():
         return day_level, offsets
-    current = float(day_level[finite][-1])
-    raw = np.where(finite, day_level - current, np.nan)
+    adjusted = np.full(n_days, np.nan, dtype=float)
+    adjusted[finite] = _remove_level_steps(day_level[finite])
+    current = float(adjusted[finite][-1])
+    raw = np.where(finite, adjusted - current, np.nan)
     center = _weighted_level_center(raw[finite], cfg)
     centered = np.clip(
         raw - center, -ADAPTIVE_LEVEL_OFFSET_FENCE_EUR, ADAPTIVE_LEVEL_OFFSET_FENCE_EUR
     )
+    # Median 0 **unter der Ziehung** ist die Zusage dieses Bausteins. Die
+    # „letzte drei Tage“-Regel oben legt das Zentrum nach einem Bruch auf die
+    # neuen Tage, gezogen wird aber weiter mehrheitlich aus den alten: Deren
+    # am Zaun gekappte Offsets (+9 ct) wurden so selbst zum Median und hoben
+    # q50 tagelang über den Punktpfad. Der Rest wird deshalb nachzentriert.
+    residual = _draw_weighted_median(centered[finite], cfg)
+    if abs(residual) > 1e-9:
+        centered = centered - residual
     offsets = np.where(finite, centered, 0.0)
     return day_level, offsets
 
@@ -723,6 +836,18 @@ def _level_drift_component(
     if n_samples % 2:
         epsilon = np.concatenate([epsilon, [0.0]])
     return epsilon[:, None] * (sigma * scale)[None, :]
+
+
+def _draw_weighted_median(values: np.ndarray, cfg: Config | None) -> float:
+    """Median unter den Ziehgewichten der Tagesblöcke — ohne Regime-Regel."""
+    from .selection import weighted_median
+
+    half_life = getattr(cfg, "bootstrap_ew_half_life_days", None) if cfg else None
+    weights = exp_block_weights(len(values), half_life)
+    if weights is None:
+        weights = np.ones(len(values), dtype=float)
+    center = float(weighted_median(values, weights))
+    return center if np.isfinite(center) else 0.0
 
 
 def _weighted_level_center(values: np.ndarray, cfg: Config | None) -> float:
@@ -1962,7 +2087,7 @@ def fit(series: PriceSeries, origin, cfg: Config) -> dict:
         start, origin, freq=f"{cfg.step_minutes}min", inclusive="left"
     )
     frame = series.frame.reindex(index)
-    price = frame.price
+    price, regime_alignment = align_regime_levels(frame.price, origin, cfg, series.fuel)
     valid = price.notna().to_numpy()
     drift = market_drift(price, origin, cfg)
     # Lokales Raster einmal bauen und weiterreichen (``features``, ``slots``,
@@ -2007,8 +2132,14 @@ def fit(series: PriceSeries, origin, cfg: Config) -> dict:
             pool_start, origin, freq=f"{cfg.step_minutes}min", inclusive="left"
         )
         pool_frame = series.frame.reindex(pool_index)
-        pool_price = pool_frame.price.to_numpy()
-        pool_valid = pool_frame.price.notna().to_numpy()
+        # Der Pool reicht bis zu ein Jahr zurück und damit über mehrere
+        # Steuerschritte. Ohne Angleichung trüge der Feiertags-Koeffizient den
+        # Tankrabatt: Fast alle Feiertage im Mai und Juni 2026 lagen darin.
+        pool_aligned, _ = align_regime_levels(
+            pool_frame.price, origin, cfg, series.fuel
+        )
+        pool_price = pool_aligned.to_numpy()
+        pool_valid = pool_aligned.notna().to_numpy()
         if pool_valid.sum() >= cfg.min_train_days * 24:
             hol_pool, _ = holiday_flags(pool_index, subdiv, cfg.timezone)
             if hol_pool.sum() > 0:
@@ -2122,6 +2253,7 @@ def fit(series: PriceSeries, origin, cfg: Config) -> dict:
         "harmonic_ar2": [round(float(value), 6) for value in offsets_h],
         "profile_ar2": [round(float(value), 6) for value in offsets_p],
         "method": "daily_level_offsets_centered_median_zero",
+        "steps": LEVEL_OFFSETS_METHOD if anchor_mode == "adaptive" else None,
         "n_days": int(len(offsets_h)),
     }
     drift["adaptive_level_eur"] = {
@@ -2199,9 +2331,12 @@ def fit(series: PriceSeries, origin, cfg: Config) -> dict:
         noon = wall_clock_hour(local_index[1:]).tz_convert(index.tz)
         after_law = noon >= law
         spans_noon = (observed_at[:-1] < noon) & (noon <= observed_at[1:])
-        irregular_rises = int((candidate & after_law & ~spans_noon).sum())
+        irregular = np.asarray(candidate & after_law & ~spans_noon)
+        irregular_rises = int(irregular.sum())
+        rise_profile = law_rise_profile(local_norm[1:], irregular, both_finite)
     else:
         irregular_rises = 0
+        rise_profile = law_rise_profile(local_norm[:0], [], [])
     last_observation = frame.observed_at.dropna()
     ew_half_life = getattr(cfg, "bootstrap_ew_half_life_days", None)
     interval_method = (
@@ -2222,6 +2357,8 @@ def fit(series: PriceSeries, origin, cfg: Config) -> dict:
         "market_drift": drift,
         "origin": origin.isoformat(),
         "training_start": start.isoformat(),
+        # Je Regime-Kante im Fenster: gemessener Schritt, angeglichen ja/nein.
+        "regime_alignment": regime_alignment,
         "training_end_exclusive": origin.isoformat(),
         "last_observation": last_observation.iloc[-1].isoformat()
         if len(last_observation)
@@ -2230,6 +2367,9 @@ def fit(series: PriceSeries, origin, cfg: Config) -> dict:
         "training_points": int(valid.sum()),
         "status_known_fraction": float(frame.loc[price.notna(), "status_known"].mean()),
         "law_rise_outside_noon": int(irregular_rises),
+        # Relativer Tagesbezug der letzten 14 Tage: Der absolute Zähler oben
+        # wächst mit dem Trainingsfenster und taugt nicht als Schwelle.
+        "law_rise_profile": rise_profile,
         # B30: Bodenkante der 12-Uhr-Regel im Fit — wirksamer Beginn, ob sie
         # gegriffen hat und wie viele Beobachtungen sie ausgeblendet hat.
         # ``law_floor_active`` ist heute (Fenster 42 Tage, Gesetz seit

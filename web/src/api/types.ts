@@ -193,6 +193,8 @@ export interface DecisionResponse {
   quantity?: DecisionQuantity | null;
   context?: DecisionContext | null;
   blocking_reasons?: string[];
+  /** Hinweise ohne Sperrwirkung, z. B. `regime_scenario_pending`. */
+  warnings?: string[];
   regime_notice?: { active?: boolean; message?: string; [key: string]: unknown } | null;
   khpv?: KhpvStatus | null;
   error_code?: string | null;
@@ -536,6 +538,10 @@ export interface LiveAdviceStats {
   gate_stage?: string | null;
   gate_stage_label?: string | null;
   calibrated_early?: boolean;
+  calibrated?: boolean;
+  /** Wirksame Zahl unabhängiger Tage (Kish-Maß über Tagesblöcke). */
+  gate_n_effective?: number | null;
+  gate_max_day_share?: number | null;
   release_ready?: boolean;
   gate_n_live?: number | null;
   gate_n_replay?: number | null;
@@ -669,6 +675,14 @@ export interface ReplayRunRecord {
   days_total?: number;
   days_ok?: number;
   days_error?: number;
+  days_skipped?: number;
+  days_archive?: number;
+  skipped_days?: Array<Record<string, unknown>>;
+  evidence_by_mode?: Record<string, number>;
+  calibrated_pass?: Record<string, number>;
+  /** Teilausfälle ohne verlorenen Tag, z. B. ein nicht lesbares Archiv. */
+  degraded?: string[];
+  calibrated_errors?: Array<Record<string, unknown>>;
   evidence_written?: number;
   evidence_skipped?: number;
   written?: number;

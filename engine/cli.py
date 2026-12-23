@@ -77,7 +77,7 @@ def load_raw_input(args):
         bootstrap_ew_half_life_days=(
             None if half_life is not None and half_life <= 0 else half_life
         ),
-        # B0: deklarierte Regime-Kanten (nur Marker/Zähler, kein Rechenwerk).
+        # B0: deklarierte Regime-Kanten (Marker und Niveau-Angleichung).
         regimes=tuple(getattr(args, "regime_break", None) or ()),
     )
     ids = selected_ids(args.polling, args.poll_city)

@@ -493,11 +493,14 @@ export function ForecastVsActualChart({
       subtitle={forecast?.station_name || "\u00A0"}
       actions={
         <div className="lab-chart-actions">
-          {stations.length > 1 && onSelectStation && (
+          {/* Leer heißt: Die Liste lädt noch. Der Platz bleibt reserviert,
+              sonst rutscht das Diagramm beim Eintreffen eine Zeile tiefer. */}
+          {stations.length !== 1 && onSelectStation && (
             <select
               aria-label="Station für Prognose wählen"
               className="lab-station-select"
               value={selectedStationId}
+              disabled={stations.length === 0}
               onChange={(e) => onSelectStation(e.target.value)}
             >
               {stations.map((s) => (

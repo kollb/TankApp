@@ -39,6 +39,28 @@ import numpy as np
 # Zielabdeckung der vorläufigen Stufe. 90 % ist die Untergrenze aus dem
 # Implementierungs-Brief; höher wäre bei n = 30–99 nicht belastbar.
 CONFORMAL_TARGET_COVERAGE = 0.90
+# Schranken für die **ausgespielte** Wahrscheinlichkeit der frühen Stufe.
+# Zu sicher ist der teure Fehler: Die App riete zu selbstbewusst. Zu vorsichtig
+# kostet nur Empfehlungen, deshalb wirken beide Schranken einseitig.
+EARLY_MAX_OVERCONFIDENCE_Z = 0.5
+EARLY_MAX_OVERSTATEMENT = 0.05
+
+
+def overconfidence_z(p: Any, y: Any) -> float | None:
+    """Spiegelhalter-z, Vorzeichen so gedreht: positiv heißt zu sicher.
+
+    Vergleicht den Brier-Score mit dem, der bei stimmenden
+    Wahrscheinlichkeiten zu erwarten wäre. Unter dieser Annahme ist der Wert
+    ungefähr standardnormal. ``None``, wenn er nicht definiert ist (keine
+    Zeilen oder alle Wahrscheinlichkeiten 0, 0,5 oder 1).
+    """
+    probs = np.asarray(p, dtype=float)
+    outcomes = np.asarray(y, dtype=float)
+    weight = 1.0 - 2.0 * probs
+    variance = float(np.sum(weight**2 * probs * (1.0 - probs)))
+    if not len(probs) or variance <= 1e-12:
+        return None
+    return float(np.sum((outcomes - probs) * weight) / math.sqrt(variance))
 
 
 def _finite_pairs(p: Any, y: Any) -> tuple[np.ndarray, np.ndarray]:
@@ -64,17 +86,19 @@ def isotonic_map(p: Any, y: Any) -> dict[str, Any]:
     probs, outcomes = _finite_pairs(p, y)
     if len(probs) == 0:
         return {"x": [], "y": [], "n": [], "n_points": 0}
-    order = np.argsort(probs, kind="stable")
-    probs = probs[order]
-    outcomes = outcomes[order]
-    # Startblöcke: jeder Punkt ein Block mit Gewicht 1.
+    # Startblöcke: jede **verschiedene** Wahrscheinlichkeit ein Block. Einzeln
+    # sortierte Gleichstände machten die Kurve von der Zeilenreihenfolge
+    # abhängig (0 vor 1 ergab zwei Knoten am selben x, 1 vor 0 einen).
+    levels, index = np.unique(probs, return_inverse=True)
+    sums = np.bincount(index, weights=outcomes)
+    sizes = np.bincount(index)
     block_x: list[float] = []
     block_sum: list[float] = []
     block_n: list[float] = []
-    for prob, outcome in zip(probs, outcomes):
+    for prob, total, size in zip(levels, sums, sizes):
         block_x.append(float(prob))
-        block_sum.append(float(outcome))
-        block_n.append(1.0)
+        block_sum.append(float(total))
+        block_n.append(float(size))
         # Pooling bis die Monotonie wieder gilt.
         while len(block_sum) > 1 and (
             block_sum[-2] / block_n[-2] >= block_sum[-1] / block_n[-1]
@@ -97,17 +121,21 @@ def isotonic_map(p: Any, y: Any) -> dict[str, Any]:
 
 
 def apply_isotonic(curve: dict[str, Any], values: Any) -> np.ndarray:
-    """Isotonic-Kurve auf Wahrscheinlichkeiten anwenden (stückweise konstant)."""
+    """Isotonic-Kurve auf Wahrscheinlichkeiten anwenden (linear interpoliert).
+
+    Ein Knoten ist der **Schwerpunkt** eines gepoolten Blocks. Bis 0.91.x galt
+    zwischen zwei Knoten der Wert des oberen: Jede Wahrscheinlichkeit knapp
+    über dem Schwerpunkt bekam dadurch die Trefferquote des nächsten Blocks,
+    schon ein Rundungsrest an der sechsten Stelle genügte. Die Prüfmenge sah
+    eine nach oben verschobene Kurve, und die vorläufige Stufe wurde trotz
+    guter Evidenz abgelehnt. Außerhalb der Knoten gilt der Randwert.
+    """
     probs = np.asarray(values, dtype=float).reshape(-1)
     xs = np.asarray(curve.get("x") or [], dtype=float)
     ys = np.asarray(curve.get("y") or [], dtype=float)
     if len(xs) == 0:
         return probs
-    # ``searchsorted`` mit ``side="right"``: Werte unter dem ersten Knoten
-    # bekommen den linken Rand, Werte über dem letzten den rechten.
-    idx = np.searchsorted(xs, probs, side="left")
-    idx = np.clip(idx, 0, len(xs) - 1)
-    return ys[idx]
+    return np.interp(probs, xs, ys)
 
 
 def nonconformity(p: Any, y: Any) -> np.ndarray:
@@ -208,7 +236,10 @@ def assess_early(
         & np.isfinite(raw_outcomes)
         & (raw_probs >= 0.0)
         & (raw_probs <= 1.0)
-        & np.asarray([str(value) not in ("", "None") for value in raw_origins])
+        # ``dtype`` nötig: Eine leere Liste wäre sonst float und ``&`` bricht ab.
+        & np.asarray(
+            [str(value) not in ("", "None") for value in raw_origins], dtype=bool
+        )
     )
     probs = raw_probs[usable]
     outcomes = raw_outcomes[usable]
@@ -272,15 +303,55 @@ def assess_early(
     picp = coverage(test_cal, test_y, q)
     brier_raw = brier(test_p, test_y)
     brier_iso = brier(test_cal, test_y)
-    accepted = bool(
+    curve_ok = bool(
         picp is not None
         and picp >= float(target_coverage)
         and brier_iso is not None
         and brier_raw is not None
         and brier_iso <= brier_raw
     )
+    # Eigenprüfung der **ausgespielten** Wahrscheinlichkeit (0.92.0). Die Kurve
+    # wird nie auf sie angewendet; verlangt wurde trotzdem nur, dass die Kurve
+    # den Brier verbessert. Bei einer bereits passenden Wahrscheinlichkeit gibt
+    # es nichts zu verbessern, die Kurve lernt dann Rauschen: In der Simulation
+    # wurden rund 80 % der gut kalibrierten Reihen abgelehnt, die rekalibrierte
+    # Kohorte (``pit_24h``) also am ehesten. Alternativ genügt deshalb, dass die
+    # ausgespielte Zahl selbst auf derselben Prüfmenge die Abdeckung erreicht
+    # und die Trefferquote der Lernmenge als Vorhersage schlägt.
+    q_published = conformal_quantile(nonconformity(conf_p, conf_y), target_coverage)
+    picp_published = coverage(test_p, test_y, q_published)
+    brier_base = brier(np.full(len(test_y), float(np.mean(train_y))), test_y)
+    published_ok = bool(
+        picp_published is not None
+        and picp_published >= float(target_coverage)
+        and brier_raw is not None
+        and brier_base is not None
+        and brier_raw < brier_base
+    )
+    # Beide Wege geben dieselbe, unveränderte Wahrscheinlichkeit frei, und
+    # keiner von beiden prüfte sie selbst auf Selbstüberschätzung. In der
+    # Simulation passierten so bis zu 51 % der zu sicheren Reihen; mit den
+    # Schranken sind es ab 60 Belegen höchstens so viele wie vor 0.92.0.
+    z = overconfidence_z(probs, outcomes)
+    overstatement = float(np.mean(probs - outcomes))
+    honest = bool(
+        z is not None
+        and z <= EARLY_MAX_OVERCONFIDENCE_Z
+        and overstatement <= EARLY_MAX_OVERSTATEMENT
+    )
+    curve_ok = curve_ok and honest
+    published_ok = published_ok and honest
+    if not curve_ok and published_ok:
+        q, picp = q_published, picp_published
     return {
-        "status": "accepted_early" if accepted else "rejected_validation",
+        "status": "accepted_early"
+        if curve_ok or published_ok
+        else "rejected_validation",
+        "accepted_by": "isotonic"
+        if curve_ok
+        else "published_probability"
+        if published_ok
+        else None,
         "n": n_total,
         "n_train": int(len(train_p)),
         "n_test": int(len(test_p)),
@@ -304,4 +375,9 @@ def assess_early(
         "picp_target": float(target_coverage),
         "brier_raw": brier_raw,
         "brier_isotonic": brier_iso,
+        "brier_base": brier_base,
+        "picp_published": picp_published,
+        "overconfidence_z": round(z, 3) if z is not None else None,
+        "overstatement": round(overstatement, 4),
+        "overconfidence_ok": honest,
     }

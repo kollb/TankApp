@@ -91,6 +91,13 @@ dauerhaft erzeugt.
   Tagesniveau* bleibt real und wird als eigener Baustein `level_offsets_eur`
   je gezogenem Tag mitgeführt (`method =
   daily_level_offsets_centered_median_zero`).
+- **Niveaubrüche werden vorher herausgerechnet** (seit 0.92.0,
+  `_remove_level_steps`): Nach einem Preisrutsch lagen die alten Tage um den
+  vollen Sprung über dem heutigen Niveau. Ihre bei +9 ct gekappten Offsets
+  hoben den veröffentlichten Median tagelang über den Punktpfad. Im
+  synthetischen Fall (−10 ct) sinkt der Versatz von 7,3–9,8 ct auf 0,2–1,2 ct.
+  Ein nur wanderndes Niveau zählt nicht als Bruch und bleibt im Band. Das
+  Artefakt trägt `level_offsets = step_adjusted`.
 - **Zentrierung dieses Bausteins ist ziehungsgewichtet**, nicht ungewichtet:
   Der Median der Tagesniveaus über alle Trainingstage ist bei einem
   Regimewechsel *nicht* der Median der gezogenen Tage, weil die Ziehung die
@@ -212,7 +219,8 @@ bleiben bitgleich zum Ausschnitt des Vollrasters; dort gilt weiter die reine
    Conformal-Quantil auf der **späteren** Hälfte — dessen
    Nichtkonformitätswerte stammen aus der *out-of-sample* angewandten Kurve;
 3. die Prüfmenge misst nur noch PICP gegen Zielabdeckung und Brier isotonisch
-   gegen roh.
+   gegen roh; seit 0.92.0 zusätzlich dieselbe Prüfung für die ausgespielte
+   Wahrscheinlichkeit gegen die Trefferquote der Lernmenge.
 
 Vorher saß das Quantil auf denselben Zeilen wie die Kurve (In-Sample) — die
 Abdeckung der Prüfmenge war dadurch zu optimistisch. Reicht eine der drei

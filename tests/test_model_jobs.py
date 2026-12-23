@@ -386,13 +386,24 @@ def test_regime_monitor_shortens_live_bootstrap_without_changing_uniform_default
     assert regime_adjusted_half_life(None, False) is None
     assert regime_adjusted_half_life(4.0, True) == 4.0
     assert regime_adjusted_half_life(14.0, True) == 7.0
-    rows = [{"station_id": str(n), "law_rise_outside_noon": 1} for n in range(2)]
+    # 0.92.0: nur ein beharrliches Muster verkürzt den Bootstrap.
+    profile = {"days_with_rise": 7, "days_observed": 14}
+    rows = [
+        {
+            "station_id": str(n),
+            "law_rise_outside_noon": 7,
+            "law_rise_profile": profile,
+        }
+        for n in range(3)
+    ]
     fresh = {"published_at": "2026-07-31T00:00:00+00:00", "forecasts": rows}
     assert active_regime_monitor(fresh, ORIGIN)
     assert not active_regime_monitor(
         {**fresh, "published_at": "2026-07-01T00:00:00+00:00"}, ORIGIN
     )
     assert not active_regime_monitor({**fresh, "forecasts": rows[:1]}, ORIGIN)
+    single = [{**row, "law_rise_profile": {}} for row in rows]
+    assert not active_regime_monitor({**fresh, "forecasts": single}, ORIGIN)
     faster = exp_block_weights(15, regime_adjusted_half_life(14.0, True))
     baseline = exp_block_weights(15, 14.0)
     assert faster[-1] / faster[0] == pytest.approx(4.0)

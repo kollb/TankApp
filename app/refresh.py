@@ -23,10 +23,11 @@ FORECAST_VERSION = 1
 # Kriterium `at_least_21_complete_test_days_per_station` aus dem
 # automatischen Lauf erfüllbar ist (bei 7 Tagen war es strukturell offen).
 BACKTEST_DAYS = 21
-# B2: Nach einer deklarierten Niveau-Kante muss ein vollständiges neues
-# Trainingsfenster entstehen. Die inklusive Frist entspricht für die bekannte
-# Kante 01.10. dem Termin-Gate 01.10.–15.11. aus dem Befund.
-CALIBRATION_REGIME_BLACKOUT_DAYS = 45
+# B2: Tage nach einer Niveau-Kante (inklusive), in denen der Fit den Schritt
+# noch nicht messen kann. Danach gleicht ``engine.regimes`` das Niveau an, und
+# die PIT-Form ist dieselbe wie davor: Die abgenommene Kurve gilt weiter. Bis
+# 0.91.x stand hier die Länge des Trainingsfensters (45 Tage).
+CALIBRATION_REGIME_BLACKOUT_DAYS = 2
 
 
 def active_regime_monitor(bundle, origin):
@@ -46,18 +47,33 @@ def active_regime_monitor(bundle, origin):
         return False
     if age < dt.timedelta(0) or age > dt.timedelta(days=2):
         return False
-    return evaluate_publication(bundle.get("forecasts"))["status"] in {
-        "warn",
-        "blocked",
-    }
+    status = evaluate_publication(bundle.get("forecasts"))["status"]
+    # Nur der bestätigte (beharrliche) Bruch greift in den Fit ein. ``warn``
+    # verkürzte hier früher den Bootstrap, warf die abgenommene PIT-Kurve weg
+    # und verschob den Lauf in eine eigene, leere Kohorte — die Sperre hielt
+    # sich damit selbst am Leben.
+    return status == "blocked"
 
 
-def calibration_regime_blackout(origin, cfg, fuel: str) -> bool:
-    """Blockiert die Anwendung einer alten PIT-Kurve im Regime-Übergang."""
+def publication_regime_warning(bundle) -> bool:
+    """Trägt die Vorgänger-Veröffentlichung einen **unbestätigten** Hinweis?"""
+    from .regime_monitor import evaluate_publication
+
+    if not isinstance(bundle, dict):
+        return False
+    return evaluate_publication(bundle.get("forecasts"))["status"] == "warn"
+
+
+def _regime_transition(origin, cfg, fuel: str, *, confirmed: bool) -> bool:
+    """Liegt der Lauf in der Übergangsfrist einer (un)bestätigten Kante?"""
     from engine.regimes import regime_breaks_utc
+
+    from .gate_context import CONFIRMED_REGIME_STATUSES
 
     current_day = origin.tz_convert(cfg.timezone).date()
     for regime in regime_breaks_utc(cfg, fuel):
+        if (regime["status"] in CONFIRMED_REGIME_STATUSES) is not confirmed:
+            continue
         break_day = regime["at"].tz_convert(cfg.timezone).date()
         if (
             break_day
@@ -66,6 +82,21 @@ def calibration_regime_blackout(origin, cfg, fuel: str) -> bool:
         ):
             return True
     return False
+
+
+def calibration_regime_blackout(origin, cfg, fuel: str) -> bool:
+    """Verwirft eine alte PIT-Kurve nach einer **bestätigten** Kante.
+
+    Dieselbe Trennung wie ``gate_context.regime_ref_for`` (A14): Eine nur
+    angekündigte Kante ist ein Szenario und sperrt nichts
+    (``calibration_regime_warning``).
+    """
+    return _regime_transition(origin, cfg, fuel, confirmed=True)
+
+
+def calibration_regime_warning(origin, cfg, fuel: str) -> bool:
+    """Angekündigte, nicht bestätigte Kante im Übergangsfenster: nur Hinweis."""
+    return _regime_transition(origin, cfg, fuel, confirmed=False)
 
 
 def calibration_fingerprint(calibration: object) -> str | None:
@@ -580,6 +611,8 @@ def refresh(
                     shared_draws=bool(getattr(settings, "shared_draws", True)),
                     day_pair=bool(getattr(settings, "day_pair", True)),
                     activation_blocked=calibration_regime_blackout(origin, cfg, fuel),
+                    regime_warning=calibration_regime_warning(origin, cfg, fuel)
+                    or publication_regime_warning(prior_publication),
                 )
                 for identity in series_map
             }

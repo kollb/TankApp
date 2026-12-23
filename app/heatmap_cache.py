@@ -18,6 +18,11 @@ import errno
 
 logger = logging.getLogger("tankapp.heatmap_cache")
 TTL = 15 * 60
+# Jeder Upload meldet einen neuen Datenstand. Dauert eine Rechnung länger als
+# der Abstand der Meldungen, wäre der Cache nie frisch und die Karte stünde
+# dauerhaft auf „wird aktualisiert“. Nach einer Rechnung ruht der Anstoß
+# deshalb das Zehnfache ihrer Dauer, höchstens bis zur TTL.
+REFRESH_REST_FACTOR = 10
 _MEMORY = OrderedDict()
 _MEMORY_LOCK = threading.Lock()
 
@@ -163,7 +168,13 @@ def note_watermark(settings, watermark):
 def _fresh(cached, trigger):
     previous = cached.get("trigger_watermark")
     newer = trigger is not None and (previous is None or trigger > previous)
-    return not newer and 0 <= time.time() - cached["computed_epoch"] < TTL
+    age = time.time() - cached["computed_epoch"]
+    if newer:
+        duration = cached.get("compute_seconds")
+        rest = duration * REFRESH_REST_FACTOR if type(duration) in (int, float) else 0
+        # Unter einer Sekunde lohnt keine Pause.
+        return rest >= REFRESH_REST_FACTOR and 0 <= age < min(TTL, rest)
+    return 0 <= age < TTL
 
 
 def _write(path, value):
@@ -210,6 +221,7 @@ def cached_heatmap(
 
     def calculate():
         trigger_at_start = _trigger_watermark(live.settings)
+        started = time.monotonic()
         incremental = getattr(live, "heatmap_incremental", None)
         if callable(incremental):
             prior = cached.get("cell_state") if cached else None
@@ -231,6 +243,7 @@ def cached_heatmap(
                     path,
                     {
                         "computed_epoch": epoch,
+                        "compute_seconds": round(time.monotonic() - started, 3),
                         "payload": result,
                         "payload_digest": _payload_digest(result),
                         "trigger_watermark": trigger_at_start,

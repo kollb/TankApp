@@ -530,8 +530,11 @@ ab 01.10.2026 (−17 ct/L), sein Ende zum 01.01.2027, im Archiv der Mai-Juni-
 Rabatt 2026.
 Seit 0.56.0 kennt der Modell-Lauf diese Termine als **Kalender**, der wie
 `price_law_local` durchgereicht wird (`Settings.regimes` →
-`engine.config.Config.regimes`). **Gerechnet wird damit noch nichts:** Fit und
-Prognose sind bitgleich zu 0.55.2; der Backtest zählt die Kanten im Fenster
+`engine.config.Config.regimes`). **Seit 0.92.0** gleicht der Fit das Niveau
+an einer Steuerkante an, sobald er den Schritt gemessen hat (ab zwei vollen
+Tagen danach); ein angekündigter Termin genügt dafür. Einen Termin auf
+`in_force` zu setzen ist deshalb nicht nötig und **startet die Kohorte neu bei
+null**. Der Backtest zählt die Kanten im Fenster
 (`regime_breaks_in_window`) und markiert jede Zeile und jeden Fold, deren
 Fenster eine Kante überspannt (`regime_break_spanned`). Kennzahlen über eine
 Kante sind als Modellgüte nicht lesbar — sie werden ausgewiesen, nicht
@@ -851,7 +854,9 @@ curl -fsS -X POST http://<nas>:1355/api/v1/jobs/trigger \
 # Der Scheduler prüft Debounce und Datenstand selbst (docs/referenz/API.md).
 
 # b) Direkt im Container — startet sofort und umgeht Debounce/Idempotenz.
-docker exec tankapp-app python3 -m app.worker models
+docker exec "$(docker ps -q -f label=com.docker.compose.project=tankapp-web \
+    -f label=com.docker.compose.service=app)" \
+    python3 -m app.worker models
 # Exit-Code 0 = Erfolg, 2 = fehlgeschlagen (wie vom Scheduler gewertet).
 ```
 
@@ -1445,7 +1450,7 @@ Klartext.
 | `polling_missing` | error | gemeinsames Polling-Set fehlt | `data/analysis/stations/polling.json` vom Pi bereitstellen → [INSTALL.md](INSTALL.md#private-dateien) |
 | `polling_invalid` | error | Polling-Set ungültig (Format, leere/doppelte Sets) | Set prüfen und neu aufbauen → [STATIONEN-TAUSCH.md](STATIONEN-TAUSCH.md) |
 | `collector_no_heartbeat` | error | noch kein Herzschlag des Pi auf dem NAS | Uploader + Heartbeat prüfen → [Heartbeat B3.11](#heartbeat-b311) |
-| `collector_stale` | warn | Herzschlag älter als 15 min — Preise können eingefroren sein | `systemctl status tankapp-collector tankapp-uploader` auf dem Pi |
+| `collector_stale` | warn | Herzschlag älter als 15 min, bei langem Polltakt entsprechend später (Preisfrische, höchstens 30 min) — Preise können eingefroren sein | `systemctl status tankapp-collector tankapp-uploader` auf dem Pi |
 | `job_failed` (mit `job`) | error | NAS-Job `archive`, `models`, `selection` oder `settlement` ist fehlgeschlagen | Ursache im Job-Log → [Fehlgeschlagener Lauf](#fehlgeschlagener-lauf-ursache-statt-raten) |
 | `job_partial` (mit `job`) | warn | Lauf unvollständig: mindestens eine Station ohne neues Modell (`state: partial`) | Nichts tun — nächster Versuch im regulären Intervall, nicht stündlich |
 | `job_aborted` (mit `job`) | warn | Lauf hart beendet, z. B. Container-Neustart (`state: aborted`) | Nichts tun — letzte Ergebnisse bleiben erhalten; nächster Versuch folgt |

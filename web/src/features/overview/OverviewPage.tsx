@@ -425,10 +425,10 @@ function probabilityPercent(value: number | null): number | null {
 }
 
 function reliabilityViews(live: DataRecord, backtest: DataRecord): ReliabilityView[] {
-  const bins = Array.isArray(live.reliability)
-    ? live.reliability
-    : Array.isArray(live.gate_reliability_bins)
-      ? live.gate_reliability_bins
+  const bins = Array.isArray(live.gate_reliability_bins) && live.gate_reliability_bins.length > 0
+    ? live.gate_reliability_bins
+    : Array.isArray(live.reliability)
+      ? live.reliability
       : Array.isArray(backtest.calibration)
         ? backtest.calibration
         : [];

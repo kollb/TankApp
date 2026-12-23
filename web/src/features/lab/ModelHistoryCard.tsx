@@ -46,8 +46,11 @@ function errorCode(error: unknown): string {
 }
 
 function optionLabel(entry: ModelHistoryEntry): string {
+  // `model_version` ist das Dateiformat der Prognose und trägt aus
+  // historischen Gründen fest den Namen `harmonic_ar2-schema3`. Welcher
+  // Modellkern gerechnet hat, sagt allein `model_kind`.
   return `${dateLabel(entry.trained_at)} · ${timeLabel(entry.origin)} · ${
-    entry.model_version ?? "—"
+    entry.model_kind ?? entry.model_version ?? "—"
   }`;
 }
 

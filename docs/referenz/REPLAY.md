@@ -137,10 +137,31 @@ Der Harness oben bewertet einen Lauf und schreibt einen Bericht. Seit 0.81.0
 kann derselbe Lauf zusätzlich **Evidenz** liefern:
 
 ```bash
-# Historie ab der aktiven Regime-Kante bis gestern, Evidenz in den Store
-.venv/bin/python data-tools/run_replay.py --synthetic --first-day 2026-07-01 \
-    --last-day 2026-11-29 --origin-hours 12 --record --days 200
+# Backfill im Betrieb: echte Preise, Evidenz ins Tagebuch (auf dem NAS)
+APP="$(docker ps -q -f label=com.docker.compose.project=tankapp-web \
+    -f label=com.docker.compose.service=app)"
+docker exec -d "$APP" sh -c '
+  LOG=/data/runtime/jobs/replay-konsole.log
+  python3 -u data-tools/run_replay.py --backfill --first-day 2026-07-01 >"$LOG" 2>&1
+  echo "Ende, Exit-Code $?" >>"$LOG"'
+
+# Zusehen (Strg+C beendet nur die Anzeige, nicht den Lauf)
+docker exec "$APP" tail -F /data/runtime/jobs/replay.log /data/runtime/jobs/replay-konsole.log
 ```
+
+`replay.log` zeigt den Fortschritt je Tag, `replay-konsole.log` die volle Ausgabe
+samt Fehlern. Beide liegen im Laufzeitordner und überleben einen Neustart des
+Containers, der Lauf selbst nicht.
+
+`--backfill` (seit 0.92.0) ist derselbe Lauf wie der Labor-Knopf „Historie
+nachrechnen“: Preise aus InfluxDB und davor aus dem Preisarchiv, letzter Tag
+gestern, Zustand und Protokoll unter `runtime/jobs/replay.*`. Ausstiegscode 0 =
+alle Tage gerechnet, 2 = Tage mit Fehler oder Teilausfall (`degraded`), 3 = es
+läuft bereits einer. Der Lauf dauert auf dem NAS Stunden. Er speichert alle zehn
+Belege einen Zwischenstand (Temp-Datei, `fsync`, Umbenennen); nach einem Abbruch
+mit späterem `--first-day` fortsetzen. Bereits gespeicherte Tage zählen nie doppelt.
+`--record` mit `--synthetic` oder `--holdout` bleibt der Weg für einen
+übergebenen Bestand.
 
 - **Ein Ursprung je Tag** auf `TANKAPP_DECISION_HOUR` (Standard 12 Uhr). Der
   Fold schneidet Historie und Live-Eingänge vor dem Ursprung; Preise danach
@@ -170,7 +191,7 @@ kann derselbe Lauf zusätzlich **Evidenz** liefern:
   nicht zum Gate und müssen bei Bedarf neu berechnet werden.
   `store["replay"]["runs"]` führt je Lauf einen knappen Bericht (Zeitraum,
   Tage, geschrieben/übersprungen, Aktionen, `skip_reasons`,
-  `decline_reasons`). Beide Bereiche sind gedeckelt (500 Zeilen, 50 Läufe):
+  `decline_reasons`). Beide Bereiche sind gedeckelt (800 Zeilen, 50 Läufe):
   Der Store hat eine harte 10-MB-Grenze, und ein Replay darf den Live-Ledger
   nicht dorthin treiben.
 - **Wirkung:** `compute_advice_stats` zählt Live- und Replay-Zeilen über
@@ -178,25 +199,59 @@ kann derselbe Lauf zusätzlich **Evidenz** liefern:
   die Aufteilung als `gate_n_live`/`gate_n_replay` aus. Tagebuch, Wallet und
   die 30-Tage-Anzeige bleiben Live.
 - **Danach automatisch:** `app/calibration_job.py::run_calibration` ab
-  `n ≥ 30` (Isotonic + Split-Conformal, siehe
+  `n ≥ 30`, mit zwei möglichen Abnahmewegen (siehe
   [Engine](ENGINE.md#früh-kalibrierung-seit-0810)).
 
 Start aus der App: `POST /api/lab/replay` (Labor-Knopf „Historie
 nachrechnen“), Fortschritt unter `GET /api/v1/jobs`
 (`jobs.replay.progress`, „Tag 45/150 · …“).
 
+### Was ein Lauf erledigt (seit 0.92.0)
+
+1. **Archiv vor Live.** Bis 0.91.x las der Replay nur InfluxDB. Lag der
+   simulierte Tag weniger als 28 Tage nach dem ersten Live-Preis, fehlte die
+   Trainingshistorie, und der Tag endete als Fold-Fehler
+   (`insufficient_history`). Jetzt werden Archivereignisse vor dem ersten
+   Live-Poll je Station als Polls nachgestellt (`app/replay_archive.py`):
+   höchstens vier Stunden fortgeschrieben, nur im Polling-Fenster, Live-Daten
+   werden nie ersetzt.
+2. **Zwei Durchgänge je Tag.** Der erste liefert den `raw`-Beleg und den
+   `pit_24h`-Kandidaten aus dem Point-in-Time-Backtest. Ist der Kandidat
+   abgenommen, rechnet derselbe Fold ein zweites Mal mit aktiver Kurve und
+   schreibt einen eigenen Beleg in die Kohorte `pit_24h`. Beide Kohorten
+   werden nie gemischt. `evidence_by_mode` und `calibrated_pass` im Bericht
+   zeigen, wie viele Tage das betraf.
+3. **Übersprungen ist kein Fehler.** Tage ohne tragfähige Historie stehen als
+   `insufficient_data` unter `skipped_days`. Echte Fehler tragen Phase,
+   Fehlertyp und Codestelle, sichtbar unter „Details und Laufmeldungen“.
+4. **Ein abgestürzter Prozess kostet einen Tag.** Vorher riss ein vom System
+   beendeter Rechenprozess alle offenen Tage mit.
+5. **Danach** baut `run_calibration` ein Artefakt für **jede** Kohorte mit
+   n ≥ 30, nicht nur für die größte.
+
+### Was zu erwarten ist (01.07. bis 22.12.2026, 175 Tage)
+
+| Größe | Erwartung | Grundlage |
+|---|---|---|
+| `gate_n` in `raw` | höchstens 175 (ein Beleg je Tag), weniger bei Lücken | 8 von 8 synthetischen Tagen im November lieferten einen Beleg |
+| Belege in `pit_24h` | **unsicher**, frühestens ab etwa Mitte August. Bei 10–40 % der Tage wären es rund 15–50; die vorläufige Stufe braucht 30 | Synthetisch 1 von 8 Tagen (08.–15.11.) bis 41 % der Prüfungen. Bis Mitte August sperrt die bestätigte Kante vom 01.07. |
+| `n_pit` je Station und Lauf | etwa 1700–2700, nötig sind 500 | synthetisch, 21 Tage Prüfzeitraum |
+| Laufzeit auf dem NAS | grob 10 h, mit zweitem Durchgang bis etwa 20 h | Der Lauf vom 06.12. brauchte 214 min für 63 gerechnete Tage (≈ 3,4 min je Tag); Fold-Fehler kosteten fast nichts. Synthetisch mit 4 Stationen auf 2 Kernen: 92 s je Tag |
+
+Das sind Schätzungen, keine Zusagen: Am echten Bestand ist der Lauf noch nicht
+gefahren.
+
 **Laufzeit und Platz.** Ein Fold fährt die volle Modellkette (Fit, Bootstrap,
-Backtest, Veröffentlichung); gemessen mit dem Ersatzbestand (2 Stationen)
-≈ 20 s je Tag — 150 Tage sind also gut eine Stunde, mit mehr Stationen länger.
-Deshalb läuft der Job im Hintergrund und der Knopf ist währenddessen gesperrt.
+Backtest, Veröffentlichung), mit abgenommener Kurve zweimal. Deshalb läuft der Job im Hintergrund und der Knopf ist währenddessen gesperrt.
 Jeder Fold braucht ~8 MB Arbeitsverzeichnis; **erfolgreiche** Folds räumen
 ihr Verzeichnis nach dem Schreiben der Evidenz auf, gescheiterte bleiben unter
 `runtime/replay/folds/fold-XXXX/` zum Nachsehen. Ein zweiter Lauf über dieselben
 Tage und denselben Vertrag schreibt nichts doppelt (`ids` aus Emit-Zeitpunkt,
 Station, Kraftstoff, Kohorte und Settlement-Vertrag).
 
-**Grenze:** Der Evidenz-Lauf braucht echte InfluxDB-Historie. Ein Lauf ohne
-Zugang endet als `waiting` mit `influx_unavailable`; ein Lauf gegen den
+**Grenze:** Der Evidenz-Lauf braucht Zugang zur InfluxDB; ohne Punkte im
+Zeitraum rechnet er aus dem Preisarchiv. Ein Lauf ohne Zugang endet als
+`waiting` mit `influx_unavailable` und dem Grund im Log; ein Lauf gegen den
 Ersatzbestand ist Regression, kein Betriebsnachweis
 ([LUECKEN](../planung/LUECKEN.md)).
 
