@@ -31,8 +31,9 @@ Version folgt [Semantic Versioning](https://semver.org/lang/de/).
 - **Steuerkanten kosten Tage statt Wochen:** Der Fit misst den Preisschritt
   je Station nach zwei vollen Tagen und hebt die Historie auf das neue Niveau
   (`regime_alignment`). Tagesform und 24-h-Kurve bleiben gültig; die
-  45-Tage-Sperre sinkt auf zwei Tage. Von 24 h vor bis drei Tage nach der Kante
-  gibt es keine Empfehlung (`price_step`). Das greift auch bei nur
+  45-Tage-Sperre sinkt auf zwei Tage. Von 24 h vor der Kante bis zum ersten
+  Modelllauf ab dem dritten Tag danach gibt es keine Empfehlung
+  (`price_step`). Die Sperre endet von selbst. Das greift auch bei nur
   angekündigten Terminen, als Nächstes am 01.01.2027.
 - **12-Uhr-Prüfung:** Statt „10 Anstiege in 42 Tagen“ zählt ein anhaltendes
   Muster (Anstiege an ≥ 50 % der Tage im 14-Tage-Fenster). Einzelfälle sind

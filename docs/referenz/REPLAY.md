@@ -138,18 +138,28 @@ kann derselbe Lauf zusätzlich **Evidenz** liefern:
 
 ```bash
 # Backfill im Betrieb: echte Preise, Evidenz ins Tagebuch (auf dem NAS)
-docker exec "$(docker ps -q -f label=com.docker.compose.project=tankapp-web \
-    -f label=com.docker.compose.service=app)" \
-    python3 data-tools/run_replay.py --backfill --first-day 2026-07-01
+APP="$(docker ps -q -f label=com.docker.compose.project=tankapp-web \
+    -f label=com.docker.compose.service=app)"
+docker exec -d "$APP" sh -c '
+  LOG=/data/runtime/jobs/replay-konsole.log
+  python3 -u data-tools/run_replay.py --backfill --first-day 2026-07-01 >"$LOG" 2>&1
+  echo "Ende, Exit-Code $?" >>"$LOG"'
+
+# Zusehen (Strg+C beendet nur die Anzeige, nicht den Lauf)
+docker exec "$APP" tail -F /data/runtime/jobs/replay.log /data/runtime/jobs/replay-konsole.log
 ```
+
+`replay.log` zeigt den Fortschritt je Tag, `replay-konsole.log` die volle Ausgabe
+samt Fehlern. Beide liegen im Laufzeitordner und überleben einen Neustart des
+Containers, der Lauf selbst nicht.
 
 `--backfill` (seit 0.92.0) ist derselbe Lauf wie der Labor-Knopf „Historie
 nachrechnen“: Preise aus InfluxDB und davor aus dem Preisarchiv, letzter Tag
 gestern, Zustand und Protokoll unter `runtime/jobs/replay.*`. Ausstiegscode 0 =
 alle Tage gerechnet, 2 = Tage mit Fehler oder Teilausfall (`degraded`), 3 = es
 läuft bereits einer. Der Lauf dauert auf dem NAS Stunden. Er speichert alle zehn
-Belege einen Zwischenstand; nach einem Abbruch mit späterem `--first-day`
-fortsetzen. Bereits gespeicherte Tage zählen nie doppelt.
+Belege einen Zwischenstand (Temp-Datei, `fsync`, Umbenennen); nach einem Abbruch
+mit späterem `--first-day` fortsetzen. Bereits gespeicherte Tage zählen nie doppelt.
 `--record` mit `--synthetic` oder `--holdout` bleibt der Weg für einen
 übergebenen Bestand.
 

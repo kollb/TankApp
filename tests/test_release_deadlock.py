@@ -847,6 +847,44 @@ def test_price_step_lock_is_short_and_ends_by_itself(now, active):
     assert price_step_transition("e10", stamp, ()) is False
 
 
+@pytest.mark.parametrize(
+    ("origin", "active"),
+    [("2027-01-03T23:55", True), ("2027-01-04T00:00", False)],
+)
+def test_price_step_waits_for_a_model_that_knows_the_new_level(origin, active):
+    """Das Modell vom 03.01. gilt am 04.01. weiter, kennt den Schritt aber nicht."""
+    from app.gate_context import _BERLIN, price_step_transition
+    from app.regimes import DEFAULT_REGIMES
+
+    now = dt.datetime(2027, 1, 4, 9, 0, tzinfo=_BERLIN)
+    model = dt.datetime.fromisoformat(origin).replace(tzinfo=_BERLIN)
+    assert (
+        price_step_transition("e10", now, DEFAULT_REGIMES, model_origin=model) is active
+    )
+
+
+@pytest.mark.parametrize(("model_after_hours", "blocked"), [(-1, True), (0, False)])
+def test_price_step_in_the_decision_follows_the_model(
+    settings, model_after_hours, blocked
+):
+    row = a70._evidence_row()
+    origin = dt.datetime.fromisoformat(str(row["origin"]).replace("Z", "+00:00"))
+    edge = origin - dt.timedelta(days=3, hours=model_after_hours)
+    settings = dataclasses.replace(
+        settings,
+        regimes=(
+            {
+                "announced_local": edge.isoformat(),
+                "status": "announced",
+                "announced_value": 17.0,
+            },
+        ),
+    )
+    a70._publish(settings, row)
+    body = evaluate_decide(a70._live(settings), dict(a70.CITY_PARAMS))
+    assert ("price_step" in body["blocking_reasons"]) is blocked
+
+
 def test_price_step_reaches_the_decision(settings):
     settings = dataclasses.replace(
         settings,

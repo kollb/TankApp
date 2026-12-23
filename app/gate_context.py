@@ -323,8 +323,19 @@ PRICE_STEP_AHEAD_HOURS = 24
 PRICE_STEP_SETTLING_DAYS = 3
 
 
-def price_step_transition(fuel: Any, now: dt.datetime, regimes: Any) -> bool:
+def price_step_transition(
+    fuel: Any,
+    now: dt.datetime,
+    regimes: Any,
+    *,
+    model_origin: dt.datetime | None = None,
+) -> bool:
     """Liegt ``now`` im Übergang einer Steuerkante, gleich welchen Status?
+
+    Die Uhr allein genügt nicht: Das Modell rechnet einmal am Tag. Am dritten
+    Tag um 0:00 gilt noch die Prognose vom Vortag, und die kennt erst einen
+    vollen Tag auf dem neuen Niveau. ``model_origin`` hält die Sperre bis zum
+    ersten Lauf, der beide Tage gesehen hat.
 
     Kurz und selbst endend. Kohorten und Kalibrierung hängen nicht daran.
     Preisdeckel haben eigene Sperrgründe (``price_cap_*``).
@@ -339,11 +350,10 @@ def price_step_transition(fuel: Any, now: dt.datetime, regimes: Any) -> bool:
         stamp = _regime_stamp(entry)
         if stamp is None:
             continue
-        if (
-            stamp - dt.timedelta(hours=PRICE_STEP_AHEAD_HOURS)
-            <= now
-            < stamp + dt.timedelta(days=PRICE_STEP_SETTLING_DAYS)
-        ):
+        settled = stamp + dt.timedelta(days=PRICE_STEP_SETTLING_DAYS)
+        if now < stamp - dt.timedelta(hours=PRICE_STEP_AHEAD_HOURS):
+            continue
+        if now < settled or (model_origin is not None and model_origin < settled):
             return True
     return False
 

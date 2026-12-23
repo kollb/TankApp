@@ -519,8 +519,9 @@ Richtung), `status`, `phase` (`upcoming`|`recent`) und `days` (ganze Tage bis
 bzw. seit der Kante). Reiner Anzeige-Hinweis: Die Engine rechnet nicht mit dem
 angekündigten Betrag, die GUI warnt damit vor „günstiger als jetzt“ über die Kante hinweg;
 Gates und Kohorten bleiben unberührt. Davon getrennt sperrt `price_step`
-(seit 0.92.0) die Empfehlung ab 24 h vor bis drei Tage nach einer Steuerkante,
-weil der Fit das neue Niveau dort noch nicht kennt. Ein
+(seit 0.92.0) die Empfehlung ab 24 h vor einer Steuerkante bis zum ersten
+Modelllauf ab dem dritten Tag danach, weil der Fit das neue Niveau vorher nicht
+kennt. Die Sperre endet ohne Quittierung. Ein
 Vertragswechsel braucht eine eigens belegte Freigabe; das GUI nennt den
 Gültigkeitsbereich (Labor „Ueberblick“, Microcopy: keine rohen IDs/Daten).
 KHPV-Preisdeckel-Kanten (`kind="price_cap"`, `announced_value`/`announced_ct`

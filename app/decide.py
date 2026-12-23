@@ -2724,10 +2724,16 @@ def _evaluate_decide(
     for code in khpv_window_blockers:
         if code not in chain_reasons:
             chain_reasons.append(code)
-    # 10 — Steuerkante: Am Tag davor und bis drei Tage danach rechnet die
+    # 10 — Steuerkante: Am Tag davor und bis zum ersten Modell mit zwei vollen
+    # Tagen auf dem neuen Niveau (frühestens drei Tage danach) rechnet die
     # Prognose mit dem falschen Niveau. „Morgen günstiger“ am 31.12. wäre ein
     # Rat gegen einen bekannten Aufschlag von bis zu 17 ct.
-    if price_step_transition(fuel, clock_now, _effective_regimes(live_data.settings)):
+    if price_step_transition(
+        fuel,
+        clock_now,
+        _effective_regimes(live_data.settings),
+        model_origin=_parse_ts(forecast_data.get("origin")),
+    ):
         chain_reasons.append("price_step")
     if len(chain_reasons) > 1:
         _order = {c: i for i, c in enumerate(ACTION_BLOCKING_REASONS)}
