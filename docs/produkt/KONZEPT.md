@@ -88,7 +88,7 @@ naives Datum, sondern ein serialisierter UTC-Stempel.
 Eine monotone PIT-Rekalibrierung kann 24-h-Pfade korrigieren. Kandidaten werden
 zeitlich getrennt validiert und frühestens im folgenden Modell-Lauf genutzt.
 Modellherkunft und Ziehstrategie müssen passen. Ein Regime-Blackout blockiert
-die Aktivierung für 45 lokale Tage nach einer konfigurierten Kante.
+die Aktivierung am Kantentag und zwei Tage danach.
 72-/168-h-Pfade bleiben unkalibriert. ACI ist nicht aktiviert.
 
 Die technische Kurve gibt keine Empfehlung frei. Das M7-Gate bewertet echte

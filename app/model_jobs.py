@@ -99,6 +99,7 @@ MODEL_PARAMETER_FIELDS = (
     "pre_law_points_excluded",
     "law_rise_outside_noon",
     "law_rise_profile",
+    "regime_alignment",
     "ar_shrink_events",
     "ar_state_reset",
     "ar_detail",
@@ -853,6 +854,13 @@ def _run(task: tuple) -> dict[str, Any]:
             # Bestätigter Bruch: Die frühere PIT-Kurve wurde mit anderem
             # Bootstrap gemessen und beschreibt die alte Marktlage. Einzelne,
             # unbestätigte Anstiege kommen hier nicht an (regime_monitor).
+            calibration = None
+        if any(
+            entry.get("confirmed") and not entry.get("aligned")
+            for entry in model.get("regime_alignment") or []
+        ):
+            # Bestätigte Kante, aber zu wenige eigene Preise für die
+            # Angleichung: Die Kurve beschreibt dieses Modell nicht.
             calibration = None
         if calibration is not None:
             from engine.models import with_calibration

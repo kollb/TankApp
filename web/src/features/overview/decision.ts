@@ -34,6 +34,7 @@ const BLOCKING_REASON_LABELS: Record<string, string> = {
   quality_missing: "Prognosegüte wird noch aufgebaut.",
   m7_pending: "Statistische Freigabe fehlt.",
   regime_check_pending: "Marktregel: Prüfung offen.",
+  price_step: "Steueränderung: Neues Preisniveau noch nicht gelernt.",
   price_cap_unknown:
     "Höchstpreis ist aktiv, aber der amtliche Wert fehlt — keine Handlungsempfehlung.",
   price_cap_stale:

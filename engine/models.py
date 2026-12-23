@@ -16,6 +16,7 @@ import pandas as pd
 from .config import Config
 from .data import PriceSeries
 from .holidays import holiday_flags
+from .regimes import align_regime_levels
 from .storage import json_safe
 
 QUANTILES = (0.025, 0.10, 0.50, 0.90, 0.975)
@@ -2086,7 +2087,7 @@ def fit(series: PriceSeries, origin, cfg: Config) -> dict:
         start, origin, freq=f"{cfg.step_minutes}min", inclusive="left"
     )
     frame = series.frame.reindex(index)
-    price = frame.price
+    price, regime_alignment = align_regime_levels(frame.price, origin, cfg, series.fuel)
     valid = price.notna().to_numpy()
     drift = market_drift(price, origin, cfg)
     # Lokales Raster einmal bauen und weiterreichen (``features``, ``slots``,
@@ -2131,8 +2132,14 @@ def fit(series: PriceSeries, origin, cfg: Config) -> dict:
             pool_start, origin, freq=f"{cfg.step_minutes}min", inclusive="left"
         )
         pool_frame = series.frame.reindex(pool_index)
-        pool_price = pool_frame.price.to_numpy()
-        pool_valid = pool_frame.price.notna().to_numpy()
+        # Der Pool reicht bis zu ein Jahr zurück und damit über mehrere
+        # Steuerschritte. Ohne Angleichung trüge der Feiertags-Koeffizient den
+        # Tankrabatt: Fast alle Feiertage im Mai und Juni 2026 lagen darin.
+        pool_aligned, _ = align_regime_levels(
+            pool_frame.price, origin, cfg, series.fuel
+        )
+        pool_price = pool_aligned.to_numpy()
+        pool_valid = pool_aligned.notna().to_numpy()
         if pool_valid.sum() >= cfg.min_train_days * 24:
             hol_pool, _ = holiday_flags(pool_index, subdiv, cfg.timezone)
             if hol_pool.sum() > 0:
@@ -2350,6 +2357,8 @@ def fit(series: PriceSeries, origin, cfg: Config) -> dict:
         "market_drift": drift,
         "origin": origin.isoformat(),
         "training_start": start.isoformat(),
+        # Je Regime-Kante im Fenster: gemessener Schritt, angeglichen ja/nein.
+        "regime_alignment": regime_alignment,
         "training_end_exclusive": origin.isoformat(),
         "last_observation": last_observation.iloc[-1].isoformat()
         if len(last_observation)

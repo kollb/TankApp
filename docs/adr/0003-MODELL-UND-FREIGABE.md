@@ -27,7 +27,8 @@ kalibriert ist.
   respektiert deklarierte Kanten und fällt ohne zulässige Paare zurück.
 - PIT-Rekalibrierung gilt nur für 24 h, mit zeitlichem Holdout,
   Herkunftsprüfung und Anwendung frühestens im Folgelauf. Regime-Blackout:
-  45 lokale Tage nach einem **bestätigten** Bruch; ein unbestätigter Hinweis
+  Kantentag und zwei Folgetage bei einem **bestätigten** Bruch, danach gleicht
+  der Fit das Niveau an; ein unbestätigter Hinweis
   lässt eine abgenommene Kurve aktiv und wird nur ausgewiesen (0.92.0).
 - `calibrated` ist ein technischer Zustand; `decision_ready` benötigt
   zusätzlich das M7-Gate auf abgerechneten Advice-Daten.

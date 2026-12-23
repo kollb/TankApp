@@ -39,6 +39,28 @@ import numpy as np
 # Zielabdeckung der vorläufigen Stufe. 90 % ist die Untergrenze aus dem
 # Implementierungs-Brief; höher wäre bei n = 30–99 nicht belastbar.
 CONFORMAL_TARGET_COVERAGE = 0.90
+# Schranken für die **ausgespielte** Wahrscheinlichkeit der frühen Stufe.
+# Zu sicher ist der teure Fehler: Die App riete zu selbstbewusst. Zu vorsichtig
+# kostet nur Empfehlungen, deshalb wirken beide Schranken einseitig.
+EARLY_MAX_OVERCONFIDENCE_Z = 0.5
+EARLY_MAX_OVERSTATEMENT = 0.05
+
+
+def overconfidence_z(p: Any, y: Any) -> float | None:
+    """Spiegelhalter-z, Vorzeichen so gedreht: positiv heißt zu sicher.
+
+    Vergleicht den Brier-Score mit dem, der bei stimmenden
+    Wahrscheinlichkeiten zu erwarten wäre. Unter dieser Annahme ist der Wert
+    ungefähr standardnormal. ``None``, wenn er nicht definiert ist (keine
+    Zeilen oder alle Wahrscheinlichkeiten 0, 0,5 oder 1).
+    """
+    probs = np.asarray(p, dtype=float)
+    outcomes = np.asarray(y, dtype=float)
+    weight = 1.0 - 2.0 * probs
+    variance = float(np.sum(weight**2 * probs * (1.0 - probs)))
+    if not len(probs) or variance <= 1e-12:
+        return None
+    return float(np.sum((outcomes - probs) * weight) / math.sqrt(variance))
 
 
 def _finite_pairs(p: Any, y: Any) -> tuple[np.ndarray, np.ndarray]:
@@ -212,7 +234,10 @@ def assess_early(
         & np.isfinite(raw_outcomes)
         & (raw_probs >= 0.0)
         & (raw_probs <= 1.0)
-        & np.asarray([str(value) not in ("", "None") for value in raw_origins])
+        # ``dtype`` nötig: Eine leere Liste wäre sonst float und ``&`` bricht ab.
+        & np.asarray(
+            [str(value) not in ("", "None") for value in raw_origins], dtype=bool
+        )
     )
     probs = raw_probs[usable]
     outcomes = raw_outcomes[usable]
@@ -301,6 +326,19 @@ def assess_early(
         and brier_base is not None
         and brier_raw < brier_base
     )
+    # Beide Wege geben dieselbe, unveränderte Wahrscheinlichkeit frei, und
+    # keiner von beiden prüfte sie selbst auf Selbstüberschätzung. In der
+    # Simulation passierten so bis zu 51 % der zu sicheren Reihen; mit den
+    # Schranken sind es ab 60 Belegen höchstens so viele wie vor 0.92.0.
+    z = overconfidence_z(probs, outcomes)
+    overstatement = float(np.mean(probs - outcomes))
+    honest = bool(
+        z is not None
+        and z <= EARLY_MAX_OVERCONFIDENCE_Z
+        and overstatement <= EARLY_MAX_OVERSTATEMENT
+    )
+    curve_ok = curve_ok and honest
+    published_ok = published_ok and honest
     if not curve_ok and published_ok:
         q, picp = q_published, picp_published
     return {
@@ -337,4 +375,7 @@ def assess_early(
         "brier_isotonic": brier_iso,
         "brier_base": brier_base,
         "picp_published": picp_published,
+        "overconfidence_z": round(z, 3) if z is not None else None,
+        "overstatement": round(overstatement, 4),
+        "overconfidence_ok": honest,
     }

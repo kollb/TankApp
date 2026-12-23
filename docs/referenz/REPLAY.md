@@ -138,14 +138,18 @@ kann derselbe Lauf zusätzlich **Evidenz** liefern:
 
 ```bash
 # Backfill im Betrieb: echte Preise, Evidenz ins Tagebuch (auf dem NAS)
-docker exec tankapp-app python3 data-tools/run_replay.py \
-    --backfill --first-day 2026-07-01
+docker exec "$(docker ps -q -f label=com.docker.compose.project=tankapp-web \
+    -f label=com.docker.compose.service=app)" \
+    python3 data-tools/run_replay.py --backfill --first-day 2026-07-01
 ```
 
 `--backfill` (seit 0.92.0) ist derselbe Lauf wie der Labor-Knopf „Historie
 nachrechnen“: Preise aus InfluxDB und davor aus dem Preisarchiv, letzter Tag
 gestern, Zustand und Protokoll unter `runtime/jobs/replay.*`. Ausstiegscode 0 =
-alle Tage gerechnet, 2 = einzelne Tage mit Fehler, 3 = es läuft bereits einer.
+alle Tage gerechnet, 2 = Tage mit Fehler oder Teilausfall (`degraded`), 3 = es
+läuft bereits einer. Der Lauf dauert auf dem NAS Stunden. Er speichert alle zehn
+Belege einen Zwischenstand; nach einem Abbruch mit späterem `--first-day`
+fortsetzen. Bereits gespeicherte Tage zählen nie doppelt.
 `--record` mit `--synthetic` oder `--holdout` bleibt der Weg für einen
 übergebenen Bestand.
 

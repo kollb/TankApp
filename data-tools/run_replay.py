@@ -130,7 +130,8 @@ def _backfill(args: argparse.Namespace) -> int:
     if outcome["status"] == "running":
         print("Es läuft bereits ein Replay — nichts gestartet.", file=sys.stderr)
         return 3
-    # ``partial`` heißt: gerechnet, aber einzelne Tage mit Fehler.
+    # ``partial`` heißt: gerechnet, aber mit Fehlern an einzelnen Tagen, ohne
+    # lesbares Archiv oder ohne kalibrierten Durchgang (``degraded``).
     return {"success": 0, "partial": 2}.get(str(outcome["status"]), 1)
 
 

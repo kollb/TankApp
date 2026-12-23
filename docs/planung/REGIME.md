@@ -30,8 +30,11 @@ lang verzerrt sein. Die Ankündigung ist daher keine gemessene Durchgabe.
 ## Implementierter Stand
 
 - Regime-Kalender über `TANKAPP_REGIMES` und Break-Marker im Backtest.
-- Ausschluss markierter Bruchfenster aus dem PIT-Training und
-  45 lokale Tage Aktivierungs-Blackout nach einer Kante.
+- Niveau-Angleichung im Fit ab zwei vollen Tagen nach einer Steuerkante
+  (0.92.0): Der Schritt wird je Station gemessen, nicht aus der Ankündigung
+  übernommen ([Engine](../referenz/ENGINE.md)).
+- Kantentag und zwei Folgetage: kein PIT-Training, keine 24-h-Kurve bei
+  bestätigter Kante, keine Empfehlung (`price_step`).
 - Day-Pair-Ziehung vermeidet Paare, deren späterer Trainingstag auf einer
   deklarierten Kante liegt; ohne gültiges Paar unabhängige Tage.
 - Live-bedingte Referenz der Wahrscheinlichkeitsseite.

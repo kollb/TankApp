@@ -316,6 +316,38 @@ def regime_ref_for(
     return (best[1] if best else None), scenario_pending
 
 
+# So lange vor und nach einer Steuerkante ist „günstiger als jetzt“ kein
+# Modellurteil: Vorher überspannt die 24-h-Prognose den Schritt, danach fehlen
+# dem Fit noch die Tage, um ihn zu messen (``engine/regimes.py``).
+PRICE_STEP_AHEAD_HOURS = 24
+PRICE_STEP_SETTLING_DAYS = 3
+
+
+def price_step_transition(fuel: Any, now: dt.datetime, regimes: Any) -> bool:
+    """Liegt ``now`` im Übergang einer Steuerkante, gleich welchen Status?
+
+    Kurz und selbst endend. Kohorten und Kalibrierung hängen nicht daran.
+    Preisdeckel haben eigene Sperrgründe (``price_cap_*``).
+    """
+    for entry in regimes or ():
+        if not isinstance(entry, dict) or not _fuel_matches(entry.get("fuel"), fuel):
+            continue
+        if str(entry.get("kind") or "tax_step").strip().lower() != "tax_step":
+            continue
+        if not entry.get("announced_value"):
+            continue
+        stamp = _regime_stamp(entry)
+        if stamp is None:
+            continue
+        if (
+            stamp - dt.timedelta(hours=PRICE_STEP_AHEAD_HOURS)
+            <= now
+            < stamp + dt.timedelta(days=PRICE_STEP_SETTLING_DAYS)
+        ):
+            return True
+    return False
+
+
 # Wie weit voraus / zurück ein Regime-Termin in der Oberfläche auftaucht: die
 # Wochenprognose reicht 7 Tage, nach der Kante braucht das Modell Tage bis
 # Wochen, bis sein Trainingsbestand das neue Niveau trägt (Detektionsfenster
@@ -334,8 +366,9 @@ def regime_notice_for(
 ) -> dict[str, Any] | None:
     """Nächster Preisniveau-Termin im Sichtfeld der Prognose — oder ``None``.
 
-    Die Engine **rechnet** nicht mit dem angekündigten Betrag (nur Marker,
-    ``engine/regimes.py``). Eine Prognose, die eine Kante überspannt, trägt
+    Die Engine rechnet nicht mit dem angekündigten Betrag; sie misst den
+    Schritt erst nach zwei vollen Tagen aus den Preisen
+    (``engine/regimes.py``). Eine Prognose, die eine Kante überspannt, trägt
     deshalb das alte Niveau weiter, und „günstiger als jetzt“ über die Kante
     hinweg ist kein Modellurteil. Dieser Hinweis macht das für die GUI
     sichtbar, ohne an Gates oder Kohorten etwas zu ändern (A14 bleibt die

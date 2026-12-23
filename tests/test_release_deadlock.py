@@ -6,10 +6,12 @@ Freigabe trotz ausreichender Stichprobe dauerhaft auf ``raw`` stand.
 
 from __future__ import annotations
 
+import dataclasses
 import datetime as dt
 import json
 import time
 from concurrent.futures import BrokenExecutor, Future
+from math import erf
 from pathlib import Path
 
 import numpy as np
@@ -64,8 +66,8 @@ def test_accepts_a_curve_that_really_improves_the_holdout():
     assert set(checks["failed_quantiles"]) <= {0.025, 0.975}
 
 
-def test_single_flank_miss_needs_a_better_holdout_brier(monkeypatch):
-    """Eine Flanke außerhalb des Bands kippt nur ohne Brier-Gewinn."""
+def test_curve_needs_a_proven_holdout_gain(monkeypatch):
+    """Eine Flanke außerhalb des Bands kippt nicht, ein fehlender Nachweis schon."""
     from engine import calibration
 
     rng = np.random.default_rng(3)
@@ -81,7 +83,7 @@ def test_single_flank_miss_needs_a_better_holdout_brier(monkeypatch):
     assert better["validation"]["failed_quantiles"] == [0.975]
     assert better["validation"]["flank_tolerance_used"] is True
 
-    monkeypatch.setattr(calibration, "holdout_brier", lambda *_a, **_k: 0.2)
+    monkeypatch.setattr(calibration, "_holdout_skill_upper", lambda *_a: 0.0)
     same = assess_candidate(pits, origins)
     assert same["status"] == "rejected_validation"
     assert same["validation"]["flank_tolerance_used"] is False
@@ -120,7 +122,11 @@ def _accepted() -> dict:
         "model_kind": "profile_ar2",
         "shared_draws": True,
         "day_pair": True,
-        "24h": {**curve, "status": "accepted"},
+        "24h": {
+            **curve,
+            "status": "accepted",
+            "validation": {"holdout_skill_proven": True},
+        },
     }
 
 
@@ -373,12 +379,20 @@ def test_early_check_accepts_a_probability_that_needs_no_correction():
             p = rng.beta(1.0, 0.7, 60)
             y = (rng.random(60) < truth(p)).astype(float)
             result = assess_early(p, y, [f"{day:03d}" for day in range(60)])
-            hits += result["accepted_by"] == "published_probability"
+            hits += result["status"] == "accepted_early"
             assert (result["status"] == "accepted_early") == bool(result["accepted_by"])
         return hits / 80
 
-    assert accepted(lambda p: p) > 0.4
+    def logit_scaled(slope):
+        return lambda p: 1 / (1 + (1 / p - 1) ** slope)
+
+    assert accepted(lambda p: p) > 0.3
     assert accepted(lambda p: p * 0 + 0.6) < 0.05
+    # Selbstüberschätzung ist der teure Fehler. 0.92.0-dev ließ hier 46 und
+    # 24 % durch (vor 0.92.0: 12 und 7 %).
+    assert accepted(logit_scaled(0.6)) <= 0.12
+    assert accepted(logit_scaled(0.4)) <= 0.05
+    assert accepted(lambda p: np.clip(p - 0.15, 0, 1)) <= 0.05
 
 
 def test_isotonic_curve_does_not_jump_to_the_next_block():
@@ -638,3 +652,427 @@ def test_start_replay_can_wait_for_the_result(tmp_path, monkeypatch):
     outcome = replay_job.start_replay(settings, from_date="2026-07-01", wait=True)
     assert outcome["status"] == "success"
     assert outcome["result"]["days"] == 1
+
+
+# --- Selbstprüfung vor dem Merge ----------------------------------------------
+
+
+def test_price_outside_all_paths_is_never_counted_as_covered():
+    """Die gemeldete Abdeckung ist die, die ``calibrate_paths`` liefert."""
+    from engine.backtest import pit_values
+    from engine.calibration import calibrate_paths, calibrated_pit
+
+    rng = np.random.default_rng(11)
+    # Rohpfade liegen fast immer über dem Preis: Atom bei PIT = 0.
+    paths = 1.75 + rng.normal(0, 0.01, (400, 900))
+    actual = 1.72 + rng.normal(0, 0.01, 900)
+    pits = pit_values(paths, actual)
+    assert np.mean(pits == 0) > 0.3
+    curve = fit_pit_calibration(pits)
+    reported = calibrated_pit(pits, curve)
+    low, high = np.quantile(calibrate_paths(paths, curve), [0.025, 0.975], axis=0)
+    covered = np.mean((actual >= low) & (actual <= high))
+    assert np.mean((reported > 0.025) & (reported <= 0.975)) == pytest.approx(
+        covered, abs=0.03
+    )
+
+
+def test_a_bad_raw_model_does_not_widen_the_tolerance():
+    """Das Zielband liegt um das Soll, nicht um die rohe Abdeckung."""
+    from engine.calibration import QUANTILE_LEVELS, _coverage_bands_by_day
+
+    rng = np.random.default_rng(4)
+    pits, origins = _days([rng.beta(1, 6, 144) for _ in range(7)])
+    bands = _coverage_bands_by_day(pits, np.asarray(origins, dtype=object))
+    for level in QUANTILE_LEVELS:
+        low, high = bands[f"{level:g}"]
+        assert low <= level <= high
+        assert high - low < 0.25
+
+
+def test_well_calibrated_paths_rarely_get_a_curve():
+    accepted = 0
+    for seed in range(30):
+        rng = np.random.default_rng(seed)
+        # Tage verschieben sich gemeinsam, wie echte Preisniveaus.
+        shift = rng.normal(0, 0.6, 21)
+        noise = rng.normal(0, 0.8, (21, 144))
+        pits, origins = _days(
+            [
+                np.vectorize(erf)((n + s) / 2**0.5) / 2 + 0.5
+                for n, s in zip(noise, shift)
+            ]
+        )
+        accepted += assess_candidate(pits, origins)["status"] == "accepted"
+    assert accepted <= 3
+
+
+@pytest.mark.parametrize(
+    ("p", "y"),
+    [
+        ([], []),
+        ([0.5], [1.0]),
+        ([0.5] * 60, [1.0, 0.0] * 30),
+        ([1.0] * 60, [1.0] * 60),
+        ([float("nan")] * 60, [1.0] * 60),
+        ([float("inf")] * 60, [0.0] * 60),
+        ([0.7] * 60, [float("nan")] * 60),
+    ],
+)
+def test_early_check_never_releases_degenerate_input(p, y):
+    result = assess_early(p, y, [f"{day:03d}" for day in range(len(p))])
+    assert result["status"] != "accepted_early"
+    json.dumps(result, allow_nan=False)
+
+
+@pytest.mark.parametrize("value", [0.0, 0.5, 1.0, float("nan")])
+def test_constant_pits_never_yield_an_accepted_curve(value):
+    pits, origins = _days([np.full(144, value) for _ in range(21)])
+    result = assess_candidate(pits, origins)
+    assert result["status"] != "accepted"
+    json.dumps(result, allow_nan=False)
+
+
+# --- Steuerkante: Niveau angleichen statt wochenlang aussetzen -----------------
+
+EDGE = "2026-10-01T00:00"
+
+
+def _stepped(step: float, *, end: str = "2026-10-20") -> pd.Series:
+    index = pd.date_range(
+        "2026-09-01", end, freq="5min", tz="Europe/Berlin", inclusive="left"
+    )
+    shape = 1.70 + 0.03 * np.sin(2 * np.pi * index.hour / 24)
+    after = index >= pd.Timestamp(EDGE, tz="Europe/Berlin")
+    return pd.Series(shape + step * after, index=index.tz_convert("UTC"))
+
+
+def _edge(status: str, value: float | None = -17.0) -> Config:
+    return Config(
+        regimes=(
+            {
+                "announced_local": EDGE,
+                "kind": "tax_step",
+                "status": status,
+                "announced_value": value,
+            },
+        )
+    )
+
+
+def _align(price, day: str, cfg):
+    from engine.regimes import align_regime_levels
+
+    origin = pd.Timestamp(day, tz="Europe/Berlin").tz_convert("UTC")
+    return align_regime_levels(price.loc[price.index < origin], origin, cfg, "E10")
+
+
+@pytest.mark.parametrize(
+    ("status", "announced", "step", "aligned"),
+    [
+        ("in_force", -17.0, -0.13, True),
+        ("in_force", None, -0.13, True),
+        # Die Preise belegen die Ankündigung, auch ohne Bestätigung.
+        ("announced", -17.0, -0.13, True),
+        # Nichts passiert, zu wenig, falsche Richtung, kein Betrag genannt.
+        ("announced", -17.0, 0.0, False),
+        ("announced", -17.0, -0.05, False),
+        ("announced", -17.0, 0.13, False),
+        ("announced", None, -0.13, False),
+    ],
+)
+def test_level_step_is_measured_and_removed(status, announced, step, aligned):
+    price = _stepped(step)
+    out, detail = _align(price, "2026-10-05", _edge(status, announced))
+    assert [entry["aligned"] for entry in detail] == [aligned]
+    before = out.index < pd.Timestamp(EDGE, tz="Europe/Berlin")
+    moved = (out - price.reindex(out.index))[before]
+    # Verschoben wird der gemessene Schritt, nicht der angekündigte.
+    assert np.allclose(moved, step if aligned else 0.0, atol=1e-6)
+    assert np.allclose(out[~before], price.reindex(out.index)[~before])
+
+
+def test_alignment_waits_for_two_complete_days():
+    price, cfg = _stepped(-0.13), _edge("in_force")
+    flags = [
+        _align(price, f"2026-10-0{day}", cfg)[1][0]["aligned"] for day in (1, 2, 3, 4)
+    ]
+    assert flags == [False, False, False, True]
+    # Eine künftige Kante ist nicht im Fenster.
+    assert _align(price, "2026-09-30", cfg)[1] == []
+
+
+def test_alignment_survives_gaps_and_empty_input():
+    cfg = _edge("in_force")
+    price = _stepped(-0.13)
+    empty, detail = _align(price.iloc[:0], "2026-10-05", cfg)
+    assert empty.empty and detail == []
+    _, detail = _align(price * np.nan, "2026-10-05", cfg)
+    assert detail[0]["aligned"] is False and detail[0]["step_eur"] is None
+    json.dumps(detail, allow_nan=False)
+
+
+def test_two_edges_in_one_window_are_both_removed():
+    index = _stepped(0.0).index
+    second = pd.Timestamp("2026-10-10", tz="Europe/Berlin")
+    price = _stepped(-0.13) + 0.13 * np.asarray(index >= second)
+    cfg = Config(
+        regimes=tuple(
+            {"announced_local": f"{day}T00:00", "status": "in_force"}
+            for day in ("2026-10-01", "2026-10-10")
+        )
+    )
+    out, detail = _align(price, "2026-10-18", cfg)
+    assert [entry["step_eur"] for entry in detail] == pytest.approx([-0.13, 0.13])
+    assert out.groupby(out.index.tz_convert("Europe/Berlin").hour).std().max() < 1e-6
+
+
+@pytest.mark.parametrize(
+    ("now", "active"),
+    [
+        ("2026-12-30T22:00", False),
+        ("2026-12-31T01:00", True),
+        ("2027-01-01T10:00", True),
+        ("2027-01-03T23:00", True),
+        ("2027-01-04T00:00", False),
+    ],
+)
+def test_price_step_lock_is_short_and_ends_by_itself(now, active):
+    """Neujahr 2027: +17 ct. „Morgen günstiger“ am 31.12. wäre falscher Rat."""
+    from app.gate_context import _BERLIN, price_step_transition
+    from app.regimes import DEFAULT_REGIMES
+
+    stamp = dt.datetime.fromisoformat(now).replace(tzinfo=_BERLIN)
+    assert price_step_transition("e10", stamp, DEFAULT_REGIMES) is active
+    assert price_step_transition("e10", stamp, ()) is False
+
+
+def test_price_step_reaches_the_decision(settings):
+    settings = dataclasses.replace(
+        settings,
+        regimes=(
+            {
+                "announced_local": (a70.NOW + dt.timedelta(hours=10)).isoformat(),
+                "status": "announced",
+                "announced_value": 17.0,
+            },
+        ),
+    )
+    a70._publish(settings, a70._evidence_row())
+    body = evaluate_decide(a70._live(settings), dict(a70.CITY_PARAMS))
+    assert "price_step" in body["blocking_reasons"]
+    assert body["decision_ready"] is False
+
+
+# --- Replay: Ausfälle, die bisher als „success“ endeten --------------------------
+
+
+def test_pool_that_breaks_while_submitting_loses_no_day():
+    from app import replay_job
+
+    done, calls = [], []
+
+    def submit(pool, index, _origin):
+        calls.append(index)
+        if len(calls) == 2:
+            raise BrokenExecutor("tot")
+        future = Future()
+        future.set_result("ok")
+        return future
+
+    replay_job._run_pool(
+        [(1, "a"), (2, "b"), (3, "c")],
+        lambda workers: _Pool(workers, {}),
+        submit,
+        lambda index, fold: done.append((index, fold)),
+        lambda _origin, _exc: "verloren",
+    )
+    assert sorted(done) == [(1, "ok"), (2, "ok"), (3, "ok")]
+
+
+@pytest.mark.parametrize(
+    ("result", "state"),
+    [
+        ({"status": "ok"}, "success"),
+        ({"status": "ok", "degraded": ["Archiv nicht lesbar"]}, "partial"),
+        ({"status": "ok", "folds_failed": 1}, "partial"),
+    ],
+)
+def test_degraded_replay_does_not_end_as_success(tmp_path, monkeypatch, result, state):
+    monkeypatch.setattr(replay_job, "run_replay_job", lambda *_a, **_k: result)
+    settings = b5._settings(tmp_path)
+    replay_job.start_replay(settings, from_date="2026-07-01", wait=True)
+    assert replay_job._read_job_state(settings)["state"] == state
+
+
+def test_failed_calibrated_pass_and_broken_archive_are_reported(tmp_path, monkeypatch):
+    """Beides zählt nicht als Tagesfehler, darf aber nicht still bleiben."""
+
+    def fake_fold(*, origin, **_kwargs):
+        return _fold(
+            origin,
+            evidence=_evidence(origin.date().isoformat(), b5.CTX),
+            calibration_note="calibrated_pass_failed: ValueError",
+            error_detail={"phase": "calibrated_pass", "type": "ValueError"},
+        )
+
+    data = pd.DataFrame(
+        [{"timestamp": "2026-06-01T00:00Z", "station_id": "a", "price": 1.7}]
+    )
+    monkeypatch.setenv("TANKAPP_REPLAY_WORKERS", "1")
+    monkeypatch.setattr("app.replay.run_fold", fake_fold)
+    monkeypatch.setattr(replay_job, "run_fold", fake_fold, raising=False)
+    monkeypatch.setattr(
+        replay_job,
+        "load_dataset",
+        lambda *_a, **_k: (data, {"archive": {"error": "OSError: weg"}}),
+    )
+    result = replay_job.run_replay_job(
+        b5._settings(tmp_path),
+        from_date="2026-07-01",
+        to_date="2026-07-02",
+        settings_factory=b5._factory(data),
+        cfg=Config(),
+        calibrate=False,
+        today=dt.date(2026, 11, 29),
+    )
+    assert result["errors"] == []
+    assert result["calibrated_errors"][0]["phase"] == "calibrated_pass"
+    assert len(result["degraded"]) == 2
+
+
+def test_curve_that_misses_the_holdout_is_rejected_despite_a_bad_raw_model():
+    """Besser als ein sehr schlechtes Rohmodell genügt nicht als Abnahme."""
+    rng = np.random.default_rng(6)
+    pits, origins = _days(
+        [rng.beta(1, 4, 144) for _ in range(14)]
+        + [rng.beta(1, 8, 144) for _ in range(7)]
+    )
+    result = assess_candidate(pits, origins)
+    checks = result["validation"]
+    assert checks["holdout_skill_proven"] is True
+    assert checks["inner_quantiles_in_band"] is False
+    assert result["status"] == "rejected_validation"
+
+
+def test_too_wide_raw_paths_may_be_narrowed_to_the_target():
+    """Rohe Abdeckung 100 %: Die Korrektur auf 95 % ist erwünscht."""
+    rng = np.random.default_rng(7)
+    pits, origins = _days([rng.beta(8, 8, 144) for _ in range(21)])
+    result = assess_candidate(pits, origins)
+    checks = result["validation"]
+    assert checks["raw_picp95"] > 0.99
+    assert 0.93 <= checks["calibrated_picp95"] < 0.98
+    assert result["status"] == "accepted"
+
+
+def test_fit_follows_the_new_level_three_days_after_a_tax_step():
+    """Mit Schritt gerechnet wie ohne Schritt, nur auf dem neuen Niveau."""
+    from engine.data import PriceSeries
+    from engine.models import fit, predict
+
+    origin = pd.Timestamp("2026-10-05", tz="Europe/Berlin").tz_convert("UTC")
+
+    def median(step: float, cfg: Config) -> tuple[pd.Series, dict]:
+        price = _stepped(step)
+        frame = pd.DataFrame(
+            {
+                "price": price,
+                "price_raw": price,
+                "observed_at": price.index,
+                "observed": True,
+                "response_observed": True,
+                "status_known": True,
+                "source": "influxdb",
+            }
+        )
+        series = PriceSeries("G", "a", "Alpha", "E10", frame)
+        model = fit(series, origin, dataclasses.replace(cfg, bootstrap_samples=100))
+        return predict(model, hours=24, kind="profile_ar2").q50, model
+
+    expected = median(0.0, Config())[0] - 0.13
+    aligned, model = median(-0.13, _edge("announced"))
+    assert model["regime_alignment"][0]["aligned"] is True
+    assert np.allclose(aligned, expected, atol=0.002, equal_nan=True)
+    assert model["residual_blocks"] == pytest.approx(
+        median(0.0, Config())[1]["residual_blocks"], abs=0.002, nan_ok=True
+    )
+
+
+def test_curve_accepted_by_the_old_rule_is_not_activated_after_the_update():
+    """Alt-Artefakt auf der Platte: gültige Kurve, Abnahme ohne Skill-Nachweis."""
+    rng = np.random.default_rng(7)
+    pits, origins = _days([rng.beta(8, 8, 144) for _ in range(21)])
+    curve = assess_candidate(pits, origins)
+    assert curve["status"] == "accepted"
+    modes = {"model_kind": "profile_ar2", "shared_draws": True, "day_pair": True}
+    fresh = {**modes, "24h": curve}
+    assert calibration_envelope(fresh, enabled=True, **modes)["status"] == "active"
+    old_checks = {
+        key: value
+        for key, value in curve["validation"].items()
+        if not key.startswith("holdout_skill")
+    }
+    old = {**modes, "24h": {**curve, "validation": old_checks}}
+    assert (
+        calibration_envelope(old, enabled=True, **modes)["status"]
+        == "outdated_validation"
+    )
+    assert not candidate_accepted(old)
+
+
+@pytest.mark.parametrize("store_fails_once", [False, True])
+def test_interrupted_backfill_keeps_the_days_already_calculated(
+    tmp_path, monkeypatch, store_fails_once
+):
+    """Belege wurden erst am Laufende gespeichert: Abbruch hieß alles verloren."""
+    from app.feedback import load_store
+
+    data = pd.DataFrame(
+        [{"timestamp": "2026-06-01T00:00Z", "station_id": "a", "price": 1.7}]
+    )
+    calls = []
+
+    def fake_fold(*, origin, **_kwargs):
+        calls.append(origin)
+        if len(calls) == 25 and not store_fails_once:
+            raise KeyboardInterrupt
+        return _fold(origin, evidence=_evidence(origin.date().isoformat(), b5.CTX))
+
+    real, attempts = replay_job.record_evidence, []
+
+    def flaky(*args, **kwargs):
+        attempts.append(1)
+        if store_fails_once and len(attempts) == 1:
+            raise TimeoutError
+        return real(*args, **kwargs)
+
+    monkeypatch.setenv("TANKAPP_REPLAY_WORKERS", "1")
+    monkeypatch.setattr(replay_job, "run_fold", fake_fold, raising=False)
+    monkeypatch.setattr("app.replay.run_fold", fake_fold)
+    monkeypatch.setattr(replay_job, "record_evidence", flaky)
+    settings = b5._settings(tmp_path)
+
+    def run():
+        return replay_job.run_replay_job(
+            settings,
+            from_date="2026-07-01",
+            to_date="2026-07-28",
+            dataset=data,
+            settings_factory=b5._factory(data),
+            cfg=Config(),
+            calibrate=False,
+            today=dt.date(2026, 11, 29),
+        )
+
+    if store_fails_once:
+        result = run()
+        assert (result["evidence_written"], result["evidence_skipped"]) == (28, 0)
+        days = 28
+    else:
+        with pytest.raises(KeyboardInterrupt):
+            run()
+        days = 20
+    rows = load_store(settings)["replay"]["settlements"]
+    assert len(rows) == len({row["id"] for row in rows}) == days
+    assert rows == sorted(rows, key=lambda row: row["replay_origin"])

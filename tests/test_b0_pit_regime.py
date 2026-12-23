@@ -162,9 +162,13 @@ def test_backtest_zeilen_tragen_pit_und_marker(series, cfg_with_break):
         "2026-07-30T22:00:00+00:00": 1.0,
         "2026-07-31T22:00:00+00:00": 1.0,
     }
-    # 0.92.0: Der bloß angekündigte Termin markiert, belegt aber keinen Bruch.
+    # Kantentag und Folgetag kennen das neue Niveau nicht, gleich welchen
+    # Status die Kante trägt. Danach zählt ein bloßer Termin nicht mehr.
     assert BREAK["status"] == "announced"
-    assert not rows.regime_confirmed_spanned.any()
+    assert rows.regime_confirmed_spanned.equals(rows.regime_break_spanned)
+    _, later = run_backtest([series], cfg_with_break, days=1, until="2026-08-04")
+    assert later.regime_break_spanned.all()
+    assert not later.regime_confirmed_spanned.any()
     scored = [fold for fold in report["folds"] if fold["status"] == "scored"]
     assert [fold["regime_break_spanned"] for fold in scored] == [False, True, True]
     assert scored[1]["regime_breaks"] == ["2026-07-31T00:00"]

@@ -20,7 +20,7 @@ Inhalt (klein, atomar geschrieben, keine Zugangsdaten):
 Zwei Abnehmer:
 
 1. **Mensch am Terminal**: ``journalctl -u tankapp -f`` bzw.
-   ``docker logs -f tankapp-app`` — jede Phase und jeder Schritt erscheint
+   ``docker compose -p tankapp-web logs -f app`` — jede Phase und jeder Schritt erscheint
    als eine Zeile (Phase/Schritt/Dauer).
 2. **GUI/API**: ``GET /api/v1/health`` liefert je laufendem Job den Block
    ``progress``; der System-Tab zeigt Phase, Schritt x/y, Balken und

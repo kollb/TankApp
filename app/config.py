@@ -82,7 +82,7 @@ class Settings:
     # oder Pfad einer .json-Datei. 0/off unterdrückt ALLE Marker inkl.
     # KHPV-Kanten (aber nicht die KHPV-Entscheidungslogik; dafür zusätzlich
     # TANKAPP_KHPV=off). Wird über engine_config() zu engine/config.py:
-    # regimes — dort nur Marker/Zähler, kein Rechenwerk.
+    # regimes — Marker und Niveau-Angleichung an Steuerkanten.
     regimes: tuple[dict, ...] = DEFAULT_REGIMES
     # Modell-Lauf: 0 = automatisch (CPU-Kerne, maximal 8), 1 = seriell.
     model_workers: int = 0

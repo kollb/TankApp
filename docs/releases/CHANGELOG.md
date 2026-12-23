@@ -19,22 +19,36 @@ Version folgt [Semantic Versioning](https://semver.org/lang/de/).
   die 28 Trainingstage, jeder dieser Tage endete als Fehler. Tage ohne
   Historie heißen jetzt „übersprungen“; echte Fehler nennen Phase und
   Codestelle. Ein abgestürzter Rechenprozess kostet nur noch seinen Tag.
+- **Replay meldet Teilausfälle:** Ist das Archiv nicht lesbar oder scheitert
+  der kalibrierte Durchgang, endet der Lauf mit `partial` und nennt den Grund
+  (`degraded`). Vorher stand dort `success`.
+- **Replay übersteht einen Abbruch:** Belege werden alle zehn Zeilen
+  gespeichert. Vorher ging bei einem Neustart der ganze Lauf verloren. Die
+  Anleitung nennt jetzt den richtigen Container.
 - **Zweiter Durchgang mit aktiver 24-h-Kurve:** Ein Replay-Tag liefert
   zusätzlich einen Beleg für `pit_24h`, wenn die Kurve abgenommen ist. Beide
   Kohorten bleiben getrennt.
-- **Angekündigte Termine sperren nichts mehr:** Der nur angekündigte
-  1. Oktober nahm rund sieben Wochen lang alle PIT-Werte aus der Kalibrierung.
-  Ausgeschlossen wird nur noch bei bestätigter Kante (`detected`, `in_force`).
+- **Steuerkanten kosten Tage statt Wochen:** Der Fit misst den Preisschritt
+  je Station nach zwei vollen Tagen und hebt die Historie auf das neue Niveau
+  (`regime_alignment`). Tagesform und 24-h-Kurve bleiben gültig; die
+  45-Tage-Sperre sinkt auf zwei Tage. Von 24 h vor bis drei Tage nach der Kante
+  gibt es keine Empfehlung (`price_step`). Das greift auch bei nur
+  angekündigten Terminen, als Nächstes am 01.01.2027.
 - **12-Uhr-Prüfung:** Statt „10 Anstiege in 42 Tagen“ zählt ein anhaltendes
   Muster (Anstiege an ≥ 50 % der Tage im 14-Tage-Fenster). Einzelfälle sind
   ein Hinweis ohne Sperre.
-- **Kurvenabnahme:** Die äußeren Quantile werden über die gemeinsame
-  95-%-Abdeckung geprüft; liegt eines außerhalb seines Bands, muss der
-  Brier-Score im Holdout sinken. `failed_quantiles` nennt die Verfehlungen.
+- **Kurvenabnahme:** Drei Rechenfehler behoben: Preise unter allen Rohpfaden
+  zählten als abgedeckt, die Prüfbänder kamen aus den rohen statt den
+  kalibrierten Werten, und zu breite Rohbänder durften nicht auf 95 % verengt
+  werden. Neu verlangt die Abnahme einen belegten Gewinn auf den Prüftagen.
+  `failed_quantiles` nennt die Verfehlungen. Kurven, die nach der alten Regel
+  abgenommen wurden, aktiviert der erste Lauf nach dem Update nicht mehr
+  (`outdated_validation`).
 - **Vorläufige Stufe:** Die Isotonic-Kurve war zwischen zwei Stützstellen
   systematisch zu hoch und lehnte gute Reihen ab. Außerdem genügt jetzt, dass
   die ausgespielte Wahrscheinlichkeit die Prüfung selbst besteht
-  (`accepted_by`). In `pit_24h` bleibt die Stufe ab n = 100 erhalten, bis der
+  (`accepted_by`). Zu sichere Wahrscheinlichkeiten scheitern auf beiden Wegen
+  (`overconfidence_z`, `overstatement`). In `pit_24h` bleibt die Stufe ab n = 100 erhalten, bis der
   Vollnachweis steht. Die Vollfreigabe ist unverändert. Jede Kohorte mit
   n ≥ 30 bekommt ihr eigenes Artefakt, und die tägliche Kalibrierung läuft
   wieder nur einmal am Tag.

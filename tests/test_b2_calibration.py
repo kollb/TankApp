@@ -148,7 +148,7 @@ def test_schema3_rejects_lie_about_calibration(series, cfg):
 
 
 def test_regime_blackout_blocks_activation_through_the_declared_cooldown(cfg):
-    """B2 Termin-Gate: 01.10.–15.11. keine Kurve der Vor-Regime-Welt aktiv."""
+    """Nur bis der Fit den Schritt messen kann, nicht sechs Wochen lang."""
     import pandas as pd
 
     from app.refresh import calibration_regime_blackout, calibration_regime_warning
@@ -174,10 +174,10 @@ def test_regime_blackout_blocks_activation_through_the_declared_cooldown(cfg):
         pd.Timestamp("2026-10-01T10:00:00Z"), marked, "e10"
     )
     assert calibration_regime_blackout(
-        pd.Timestamp("2026-11-15T20:00:00Z"), marked, "e10"
+        pd.Timestamp("2026-10-03T20:00:00Z"), marked, "e10"
     )
     assert not calibration_regime_blackout(
-        pd.Timestamp("2026-11-16T10:00:00Z"), marked, "e10"
+        pd.Timestamp("2026-10-04T10:00:00Z"), marked, "e10"
     )
 
 

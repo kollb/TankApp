@@ -71,7 +71,9 @@ from typing import Any
 # Header dieselbe Konstante trägt.
 # Schema 9 (0.92.0): Stufenbereinigte Tagesniveau-Offsets ändern die Pfade,
 # die Kandidaten-Abnahme trägt ``failed_quantiles`` und Holdout-Brier.
-CACHE_SCHEMA_VERSION = 9
+# Schema 10 (0.92.0): Der Fit gleicht das Niveau an Steuerkanten an, die
+# Abnahme verlangt einen belegten Holdout-Gewinn.
+CACHE_SCHEMA_VERSION = 10
 
 # Dieselben Spalten gehen als schlanke initargs in den Modell-Pool. Sie sind
 # vollständig für fit() + run_backtest(); die übrigen PriceSeries-Spalten sind

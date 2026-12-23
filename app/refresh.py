@@ -23,10 +23,11 @@ FORECAST_VERSION = 1
 # Kriterium `at_least_21_complete_test_days_per_station` aus dem
 # automatischen Lauf erfüllbar ist (bei 7 Tagen war es strukturell offen).
 BACKTEST_DAYS = 21
-# B2: Nach einer deklarierten Niveau-Kante muss ein vollständiges neues
-# Trainingsfenster entstehen. Die inklusive Frist entspricht für die bekannte
-# Kante 01.10. dem Termin-Gate 01.10.–15.11. aus dem Befund.
-CALIBRATION_REGIME_BLACKOUT_DAYS = 45
+# B2: Tage nach einer Niveau-Kante (inklusive), in denen der Fit den Schritt
+# noch nicht messen kann. Danach gleicht ``engine.regimes`` das Niveau an, und
+# die PIT-Form ist dieselbe wie davor: Die abgenommene Kurve gilt weiter. Bis
+# 0.91.x stand hier die Länge des Trainingsfensters (45 Tage).
+CALIBRATION_REGIME_BLACKOUT_DAYS = 2
 
 
 def active_regime_monitor(bundle, origin):

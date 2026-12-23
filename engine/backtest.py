@@ -17,7 +17,7 @@ from .models import (
 from .regimes import (
     break_summary,
     breaks_within,
-    confirmed_breaks,
+    distorting_breaks,
     regime_breaks_utc,
 )
 
@@ -739,15 +739,18 @@ def run_backtest(
                 paths[:, valid_positions], rows["actual"].to_numpy(dtype=float)
             )
             training_start = utc_time(model["training_start"], cfg.timezone)
+            fold_distortions = distorting_breaks(
+                station_breaks, model.get("regime_alignment") or [], origin
+            )
             rows["regime_break_spanned"] = _spanned(
                 station_breaks, training_start, rows.index
             )
-            # B2: Nur eine **bestätigte** Kante nimmt eine Zeile aus der
-            # Kalibrierung. Ein angekündigter Termin (1. Oktober) hat sonst
-            # sieben Wochen lang jede Kurve verhindert: Trainingsfenster plus
-            # die Tage, bis wieder genug PIT-Werte beisammen sind.
+            # B2: Aus der Kalibrierung fällt eine Zeile nur, wenn der Fit den
+            # Schritt nicht herausrechnen konnte (Kantentag und die zwei Tage
+            # danach). Vorher fiel jede Zeile weg, deren Trainingsfenster die
+            # Kante berührte, also sechs Wochen.
             rows["regime_confirmed_spanned"] = _spanned(
-                confirmed_breaks(station_breaks), training_start, rows.index
+                fold_distortions, training_start, rows.index
             )
             # M1: Tagesfenster = Vorlauf 0 (Fensterlänge 24 h). Siehe
             # ``DAILY_LEAD_HOURS``; der NAS-Kandidat selektiert denselben Wert.
@@ -857,7 +860,7 @@ def run_backtest(
                     station_breaks, training_start, h_rows.index
                 )
                 h_rows["regime_confirmed_spanned"] = _spanned(
-                    confirmed_breaks(station_breaks), training_start, h_rows.index
+                    fold_distortions, training_start, h_rows.index
                 )
                 horizon_predictions[horizon_hours].append(h_rows)
                 horizon_folds[horizon_hours]["evaluated"] += 1

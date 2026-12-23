@@ -302,6 +302,10 @@ def evidence_entry(
 # ≈ 265 Tage) in beiden Kohorten und eine Altkohorte daneben. Mehr wäre kein
 # Nachweis, sondern ein Risiko für den Live-Ledger.
 REPLAY_MAX_SETTLEMENTS = 800
+# Nach so vielen neuen Zeilen wandert ein Zwischenstand ins Tagebuch. Ein
+# Backfill rechnet Stunden; ein Neustart des Containers kostet so höchstens
+# diese Zeilen statt den ganzen Lauf.
+REPLAY_FLUSH_ROWS = 10
 REPLAY_MAX_RUNS = 50
 
 
@@ -311,6 +315,7 @@ def record_evidence(
     *,
     now: dt.datetime | None = None,
     run: dict[str, Any] | None = None,
+    saved: dict[str, int] | None = None,
 ) -> dict[str, Any]:
     """Replay-Evidenz idempotent in ``store["replay"]`` schreiben.
 
@@ -322,13 +327,14 @@ def record_evidence(
     ``run`` schreibt einen knappen Laufbericht nach ``replay["runs"]``
     (Zeitraum, Tage, geschriebene/übersprungene Zeilen). Beide Bereiche sind
     gedeckelt: Ein Replay darf den Live-Ledger nicht in die 10-MB-Grenze
-    treiben.
+    treiben. ``saved`` sind die Zähler der Zwischenstände desselben Laufs; der
+    Bericht nennt die Summe.
     """
     from .feedback import locked_store
 
     now = now or dt.datetime.now(UTC)
-    written = 0
-    skipped = 0
+    written = int((saved or {}).get("written", 0))
+    skipped = int((saved or {}).get("skipped", 0))
     with locked_store(settings) as store:
         replay = store.setdefault(
             "replay",
@@ -359,7 +365,15 @@ def record_evidence(
                 }
             )
             replay["runs"] = runs[-REPLAY_MAX_RUNS:]
-        settlements = list(replay.get("settlements") or [])
+        # Zwischenstände kommen in der Reihenfolge der Rechenprozesse an.
+        settlements = sorted(
+            replay.get("settlements") or [],
+            key=lambda item: (
+                str(item.get("replay_origin") or item.get("replay_day") or ""),
+                str(item.get("id") or ""),
+            ),
+        )
+        replay["settlements"] = settlements
         if len(settlements) > REPLAY_MAX_SETTLEMENTS:
             # Älteste zuerst — die jüngste Historie ist die nächste an der
             # aktuellen Regime-Kante.
@@ -465,9 +479,14 @@ def _run_pool(pending, make_pool, submit, collect, lost, *, note=None) -> None:
     remaining: list = []
     pool = make_pool(None)
     try:
-        futures = {
-            submit(pool, index, origin): (index, origin) for index, origin in pending
-        }
+        futures = {}
+        for index, origin in pending:
+            try:
+                futures[submit(pool, index, origin)] = (index, origin)
+            except BrokenExecutor:
+                # Stirbt schon der erste Prozess, lehnt der Pool jede weitere
+                # Aufgabe ab. Auch diese Tage laufen einzeln weiter.
+                remaining.append((index, origin))
         for future in as_completed(futures):
             index, origin = futures[future]
             try:
@@ -686,9 +705,11 @@ def run_replay_job(
     reasons: dict[str, int] = {}
     declines: dict[str, int] = {}
     entries: list[dict[str, Any]] = []
+    saved = {"written": 0, "skipped": 0}
     errors: list[dict[str, Any]] = []
     skipped_days: list[dict[str, Any]] = []
     calibration_notes: dict[str, int] = {}
+    calibrated_errors: list[dict[str, Any]] = []
     entries_by_mode: dict[str, int] = {}
     archive_days: set[str] = set()
     fold_days: set[str] = set()
@@ -764,6 +785,14 @@ def run_replay_job(
                 calibration_notes[fold.calibration_note] = (
                     calibration_notes.get(fold.calibration_note, 0) + 1
                 )
+                if fold.calibration_note.startswith("calibrated_pass_failed"):
+                    calibrated_errors.append(
+                        {
+                            "day": fold.day,
+                            "error": fold.calibration_note,
+                            **(fold.error_detail or {}),
+                        }
+                    )
             entry = evidence_entry(fold, fuel=fuel)
             twin = (
                 evidence_entry(fold, fuel=fuel, evidence=fold.evidence_calibrated)
@@ -794,6 +823,20 @@ def run_replay_job(
                 decline = evidence.get("decline_reason")
                 if decline:
                     declines[str(decline)] = declines.get(str(decline), 0) + 1
+            if len(entries) >= REPLAY_FLUSH_ROWS:
+                try:
+                    interim = record_evidence(settings, entries, saved=saved)
+                except Exception as exc:
+                    # Die Zeilen bleiben im Speicher; der nächste
+                    # Zwischenstand oder das Laufende schreibt sie.
+                    if progress:
+                        progress.note(
+                            f"Zwischenstand nicht gespeichert: {type(exc).__name__}",
+                            sticky=False,
+                        )
+                else:
+                    saved.update(written=interim["written"], skipped=interim["skipped"])
+                    entries.clear()
         # Ein Fold hinterlässt ~8 MB (Archiv-Kopie, veröffentlichte Prognosen,
         # Backtest-Cache). 150–240 Tage wären sonst bis zu 2 GB toter Bestand
         # im Laufzeitordner. Aufgeräumt wird **nach** dem Lesen der Evidenz und
@@ -861,12 +904,25 @@ def run_replay_job(
     skipped_days.sort(key=lambda row: row.get("day") or "")
     # Jeder Tag steht in genau einer Spalte: gerechnet, übersprungen, Fehler.
     days_skipped = total - len(fold_days) - len(errors)
+    # Ausfälle, die keinen Tag als Fehler zählen, das Ergebnis aber schmälern.
+    # Sie enden nicht als „success“, sonst fiele das fehlende Archiv erst auf,
+    # wenn das Gate Wochen später immer noch zu wenig Fälle hat.
+    archive_error = (export_summary.get("archive") or {}).get("error")
+    degraded = []
+    if archive_error:
+        degraded.append(f"Archiv nicht lesbar ({archive_error})")
+    if calibrated_errors:
+        degraded.append(
+            f"kalibrierter Durchgang an {len(calibrated_errors)} Tagen gescheitert"
+        )
     breakdown = {
         "days_skipped": days_skipped,
         "days_archive": len(archive_days),
         "evidence_by_mode": dict(sorted(entries_by_mode.items())),
         "calibrated_pass": dict(sorted(calibration_notes.items())),
         "skipped_days": skipped_days[-20:],
+        "calibrated_errors": calibrated_errors[-20:],
+        "degraded": degraded,
     }
 
     if progress:
@@ -876,6 +932,7 @@ def run_replay_job(
     stored = record_evidence(
         settings,
         entries,
+        saved=saved,
         run={
             "run_id": run_id,
             "started_at": started.isoformat(),
@@ -961,7 +1018,8 @@ def run_replay_job(
             f"(live {gate.get('gate_n_live', 0)} / replay {gate.get('gate_n_replay', 0)}) · "
             f"{gate.get('gate_stage_label') or gate.get('gate_stage') or 'Stufe unbekannt'}"
         )
-        progress.finish("partial" if errors else "success", message)
+        message += "".join(f" · {text}" for text in degraded)
+        progress.finish("partial" if errors or degraded else "success", message)
     return summary
 
 
@@ -1104,7 +1162,9 @@ def _run_replay_thread(settings, from_date: str, to_date: str | None) -> None:
         )
         state = (
             "success"
-            if result.get("status") == "ok" and not result.get("folds_failed")
+            if result.get("status") == "ok"
+            and not result.get("folds_failed")
+            and not result.get("degraded")
             else "partial"
             if result.get("status") == "ok"
             else "failed"
@@ -1132,6 +1192,8 @@ def _run_replay_thread(settings, from_date: str, to_date: str | None) -> None:
                 "skipped_days",
                 "evidence_by_mode",
                 "calibrated_pass",
+                "calibrated_errors",
+                "degraded",
                 "export",
                 "evidence_written",
                 "evidence_skipped",

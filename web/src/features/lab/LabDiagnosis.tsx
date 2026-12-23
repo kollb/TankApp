@@ -582,6 +582,8 @@ export function LabDiagnosis({
             const skippedDays = Array.isArray(run.skipped_days) ? run.skipped_days.map(obj) : [];
             const modes = reasonSummary(run.evidence_by_mode);
             const errorRows = Array.isArray(run.errors) ? run.errors : [];
+            const degraded = Array.isArray(run.degraded) ? run.degraded : [];
+            const calibratedErrors = Array.isArray(run.calibrated_errors) ? run.calibrated_errors : [];
             const started = text(run.started_at);
             const runKey = text(run.run_id) ?? `${started ?? "replay"}-${index}`;
             return (
@@ -612,6 +614,8 @@ export function LabDiagnosis({
                     {skippedDays.length > 0 && <div><dt>Zuletzt übersprungen</dt><dd><code>{skippedDays.map((row) => `${String(row.day ?? "Tag")}: ${String(row.detail ?? row.reason ?? "ohne Angabe")}`).join(" · ")}</code></dd></div>}
                     {modes && <div><dt>Evidenz je Kohorte</dt><dd><code>{modes}</code></dd></div>}
                     {num(run.days_archive) ? <div><dt>Aus dem Preisarchiv</dt><dd>{countLabel(num(run.days_archive) ?? 0)} Tage</dd></div> : null}
+                    {degraded.length > 0 && <div><dt>Unvollständig</dt><dd>{degraded.join(" · ")}</dd></div>}
+                    {calibratedErrors.length > 0 && <div><dt>Fehler im kalibrierten Durchgang</dt><dd><code>{calibratedErrors.map((error) => replayErrorLine(obj(error))).join(" · ")}</code></dd></div>}
                     {errorRows.length > 0 && <div><dt>Fold-Fehler</dt><dd><code>{errorRows.map((error) => replayErrorLine(obj(error))).join(" · ")}</code></dd></div>}
                   </dl>
                   {logs.length > 0 ? <pre className="job-log-view">{logs.join("\n")}</pre> : <p className="muted-line">Keine zusätzlichen Logzeilen vorhanden.</p>}

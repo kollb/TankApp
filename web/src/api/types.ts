@@ -680,6 +680,9 @@ export interface ReplayRunRecord {
   skipped_days?: Array<Record<string, unknown>>;
   evidence_by_mode?: Record<string, number>;
   calibrated_pass?: Record<string, number>;
+  /** Teilausfälle ohne verlorenen Tag, z. B. ein nicht lesbares Archiv. */
+  degraded?: string[];
+  calibrated_errors?: Array<Record<string, unknown>>;
   evidence_written?: number;
   evidence_skipped?: number;
   written?: number;

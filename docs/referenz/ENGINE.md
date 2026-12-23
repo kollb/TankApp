@@ -145,7 +145,8 @@ erhöhen; Senkungen sind jederzeit möglich (`price_law_local` in der
    nicht still gelöscht. Backtest-Cache-Schema 6 invalidiert ältere Diagnosen;
    Schema 7 (0.87.0) tut dasselbe für die neue Niveau-Drift-Unsicherheit der
    Bootstrap-Pfade, weil sich die Verteilung ohne Änderung von Kern oder
-   Config verschiebt. Schema 9 (0.92.0): stufenbereinigte Tagesniveaus.
+   Config verschiebt. Schema 10 (0.92.0): stufenbereinigte Tagesniveaus und
+   Niveau-Angleichung an Steuerkanten.
 
 <details>
 <summary>Entwicklerdiagnose und manuelle Einzelwerkzeuge — nur bei Bedarf</summary>
@@ -833,10 +834,19 @@ benannte Größen, seit ein `== 24`-Filter an dieser Stelle genau null Zeilen tr
 und die 24-h-Rekalibrierung nie zustande kam (Befund M1).
 `run_backtest()` liefert ohne `horizon_rows=True` weiterhin nur die 24-h-Zeilen.
 
-Der Regime-Kalender wird wie `price_law_local` **durchgereicht, nicht
-verrechnet:** Fit und Prognose ignorieren ihn in 0.56.0; Dummy, Kante und
-Warmstart sind R1–R3 des Befunds und kommen mit eigenem Schalter. Ein leerer
-Kalender (Engine-Default) ist bitgleich zu 0.55.2.
+Seit 0.92.0 **rechnet** der Fit mit dem Kalender, aber nur mit dem Termin,
+nie mit dem angekündigten Betrag (`engine/regimes.py::align_regime_levels`):
+Ab zwei vollen Tagen nach einer Steuerkante misst er den Schritt je Station
+aus den Tagesniveaus und hebt die Preise davor auf das neue Niveau. Tagesform
+und Kalibrierung bleiben erhalten. Ist der Schritt nicht klar größer als die
+übliche Bewegung, bleibt die Reihe unverändert. Das Ergebnis steht im
+Modellartefakt unter `regime_alignment`. Ein leerer Kalender ändert nichts.
+
+Gemessen auf synthetischen Reihen mit −17 ct über Nacht: Bias an Tag 7–13
++0,2 statt −3,3 ct, PICP95 97 % statt 36 %. Am Kantentag und den zwei Tagen
+danach hilft die Angleichung nicht; dort sperrt `price_step` die Empfehlung.
+Verteilt sich die Weitergabe auf sechs Tage, hilft sie nur teilweise (Bias an
+Tag 7–13 −1,7 statt −3,2 ct).
 
 ### Referenzmessung vor B2/B3 (Rezept, noch nicht gelaufen)
 
@@ -876,9 +886,9 @@ Rechtsregel verletzen.
 
 Der Kandidat wird **station-, sorten-, Modellkern- und Ziehungsmodusgenau**
 gespeichert (`model_kind`, `shared_draws`). Er nimmt nur 24-h-PITs, deren
-Fenster keine **bestätigte** Kante überspannt (`regime_confirmed_spanned`, seit
-0.92.0; vorher schloss auch ein bloß angekündigter Termin aus und verhinderte
-damit rund sieben Wochen lang jede Kurve); frühere zwei Drittel der Backtest-Origins trainieren
+Fit den Schritt einer Kante herausrechnen konnte (`regime_confirmed_spanned`,
+seit 0.92.0: Kantentag und zwei Folgetage fallen weg; vorher fiel jedes
+Fenster weg, dessen Training die Kante berührte, also rund sieben Wochen); frühere zwei Drittel der Backtest-Origins trainieren
 die Kurve, das letzte Drittel nimmt sie ab. Die Abnahme veröffentlicht
 `raw_coverage`/`calibrated_coverage` für die Quantilniveaus 2,5 %, 10 %,
 50 %, 90 % und 97,5 %, Zielbänder, `raw_picp95`/`calibrated_picp95` und das explizite
@@ -899,8 +909,8 @@ anderem Kern oder anderem Shared-Draw-Modus wiederverwendet werden.
 `TANKAPP_CALIBRATION=0` ist die A/B-Gegenprobe: Kandidaten und Messfelder
 werden weiter erzeugt, Pfade bleiben aber roh. Standard ist `1`. Zusätzlich
 blockiert der deklarierte Regime-Kalender jede Aktivierung vom Kanten-Tag bis
-45 lokale Kalendertage danach (bei der Kante 01.10.2026: einschließlich
-15.11.); die Hülle meldet dann `status: "regime_blackout"`. So kann eine vor
+zwei lokale Kalendertage danach (bei der Kante 01.10.2026: einschließlich
+03.10.; bis 0.91.x 45 Tage); die Hülle meldet dann `status: "regime_blackout"`. So kann eine vor
 der Kante akzeptierte Kurve nicht über den Bruch hinweg veröffentlicht werden.
 Die Labor-Kachel „PIT-Rekalibrierung der Prognose“ zeigt aktive Kurve und
 24-h-Kandidat; sie zeigt außerdem den getrennten Allzeit-Ledger-Brier für
@@ -1019,7 +1029,7 @@ Gate `bench_model_runtime.py --mode fold-cache`.
 
 | Konstante/Funktion | Vertrag |
 |---|---|
-| `CACHE_SCHEMA_VERSION = 8` | Schema-Version des Gesamt-Caches; **jeder** Cache-Eintrag (Tages- und Fold-Cache) trägt sie. Einträge mit abweichender Zahl gelten als Miss — auch alte oder defekte Dateien. Die erste Speicherung nach einem Miss überschreibt die Datei |
+| `CACHE_SCHEMA_VERSION = 10` | Schema-Version des Gesamt-Caches; **jeder** Cache-Eintrag (Tages- und Fold-Cache) trägt sie. Einträge mit abweichender Zahl gelten als Miss — auch alte oder defekte Dateien. Die erste Speicherung nach einem Miss überschreibt die Datei |
 | `FOLD_CACHE_SUBDIR = "folds"` | Unterverzeichnis unter dem Cache-Verzeichnis; Datei `<fuel>-<sha24>.json` |
 | `FOLD_HORIZON_SPAN = timedelta(hours=192)` | Bewertungsfenster eines Folds: `scoring_end = min(end_utc, origin + 192 h)` — die Auswertung eines Folds endet frühestens 192 h nach dessen Origin, auch wenn der Lauf weiterläuft |
 | `fold_cache_path(directory, fuel, fingerprint)` | Pfad ohne `origin` — derselbe Speicherplatz für alle Folds eines Kraftstoffs; die Fingerprint-Prüfung trennt die Folds |
@@ -1111,19 +1121,30 @@ der Ursprungstage und prüft auf dem letzten Drittel:
 - **Innere Quantile** (0,10 / 0,50 / 0,90) müssen einzeln in ihrem
   Tagesblock-Bootstrap-Band liegen.
 - **Flanken** (0,025 / 0,975) prüft die gemeinsame Abdeckung:
-  `PICP95 ≥ PICP95_roh − 2 pp`. Liegt eine Flanke außerhalb ihres Bands,
-  braucht die Kurve zusätzlich einen im Holdout **sinkenden** integrierten
-  Brier-Score.
-- `validation` nennt `failed_quantiles`, `flank_tolerance_used` sowie den
-  Brier-Score vor und nach der Kurve.
+  `PICP95 ≥ min(PICP95_roh; 95 %) − 2 pp`. Eine Kurve darf zu breite
+  Rohbänder also auf das Soll verengen.
+- **Holdout-Gewinn:** Der integrierte Brier-Score muss im Holdout belegt
+  sinken. Belegt heißt: Das einseitige 95-%-Limit über ganze Tage liegt unter
+  null (`holdout_skill_upper95`, `holdout_skill_proven`).
+- `validation` nennt `failed_quantiles` sowie den Brier-Score vor und nach
+  der Kurve.
+- Ein Preis unter allen Rohpfaden zählt auch nach der Kurve als nicht
+  abgedeckt. Die Kurve kann dort keine Pfade erzeugen.
 
-Die Regel nimmt weiterhin viele Kandidaten nicht an, und das ist beabsichtigt:
-Auf sechs synthetischen Stationen über 90 Tage wurden 52 von 126 Fenstern
-angenommen (alte Regel: 51). Auf den sieben Folgetagen halfen auch die
-angenommenen Kurven im Mittel nicht, weil die Rohverteilung dort schon passte.
-Eine weitere Lockerung ließe sich damit nicht begründen. Grenze: Sind die
-Rohintervalle zu breit (PICP nahe 100 %), lehnt die 2-pp-Regel auch eine Kurve
-ab, die auf die nominalen 95 % zurückführt.
+Gemessen auf 72 rollierenden Fenstern je Fall (synthetisch, CRPS über **alle**
+Fenster, roh → mit dieser Regel):
+
+| Fehler der Rohpfade | Angenommen | CRPS in ct |
+|---|---|---|
+| keiner | 3 % | 0,76 → 0,76 |
+| 2 ct zu hoch | 33 % | 1,47 → 1,23 |
+| dreifach zu breit | 14 % | 1,44 → 1,36 |
+| dreifach zu breit und 3 ct zu hoch | 10 % | 2,09 → 1,98 |
+| zu eng | 10 % | 0,76 → 0,76 |
+
+Ohne systematischen Fehler lehnt die Regel fast immer ab, weil es nichts zu
+gewinnen gibt. Mit Fehler halbiert eine angenommene Kurve ihn ungefähr. Sie
+wird aber auch dann nur in einem Teil der Fenster angenommen.
 
 Ein **unbestätigter** Regime-Hinweis verwirft eine abgenommene Kurve nicht mehr;
 die Hülle trägt dann `regime_warning: true`. Verworfen wird erst bei `detected`
@@ -1304,6 +1325,12 @@ nicht weicheres Verfahren (`engine/conformal.py`, `app/calibration_job.py`):
   auf der Prüfmenge die Trefferquote der Lernmenge. Vorher zählte nur der
   erste Weg. Eine bereits passende Wahrscheinlichkeit scheiterte daran meist,
   weil es nichts zu verbessern gab.
+- **Schranke gegen zu sichere Wahrscheinlichkeiten** (beide Wege, auf der
+  Prüfmenge): Spiegelhalter-z ≤ 0,5 und die mittlere Wahrscheinlichkeit
+  höchstens 5 pp über der Trefferquote (`overconfidence_z`, `overstatement`).
+  Zu vorsichtige Werte sperren nicht. Ohne die Schranke ließ der zweite Weg
+  bei n = 35 auch 38 % der zu sicheren Reihen durch, mit ihr 10 % wie vor
+  0.92.0. Passende Reihen: 13 % vor 0.92.0, jetzt 40 %.
 - **Zwischen zwei Knoten** wird linear interpoliert. Bis 0.91.x galt der Wert
   des oberen Knotens, die Kurve war dadurch systematisch zu hoch.
 - **Ablehnung ist ein Ergebnis:** `rejected_validation`, wenn keiner der

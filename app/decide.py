@@ -55,13 +55,14 @@ from .decision_policy import (
     worst_case_saving,
 )
 from .gate_context import (
+    price_step_transition,
     forecast_calibration_mode,
     normalize_gate_context,
     regime_notice_for,
     statistical_gate_context,
 )
 from .quantity import QUANTITY_MODES, resolve_quantity
-from .regime_monitor import REGIME_WARNING_CODE
+from .regime_monitor import REGIME_WARNING_CODE, station_blocked, station_warning
 from .pside import (
     THETA_CT,
     expected_net_saving,
@@ -155,6 +156,7 @@ ACTION_BLOCKING_REASONS = (
     "price_cap_stale",
     "price_cap_exceeded",
     "regime_check_pending",
+    "price_step",
     "m7_pending",
     "tank_full",
     "what_if_only",
@@ -219,6 +221,10 @@ _BLOCK_REASON_TEXT = {
         "An den meisten der letzten 14 Tage stieg der Preis hier außerhalb "
         "von 12 Uhr — die Prognose rechnet mit der 12-Uhr-Regel, deshalb "
         "keine Empfehlung."
+    ),
+    "price_step": (
+        "Rund um eine Steueränderung springt der Preis. Die Prognose kennt "
+        "das neue Niveau erst nach drei Tagen — bis dahin keine Empfehlung."
     ),
     # UI-Neugestaltung (2026-09-26): Handlung zuerst, dann der Grund,
     # dann das Nützliche — „Kalibrierung“ bleibt als Fachbegriff stehen
@@ -417,20 +423,13 @@ def _action_blocking_reasons(
     # 12-Uhr-Verletzungen an dieser Station (mindestens die Hälfte der Tage
     # im 14-Tage-Fenster) sperrt deren Empfehlung. Einzelne Verstöße sind
     # unbestätigt und erscheinen als Hinweis (``_regime_warning``).
-    try:
-        from .regime_monitor import station_blocked
-
-        if station_blocked(forecast_data):
-            found.add("regime_check_pending")
-    except Exception:
-        pass
+    if station_blocked(forecast_data):
+        found.add("regime_check_pending")
     return [r for r in ACTION_BLOCKING_REASONS if r in found]
 
 
 def _regime_warning(forecast_data: dict[str, Any]) -> bool:
     """Unbestätigter Regime-Hinweis an Station oder Kalibrierhülle."""
-    from .regime_monitor import station_blocked, station_warning
-
     if not forecast_data or station_blocked(forecast_data):
         return False
     calibration = forecast_data.get("calibration")
@@ -2725,7 +2724,12 @@ def _evaluate_decide(
     for code in khpv_window_blockers:
         if code not in chain_reasons:
             chain_reasons.append(code)
-    if khpv_window_blockers:
+    # 10 — Steuerkante: Am Tag davor und bis drei Tage danach rechnet die
+    # Prognose mit dem falschen Niveau. „Morgen günstiger“ am 31.12. wäre ein
+    # Rat gegen einen bekannten Aufschlag von bis zu 17 ct.
+    if price_step_transition(fuel, clock_now, _effective_regimes(live_data.settings)):
+        chain_reasons.append("price_step")
+    if len(chain_reasons) > 1:
         _order = {c: i for i, c in enumerate(ACTION_BLOCKING_REASONS)}
         chain_reasons.sort(key=lambda c: _order.get(c, len(_order)))
     blocking_reasons = list(chain_reasons)

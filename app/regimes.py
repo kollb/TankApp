@@ -2,12 +2,12 @@
 
 Eine Regime-Kante ist ein Steuerschritt oder Deckel, der das Preisniveau
 bricht — Tankrabatt ab 01.10.2026, dessen Ende zum 01.01.2027, und im Archiv
-der Mai-Juni-Rabatt 2026 (01.05. Start, 01.07. Ende). In 0.56.0 **rechnet**
-nichts damit: Der Kalender wird wie ``price_law_local`` durchgereicht
+der Mai-Juni-Rabatt 2026 (01.05. Start, 01.07. Ende). Der Kalender wird wie
+``price_law_local`` durchgereicht
 (``Settings`` → ``app/config.py::engine_config`` → ``engine.config.Config.
 regimes``), und die Engine markiert und zählt (PIT-Paare, Backtest-Folds,
-``regime_breaks_in_window``). Dummy, Kante und Warmstart sind R1–R3 und
-kommen mit eigenem Schalter.
+``regime_breaks_in_window``). Seit 0.92.0 gleicht der Fit an Steuerkanten das
+Niveau an; den Betrag misst er selbst (``engine.regimes.align_regime_levels``).
 
 **Eine Quelle.** Der wirksame Kalender kommt aus ``Settings.regimes``
 (zusätzlich KHPV-Preisdeckel-Kanten aus ``app/khpv`` / ``TANKAPP_KHPV``,
