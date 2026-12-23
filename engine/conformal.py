@@ -86,17 +86,19 @@ def isotonic_map(p: Any, y: Any) -> dict[str, Any]:
     probs, outcomes = _finite_pairs(p, y)
     if len(probs) == 0:
         return {"x": [], "y": [], "n": [], "n_points": 0}
-    order = np.argsort(probs, kind="stable")
-    probs = probs[order]
-    outcomes = outcomes[order]
-    # Startblöcke: jeder Punkt ein Block mit Gewicht 1.
+    # Startblöcke: jede **verschiedene** Wahrscheinlichkeit ein Block. Einzeln
+    # sortierte Gleichstände machten die Kurve von der Zeilenreihenfolge
+    # abhängig (0 vor 1 ergab zwei Knoten am selben x, 1 vor 0 einen).
+    levels, index = np.unique(probs, return_inverse=True)
+    sums = np.bincount(index, weights=outcomes)
+    sizes = np.bincount(index)
     block_x: list[float] = []
     block_sum: list[float] = []
     block_n: list[float] = []
-    for prob, outcome in zip(probs, outcomes):
+    for prob, total, size in zip(levels, sums, sizes):
         block_x.append(float(prob))
-        block_sum.append(float(outcome))
-        block_n.append(1.0)
+        block_sum.append(float(total))
+        block_n.append(float(size))
         # Pooling bis die Monotonie wieder gilt.
         while len(block_sum) > 1 and (
             block_sum[-2] / block_n[-2] >= block_sum[-1] / block_n[-1]

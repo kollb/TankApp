@@ -249,8 +249,9 @@ ihr Verzeichnis nach dem Schreiben der Evidenz auf, gescheiterte bleiben unter
 Tage und denselben Vertrag schreibt nichts doppelt (`ids` aus Emit-Zeitpunkt,
 Station, Kraftstoff, Kohorte und Settlement-Vertrag).
 
-**Grenze:** Der Evidenz-Lauf braucht echte InfluxDB-Historie. Ein Lauf ohne
-Zugang endet als `waiting` mit `influx_unavailable`; ein Lauf gegen den
+**Grenze:** Der Evidenz-Lauf braucht Zugang zur InfluxDB; ohne Punkte im
+Zeitraum rechnet er aus dem Preisarchiv. Ein Lauf ohne Zugang endet als
+`waiting` mit `influx_unavailable` und dem Grund im Log; ein Lauf gegen den
 Ersatzbestand ist Regression, kein Betriebsnachweis
 ([LUECKEN](../planung/LUECKEN.md)).
 

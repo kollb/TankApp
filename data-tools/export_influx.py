@@ -75,6 +75,10 @@ class ExportError(ValueError):
     """User-facing error with a deliberately credential-free message."""
 
 
+class NoDataError(ExportError):
+    """Verbindung und Abfrage in Ordnung, aber keine Punkte im Zeitraum."""
+
+
 @dataclass(frozen=True)
 class InfluxConfig:
     url: str
@@ -917,7 +921,7 @@ def export_prices(
                     summary["rows"] += 1
                     summary["open_prices"] += bool(row["price"])
         if not summary["rows"]:
-            raise ExportError(
+            raise NoDataError(
                 "Keine InfluxDB-Daten im Zeitraum; bestehende Exportdatei bleibt erhalten."
                 + (
                     " Für --uuid-only muss der aktualisierte Uploader station_id-Tags geschrieben haben; ggf. JSONL-Replay ausführen."

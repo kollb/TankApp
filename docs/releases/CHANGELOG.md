@@ -19,6 +19,9 @@ Version folgt [Semantic Versioning](https://semver.org/lang/de/).
   die 28 Trainingstage, jeder dieser Tage endete als Fehler. Tage ohne
   Historie heißen jetzt „übersprungen“; echte Fehler nennen Phase und
   Codestelle. Ein abgestürzter Rechenprozess kostet nur noch seinen Tag.
+- **Replay vor dem ersten Livepreis:** Ein Zeitraum ganz ohne Punkte in InfluxDB
+  rechnet jetzt aus dem Archiv, statt mit `waiting` zu enden. Bei echten
+  Zugriffsfehlern nennen Log und Kommandozeile den Grund.
 - **Replay meldet Teilausfälle:** Ist das Archiv nicht lesbar oder scheitert
   der kalibrierte Durchgang, endet der Lauf mit `partial` und nennt den Grund
   (`degraded`). Vorher stand dort `success`.
@@ -45,12 +48,20 @@ Version folgt [Semantic Versioning](https://semver.org/lang/de/).
   `failed_quantiles` nennt die Verfehlungen. Kurven, die nach der alten Regel
   abgenommen wurden, aktiviert der erste Lauf nach dem Update nicht mehr
   (`outdated_validation`).
+- **Vollfreigabe war rechnerisch kaum erreichbar:** Das Brier-Intervall zieht
+  Tage mehrfach, und die Klimatologie-Referenz kannte dabei die eigene Antwort.
+  Ein gut kalibriertes Testmodell bestand mit n = 200 in 0 % der Fälle, jetzt in
+  84 %. Ohne echten Vorsprung liegt die Fehlfreigabe bei 1 bis 3 %. Die Bedingung
+  „95-%-Intervall komplett unter 0“ ist unverändert. Das Intervall im Labor
+  ändert sich dadurch auch für bestehende Belege.
 - **Vorläufige Stufe:** Die Isotonic-Kurve war zwischen zwei Stützstellen
   systematisch zu hoch und lehnte gute Reihen ab. Außerdem genügt jetzt, dass
   die ausgespielte Wahrscheinlichkeit die Prüfung selbst besteht
   (`accepted_by`). Zu sichere Wahrscheinlichkeiten scheitern auf beiden Wegen
   (`overconfidence_z`, `overstatement`). In `pit_24h` bleibt die Stufe ab n = 100 erhalten, bis der
-  Vollnachweis steht. Die Vollfreigabe ist unverändert. Jede Kohorte mit
+  Vollnachweis steht. Sie endet, sobald die Belege Bias 0 ausschließen oder die
+  Steigung sicher unter 1 liegt. Gleiche Wahrscheinlichkeiten zählen als ein
+  Punkt; vorher hing die Kurve von der Zeilenreihenfolge ab. Jede Kohorte mit
   n ≥ 30 bekommt ihr eigenes Artefakt, und die tägliche Kalibrierung läuft
   wieder nur einmal am Tag.
 - **Überschätzung nach Preisrutschen:** Alte Tagesniveaus hoben den Median

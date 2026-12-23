@@ -1114,3 +1114,225 @@ def test_interrupted_backfill_keeps_the_days_already_calculated(
     rows = load_store(settings)["replay"]["settlements"]
     assert len(rows) == len({row["id"] for row in rows}) == days
     assert rows == sorted(rows, key=lambda row: row["replay_origin"])
+
+
+def _gate_rows(n: int, bias: float = 0.0, *, spread: float = 0.2, seed: int = 0):
+    """Zwei Fälle je Tag über dünn besetzte Wochenstunden, wie im Betrieb."""
+    rng = np.random.default_rng(seed)
+    rows = []
+    for index in range(n):
+        p = float(np.clip(rng.normal(0.7, spread), 0.05, 0.99))
+        outcome = float(rng.random() < np.clip(p + bias, 0, 1))
+        rows.append(
+            {
+                "p": p,
+                "outcome": outcome,
+                "sq": (p - outcome) ** 2,
+                "day": f"tag-{index // 2}",
+                "cell": (int(rng.integers(24)), int(rng.integers(7))),
+                "source": "live",
+                "mae_ct": None,
+            }
+        )
+    return rows
+
+
+def test_skill_reference_never_sees_its_own_answer():
+    """Doppelt gezogene Tage machen die Klimatologie nicht allwissend."""
+    from app.feedback import _loo_reference_briers, _reference_briers
+
+    outcomes, cells = [1.0, 0.0, 1.0], [(8, 0), (9, 0), (10, 0)]
+    single = _reference_briers(outcomes, cells)
+    doubled = _loo_reference_briers(outcomes * 2, cells * 2, [2] * 6)
+    assert doubled == pytest.approx(single, abs=1e-4)
+
+
+def test_skill_interval_surrounds_the_measured_difference():
+    from app import feedback
+
+    centred = released = by_luck = 0
+    for seed in range(10):
+        good = feedback._gate_stats_for_rows({}, _gate_rows(200, seed=seed))
+        low, high = good["gate_skill_diff_ci"]
+        centred += abs((low + high) / 2 - good["gate_skill_diff"]) < 0.015
+        released += good["gate_skill_ok"]
+        idle = _gate_rows(200, spread=0.0, seed=seed)
+        by_luck += feedback._gate_stats_for_rows({}, idle)["gate_skill_ok"]
+    # Vorher: 0 von 10 zentriert, 0 von 10 bestanden.
+    assert centred == 10
+    assert released >= 6
+    assert by_luck == 0
+
+
+@pytest.mark.parametrize(("bias", "early"), [(0.0, True), (-0.09, False)])
+def test_refuted_calibration_loses_the_early_stage(monkeypatch, bias, early):
+    """Ab n = 100 beendet ein widerlegter Bias die vorläufige Freigabe."""
+    from app import feedback
+
+    monkeypatch.setattr(feedback, "gate_provenance_complete", lambda _context: True)
+    # Vollnachweis offen halten, damit nur die vorläufige Stufe zählt.
+    monkeypatch.setattr(
+        feedback, "_block_bootstrap_skill_ci", lambda *_a, **_k: (-0.05, 0.01)
+    )
+    stats = feedback._gate_stats_for_rows(
+        PIT, _gate_rows(400, bias, seed=2), calibration={"status": "accepted_early"}
+    )
+    assert abs(stats["gate_bias"]) <= feedback.GATE_EARLY_MAX_BIAS
+    assert stats["gate_bias_ok"] is early
+    assert stats["calibrated_early"] is early
+
+
+def test_isotonic_curve_does_not_depend_on_row_order():
+    from engine.conformal import isotonic_map
+
+    p = [0.3, 0.3, 0.4, 1.0]
+    curve = isotonic_map(p, [0, 1, 1, 1])
+    assert curve == isotonic_map(p, [1, 0, 1, 1])
+    assert curve["x"][0] == 0.3 and curve["y"][0] == 0.5
+
+
+def test_backfill_before_the_first_live_price_uses_the_archive(tmp_path, monkeypatch):
+    """Keine Influx-Punkte im Zeitraum sind kein Ausfall von InfluxDB."""
+    import export_influx
+    from app import replay_archive, replay_job
+
+    settings = b5._settings(tmp_path)
+    config = export_influx.InfluxConfig("http://influx.test", "o", "b", "t")
+    monkeypatch.setattr(export_influx, "load_config", lambda *_a, **_k: config)
+    monkeypatch.setattr(export_influx, "wait_until_ready", lambda *_a, **_k: None)
+    monkeypatch.setattr(
+        export_influx,
+        "station_lookup",
+        lambda *_a: {("Stadt", "s-1"): {"s-1": {"name": "S", "uuid": "s-1"}}},
+    )
+    monkeypatch.setattr(export_influx, "query_rows", lambda *_a, **_k: iter(()))
+    polls = pd.DataFrame(
+        {
+            "timestamp": [pd.Timestamp("2026-07-01T08:00Z")],
+            "station_id": ["s-1"],
+            "price": [1.7],
+            "source": ["history"],
+        }
+    )
+    monkeypatch.setattr(
+        replay_archive, "archive_polls", lambda *_a, **_k: (polls, {"polls": 1})
+    )
+    # Rest eines früheren Laufs über einen anderen Zeitraum: nie einlesen.
+    stale = settings.runtime / "replay" / "history_e10.csv.gz"
+    stale.parent.mkdir(parents=True)
+    stale.write_bytes(b"kaputt")
+    frame, summary = replay_job.load_dataset(settings, "2026-07-01", "2026-07-03")
+    assert summary["rows"] == 0
+    assert frame["source"].tolist() == ["history"]
+
+    def refused(*_args, **_kwargs):
+        raise export_influx.ExportError("InfluxDB-HTTP-Fehler 401.")
+
+    # Ein echter Zugriffsfehler bleibt ein Fehler und nennt seinen Grund.
+    monkeypatch.setattr(export_influx, "query_rows", refused)
+    outcome = replay_job.start_replay(
+        settings, from_date="2026-07-01", to_date="2026-07-03", wait=True
+    )
+    assert outcome["status"] == "waiting"
+    assert outcome["error_code"] == "influx_unavailable"
+    assert "401" in outcome["error_detail"]
+
+
+def test_price_step_ignores_entries_that_are_not_tax_steps():
+    from app.gate_context import _BERLIN, price_step_transition
+
+    now = dt.datetime(2027, 1, 1, 9, 0, tzinfo=_BERLIN)
+    entry = {"announced_local": "2027-01-01T00:00", "announced_value": 5.0}
+    assert price_step_transition("e10", now, [entry]) is True
+    cap = {**entry, "kind": "price_cap"}
+    assert price_step_transition("e10", now, [cap]) is False
+
+
+def test_cohort_without_full_provenance_gets_no_early_artifact():
+    context = {**PIT, "model_contract": "unknown"}
+    rows = [{"context_key": "k", "context": context} for _ in range(40)]
+    assert calibration_job._early_cohort_keys(rows) == []
+    rows = [{"context_key": "k", "context": PIT} for _ in range(40)]
+    assert calibration_job._early_cohort_keys(rows) == ["k"]
+
+
+def test_overconfident_slope_refutes_the_early_stage(monkeypatch):
+    """Zu extreme P ohne Versatz im Mittel: Der Bias allein merkt das nicht."""
+    from app import feedback
+
+    monkeypatch.setattr(feedback, "gate_provenance_complete", lambda _context: True)
+    rng = np.random.default_rng(3)
+    rows = _gate_rows(600, seed=3)
+    for row in rows:
+        row["p"] = float(rng.uniform(0.2, 0.98))
+        truth = 0.59 + 0.65 * (row["p"] - 0.59)
+        row["outcome"] = float(rng.random() < truth)
+        row["sq"] = (row["p"] - row["outcome"]) ** 2
+    monkeypatch.setattr(
+        feedback, "_block_bootstrap_skill_ci", lambda *_a, **_k: (-0.05, 0.01)
+    )
+    stats = feedback._gate_stats_for_rows(
+        PIT, rows, calibration={"status": "accepted_early"}
+    )
+    assert stats["gate_bias_ok"] is True
+    assert stats["gate_skill_diff"] < 0
+    assert stats["gate_reliability_slope_ci"][1] < 1
+    assert stats["calibrated_early"] is False
+
+
+def test_alignment_never_reads_prices_after_the_origin():
+    from engine.regimes import align_regime_levels
+
+    index = pd.date_range("2026-09-20", "2026-10-10", freq="5min", tz="Europe/Berlin")
+    edge = pd.Timestamp("2026-10-01", tz="Europe/Berlin")
+    price = pd.Series(np.where(index < edge, 1.9, 1.75), index=index.tz_convert("UTC"))
+    origin = pd.Timestamp("2026-10-05T12:00", tz="Europe/Berlin").tz_convert("UTC")
+    regime = {
+        "announced_local": "2026-10-01T00:00",
+        "announced_value": -17.0,
+        "status": "announced",
+        "source": "test",
+        "fuel": None,
+    }
+    cfg = Config(regimes=(regime,))
+    later = price.copy()
+    later[later.index >= origin] = 9.0
+    aligned, detail = align_regime_levels(price, origin, cfg, "E10")
+    changed, same = align_regime_levels(later, origin, cfg, "E10")
+    assert detail[0]["aligned"] and detail == same
+    assert aligned.index.equals(price.index) and changed.index.equals(price.index)
+    known = price.index < origin
+    assert aligned[known].equals(changed[known])
+    assert np.allclose(aligned, 1.75)
+
+
+def test_price_basis_switches_with_the_first_live_price(tmp_path, monkeypatch):
+    def fake_fold(*, origin, **_kwargs):
+        day = origin.date().isoformat()
+        return _fold(origin, evidence=_evidence(day, b5.CTX))
+
+    station = _evidence("2026-07-01", b5.CTX)["snapshot"]["station_id"]
+    data = pd.DataFrame(
+        [
+            {"timestamp": "2026-06-01T00:00Z", "price": 1.7, "source": "history"},
+            {"timestamp": "2026-07-02T00:00Z", "price": 1.7, "source": "influxdb"},
+        ]
+    ).assign(station_id=station)
+    monkeypatch.setenv("TANKAPP_REPLAY_WORKERS", "1")
+    monkeypatch.setattr("app.replay.run_fold", fake_fold)
+    monkeypatch.setattr(replay_job, "run_fold", fake_fold, raising=False)
+    settings = b5._settings(tmp_path)
+    result = replay_job.run_replay_job(
+        settings, from_date="2026-07-01", to_date="2026-07-02", dataset=data
+    )
+    assert result["days_archive"] == 1
+    saved = load_store(settings)["replay"]["settlements"]
+    assert [row["price_basis"] for row in saved] == ["archive", "live"]
+
+
+@pytest.mark.parametrize(("hit", "blocked"), [(6, False), (7, True)])
+def test_noon_rule_blocks_from_half_of_the_days(hit, blocked):
+    from app.regime_monitor import station_blocked
+
+    profile = {"days_with_rise": hit, "days_observed": 14}
+    assert station_blocked({"law_rise_profile": profile}) is blocked

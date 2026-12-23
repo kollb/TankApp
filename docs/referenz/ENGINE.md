@@ -844,7 +844,8 @@ Modellartefakt unter `regime_alignment`. Ein leerer Kalender ändert nichts.
 
 Gemessen auf synthetischen Reihen mit −17 ct über Nacht: Bias an Tag 7–13
 +0,2 statt −3,3 ct, PICP95 97 % statt 36 %. Am Kantentag und den zwei Tagen
-danach hilft die Angleichung nicht; dort sperrt `price_step` die Empfehlung.
+danach hilft die Angleichung nicht; dort sperrt `price_step` die Empfehlung,
+bis ein Modell mit zwei vollen Tagen auf dem neuen Niveau vorliegt.
 Verteilt sich die Weitergabe auf sechs Tage, hilft sie nur teilweise (Bias an
 Tag 7–13 −1,7 statt −3,2 ct).
 
@@ -1342,7 +1343,13 @@ Die Abnahme betrifft die **Ereigniswahrscheinlichkeit** der Entscheidung,
 nicht die Quantilsverteilung der Pfade. Die Vollfreigabe verlangt weiter
 `n ≥ 100` und ein 95-%-Intervall komplett unter beiden Referenzen. In der
 Kohorte `pit_24h` bleibt die vorläufige Stufe ab n = 100 bestehen, bis dieser
-Nachweis steht; `raw` behält die Obergrenze.
+Nachweis steht; `raw` behält die Obergrenze. Widerlegen die Belege die
+Kalibrierung (Bias-Intervall ohne 0 oder Steigung sicher unter 1), endet sie.
+
+Das Intervall der Brier-Differenz zieht ganze Tage mit Zurücklegen. Die
+Klimatologie-Referenz lässt dabei **alle** Kopien der bewerteten Zeile weg
+(`_loo_reference_briers`, `copies`), sonst bewertet sie sich an ihrer eigenen
+Antwort.
 
 **Was die Kurve nicht tut:** Sie wird nicht auf die ausgespielte `p_correct`
 angewendet. Das Gate misst die Verteilungs-P; würde man sie vorher durch die

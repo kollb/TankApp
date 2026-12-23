@@ -186,19 +186,27 @@ def load_dataset(settings, from_date: str, to_date: str, *, fuel: str = "e10"):
     export_stop = dt.datetime.fromisoformat(stop).replace(tzinfo=UTC) + dt.timedelta(
         days=2
     )
-    summary = (
-        export_influx.export_prices(
-            env,
-            export_start,
-            export_stop,
-            lookup,
-            fuel,
-            target,
-            uuid_only=True,
-        )
-        or {}
-    )
     try:
+        summary = (
+            export_influx.export_prices(
+                env,
+                export_start,
+                export_stop,
+                lookup,
+                fuel,
+                target,
+                uuid_only=True,
+            )
+            or {}
+        )
+    except export_influx.NoDataError:
+        # Zeitraum ganz vor dem ersten Livepreis: Dafür ist das Archiv da. Die
+        # Exportdatei eines früheren Laufs gehört zu einem anderen Zeitraum
+        # und wird hier nicht gelesen.
+        summary = {"rows": 0, "open_prices": 0, "source": "influxdb"}
+    try:
+        if not summary.get("rows", 1):
+            raise pd.errors.EmptyDataError
         frame = load_holdout(target, fuel=fuel)
     except pd.errors.EmptyDataError:
         frame = pd.DataFrame(
@@ -638,7 +646,8 @@ def run_replay_job(
         except Exception as exc:
             if progress:
                 progress.finish(
-                    "waiting", f"replay_export_failed: {type(exc).__name__}"
+                    "waiting",
+                    f"replay_export_failed: {type(exc).__name__}: {str(exc)[:200]}",
                 )
             return {
                 "status": "waiting",
@@ -1141,6 +1150,8 @@ def start_replay(
             "status": job.get("state"),
             "job": REPLAY_JOB,
             "from_date": from_date,
+            "error_code": job.get("error_code"),
+            "error_detail": job.get("error_detail"),
             "result": job.get("last_result"),
         }
     return {"status": "started", "job": REPLAY_JOB, "from_date": from_date}
