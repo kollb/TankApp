@@ -172,7 +172,7 @@ export function calibrationBarLabel(view: ReliabilityBinView): string {
 }
 
 /** Vertragskohorte, für die das Gate zählt (AP4: nachvollziehbar benannt). */
-export const COHORT_LABEL = "e10 · raw · decision-v1-sliding-60m";
+export const COHORT_LABEL = "e10 · raw · decision-v2-sliding-60m";
 
 /** M7-Schwelle: ab n Tagen gilt die Kalibrierung als aussagekräftig. */
 export const GATE_TARGET_N = 100;
@@ -182,6 +182,8 @@ export const GATE_EARLY_N = 30;
 const VOID_REASON_TEXT: Record<string, string> = {
   no_advice:
     "Keine Empfehlung ausgespielt (Gate gesperrt oder reine Beobachtung) — nichts, was gegen einen Preis abrechenbar wäre.",
+  gray_zone:
+    "Keine Live-Empfehlung: Preislage unentschieden (40–60 %). Im Schatten gegen den echten Preis geprüft.",
   no_emit_price: "Zum Ausspielzeitpunkt fehlte ein Stationspreis als Anker.",
   legacy_no_window:
     "Altbestand ohne ISO-Zeitfenster — das Fenster lässt sich nicht rekonstruieren.",
@@ -213,6 +215,31 @@ export function voidReasonViews(counts: Record<string, unknown> | undefined): Vo
   return rows
     .filter((row) => row.count > 0)
     .sort((a, b) => b.count - a.count || a.reason.localeCompare(b.reason));
+}
+
+/** Reichen so viele Grauzonenfälle für eine Aussage? Darunter nur der Zähler. */
+const SHADOW_MIN_N = 30;
+
+/**
+ * Schattenwertung der Grauzone: Hätte Warten so oft gelohnt wie vorhergesagt?
+ * `null` ohne Zähler (Altbestand). Keine Empfehlung, zählt nicht zum Gate.
+ */
+export function grayZoneShadowText(block: Record<string, unknown> | null | undefined): string | null {
+  const finite = (value: unknown): number | null =>
+    typeof value === "number" && Number.isFinite(value) ? value : null;
+  const n = finite(block?.n);
+  if (n == null) return null;
+  const unscored = finite(block?.unscored) ?? 0;
+  const open = unscored > 0 ? ` · ${unscored} ohne Preis im Fenster` : "";
+  if (n === 0) return unscored > 0 ? `Noch kein Fall geprüft${open}` : "Noch kein Fall";
+  const meanP = finite(block?.mean_p);
+  const rate = finite(block?.wait_paid_rate);
+  const compare =
+    meanP != null && rate != null
+      ? ` · vorhergesagt ${Math.round(meanP * 100)} %, eingetroffen ${Math.round(rate * 100)} %`
+      : "";
+  const early = n < SHADOW_MIN_N ? " · noch zu wenige Fälle" : "";
+  return `${n} ${n === 1 ? "Fall" : "Fälle"} geprüft${compare}${early}${open}`;
 }
 
 /** Kurzlabel je `decline_code` (Phase 0, Ledger-Schema 8) — keine rohen Codes in der Kachel. */

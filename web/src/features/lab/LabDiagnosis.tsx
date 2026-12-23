@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { Activity, Clock3, Gauge, Loader2, ShieldAlert, Timer } from "lucide-react";
+import { Activity, CircleHelp, Clock3, Gauge, Loader2, ShieldAlert, Timer } from "lucide-react";
 import { api, ApiError } from "../../api/client";
 import { requestLab, timedLabRequest } from "./useLabResource";
 import type { JobsResponse, JobStatus, ReplayRunRecord, StatsSummaryResponse } from "../../api/types";
@@ -11,6 +11,7 @@ import {
   GATE_TARGET_N,
   REPLAY_OPTIONS,
   gateCountdown,
+  grayZoneShadowText,
   gateStageLabel,
   jobRunLine,
   picpExplanation,
@@ -74,7 +75,46 @@ const REPLAY_SKIP_TEXT: Record<string, string> = {
   outcome_void: "Fenster nicht abrechenbar",
   fold_error: "Fold-Fehler",
   no_advice: "Keine Empfehlung",
+  gray_zone: "Grauzone (nur Schatten)",
+  decision_error: "Entscheidung gescheitert",
 };
+
+const ACTION_TEXT: Record<string, string> = {
+  wait: "Warten",
+  refuel_now: "Jetzt",
+  refuel_elsewhere: "Woanders",
+  no_advice: "Keine",
+  gray_zone: "Grauzone",
+};
+
+/** „08:00: Jetzt 22, Warten 8“ je Uhrzeit — zeigt, ob der Replay beide Fälle sieht. */
+function decisionsByHourText(value: unknown): string {
+  return Object.entries(obj(value))
+    .map(([hour, counts]) => {
+      const parts = Object.entries(obj(counts))
+        .filter((entry): entry is [string, number] => typeof entry[1] === "number")
+        .map(([action, count]) => `${ACTION_TEXT[action] ?? action} ${count}`);
+      return `${hour}: ${parts.join(", ")}`;
+    })
+    .join(" · ");
+}
+
+/** „raw 08:00: 50 % → 42 % (30)“ — vorhergesagt gegen eingetroffen je Uhrzeit. */
+function calibrationByHourText(value: unknown): string {
+  return Object.entries(obj(value))
+    .flatMap(([mode, hours]) =>
+      Object.entries(obj(hours)).map(([hour, raw]) => {
+        const row = obj(raw);
+        const p = num(row.mean_p);
+        const rate = num(row.hit_rate);
+        return p == null || rate == null
+          ? null
+          : `${mode} ${hour}: ${percentLabel(p * 100, 0)} → ${percentLabel(rate * 100, 0)} (${countLabel(num(row.n) ?? 0)})`;
+      }),
+    )
+    .filter((line): line is string => line != null)
+    .join(" · ");
+}
 
 const REPLAY_PHASE_TEXT: Record<string, string> = {
   prepare: "Vorbereitung",
@@ -289,9 +329,13 @@ export function LabDiagnosis({
   const n = num(live.gate_n);
   const target = num(live.min_recommendations ?? live.gate_min_n ?? live.gate_target_n) ?? GATE_TARGET_N;
   const releaseReady = typeof live.release_ready === "boolean" ? live.release_ready : null;
-  const noAdviceCount = num(
-    obj(live.void_reason_counts).no_advice ?? obj(live.void_reason_counts_all).no_advice,
-  );
+  const voidCount = (reason: string) =>
+    num(obj(live.void_reason_counts)[reason] ?? obj(live.void_reason_counts_all)[reason]);
+  const grayZoneCount = voidCount("gray_zone");
+  const noAdviceCount =
+    voidCount("no_advice") == null && grayZoneCount == null
+      ? null
+      : (voidCount("no_advice") ?? 0) + (grayZoneCount ?? 0);
   const countdown = gateCountdown({
     n,
     target,
@@ -313,8 +357,14 @@ export function LabDiagnosis({
   const picp = num(stats?.quality_metrics?.picp_95);
   const picpText = picpExplanation(picp, calibrationMode !== "pit_24h");
 
-  const voidWindow = voidReasonViews(obj(live.void_reason_counts) as Record<string, unknown>);
-  const voidAll = voidReasonViews(obj(live.void_reason_counts_all) as Record<string, unknown>);
+  // Grauzone hat eine eigene Zeile: Sie ist bewertbar, nur keine Empfehlung.
+  const voidOnly = (counts: unknown) =>
+    voidReasonViews(obj(counts)).filter((row) => row.reason !== "gray_zone");
+  const voidWindow = voidOnly(live.void_reason_counts);
+  const voidAll = voidOnly(live.void_reason_counts_all);
+  const shadowWindow = obj(live.gray_zone_shadow);
+  const shadowRecent = (num(shadowWindow.n) ?? 0) > 0;
+  const shadowText = grayZoneShadowText(shadowRecent ? shadowWindow : obj(live.gray_zone_shadow_all));
   const allVoidRows = voidWindow.length > 0 ? voidWindow : voidAll;
   // Phase 0: `no_advice` ist eine Summe aus fünf Ursachen (decline_code).
   // Dieselbe Fensterwahl wie die Void-Liste; ohne Aufschlüsselung (Altbestand)
@@ -496,6 +546,12 @@ export function LabDiagnosis({
           </dd>
         </div>
         <div>
+          <dt title="Zwischen 40 und 60 % gibt es keine Empfehlung. Ob die Prozentzahl stimmt, wird trotzdem geprüft. Zählt nicht zum Gate.">
+            <CircleHelp size={13} aria-hidden="true" /> Grauzone im Schatten
+          </dt>
+          <dd>{shadowText ?? (stats ? "Noch nicht gemessen" : "Grauzone wird geladen …")}</dd>
+        </div>
+        <div>
           <dt title="Void = nicht bewertbar; zählt nicht zu n, erklärt aber die Lücke zwischen Tagen und Zähler.">
             <Clock3 size={13} aria-hidden="true" /> Void-Gründe
           </dt>
@@ -578,12 +634,16 @@ export function LabDiagnosis({
               .filter((entry): entry is [string, number] => typeof entry[1] === "number")
               .map(([reason, count]) => `${REPLAY_SKIP_TEXT[reason] ?? reason}: ${count}`)
               .join(" · ");
+            const byHour = decisionsByHourText(run.decisions_by_hour);
+            const hourly = calibrationByHourText(run.calibration_by_hour);
+            const shadow = grayZoneShadowText(obj(run.gray_zone_shadow));
             const daysSkipped = num(run.days_skipped);
             const skippedDays = Array.isArray(run.skipped_days) ? run.skipped_days.map(obj) : [];
             const modes = reasonSummary(run.evidence_by_mode);
             const errorRows = Array.isArray(run.errors) ? run.errors : [];
             const degraded = Array.isArray(run.degraded) ? run.degraded : [];
             const calibratedErrors = Array.isArray(run.calibrated_errors) ? run.calibrated_errors : [];
+            const decisionErrors = Array.isArray(run.decision_errors) ? run.decision_errors : [];
             const started = text(run.started_at);
             const runKey = text(run.run_id) ?? `${started ?? "replay"}-${index}`;
             return (
@@ -609,13 +669,17 @@ export function LabDiagnosis({
                 <details className="glossary-details">
                   <summary>Details und Laufmeldungen</summary>
                   <dl className="kv-list replay-run-detail">
+                    {byHour && <div><dt>Entscheidungen je Uhrzeit</dt><dd>{byHour}</dd></div>}
+                    {hourly && <div><dt>Vorhergesagt → eingetroffen</dt><dd>{hourly}</dd></div>}
+                    {shadow && <div><dt>Grauzone im Schatten</dt><dd>{shadow}</dd></div>}
                     {declines && <div><dt>Ablehnungsgründe</dt><dd><code>{declines}</code></dd></div>}
-                    {skips && <div><dt>Übersprungene Tage</dt><dd><code>{skips}</code></dd></div>}
+                    {skips && <div><dt>Ohne abgerechnete Empfehlung</dt><dd><code>{skips}</code></dd></div>}
                     {skippedDays.length > 0 && <div><dt>Zuletzt übersprungen</dt><dd><code>{skippedDays.map((row) => `${String(row.day ?? "Tag")}: ${String(row.detail ?? row.reason ?? "ohne Angabe")}`).join(" · ")}</code></dd></div>}
                     {modes && <div><dt>Evidenz je Kohorte</dt><dd><code>{modes}</code></dd></div>}
                     {num(run.days_archive) ? <div><dt>Aus dem Preisarchiv</dt><dd>{countLabel(num(run.days_archive) ?? 0)} Tage</dd></div> : null}
                     {degraded.length > 0 && <div><dt>Unvollständig</dt><dd>{degraded.join(" · ")}</dd></div>}
                     {calibratedErrors.length > 0 && <div><dt>Fehler im kalibrierten Durchgang</dt><dd><code>{calibratedErrors.map((error) => replayErrorLine(obj(error))).join(" · ")}</code></dd></div>}
+                    {decisionErrors.length > 0 && <div><dt>Gescheiterte Entscheidungen</dt><dd><code>{decisionErrors.map((error) => replayErrorLine(obj(error))).join(" · ")}</code></dd></div>}
                     {errorRows.length > 0 && <div><dt>Fold-Fehler</dt><dd><code>{errorRows.map((error) => replayErrorLine(obj(error))).join(" · ")}</code></dd></div>}
                   </dl>
                   {logs.length > 0 ? <pre className="job-log-view">{logs.join("\n")}</pre> : <p className="muted-line">Keine zusätzlichen Logzeilen vorhanden.</p>}

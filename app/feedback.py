@@ -10,6 +10,7 @@ Trennt strikt:
 from __future__ import annotations
 
 import datetime as dt
+import functools
 import hashlib
 import json
 import math
@@ -19,7 +20,7 @@ import tempfile
 import threading
 import time
 import uuid
-from collections import Counter
+from collections import Counter, OrderedDict
 from contextlib import contextmanager
 from pathlib import Path
 from typing import Any
@@ -40,7 +41,16 @@ from .gate_context import (
     normalize_gate_context,
     same_gate_context,
 )
-from .outcomes import outcome_credit, symmetric_threshold_outcome, threshold_outcome
+from .decision_event import (
+    CARRY_MINUTES,
+    event_outcome,
+    event_station,
+    event_window,
+    price_at,
+    shadow_view,
+    window_minimum,
+)
+from .outcomes import outcome_credit
 from .route import net_economics
 from engine.personalization import hourly_profile, weekday_profile
 
@@ -169,13 +179,17 @@ def snapshot_decline_code(snapshot: dict[str, Any]) -> str:
 
 
 SNAPSHOT_COLLAPSE_MINUTES = 30
+# Schattenwertung der Grauzone: höchstens alle zwei Stunden je Fenster. Eine
+# Anzeige, die den ganzen Tag offen steht, schriebe sonst 48 Zeilen am Tag für
+# eine Ablehnung — in 90 Tagen über die 10-MB-Grenze des Speichers. Dichtere
+# Messungen desselben Fensters sagen auch nichts Neues.
+SHADOW_COLLAPSE_MINUTES = 120
 EPISODE_MAX_HOURS = 72
 NOW_GRACE_MINUTES = 45
 WAIT_SLACK_BEFORE_MINUTES = 30
 WAIT_SLACK_AFTER_MINUTES = 60
 SETTLEMENT_LAG_MINUTES = 30
 SETTLEMENT_VOID_AFTER_HOURS = 6
-THETA_CT = 1.0  # 1 ct/L Signifikanzschwelle
 # Laplace-Glättung der internen P-Schätzung (Schrumpfung zu 0,5 bei wenig Daten).
 P_PRIOR_WEIGHT = 10
 
@@ -1377,6 +1391,11 @@ def save_store(settings, store: dict[str, Any]) -> None:
     atomic_json(feedback_path(settings), store)
 
 
+def _is_gray_zone(settlement: dict[str, Any]) -> bool:
+    """Grauzone mit Schattenwertung — keine Empfehlung, aber auch kein Mangel."""
+    return settlement.get("void_reason") == "gray_zone"
+
+
 def _same_advice(a: dict, b: dict) -> bool:
     """Ist der neue Snapshot nur die **Bestätigung** der letzten Entscheidung?
 
@@ -1384,7 +1403,8 @@ def _same_advice(a: dict, b: dict) -> bool:
     Kraftstoff, gleicher Ablehnungsgrund — und innerhalb von
     ``SNAPSHOT_COLLAPSE_MINUTES``. Ablehnungen (``no_advice``) kennen dieses
     Zeitfenster nicht: Sie tragen keine Messung, ihr wiederholtes Bestätigen
-    ist kein neuer Eintrag.
+    ist kein neuer Eintrag. Ausnahme ist die Grauzone — sie wird im Schatten
+    gemessen.
     """
     if not a or not b:
         return False
@@ -1400,10 +1420,15 @@ def _same_advice(a: dict, b: dict) -> bool:
         delta_m = 999.0
     if not (action_match and station_match and alt_match and fuel_match):
         return False
+    # Grauzone mit Schattenwertung: Hier wird gemessen, also zählen wie bei
+    # einer Empfehlung Fenster und Zeitabstand (``SHADOW_COLLAPSE_MINUTES``). Der Text
+    # trägt die Prozentzahl und wechselt mit jedem Prozentpunkt; er trennt
+    # deshalb keine zwei Zeilen.
+    shadow = shadow_view(a) is not None and shadow_view(b) is not None
     # Der Grund gehört zur Aussage: Wechselt er (etwa von „keine Prognose“ auf
     # „Preislage unentschieden“), ist das eine neue Zeile — in der alten stünde
     # sonst der falsche Grund.
-    if a.get("decline_reason") != b.get("decline_reason"):
+    if not shadow and a.get("decline_reason") != b.get("decline_reason"):
         return False
     # Phase 0: Ein anderes **benanntes** Profil ist eine andere Aussage —
     # dieselbe Regel wie der Hysterese-Kontext
@@ -1417,7 +1442,7 @@ def _same_advice(a: dict, b: dict) -> bool:
     # B4.2: the visible suffix start moves as the clock advances, but the
     # executable decision remains the same local block. Collapse on the
     # canonical block identity, not on a past/future sample label.
-    if a.get("action") != "no_advice":
+    if a.get("action") != "no_advice" or shadow:
         block_a = a.get("window_block_start") or a.get("window_start")
         block_b = b.get("window_block_start") or b.get("window_start")
         if block_a != block_b:
@@ -1441,9 +1466,9 @@ def _same_advice(a: dict, b: dict) -> bool:
     # 30-Minuten-Regel gilt weiter für Handlungsempfehlungen, wo jeder
     # Emit-Zeitpunkt einen eigenen Ankerpreis und damit eine eigene Messung
     # trägt.
-    if a.get("action") == "no_advice":
+    if a.get("action") == "no_advice" and not shadow:
         return True
-    return delta_m < SNAPSHOT_COLLAPSE_MINUTES
+    return delta_m < (SHADOW_COLLAPSE_MINUTES if shadow else SNAPSHOT_COLLAPSE_MINUTES)
 
 
 def _open_episode(store: dict[str, Any]) -> dict[str, Any] | None:
@@ -1764,6 +1789,10 @@ def _peek_confirmation(
         "alt_station_id": snapshot_data.get("alt_station_id"),
         "fuel": snapshot_data.get("fuel", "e10"),
         "decline_reason": snapshot_data.get("decline_reason"),
+        "decline_code": snapshot_data.get("decline_code"),
+        "shadow_p_wait": snapshot_data.get("shadow_p_wait"),
+        "window_start": snapshot_data.get("window_start"),
+        "window_block_start": snapshot_data.get("window_block_start"),
         "forecast_calibration_state": snapshot_data.get("forecast_calibration_state"),
         # A21-B5.1: Ein Vertragswechsel ist eine neue Messbedingung und darf
         # nicht als „dieselbe Entscheidung“ kollabieren.
@@ -1862,6 +1891,16 @@ def record_snapshot(
         # (Alt-Clients, Tests), bleibt der Kontext ehrlich ``unknown``.
         gate_context = normalize_gate_context(snapshot_data.get("gate_context"))
 
+        # Wiederholte Messung derselben Ablehnung: zählt in der Schattenwertung,
+        # aber nicht als neue Zeile im Tagebuch.
+        last_seen = (ep or {}).get("last_snapshot") or {}
+        shadow_repeat = (
+            shadow_view(last_seen) is not None
+            and shadow_view({**snapshot_data, "action": action}) is not None
+            and last_seen.get("station_id") == snapshot_data.get("station_id")
+            and last_seen.get("fuel", "e10") == snapshot_data.get("fuel", "e10")
+        )
+
         snap_id = _uid("snap")
         snap = {
             "id": snap_id,
@@ -1898,6 +1937,9 @@ def record_snapshot(
             # Profil-Bezug des Kontexts. Nur bekannte Codes werden
             # übernommen; fehlt die Liste (Alt-Client), bleibt sie None.
             "decline_code": _decline_code_input(snapshot_data, action),
+            # Grauzone: P(Warten lohnt), nur für die Schattenwertung.
+            "shadow_p_wait": _to_float(snapshot_data.get("shadow_p_wait")),
+            "shadow_repeat": shadow_repeat,
             "blocking_reasons": _blocking_reasons_input(
                 snapshot_data.get("blocking_reasons")
             ),
@@ -1919,7 +1961,11 @@ def record_snapshot(
             "liters_requested": snapshot_data.get("liters_requested"),
             "quantity_mode": snapshot_data.get("quantity_mode", "physical"),
             "quantity_source": snapshot_data.get("quantity_source"),
-            "benefit_contract": snapshot_data.get("benefit_contract"),
+            # Der Nutzenvertrag erklärt die Kachel und ist das größte Feld. Bei
+            # einer Wiederholung steht er schon in der ersten Zeile.
+            "benefit_contract": None
+            if shadow_repeat
+            else snapshot_data.get("benefit_contract"),
             "fuel": snapshot_data.get("fuel", "e10"),
             # Konzepteigene Felder (Prüfstand §3.7): Fahrtmodus und
             # Deadline müssen im Store landen, sonst sind spätere
@@ -2467,21 +2513,18 @@ def _finite_price(value: Any) -> float | None:
     return price if math.isfinite(price) and price >= 0 else None
 
 
-def _realized_min(
+def _observations(
     live_data: Any,
     station_id: str,
     city: str,
     fuel: str,
     start: dt.datetime,
-    end: dt.datetime,
     now: dt.datetime,
-) -> float | None:
-    """Billigster *beobachteter* offener Preis im Fenster.
+) -> list[tuple[dt.datetime, float | None, bool]] | None:
+    """Beobachtungen der Station ab kurz vor ``start`` — ``None`` ohne Bestand.
 
-    Fenstergrenzen mit Slack (§5.4): [start − 30 min, end + 60 min].
-    None, wenn (noch) kein offener Preis im Fenster bekannt ist — der
-    Snapshot bleibt dann 'pending' und wird NIEMALS aus der Prognose
-    abgerechnet (kein Self-Grading).
+    Ein Snapshot bleibt ohne Beobachtung 'pending' und wird NIEMALS aus der
+    Prognose abgerechnet (kein Self-Grading).
     """
     if live_data is None:
         return None
@@ -2496,19 +2539,49 @@ def _realized_min(
         return None
     if not isinstance(res, dict) or res.get("error_code"):
         return None
-    lo = start - dt.timedelta(minutes=WAIT_SLACK_BEFORE_MINUTES)
-    hi = end + dt.timedelta(minutes=WAIT_SLACK_AFTER_MINUTES)
-    best = None
+    out = []
     for point in res.get("points", []):
-        if point.get("status") != "open":
+        stamp = _parse_ts(point.get("timestamp"))
+        if stamp is None:
             continue
         price = _finite_price(point.get("price"))
-        stamp = _parse_ts(point.get("timestamp"))
-        if price is None or stamp is None:
-            continue
-        if lo <= stamp <= hi and (best is None or price < best):
-            best = price
-    return best
+        is_open = point.get("status") == "open" and price is not None
+        out.append((stamp, price, is_open))
+    return out
+
+
+def _realized_min(
+    live_data: Any,
+    station_id: str,
+    city: str,
+    fuel: str,
+    start: dt.datetime,
+    end: dt.datetime,
+    now: dt.datetime,
+) -> float | None:
+    """Billigster *beobachteter* offener Preis im empfohlenen Fenster.
+
+    Zeitraum und Raster sind die der Verteilungs-P
+    (``app/decision_event.py::window_minimum``) — ohne Kulanz davor oder
+    danach: Ein Preis nach Fensterende gehört nicht zum versprochenen
+    Ereignis.
+    """
+    points = _observations(live_data, station_id, city, fuel, start, now)
+    return window_minimum(points, start, end) if points else None
+
+
+def _realized_on_arrival(
+    live_data: Any,
+    station_id: str,
+    city: str,
+    fuel: str,
+    arrival: dt.datetime,
+    now: dt.datetime,
+) -> float | None:
+    """Offener Preis der Alternative bei der Ankunft („jetzt fahren“)."""
+    since = arrival - dt.timedelta(minutes=CARRY_MINUTES)
+    points = _observations(live_data, station_id, city, fuel, since, now)
+    return price_at(points, arrival) if points else None
 
 
 def _void_settlement(
@@ -2551,89 +2624,110 @@ def _settle_one_snapshot(
     realisierten Preise sind noch nicht verfügbar). 'void' bedeutet
     endgültig nicht bewertbar (kein Advice, kein Ankerpreis, Altdaten ohne
     Fenster, Fenster außerhalb der Series-Reichweite, Station geschlossen).
+
+    Eine Ablehnung wegen der Grauzone bleibt für Trefferquote, Gate und
+    Rückblick ``void``: Der Nutzer hat keine Empfehlung gesehen. Ihre
+    Wahrscheinlichkeit wird aber nach denselben Regeln geprüft und steht unter
+    ``shadow`` (Grund ``gray_zone`` statt ``no_advice``).
     """
     snap_id = snap.get("id")
     for s in store.get("settlements", []):
         if s.get("snapshot_id") == snap_id:
             return s
 
-    action = snap.get("action", "no_advice")
-    if action == "no_advice":
-        return _void_settlement(store, ep, snap, now_str, "no_advice")
-
-    p_emit = _finite_price(snap.get("price_now"))
-    if p_emit is None:
-        return _void_settlement(store, ep, snap, now_str, "no_emit_price")
-
-    start = _parse_ts(snap.get("window_start"))
-    end = _parse_ts(snap.get("window_end"))
-    if start is None or end is None:
-        # Altdaten ohne ISO-Fenster: nicht rekonstruierbar → void, sobald
-        # die Episode sicher vorbei ist (Emit + 24 h).
-        emitted = _parse_ts(snap.get("emitted_at"))
-        if emitted is not None and now < emitted + dt.timedelta(hours=24):
+    shadow = shadow_view(snap)
+    if shadow is not None:
+        result = _observed_result(shadow, now, live_data)
+        if result is None:
             return None
-        return _void_settlement(store, ep, snap, now_str, "legacy_no_window")
-
-    if now < end + dt.timedelta(minutes=SETTLEMENT_LAG_MINUTES):
-        return None  # Fenster + Lag noch nicht vorüber → pending
-
-    if (now - start).total_seconds() / 3600.0 > 168:
-        return _void_settlement(store, ep, snap, now_str, "beyond_series_range")
-
-    if action == "refuel_elsewhere":
-        station_id = snap.get("alt_station_id")
-        if not station_id:
-            return _void_settlement(store, ep, snap, now_str, "no_alt_station")
-    else:
-        station_id = snap.get("station_id")
-    if not station_id:
-        return _void_settlement(store, ep, snap, now_str, "no_station")
-
-    city = snap.get("city")
-    if not city:
-        # Ohne Stadt wäre die Abrechnung gegen eine geratene Stadt gelaufen
-        # (vorher still „Frankfurt", Prüfstand §3.8) — ehrlich void statt falsch.
-        return _void_settlement(store, ep, snap, now_str, "no_city")
-    fuel = snap.get("fuel") or "e10"
-    try:
-        p_real = _realized_min(live_data, station_id, city, fuel, start, end, now)
-    except ValueError:
-        return _void_settlement(store, ep, snap, now_str, "beyond_series_range")
-    if p_real is None:
-        if now > end + dt.timedelta(hours=SETTLEMENT_VOID_AFTER_HOURS):
-            return _void_settlement(store, ep, snap, now_str, "no_realized_price")
-        return None  # Influx-Lag o. ä. → später erneut versuchen
-
-    theta = THETA_CT / 100.0  # 0.01 €
-    liters = _finite_price(snap.get("liters_assumed")) or 40.0
-    saving = p_emit - p_real  # > 0: Warten hat sich gelohnt
-
-    if action == "wait":
-        outcome = symmetric_threshold_outcome(saving, theta)
-        regret = round(max(0.0, -saving) * liters, 2) if outcome == "loss" else 0.0
-    elif action == "refuel_now":
-        # Correct if waiting would not clear the significant-saving threshold.
-        outcome = threshold_outcome(saving, theta, positive_is_win=False)
-        regret = round(max(0.0, saving) * liters, 2) if outcome == "loss" else 0.0
-    else:  # refuel_elsewhere, brutto (Umwegkosten stecken in der Empfehlung)
-        outcome = symmetric_threshold_outcome(saving, theta)
-        regret = round(max(0.0, -saving) * liters, 2) if outcome == "loss" else 0.0
+        row = _void_settlement(store, ep, snap, now_str, "gray_zone")
+        row["shadow"] = {"p": shadow["shadow_p_wait"], **result}
+        return row
+    if snap.get("action", "no_advice") == "no_advice":
+        return _void_settlement(store, ep, snap, now_str, "no_advice")
+    result = _observed_result(snap, now, live_data)
+    if result is None:
+        return None
+    if "void_reason" in result:
+        return _void_settlement(store, ep, snap, now_str, result["void_reason"])
 
     settlement = {
         "snapshot_id": snap_id,
         "episode_id": ep.get("id"),
         "settled_at": now_str,
-        "p_emit": round(p_emit, 3),
-        "p_realized": round(p_real, 3),
-        "outcome": outcome,
-        "regret_eur": regret,
+        "p_emit": result["p_emit"],
+        "p_realized": result["p_realized"],
+        "outcome": result["outcome"],
+        "regret_eur": result["regret_eur"],
         # A21-B5.1: Herkunft je Settlement (denormalisiert) — derselbe
         # Vertragskontext wie beim Emit.
         "gate_context": snapshot_gate_context(snap),
     }
     store["settlements"].append(settlement)
     return settlement
+
+
+def _observed_result(
+    snap: dict[str, Any], now: dt.datetime, live_data: Any
+) -> dict[str, Any] | None:
+    """Ergebnis eines Snapshots gegen beobachtete Preise — ohne Store.
+
+    ``None``: noch offen. ``{"void_reason": …}``: endgültig nicht bewertbar.
+    """
+    p_emit = _finite_price(snap.get("price_now"))
+    if p_emit is None:
+        return {"void_reason": "no_emit_price"}
+
+    window = event_window(snap, _parse_ts)
+    if window is None:
+        # Altdaten ohne ISO-Fenster: nicht rekonstruierbar → void, sobald
+        # die Episode sicher vorbei ist (Emit + 24 h).
+        emitted = _parse_ts(snap.get("emitted_at"))
+        if emitted is not None and now < emitted + dt.timedelta(hours=24):
+            return None
+        return {"void_reason": "legacy_no_window"}
+    start, end = window
+
+    if now < end + dt.timedelta(minutes=SETTLEMENT_LAG_MINUTES):
+        return None  # Fenster + Lag noch nicht vorüber → pending
+
+    if (now - start).total_seconds() / 3600.0 > 168:
+        return {"void_reason": "beyond_series_range"}
+
+    elsewhere = snap.get("action") == "refuel_elsewhere"
+    station_id = event_station(snap)
+    if not station_id:
+        return {"void_reason": "no_alt_station" if elsewhere else "no_station"}
+
+    city = snap.get("city")
+    if not city:
+        # Ohne Stadt wäre die Abrechnung gegen eine geratene Stadt gelaufen
+        # (vorher still „Frankfurt", Prüfstand §3.8) — ehrlich void statt falsch.
+        return {"void_reason": "no_city"}
+    fuel = snap.get("fuel") or "e10"
+    try:
+        if elsewhere:
+            p_real = _realized_on_arrival(live_data, station_id, city, fuel, end, now)
+        else:
+            p_real = _realized_min(live_data, station_id, city, fuel, start, end, now)
+    except ValueError:
+        return {"void_reason": "beyond_series_range"}
+    if p_real is None:
+        if now > end + dt.timedelta(hours=SETTLEMENT_VOID_AFTER_HOURS):
+            return {"void_reason": "no_realized_price"}
+        return None  # Influx-Lag o. ä. → später erneut versuchen
+
+    # Ein Ereignis für P und Abrechnung (``app/decision_event.py``).
+    scored = event_outcome(snap.get("action"), p_emit, p_real, snapshot=snap)
+    if scored is None:
+        return {"void_reason": "unknown_action"}
+    outcome, regret = scored
+    return {
+        "p_emit": round(p_emit, 3),
+        "p_realized": round(p_real, 3),
+        "outcome": outcome,
+        "regret_eur": regret,
+    }
 
 
 def settle_snapshots(
@@ -2761,6 +2855,35 @@ def _emit_day_cell(snap: dict[str, Any] | None) -> tuple[Any, Any, Any]:
     return local.date().isoformat(), local.hour, local.weekday()
 
 
+def _reuse_interval(compute):
+    """Merkt sich Bootstrap-Intervalle je Eingabe.
+
+    Der Lese-Cache läuft alle fünf Minuten ab, die Belege ändern sich aber nur
+    mit einer neuen Abrechnung. Mit vier Replay-Zeitpunkten je Tag kostet eine
+    volle Rechnung über 1.000 Zeilen mehrere Sekunden; fester Samen, also
+    gleiche Eingabe, gleiches Ergebnis.
+    """
+    known: OrderedDict[str, tuple[float | None, float | None]] = OrderedDict()
+    lock = threading.Lock()
+
+    @functools.wraps(compute)
+    def wrapper(*args, **kwargs):
+        key = hashlib.sha1(repr((args, kwargs)).encode("utf-8")).hexdigest()
+        with lock:
+            if key in known:
+                known.move_to_end(key)
+                return known[key]
+        result = compute(*args, **kwargs)
+        with lock:
+            known[key] = result
+            while len(known) > 32:
+                known.popitem(last=False)
+        return result
+
+    return wrapper
+
+
+@_reuse_interval
 def _block_bootstrap_ci(
     blocks: list[list[float]],
     samples: int = GATE_BOOTSTRAP_SAMPLES,
@@ -2818,6 +2941,7 @@ def _reliability_slope(rows: list[dict[str, float]]) -> float | None:
     return sum((p - p_mean) * (y - y_mean) for p, y in pairs) / denominator
 
 
+@_reuse_interval
 def _block_bootstrap_reliability_ci(
     blocks: list[list[dict[str, float]]],
     samples: int = GATE_BOOTSTRAP_SAMPLES,
@@ -2920,6 +3044,7 @@ def _loo_reference_briers(
     return round(ref_base, 4), round(sq_sum / n, 4)
 
 
+@_reuse_interval
 def _block_bootstrap_skill_ci(
     blocks: list[list[dict[str, Any]]],
     samples: int = GATE_BOOTSTRAP_SAMPLES,
@@ -3067,8 +3192,10 @@ def _empty_gate_block(
 # Artefakte vor diesem Marker könnten experimentelle Quantil-Paare enthalten,
 # die gegen das Minimum-Ereignis abgerechnet wurden. Neu kalibrieren statt
 # möglicherweise fremde Evidenz rückwirkend freizugeben.
-EARLY_CALIBRATION_EVIDENCE_CONTRACT = "minimum-event-only-v3"
-REPLAY_SETTLEMENT_CONTRACT = "minimum-open-slack-complete-v3"
+# v4: Zeitraum und Schwelle der Abrechnung sind die der Verteilungs-P
+# (``app/decision_event.py``). Ältere Paare tragen Kulanz und neutrale Zone.
+EARLY_CALIBRATION_EVIDENCE_CONTRACT = "decision-event-v4"
+REPLAY_SETTLEMENT_CONTRACT = "decision-event-v4"
 
 
 def store_early_calibration(
@@ -3499,6 +3626,31 @@ def gate_row_from(
     }
 
 
+def shadow_statistics(pairs: list[tuple[Any, Any]]) -> dict[str, Any]:
+    """Schattenwertung der Grauzone: Paare aus P(Warten lohnt) und Ergebnis.
+
+    ``mean_p`` ist die Vorhersage, ``wait_paid_rate`` das Beobachtete,
+    ``bias`` die Differenz. Paare ohne Ergebnis zählen als ``unscored``. Die
+    Werte stehen getrennt vom M7-Gate: Dort zählen nur Empfehlungen.
+    """
+    scored = [
+        (float(p), outcome_credit(outcome))
+        for p, outcome in pairs
+        if _to_float(p) is not None and outcome in ("win", "loss", "tie")
+    ]
+    n = len(scored)
+    mean_p = sum(p for p, _ in scored) / n if n else None
+    rate = sum(y for _, y in scored) / n if n else None
+    return {
+        "n": n,
+        "unscored": len(pairs) - n,
+        "mean_p": round(mean_p, 4) if mean_p is not None else None,
+        "wait_paid_rate": round(rate, 4) if rate is not None else None,
+        "bias": round(rate - mean_p, 4) if n else None,
+        "brier": round(sum((p - y) ** 2 for p, y in scored) / n, 4) if n else None,
+    }
+
+
 def advice_gate_rows(store: dict[str, Any]) -> list[dict[str, Any]]:
     """Alle Gate-Zeilen eines Stores — Live-Ledger **und** Replay-Bereich.
 
@@ -3597,7 +3749,9 @@ def compute_advice_stats(
     n_void = sum(
         1
         for s in store.get("settlements", [])
-        if s.get("outcome") not in ("win", "loss", "tie") and in_window(s)
+        if s.get("outcome") not in ("win", "loss", "tie")
+        and not _is_gray_zone(s)
+        and in_window(s)
     )
     # Offene Empfehlungen: ausgespielt (wait/refuel_now/refuel_elsewhere),
     # aber noch ohne Settlement — Fenster läuft noch oder Lag läuft noch.
@@ -3654,13 +3808,16 @@ def compute_advice_stats(
     n_void_all = sum(
         1
         for s in store.get("settlements", [])
-        if s.get("outcome") not in ("win", "loss", "tie")
+        if s.get("outcome") not in ("win", "loss", "tie") and not _is_gray_zone(s)
     )
 
     # AP4-Diagnose: Warum ist eine Empfehlung „nicht bewertbar“? Die Zählung
     # je ``void_reason`` macht im Labor sichtbar, ob das Gate an der Datenlage
     # hängt (``no_realized_price``, ``beyond_series_range``) oder an der
     # Entscheidung selbst (``no_advice``) — aggregiert, ohne Personenbezug.
+    # ``gray_zone`` steht hier als eigener Schlüssel und **nicht** in
+    # ``n_void``: Diese Zeilen sind im Schatten bewertet, es gab nur keinen
+    # Rat an den Nutzer.
     def _void_counts(rows: list[dict[str, Any]]) -> dict[str, int]:
         counts: dict[str, int] = {}
         for row in rows:
@@ -3675,6 +3832,13 @@ def compute_advice_stats(
         [row for row in all_settlements if in_window(row)]
     )
     void_reason_counts_all = _void_counts(all_settlements)
+
+    def _shadow_block(rows: list[dict[str, Any]]) -> dict[str, Any]:
+        shadows = [row.get("shadow") or {} for row in rows if _is_gray_zone(row)]
+        return shadow_statistics([(s.get("p"), s.get("outcome")) for s in shadows])
+
+    gray_zone_shadow = _shadow_block([row for row in all_settlements if in_window(row)])
+    gray_zone_shadow_all = _shadow_block(all_settlements)
     # Phase 0: Die ``no_advice``-Summe nach konkreter Ursache. Grundgesamtheit
     # sind — wie bei ``void_reason_counts`` — die **abgerechneten** Snapshots
     # (Schicht B zählt nach dem Settlement, ``n_pending`` ist die einzige
@@ -3716,6 +3880,8 @@ def compute_advice_stats(
             no_advice_all[code] = no_advice_all.get(code, 0) + 1
             if fresh:
                 no_advice_window[code] = no_advice_window.get(code, 0) + 1
+        if snap is not None and snap.get("shadow_repeat"):
+            continue  # dieselbe Ablehnung noch einmal gemessen
         reasons = snap.get("blocking_reasons") if snap is not None else None
         if not isinstance(reasons, list):
             block_unknown_all += 1
@@ -4130,6 +4296,10 @@ def compute_advice_stats(
         # Abrechnung — die Lab-Diagnose zeigt damit, *warum* n nicht steigt.
         "void_reason_counts": void_reason_counts,
         "void_reason_counts_all": void_reason_counts_all,
+        # Schattenwertung der Grauzone (40–60 %): getrennt von Trefferquote
+        # und Gate, weil der Nutzer dafür keine Empfehlung gesehen hat.
+        "gray_zone_shadow": gray_zone_shadow,
+        "gray_zone_shadow_all": gray_zone_shadow_all,
         # Phase 0: die ``no_advice``-Summe nach konkreter Ursache (Tabellen-
         # Code je Ablehnung) und die Sperrgründe der Freigabekette je Code.
         "no_advice_reason_counts": no_advice_reason_counts,

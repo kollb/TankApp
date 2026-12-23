@@ -51,3 +51,4 @@ tests/test_rp2_read_model.py
 tests/test_selection.py
 tests/test_sliding_primitive.py
 tests/test_station_comparison.py
+tests/test_statistical_contract.py

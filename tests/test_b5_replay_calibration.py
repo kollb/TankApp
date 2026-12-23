@@ -835,11 +835,15 @@ def test_replay_job_writes_source_replay_entries(tmp_path, monkeypatch):
     # ``to_date`` ist der letzte **eingeschlossene** Tag: 05., 06., 07.
     assert result["days"] == 3
     assert result["folds_failed"] == 0
-    # Jeder Tag endet in genau einer Kategorie: Evidenz oder begründeter
-    # Verzicht (z. B. „no_advice“ der Tabelle) — nichts verschwindet still.
+    # Vier Entscheidungen je Tag. Jede endet in genau einer Kategorie:
+    # Evidenz oder begründeter Verzicht (z. B. „no_advice“ der Tabelle) —
+    # nichts verschwindet still.
+    assert result["decision_hours"] == ["08:00", "13:00", "17:00", "20:00"]
+    assert sorted(result["decisions_by_hour"]) == result["decision_hours"]
+    assert result["decisions"] == 4 * result["days"]
     assert (
-        result["evidence"]["written"] + sum(result["skip_reasons"].values())
-        == result["days"]
+        result["evidence_by_mode"].get("raw", 0) + sum(result["skip_reasons"].values())
+        == result["decisions"]
     )
     # Schweigen wird begründet: ``decline_reasons`` nennt für die
     # ``no_advice``-Tage den Grund aus der Tabelle (z. B. Güte-Gate), damit

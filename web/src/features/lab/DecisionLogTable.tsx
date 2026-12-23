@@ -89,7 +89,11 @@ export function DecisionLogTable({
                       : "neutral";
                 const stamp = entry.settled_at ?? entry.emitted_at;
                 const actionLabel = ACTION_LABELS[String(entry.action)] ?? String(entry.action || "—");
-                const outcomeLabel = OUTCOME_LABELS[String(entry.outcome)] ?? String(entry.outcome || "—");
+                // Grauzone ist kein Mangel an Daten, sondern eine bewusste Nicht-Empfehlung.
+                const outcomeLabel =
+                  entry.void_reason === "gray_zone"
+                    ? "Grauzone"
+                    : OUTCOME_LABELS[String(entry.outcome)] ?? String(entry.outcome || "—");
 
                 return (
                   <tr key={String(entry.snapshot_id ?? i)}>

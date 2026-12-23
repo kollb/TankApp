@@ -73,7 +73,9 @@ from typing import Any
 # die Kandidaten-Abnahme trägt ``failed_quantiles`` und Holdout-Brier.
 # Schema 10 (0.92.0): Der Fit gleicht das Niveau an Steuerkanten an, die
 # Abnahme verlangt einen belegten Holdout-Gewinn.
-CACHE_SCHEMA_VERSION = 10
+# Schema 11 (0.92.1): Die Angleichung wartet, bis der Schritt steht, und die
+# Abnahme verlangt mindestens 90 % Abdeckung.
+CACHE_SCHEMA_VERSION = 11
 
 # Dieselben Spalten gehen als schlanke initargs in den Modell-Pool. Sie sind
 # vollständig für fit() + run_backtest(); die übrigen PriceSeries-Spalten sind

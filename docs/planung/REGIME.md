@@ -33,9 +33,10 @@ lang verzerrt sein. Die Ankündigung ist daher keine gemessene Durchgabe.
 - Niveau-Angleichung im Fit ab zwei vollen Tagen nach einer Steuerkante
   (0.92.0): Der Schritt wird je Station gemessen, nicht aus der Ankündigung
   übernommen ([Engine](../referenz/ENGINE.md)).
-- Kantentag und zwei Folgetage: kein PIT-Training und keine 24-h-Kurve bei
-  bestätigter Kante. Keine Empfehlung (`price_step`) von 24 h vor der Kante bis
-  zum ersten Modelllauf ab dem dritten Tag danach.
+- Kantentag und zwei Folgetage: keine 24-h-Kurve bei bestätigter Kante. Kein
+  PIT-Training und keine Empfehlung (`price_step`, ab 24 h vor der Kante), bis
+  der gemessene Schritt drei volle Tage steht, höchstens 15 Tage (0.92.1).
+  Danach warnt `price_step_unsettled`, falls die Weitergabe unvollständig ist.
 - Day-Pair-Ziehung vermeidet Paare, deren späterer Trainingstag auf einer
   deklarierten Kante liegt; ohne gültiges Paar unabhängige Tage.
 - Live-bedingte Referenz der Wahrscheinlichkeitsseite.

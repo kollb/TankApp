@@ -125,7 +125,7 @@ def _accepted() -> dict:
         "24h": {
             **curve,
             "status": "accepted",
-            "validation": {"holdout_skill_proven": True},
+            "validation": {"holdout_skill_proven": True, "calibrated_picp95": 0.93},
         },
     }
 
@@ -393,6 +393,14 @@ def test_early_check_accepts_a_probability_that_needs_no_correction():
     assert accepted(logit_scaled(0.6)) <= 0.12
     assert accepted(logit_scaled(0.4)) <= 0.05
     assert accepted(lambda p: np.clip(p - 0.15, 0, 1)) <= 0.05
+
+
+def test_tie_counts_the_same_when_learning_and_checking():
+    """Genau 1 ct Unterschied: Gelernt als Treffer, geprüft als Fehlschlag."""
+    from engine.conformal import conformal_quantile, coverage, nonconformity
+
+    p, y = [0.8] * 10, [0.5] * 10
+    assert coverage(p, y, conformal_quantile(nonconformity(p, y))) == 1.0
 
 
 def test_isotonic_curve_does_not_jump_to_the_next_block():
@@ -789,7 +797,127 @@ def test_level_step_is_measured_and_removed(status, announced, step, aligned):
     moved = (out - price.reindex(out.index))[before]
     # Verschoben wird der gemessene Schritt, nicht der angekündigte.
     assert np.allclose(moved, step if aligned else 0.0, atol=1e-6)
-    assert np.allclose(out[~before], price.reindex(out.index)[~before])
+    # Der Kantentag trägt oft beide Niveaus und fällt aus dem Fit.
+    local = out.index.tz_convert("Europe/Berlin")
+    edge_day = local.normalize() == pd.Timestamp(EDGE, tz="Europe/Berlin")
+    assert out[edge_day].isna().all() == aligned
+    rest = ~before & ~(edge_day & aligned)
+    assert np.allclose(out[rest], price.reindex(out.index)[rest])
+
+
+def _ramped(days: int, share: float = 1.0) -> pd.Series:
+    """Weitergabe in gleichen Schritten über ``days`` Tage, Kantentag inklusive."""
+    price = _stepped(0.0, end="2026-10-25")
+    edge = pd.Timestamp(EDGE, tz="Europe/Berlin")
+    since = (price.index.tz_convert("Europe/Berlin").normalize() - edge).days
+    passed = np.clip((np.asarray(since) + 1) / days, 0.0, 1.0)
+    return price - 0.17 * share * passed
+
+
+def test_step_is_stable_once_three_full_days_agree():
+    """Sofortige Weitergabe: angeglichen nach zwei Tagen, steht nach drei."""
+    price, cfg = _stepped(-0.17), _edge("announced")
+    states = {day: _align(price, f"2026-10-0{day}", cfg)[1][0] for day in (3, 4, 5, 6)}
+    assert [states[day]["aligned"] for day in states] == [False, True, True, True]
+    assert [states[day]["stable"] for day in states] == [False, False, True, True]
+
+
+def test_slow_pass_through_stays_open_until_the_level_stands():
+    """Sieben Tage Rampe: Der Schritt steht nicht, solange er noch wächst."""
+    price, cfg = _ramped(7), _edge("announced")
+    seen = {}
+    for day in range(4, 18):
+        out, (entry,) = _align(price, f"2026-10-{day:02d}", cfg)
+        seen[day] = entry["stable"]
+        if entry["stable"]:
+            # Am Ende trägt der ganze Bestand das neue Niveau — vorher blieb
+            # der Schritt bei zwei Dritteln stehen (nur die ersten 7 Tage).
+            assert entry["step_eur"] == pytest.approx(-0.17, abs=0.001)
+            local = out.index.tz_convert("Europe/Berlin")
+            days = out.groupby(local.normalize()).median()
+            assert days.max() - days.min() < 0.002
+    # Rampenende ist der 07.10.; drei gleiche volle Tage liegen am 10.10. vor.
+    assert [day for day, stable in seen.items() if stable] == list(range(10, 18))
+
+
+def test_step_stays_measured_until_the_edge_has_left_the_training():
+    """Am 41. Tag lag nur noch ein alter Tag im Fenster: Messung weg, falsche
+    Warnung, und die Rampe stand danach unangeglichen im Fit."""
+    from engine.regimes import align_training
+
+    edge = pd.Timestamp(EDGE, tz="Europe/Berlin")
+    price = _ramped(7).iloc[:-1]
+    tail = pd.date_range(price.index[-1], periods=40 * 288, freq="5min")[1:]
+    shape = 1.70 + 0.03 * np.sin(2 * np.pi * tail.tz_convert("Europe/Berlin").hour / 24)
+    price = pd.concat([price, pd.Series(shape - 0.17, index=tail)])
+    for days in range(9, 50):
+        origin = (edge + pd.DateOffset(days=days, hours=3)).tz_convert("UTC")
+        index = pd.date_range(
+            origin - pd.Timedelta(days=42), origin, freq="5min", inclusive="left"
+        )
+        out, detail = align_training(price, index, origin, _edge("announced"), "E10")
+        assert out.index.equals(index)
+        assert [entry["stable"] for entry in detail] == [True] * (edge > index[0])
+        by_hour = out.groupby(index.tz_convert("Europe/Berlin").hour)
+        assert (by_hour.max() - by_hour.min()).max() < 0.002, days
+
+
+def test_partial_pass_through_is_learned_after_the_protection_period():
+    """40 % kommen an: nie „steht“, aber das Niveau wird trotzdem gelernt."""
+    price, cfg = _ramped(1, share=0.4), _edge("announced")
+    before = _align(price, "2026-10-15", cfg)[1][0]
+    assert (before["aligned"], before["stable"]) == (False, False)
+    out, (after,) = _align(price, "2026-10-16", cfg)
+    assert (after["aligned"], after["stable"]) == (True, False)
+    assert after["step_eur"] == pytest.approx(-0.068, abs=0.001)
+    local = out.index.tz_convert("Europe/Berlin")
+    assert out.groupby(local.hour).std().max() < 1e-3
+
+
+def test_late_pass_through_is_not_mistaken_for_a_stable_level():
+    """Drei ruhige Tage auf dem **alten** Niveau sind kein Ende des Übergangs."""
+    price = _stepped(0.0, end="2026-10-20")
+    late = price.index >= pd.Timestamp("2026-10-04", tz="Europe/Berlin")
+    price, cfg = price - 0.17 * late, _edge("announced")
+    stable = [
+        day
+        for day in range(4, 13)
+        if _align(price, f"2026-10-{day:02d}", cfg)[1][0]["stable"]
+    ]
+    assert stable == list(range(7, 13))
+
+
+def test_running_pass_through_keeps_its_rows_out_of_the_curve():
+    from engine.regimes import distorting_breaks, regime_breaks_utc
+
+    cfg = _edge("announced")
+    breaks = regime_breaks_utc(cfg, "E10")
+
+    def distorting(price, day):
+        origin = pd.Timestamp(day, tz="Europe/Berlin").tz_convert("UTC")
+        return bool(distorting_breaks(breaks, _align(price, day, cfg)[1], origin))
+
+    assert distorting(_ramped(7), "2026-10-06") is True
+    assert distorting(_ramped(7), "2026-10-10") is False
+    assert distorting(_ramped(1, share=0.4), "2026-10-15") is True
+    assert distorting(_ramped(1, share=0.4), "2026-10-16") is False
+    # Ein Termin, der an der Säule nicht ankommt, sperrt nur die ersten Tage.
+    assert distorting(_stepped(0.0), "2026-10-03") is True
+    assert distorting(_stepped(0.0), "2026-10-04") is False
+
+
+def test_new_year_edge_never_resets_the_cohort():
+    """01.01.2027 (+17 ct) sperrt vorübergehend, die Zählung läuft weiter."""
+    from app.gate_context import _BERLIN, regime_ref_for
+    from app.regimes import DEFAULT_REGIMES
+
+    refs = {
+        regime_ref_for("e10", dt.datetime(*day, 9, 0, tzinfo=_BERLIN), DEFAULT_REGIMES)[
+            0
+        ]
+        for day in ((2026, 12, 23), (2027, 1, 1), (2027, 1, 5), (2027, 2, 1))
+    }
+    assert refs == {"2026-07-01T00:00"}
 
 
 def test_alignment_waits_for_two_complete_days():
@@ -827,62 +955,85 @@ def test_two_edges_in_one_window_are_both_removed():
     assert out.groupby(out.index.tz_convert("Europe/Berlin").hour).std().max() < 1e-6
 
 
-@pytest.mark.parametrize(
-    ("now", "active"),
-    [
-        ("2026-12-30T22:00", False),
-        ("2026-12-31T01:00", True),
-        ("2027-01-01T10:00", True),
-        ("2027-01-03T23:00", True),
-        ("2027-01-04T00:00", False),
-    ],
-)
-def test_price_step_lock_is_short_and_ends_by_itself(now, active):
-    """Neujahr 2027: +17 ct. „Morgen günstiger“ am 31.12. wäre falscher Rat."""
-    from app.gate_context import _BERLIN, price_step_transition
+def _price_step(now, *, model=None, alignment=None, regimes=None):
+    from app.gate_context import _BERLIN, price_step_state
     from app.regimes import DEFAULT_REGIMES
 
-    stamp = dt.datetime.fromisoformat(now).replace(tzinfo=_BERLIN)
-    assert price_step_transition("e10", stamp, DEFAULT_REGIMES) is active
-    assert price_step_transition("e10", stamp, ()) is False
+    def local(value):
+        return dt.datetime.fromisoformat(value).replace(tzinfo=_BERLIN)
 
-
-@pytest.mark.parametrize(
-    ("origin", "active"),
-    [("2027-01-03T23:55", True), ("2027-01-04T00:00", False)],
-)
-def test_price_step_waits_for_a_model_that_knows_the_new_level(origin, active):
-    """Das Modell vom 03.01. gilt am 04.01. weiter, kennt den Schritt aber nicht."""
-    from app.gate_context import _BERLIN, price_step_transition
-    from app.regimes import DEFAULT_REGIMES
-
-    now = dt.datetime(2027, 1, 4, 9, 0, tzinfo=_BERLIN)
-    model = dt.datetime.fromisoformat(origin).replace(tzinfo=_BERLIN)
-    assert (
-        price_step_transition("e10", now, DEFAULT_REGIMES, model_origin=model) is active
+    return price_step_state(
+        "e10",
+        local(now),
+        DEFAULT_REGIMES if regimes is None else regimes,
+        model_origin=local(model) if model else None,
+        alignment=alignment,
     )
 
 
-@pytest.mark.parametrize(("model_after_hours", "blocked"), [(-1, True), (0, False)])
-def test_price_step_in_the_decision_follows_the_model(
-    settings, model_after_hours, blocked
+NEW_YEAR = "2027-01-01T00:00"
+SETTLED = [{"announced_local": NEW_YEAR, "aligned": True, "stable": True}]
+RUNNING = [{"announced_local": NEW_YEAR, "aligned": True, "stable": False}]
+
+
+@pytest.mark.parametrize(
+    ("now", "alignment", "state"),
+    [
+        ("2026-12-30T22:00", None, None),
+        ("2026-12-31T00:30", None, "blocked"),
+        ("2027-01-01T10:00", None, "blocked"),
+        # Zwei volle Tage reichen nie, auch wenn die Messung schon ruhig ist.
+        ("2027-01-03T23:00", SETTLED, "blocked"),
+        # Danach entscheidet die Messung, nicht der Kalender.
+        ("2027-01-05T00:00", SETTLED, None),
+        ("2027-01-05T00:00", RUNNING, "blocked"),
+        ("2027-01-05T00:00", None, "blocked"),
+        # Teilweitergabe: Sperre endet nach der Schutzfrist, der Hinweis bleibt.
+        ("2027-01-15T23:00", RUNNING, "blocked"),
+        ("2027-01-16T00:00", RUNNING, "unsettled"),
+        ("2027-01-16T00:00", SETTLED, None),
+        # Kante aus dem Trainingsfenster gefallen: nichts mehr zu melden.
+        ("2027-03-01T00:00", [], None),
+    ],
+)
+def test_price_step_ends_with_the_measured_step(now, alignment, state):
+    """Neujahr 2027: +17 ct. „Morgen günstiger“ am 31.12. wäre falscher Rat."""
+    assert _price_step(now, alignment=alignment) == state
+    assert _price_step(now, alignment=alignment, regimes=()) is None
+
+
+@pytest.mark.parametrize(
+    ("origin", "state"),
+    [("2027-01-15T23:55", "blocked"), ("2027-01-16T00:00", "unsettled")],
+)
+def test_price_step_waits_for_a_model_that_knows_the_new_level(origin, state):
+    """Das Modell vom Vortag gilt weiter, hat die Frist aber nicht gesehen."""
+    assert _price_step("2027-01-16T09:00", model=origin, alignment=RUNNING) == state
+
+
+@pytest.mark.parametrize(
+    ("days", "stable", "blocked", "warned"),
+    [(6, False, True, False), (6, True, False, False), (20, False, False, True)],
+)
+def test_price_step_in_the_decision_follows_the_measurement(
+    settings, days, stable, blocked, warned
 ):
     row = a70._evidence_row()
     origin = dt.datetime.fromisoformat(str(row["origin"]).replace("Z", "+00:00"))
-    edge = origin - dt.timedelta(days=3, hours=model_after_hours)
+    edge = (origin - dt.timedelta(days=days)).isoformat()
+    row["regime_alignment"] = [
+        {"announced_local": edge, "aligned": True, "stable": stable}
+    ]
     settings = dataclasses.replace(
         settings,
         regimes=(
-            {
-                "announced_local": edge.isoformat(),
-                "status": "announced",
-                "announced_value": 17.0,
-            },
+            {"announced_local": edge, "status": "announced", "announced_value": 17.0},
         ),
     )
     a70._publish(settings, row)
     body = evaluate_decide(a70._live(settings), dict(a70.CITY_PARAMS))
     assert ("price_step" in body["blocking_reasons"]) is blocked
+    assert ("price_step_unsettled" in body["warnings"]) is warned
 
 
 def test_price_step_reaches_the_decision(settings):
@@ -979,6 +1130,42 @@ def test_failed_calibrated_pass_and_broken_archive_are_reported(tmp_path, monkey
     assert len(result["degraded"]) == 2
 
 
+def test_single_failed_decisions_end_the_run_as_partial(tmp_path, monkeypatch):
+    """Der Tag zählt weiter; die gescheiterte Uhrzeit steht im Bericht."""
+    from app.replay import _guarded
+
+    def broken(_when):
+        raise KeyError("x")
+
+    def fake_fold(*, origin, **_kwargs):
+        return _fold(
+            origin,
+            evidence=_evidence(origin.date().isoformat(), b5.CTX),
+            later_evidence=[_guarded(broken, origin + pd.Timedelta(hours=5))],
+        )
+
+    monkeypatch.setenv("TANKAPP_REPLAY_WORKERS", "1")
+    monkeypatch.setattr("app.replay.run_fold", fake_fold)
+    monkeypatch.setattr(replay_job, "run_fold", fake_fold, raising=False)
+    data = pd.DataFrame(
+        [{"timestamp": "2026-06-01T00:00Z", "station_id": "a", "price": 1.7}]
+    )
+    result = replay_job.run_replay_job(
+        b5._settings(tmp_path),
+        from_date="2026-07-01",
+        to_date="2026-07-02",
+        dataset=data,
+        settings_factory=b5._factory(data),
+        cfg=Config(),
+        calibrate=False,
+        today=dt.date(2026, 11, 29),
+    )
+    assert (result["days_ok"], result["evidence_written"]) == (2, 2)
+    assert result["degraded"] == ["2 Entscheidungen gescheitert"]
+    first = result["decision_errors"][0]
+    assert first["day"] == "2026-07-01" and first["error"].startswith("KeyError")
+
+
 def test_curve_that_misses_the_holdout_is_rejected_despite_a_bad_raw_model():
     """Besser als ein sehr schlechtes Rohmodell genügt nicht als Abnahme."""
     rng = np.random.default_rng(6)
@@ -1032,9 +1219,12 @@ def test_fit_follows_the_new_level_three_days_after_a_tax_step():
     aligned, model = median(-0.13, _edge("announced"))
     assert model["regime_alignment"][0]["aligned"] is True
     assert np.allclose(aligned, expected, atol=0.002, equal_nan=True)
-    assert model["residual_blocks"] == pytest.approx(
-        median(0.0, Config())[1]["residual_blocks"], abs=0.002, nan_ok=True
-    )
+    # Einziger Unterschied: Der Kantentag (vier Tage vor dem Lauf) fehlt.
+    blocks = model["residual_blocks"].copy()
+    reference = median(0.0, Config())[1]["residual_blocks"]
+    assert np.isnan(blocks[-4]).all() and np.isfinite(reference[-4]).any()
+    blocks[-4] = reference[-4]
+    assert blocks == pytest.approx(reference, abs=0.002, nan_ok=True)
 
 
 def test_curve_accepted_by_the_old_rule_is_not_activated_after_the_update():
@@ -1239,13 +1429,10 @@ def test_backfill_before_the_first_live_price_uses_the_archive(tmp_path, monkeyp
 
 
 def test_price_step_ignores_entries_that_are_not_tax_steps():
-    from app.gate_context import _BERLIN, price_step_transition
-
-    now = dt.datetime(2027, 1, 1, 9, 0, tzinfo=_BERLIN)
-    entry = {"announced_local": "2027-01-01T00:00", "announced_value": 5.0}
-    assert price_step_transition("e10", now, [entry]) is True
+    entry = {"announced_local": NEW_YEAR, "announced_value": 5.0}
+    assert _price_step("2027-01-01T09:00", regimes=[entry]) == "blocked"
     cap = {**entry, "kind": "price_cap"}
-    assert price_step_transition("e10", now, [cap]) is False
+    assert _price_step("2027-01-01T09:00", regimes=[cap]) is None
 
 
 def test_cohort_without_full_provenance_gets_no_early_artifact():
@@ -1303,7 +1490,8 @@ def test_alignment_never_reads_prices_after_the_origin():
     assert aligned.index.equals(price.index) and changed.index.equals(price.index)
     known = price.index < origin
     assert aligned[known].equals(changed[known])
-    assert np.allclose(aligned, 1.75)
+    assert np.allclose(aligned.dropna(), 1.75)
+    assert aligned.isna().sum() == 288  # nur der Kantentag
 
 
 def test_price_basis_switches_with_the_first_live_price(tmp_path, monkeypatch):

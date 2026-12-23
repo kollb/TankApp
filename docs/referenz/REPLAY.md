@@ -163,15 +163,23 @@ mit späterem `--first-day` fortsetzen. Bereits gespeicherte Tage zählen nie do
 `--record` mit `--synthetic` oder `--holdout` bleibt der Weg für einen
 übergebenen Bestand.
 
-- **Ein Ursprung je Tag** auf `TANKAPP_DECISION_HOUR` (Standard 12 Uhr). Der
-  Fold schneidet Historie und Live-Eingänge vor dem Ursprung; Preise danach
-  dienen nur der Abrechnung — kein Blick in die Zukunft.
+- **Ein Modell, vier Entscheidungen je Tag** (seit 0.92.1): Der Fit läuft um
+  08:00 Uhr mit den Preisen davor. Entschieden wird um 08:00, 13:00, 17:00 und
+  20:00 Uhr mit dem jeweils letzten Preis **vor** diesem Zeitpunkt, wie im
+  Betrieb (`app/replay_job.py::REPLAY_DECISION_HOURS`). Preise danach dienen
+  nur der Abrechnung. Bis 0.92.0 gab es nur 12:00 Uhr: Dort war die
+  Mittagserhöhung noch nicht im letzten bekannten Preis, und 30 von 30
+  synthetischen Tagen endeten mit „Jetzt tanken“.
 - **Abrechnung wie im Betrieb:** `app/replay.py::fold_evidence` liest den
   Ledger-Snapshot in-memory und verwendet dieselbe Station (bei Alternativen
-  die Alternativstation), dieselben Grenzen (Start − 30 min bis Ende + 60 min),
-  nur offene beobachtete Preise sowie dieselbe θ- und Gleichstandsregel wie
-  `_settle_one_snapshot`. Ohne Beobachtung innerhalb dieser Grenzen gibt es
-  keine Evidenz; ein beliebiger späterer Preis ersetzt sie nicht.
+  die Alternativstation) und dasselbe Ereignis wie `_settle_one_snapshot`.
+  Beide lesen es aus `app/decision_event.py`, demselben Modul wie P
+  ([Engine](ENGINE.md#ein-ereignis-für-p-und-abrechnung-seit-0921)). Eine
+  Meldung gilt 30 min weiter, eine Meldung ohne Preis (etwa „geschlossen“)
+  beendet sie. Das gilt auch für den Preis „jetzt“: Hat die Station um 19:50 Uhr
+  geschlossen, gibt es um 20:00 Uhr keine Empfehlung für sie. Ohne Preis im
+  Fenster gibt es keine Evidenz; ein beliebiger späterer Preis ersetzt sie
+  nicht.
 - **Gemessen wird die Tabellenaktion** (`action` im Snapshot, Shadow-Betrieb),
   nicht die durch M7 gesperrte Anzeige. Tage ohne Tabellenaktion bleiben
   `no_advice`; der Laufbericht zählt sie unter `skip_reasons` **und** nennt in
@@ -179,8 +187,8 @@ mit späterem `--first-day` fortsetzen. Bereits gespeicherte Tage zählen nie do
   `no_anchor`, `no_window`, `gray_zone` …). Ohne diese zweite Zählung bliebe
   „viele Tage `no_advice`“ eine Antwort ohne Ursache.
 - **Ablage:** `store["replay"]["settlements"]`, jede Zeile mit
-  `source="replay"` und `settlement_contract="minimum-open-slack-complete-v3"`.
-  Das Ende des Fensters einschließlich 60 Minuten Nachlauf muss vor dem letzten
+  `source="replay"` und `settlement_contract="decision-event-v4"`.
+  Das Ende des Fensters muss vor dem letzten
   Zeitstempel des übergebenen Bestands liegen; sonst wird der Fold mit
   `incomplete_settlement_window` ausgelassen. Dieser Zeitstempel ist keine
   Garantie für lückenlose Daten einzelner Stationen.
@@ -191,9 +199,18 @@ mit späterem `--first-day` fortsetzen. Bereits gespeicherte Tage zählen nie do
   nicht zum Gate und müssen bei Bedarf neu berechnet werden.
   `store["replay"]["runs"]` führt je Lauf einen knappen Bericht (Zeitraum,
   Tage, geschrieben/übersprungen, Aktionen, `skip_reasons`,
-  `decline_reasons`). Beide Bereiche sind gedeckelt (800 Zeilen, 50 Läufe):
+  `decline_reasons`). Beide Bereiche sind gedeckelt (2.400 Zeilen, 50 Läufe):
   Der Store hat eine harte 10-MB-Grenze, und ein Replay darf den Live-Ledger
-  nicht dorthin treiben.
+  nicht dorthin treiben. Eine Zeile trägt deshalb nur die Felder für Gate und
+  Nachprüfung (`REPLAY_SNAPSHOT_FIELDS`, 2,2 KB); 265 Tage × 4 Uhrzeiten ×
+  2 Kohorten belegen 4,7 MB. Beim Kürzen weichen zuerst Zeilen eines alten
+  Settlement-Vertrags.
+- **Güte je Uhrzeit:** `calibration_by_hour` stellt je Kohorte und Uhrzeit
+  vorhergesagt gegen eingetroffen, `decisions_by_hour` zählt die Aktionen.
+  Im Labor stehen beide unter „Details und Laufmeldungen“.
+- **Grauzone:** Zwischen 40 und 60 % entsteht kein Beleg. Die
+  Wahrscheinlichkeit wird im Schatten geprüft und steht unter
+  `gray_zone_shadow`.
 - **Wirkung:** `compute_advice_stats` zählt Live- und Replay-Zeilen über
   dieselbe Messdefinition (`gate_row_from`) **gemeinsam** ins Gate und weist
   die Aufteilung als `gate_n_live`/`gate_n_replay` aus. Tagebuch, Wallet und
@@ -233,13 +250,46 @@ nachrechnen“), Fortschritt unter `GET /api/v1/jobs`
 
 | Größe | Erwartung | Grundlage |
 |---|---|---|
-| `gate_n` in `raw` | höchstens 175 (ein Beleg je Tag), weniger bei Lücken | 8 von 8 synthetischen Tagen im November lieferten einen Beleg |
-| Belege in `pit_24h` | **unsicher**, frühestens ab etwa Mitte August. Bei 10–40 % der Tage wären es rund 15–50; die vorläufige Stufe braucht 30 | Synthetisch 1 von 8 Tagen (08.–15.11.) bis 41 % der Prüfungen. Bis Mitte August sperrt die bestätigte Kante vom 01.07. |
+| `gate_n` in `raw` | höchstens 700 (vier Belege je Tag), wirksam höchstens 175 Tage (`gate_n_effective`) | 120 von 120 synthetischen Entscheidungen an 30 Tagen lieferten einen Beleg |
+| Belege in `pit_24h` | **unsicher**, frühestens ab etwa Mitte August. Bei 10–40 % der Tage wären es rund 15–50 Tage mit je bis zu vier Belegen; die vorläufige Stufe braucht 30 Belege | Synthetisch 1 von 8 Tagen (08.–15.11.) bis 41 % der Prüfungen. Bis Mitte August sperrt die bestätigte Kante vom 01.07. |
 | `n_pit` je Station und Lauf | etwa 1700–2700, nötig sind 500 | synthetisch, 21 Tage Prüfzeitraum |
-| Laufzeit auf dem NAS | grob 10 h, mit zweitem Durchgang bis etwa 20 h | Der Lauf vom 06.12. brauchte 214 min für 63 gerechnete Tage (≈ 3,4 min je Tag); Fold-Fehler kosteten fast nichts. Synthetisch mit 4 Stationen auf 2 Kernen: 92 s je Tag |
+| Laufzeit auf dem NAS | grob 10 h, mit zweitem Durchgang bis etwa 20 h | Der Lauf vom 06.12. brauchte 214 min für 63 gerechnete Tage (≈ 3,4 min je Tag); Fold-Fehler kosteten fast nichts. Synthetisch mit 4 Stationen auf 2 Kernen: 92 s je Tag. Vier statt einer Entscheidung kosten rund 3 % mehr: Synthetisch entfielen 0,3 von 12,1 s je Tag auf alle vier Entscheidungen, der Rest auf Fit und Backtest |
 
 Das sind Schätzungen, keine Zusagen: Am echten Bestand ist der Lauf noch nicht
 gefahren.
+
+### Probelauf vor dem langen Lauf (seit 0.92.1)
+
+Der Betrieb rechnet das Modell einmal am Tag. Abends ist es Stunden alt, P wird
+aber gegen den aktuellen Preis gebildet. Auf 30 **synthetischen** Tagen lag P
+damit abends deutlich zu hoch:
+
+| Entscheidung | Modell von 08:00: P → eingetroffen | Modell zur selben Uhrzeit |
+|---|---|---|
+| 08:00 | 50 % → 42 % | – |
+| 13:00 | 82 % → 88 % | – |
+| 17:00 | 72 % → 57 % | 74 % → 83 % |
+| 20:00 | 71 % → 42 % | 49 % → 42 % |
+
+Der echte Markt kann sich anders verhalten; die Synthetik kennt keine
+Rückkehr zum üblichen Niveau. Trifft es zu, bleibt das Gate nach dem langen
+Lauf zu Recht geschlossen, und die Stunden wären umsonst. Deshalb zuerst
+30 Tage rechnen (auf dem NAS grob 2 bis 3,5 h):
+
+```bash
+docker exec -d "$APP" sh -c '
+  LOG=/data/runtime/jobs/replay-konsole.log
+  python3 -u data-tools/run_replay.py --backfill --first-day 2026-11-22 --last-day 2026-12-22 >"$LOG" 2>&1'
+```
+
+Danach im Labor unter „Details und Laufmeldungen“ die Zeile „Vorhergesagt →
+eingetroffen“ lesen. Maßgeblich ist die größere Abweichung von 17:00 und 20:00:
+
+| Abweichung | Nächster Schritt |
+|---|---|
+| bis 10 Punkte | Langen Lauf starten; die 30 Tage zählen nicht doppelt |
+| 10 bis 20 Punkte | Kann Zufall sein: Ein fehlerfreies Modell liegt bei 30 Tagen in 37 % der Fälle über 10 Punkten (simuliert). 30 weitere Tage davor rechnen (`--first-day 2026-10-23 --last-day 2026-11-22`) und beide Läufe mitteln; dann sind es 12 % |
+| über 20 Punkte | Zuerst das Modellalter lösen ([TODO](../planung/TODO.md#b55-modellalter-am-abend)). Bei einem fehlerfreien Modell kommt das in 2 % der Fälle vor |
 
 **Laufzeit und Platz.** Ein Fold fährt die volle Modellkette (Fit, Bootstrap,
 Backtest, Veröffentlichung), mit abgenommener Kurve zweimal. Deshalb läuft der Job im Hintergrund und der Knopf ist währenddessen gesperrt.

@@ -35,6 +35,11 @@ MIN_PIT_SAMPLES = 500
 # zwei Prozentpunkte fallen. Dieser Wert ist im Befund als Release-Gate genannt.
 MAX_PICP_DEGRADATION = 0.02
 TARGET_PICP = 0.95
+# Absolute Untergrenze derselben Abdeckung. Der Vergleich mit roh allein ließ
+# eine Kurve mit 77 % durch, wenn roh bei 67 % lag: besser, aber weit von 95 %.
+# 90 % ist derselbe Wert, den der Früh-Nachweis verlangt. Höher ginge nicht:
+# Aus 14 Lerntagen erreicht auch ein fehlerfreies Modell nur rund 92 %.
+MIN_CALIBRATED_PICP = 0.90
 # Ein Kalibrierungs-Plot ist erst dann aussagekräftig, wenn die Fehlergrenze
 # die Stichprobengröße berücksichtigt. Die 2-pp-Untergrenze schützt zugleich
 # die äußeren 2,5-%-Quantile vor einer scheinpräzisen 1/1000-Aussage.
@@ -49,7 +54,8 @@ QUANTILE_LEVELS = (0.025, 0.10, 0.50, 0.90, 0.975)
 # müssen einzeln in ihr Tagesblock-Band. Die 2,5-%-Flanken stehen dagegen auf
 # wenigen Beobachtungen je Tag; ein einzelner Flankenpunkt knapp neben dem Band
 # darf eine im Holdout bessere Kurve nicht verwerfen. Für sie gilt der
-# gemeinsame Intervallnachweis (PICP95 ≥ roh − ``MAX_PICP_DEGRADATION``) und,
+# gemeinsame Intervallnachweis (PICP95 ≥ roh − ``MAX_PICP_DEGRADATION`` und
+# ≥ ``MIN_CALIBRATED_PICP``) und,
 # falls eine Flanke ihr Band verlässt, zusätzlich ein im Holdout **sinkender**
 # integrierter Brier-Score (``holdout_brier``).
 INNER_QUANTILES = (0.10, 0.50, 0.90)
@@ -171,10 +177,12 @@ def _inverse_cdf(probabilities: np.ndarray, spec: dict[str, Any]) -> np.ndarray:
     """H⁻¹(p), mit wohldefiniertem Verhalten auf flachen empirischen Stufen."""
     levels = np.asarray(spec["levels"], dtype=float)
     cdf = np.asarray(spec["cdf"], dtype=float)
-    # np.interp akzeptiert doppelte x nicht als echte Inverse. Auf einer
-    # horizontalen CDF-Stufe ist das rechte Ende die konservative Wahl: Ein
-    # kleiner kalibrierter Rang nutzt nie einen höheren Roh-Quantilrang.
-    # Für jedes eindeutige CDF-Niveau die letzte Stütze nehmen.
+    # np.interp akzeptiert doppelte x nicht als echte Inverse. Je CDF-Niveau
+    # gilt deshalb die letzte Stütze, also das rechte Ende einer flachen Stufe
+    # und damit der **höhere** Roh-Quantilrang. Das ist eine Festlegung, keine
+    # konservative Wahl: Oben wird das Intervall dadurch weiter, unten enger.
+    # In der Stufe lag kein PIT der Lernmenge, die Daten trennen die Enden
+    # nicht. Ob das Intervall reicht, prüft die Abnahme (``picp_ok``).
     unique_cdf = np.unique(cdf)
     unique_levels = np.array(
         [levels[np.flatnonzero(cdf == value)[-1]] for value in unique_cdf]
@@ -363,7 +371,7 @@ def assess_candidate(
     *,
     min_samples: int = MIN_PIT_SAMPLES,
 ) -> dict[str, Any]:
-    """Zeitlich getrennte Kandidatenkurve inklusive 2-pp-PICP-Release-Gate.
+    """Zeitlich getrennte Kandidatenkurve inklusive PICP-Release-Gate.
 
     Bei vorhandenen Origins werden die früheren zwei Drittel zum Lernen und
     das letzte Drittel ausschließlich zur Abnahme verwendet. Ohne Origins
@@ -449,6 +457,7 @@ def assess_candidate(
         # Mehr als das Soll zu fordern verböte jede Korrektur eines zu breiten
         # Rohbands: Wer 100 % abdeckt, muss auf 95 % fallen dürfen.
         and calibrated_picp >= min(raw_picp, TARGET_PICP) - MAX_PICP_DEGRADATION
+        and calibrated_picp >= MIN_CALIBRATED_PICP
     )
     raw_brier = holdout_brier(test)
     calibrated_brier = holdout_brier(test, candidate)
@@ -478,6 +487,7 @@ def assess_candidate(
                 "raw_picp95": raw_picp,
                 "calibrated_picp95": calibrated_picp,
                 "max_picp_degradation_pp": int(MAX_PICP_DEGRADATION * 100),
+                "min_calibrated_picp95": MIN_CALIBRATED_PICP,
                 "quantiles_in_target_band": not failed_quantiles,
                 # Welche Quantile ihr Band verlassen haben — leer heißt „alle
                 # fünf im Band“. Eine Flanke darf hier stehen, ohne die Kurve
@@ -515,7 +525,11 @@ def _current_acceptance(spec: Any) -> bool:
     Kohorte zuschreiben.
     """
     checks = spec.get("validation") if isinstance(spec, dict) else None
-    return isinstance(checks, dict) and checks.get("holdout_skill_proven") is True
+    if not isinstance(checks, dict) or checks.get("holdout_skill_proven") is not True:
+        return False
+    # Auch Kurven, die vor der absoluten Untergrenze abgenommen wurden.
+    coverage = checks.get("calibrated_picp95")
+    return isinstance(coverage, (int, float)) and coverage >= MIN_CALIBRATED_PICP
 
 
 def candidate_accepted(candidate: Any) -> bool:

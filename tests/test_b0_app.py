@@ -127,7 +127,7 @@ def test_backtest_payload_traegt_die_messgrundlagen_und_ueberlebt_den_cache(
     observations, cfg, tmp_path
 ):
     # Schema 10 (0.92.0): Niveaustufen bereinigt, Steuerkanten angeglichen.
-    assert backtest_cache.CACHE_SCHEMA_VERSION == 10
+    assert backtest_cache.CACHE_SCHEMA_VERSION == 11
     assert {
         "pit",
         "regime_breaks_in_window",
@@ -194,7 +194,7 @@ def test_backtest_payload_traegt_die_messgrundlagen_und_ueberlebt_den_cache(
     ):
         assert hit[field] == fresh[field], field
     stored = json.loads(next(cache_dir.glob("e10-*.json")).read_text(encoding="utf-8"))
-    assert stored["cache_schema"] == 10
+    assert stored["cache_schema"] == 11
     assert "pit" in stored["payload"] and "regime_breaks_in_window" in stored["payload"]
 
 

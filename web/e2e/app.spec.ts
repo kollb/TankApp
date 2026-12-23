@@ -115,7 +115,8 @@ test("the reached sample stays open until skill and regime checks pass", async (
   await expect(progress).toContainText("Stichprobe erreicht. Brier-Skill noch nicht nachgewiesen (Intervall enthält 0).");
   await expect(progress).not.toContainText("Bereit");
   const checklist = page.locator(".release-checklist");
-  await expect(checklist.locator("tbody tr")).toHaveCount(7);
+  await expect(checklist.locator("tbody tr")).toHaveCount(8);
+  await expect(checklist.getByRole("row", { name: /Steuerkante.*Ja/ })).toBeVisible();
   const skillRow = checklist.getByRole("row", { name: /Brier-Skill.*Nein/ });
   await expect(skillRow).toContainText("Δ 0,01 · Intervall -0,02 … 0,04");
   await expect(skillRow).toContainText("Unsicherheit reicht bis +0,04; erst komplett unter 0 ist frei.");

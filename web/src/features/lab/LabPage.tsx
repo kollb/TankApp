@@ -264,7 +264,7 @@ export function LabPage({
     tie: hasLiveSummaryCounts ? (num(live.ties) ?? 0) : diaryEntries.filter((e) => e.outcome === "tie").length,
     void: hasLiveSummaryCounts
       ? (num(live.n_void ?? live.voids) ?? 0)
-      : diaryEntries.filter((e) => e.outcome === "void" || !e.outcome).length,
+      : diaryEntries.filter((e) => (e.outcome === "void" && e.void_reason !== "gray_zone") || !e.outcome).length,
   };
 
   const selectedStationStats =

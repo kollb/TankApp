@@ -50,7 +50,11 @@ export function buildReleaseChecks(
   const regimePending = hasReasons && reasons.includes("regime_check_pending");
   const regimeStatus = hasReasons ? !regimePending : null;
   const warnings = decision?.warnings;
-  const regimeHint = Array.isArray(warnings) && warnings.includes("regime_scenario_pending");
+  const hasWarning = (code: string) => Array.isArray(warnings) && warnings.includes(code);
+  const regimeHint = hasWarning("regime_scenario_pending");
+  // Steuerkante: eigener Sperrgrund, unabhängig von der Statistik.
+  const priceStepPending = hasReasons && reasons.includes("price_step");
+  const priceStepHint = hasWarning("price_step_unsettled");
   // Steigung und Niveau sind zwei Nachweise: Eine passende Steigung bei
   // verschobenem Mittel ist keine verlässliche Wahrscheinlichkeit.
   const slopeOkLevelOff = live?.gate_reliability_ok === true && live.gate_bias_ok === false;
@@ -134,12 +138,28 @@ export function buildReleaseChecks(
             : "Keine Regime-Sperre.",
     },
     {
+      id: "price_step",
+      label: "Steuerkante",
+      source: "Sperrgrund price_step der aktuellen Entscheidung",
+      passed: hasReasons ? !priceStepPending : null,
+      ...(priceStepHint && !priceStepPending ? { partial: true } : {}),
+      detail: !hasReasons
+        ? "Status nicht verfügbar."
+        : priceStepPending
+          ? "Steueränderung: Keine Empfehlung, bis das neue Preisniveau drei Tage stabil ist, längstens 15 Tage nach dem Stichtag."
+          : priceStepHint
+            ? "Hinweis: Die Steueränderung kam nur teilweise oder nicht stabil im Preis an. Das Modell rechnet mit dem gemessenen Niveau. Sperrt nicht."
+            : "Keine Steuerkante.",
+    },
+    {
       id: "release",
       label: "Freigabe",
       source: "release_ready-Status",
       passed: boolCheck(live?.release_ready),
-      ...(early ? { partial: true } : {}),
-      detail: early
+      ...(early || (live?.release_ready === true && priceStepPending) ? { partial: true } : {}),
+      detail: live?.release_ready === true && priceStepPending
+        ? "Statistisch freigegeben. Empfehlungen pausieren wegen der Steueränderung."
+        : early
         ? "Vorläufig freigegeben. Die volle Freigabe braucht ein Brier-Intervall komplett unter 0."
         : live?.release_ready === true
         ? "Freigegeben."

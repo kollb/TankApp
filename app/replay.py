@@ -36,6 +36,7 @@ import math
 import shutil
 import traceback
 from dataclasses import dataclass, field, replace
+from functools import partial
 from pathlib import Path
 from typing import Any, Callable
 
@@ -118,6 +119,10 @@ class ReplayFold:
     # (``calibration_mode=pit_24h``) — eigene Kohorte, nie mit ``evidence``
     # gemittelt.
     evidence_calibrated: dict[str, Any] | None = None
+    # Spätere Entscheidungen desselben Tages auf demselben Fit
+    # (``run_fold(later_decisions=…)``). ``evidence`` ist die erste.
+    later_evidence: list[dict[str, Any]] = field(default_factory=list)
+    later_evidence_calibrated: list[dict[str, Any]] = field(default_factory=list)
     calibration_note: str | None = None
     research: dict[str, Any] | None = None
     error: str | None = None
@@ -127,19 +132,32 @@ class ReplayFold:
     skip_reason: str | None = None
     skip_detail: str | None = None
 
+    def raw_evidence(self) -> list[dict[str, Any]]:
+        """Alle Entscheidungen des Tages ohne Kurve, in Tagesreihenfolge."""
+        return [self.evidence or {}, *self.later_evidence]
+
+    def calibrated_evidence(self) -> list[dict[str, Any]]:
+        """Alle Entscheidungen des Tages aus dem kalibrierten Durchgang."""
+        first = [self.evidence_calibrated] if self.evidence_calibrated else []
+        return [*first, *self.later_evidence_calibrated]
+
     def as_dict(self) -> dict[str, Any]:
         out = {
             key: value
             for key, value in self.__dict__.items()
-            if key not in ("pit_values", "evidence", "evidence_calibrated")
+            if key != "pit_values" and "evidence" not in key
         }
         out["pit_values"] = list(self.pit_values)
+
+        def without_snapshot(proof: dict[str, Any]) -> dict[str, Any]:
+            return {key: value for key, value in proof.items() if key != "snapshot"}
+
         for name in ("evidence", "evidence_calibrated"):
-            proof = getattr(self, name)
-            if proof:
-                out[name] = {
-                    key: value for key, value in proof.items() if key != "snapshot"
-                }
+            if proof := getattr(self, name):
+                out[name] = without_snapshot(proof)
+        for name in ("later_evidence", "later_evidence_calibrated"):
+            if proofs := getattr(self, name):
+                out[name] = [without_snapshot(proof) for proof in proofs]
         return out
 
 
@@ -592,14 +610,22 @@ def synthetic_holdout(
     return pd.concat(rows, ignore_index=True)
 
 
+def _reported_open(status: pd.Series) -> pd.Series:
+    """Offen gemeldet? Leerer Status gilt wie in ``engine/data.py`` als offen."""
+    text = status.fillna("open").astype(str).str.strip().str.lower()
+    return text.isin(("open", ""))
+
+
 def _settlement_truth(dataset: pd.DataFrame, station: str) -> pd.Series:
-    """Beobachtete offene Preise für die nachträgliche Settlement-Abrechnung."""
+    """Beobachtungen einer Station für die nachträgliche Abrechnung.
+
+    Nicht offene Meldungen bleiben als ``NaN`` stehen: Sie sind kein Preis,
+    beenden aber die Gültigkeit des vorherigen (``decision_event``).
+    """
     if "status" not in dataset.columns:
         return pd.Series(dtype=float, index=pd.DatetimeIndex([], tz="UTC"))
-    selected = dataset.loc[
-        (dataset["station_id"] == station) & (dataset["status"] == "open")
-    ].set_index("timestamp")
-    return selected["price"]
+    selected = dataset.loc[dataset["station_id"] == station].set_index("timestamp")
+    return selected["price"].where(_reported_open(selected["status"]))
 
 
 def fold_evidence(
@@ -614,89 +640,105 @@ def fold_evidence(
     Der Snapshot trägt die **Tabellenaktion** (``action``) und die
     Verteilungs-P (``p_correct``/``p_source``), also genau das, was im
     Shadow-Betrieb gemessen wird. Die Realisierung kommt aus den
-    historischen Preisen im Settlement-Fenster inklusive Slack — der Replay
-    braucht dafür keinen InfluxDB-Lesezugriff zur Abrechnungszeit.
+    historischen Preisen — der Replay braucht dafür keinen
+    InfluxDB-Lesezugriff zur Abrechnungszeit.
 
-    Abrechnungsregeln sind dieselben wie im Live-Settlement
-    (``app/feedback.py::_settle_one_snapshot``, θ = 1 ct/L, gleiche
-    Gleichstandsregel): Nur so sind Replay- und Live-Zeilen im Gate
-    vergleichbar.
+    Zeitraum, Station und Schwelle legt ``app/decision_event.py`` fest,
+    dieselbe Stelle wie im Live-Settlement
+    (``app/feedback.py::_settle_one_snapshot``): Nur so sind Replay- und
+    Live-Zeilen im Gate vergleichbar.
     """
-    from .feedback import (
-        WAIT_SLACK_AFTER_MINUTES,
-        WAIT_SLACK_BEFORE_MINUTES,
-        _finite_price,
-        _parse_ts,
-    )
-    from .outcomes import symmetric_threshold_outcome, threshold_outcome
+    from .decision_event import shadow_view
+    from .feedback import _parse_ts, snapshot_calibration_state
 
     newest = snapshot
     if not isinstance(newest, dict) or not newest.get("emitted_at"):
-        return {"reason": "no_snapshot"}
+        return {"reason": "no_snapshot", "decided_at": origin.isoformat()}
     stamped = _parse_ts(newest.get("emitted_at"))
     if stamped is None or abs((stamped - origin.to_pydatetime()).total_seconds()) > 60:
         # Die 30-Minuten-Kollapsregel hat keinen neuen Snapshot geschrieben —
         # derselbe Tag zweimal zu zählen wäre doppelte Evidenz.
-        return {"reason": "collapsed"}
-    action = newest.get("action")
-    if action == "no_advice":
+        return {"reason": "collapsed", "decided_at": origin.isoformat()}
+    head = {
+        "action": newest.get("action"),
+        "decided_at": origin.isoformat(),
+        "calibration_mode": snapshot_calibration_state(newest),
+    }
+    if newest.get("action") == "no_advice":
+        declined = {**head, "decline_reason": newest.get("decline_reason")}
+        shadow = shadow_view(newest)
+        if shadow is None:
+            return {**declined, "reason": "no_advice"}
+        # Grauzone: kein Beleg für das Gate, aber eine prüfbare Aussage.
         return {
-            "reason": "no_advice",
-            "action": action,
-            "decline_reason": newest.get("decline_reason"),
+            **declined,
+            "reason": "gray_zone",
+            "shadow": {
+                "p": shadow["shadow_p_wait"],
+                **_settle_observed(shadow, truth_by_station, observed_through),
+            },
         }
-    # Live-Settlement bewertet bei einer Alternative deren Station; nie die
-    # eigene Station als stillen Ersatz verwenden.
-    station_id = (
-        newest.get("alt_station_id")
-        if action == "refuel_elsewhere"
-        else newest.get("station_id")
+    settled = _settle_observed(newest, truth_by_station, observed_through)
+    if "reason" in settled:
+        return {**head, **settled}
+    return {**head, "snapshot": newest, **settled}
+
+
+def _settle_observed(
+    snapshot: dict[str, Any],
+    truth_by_station: dict[str, pd.Series],
+    observed_through: pd.Timestamp | None,
+) -> dict[str, Any]:
+    """Abrechnung eines Snapshots gegen die Historie — oder ``{"reason": …}``."""
+    from .decision_event import (
+        event_outcome,
+        event_station,
+        event_window,
+        realized_price,
     )
+    from .feedback import _finite_price, _parse_ts
+
+    action = snapshot.get("action")
+    if action not in ("wait", "refuel_now", "refuel_elsewhere"):
+        return {"reason": f"unknown_action:{action}"}
+    station_id = event_station(snapshot)
     if not station_id:
-        return {"reason": "no_station", "action": action}
-    truth = truth_by_station.get(str(station_id))
+        return {"reason": "no_station"}
+    truth = truth_by_station.get(station_id)
     if truth is None or truth.empty:
-        return {"reason": "no_truth", "action": action}
-    start = _parse_ts(newest.get("window_start"))
-    end = _parse_ts(newest.get("window_end"))
-    if start is None or end is None or end < start:
-        return {"reason": "no_window", "action": action}
-    # Dieselben Zeitgrenzen wie das Live-Settlement, aber kein beliebiger
-    # Fallback auf den Rest des Tages bei einer Lücke.
-    lo = start - pd.Timedelta(minutes=WAIT_SLACK_BEFORE_MINUTES)
-    hi = end + pd.Timedelta(minutes=WAIT_SLACK_AFTER_MINUTES)
+        return {"reason": "no_truth"}
+    event = event_window(snapshot, _parse_ts)
+    if event is None:
+        return {"reason": "no_window"}
+    start, end = event
     # Ein abgeschnittener Export darf nicht als vollständiges Fenster gelten:
     # sonst kann ein späterer Preis fehlen und die Gate-Evidenz verzerrt sein.
     # Der letzte Zeitstempel ist nur eine konservative Untergrenze der
     # Datenreichweite, kein Beweis für Lückenfreiheit einzelner Stationen.
-    if observed_through is None or pd.isna(observed_through) or observed_through < hi:
-        return {"reason": "incomplete_settlement_window", "action": action}
-    window = truth.loc[(truth.index >= lo) & (truth.index <= hi)]
-    prices = [_finite_price(value) for value in window]
-    prices = [value for value in prices if value is not None]
-    if not prices:
-        return {"reason": "no_realized_price", "action": action}
-    anchor_value = _finite_price(newest.get("price_now"))
+    if observed_through is None or pd.isna(observed_through) or observed_through < end:
+        return {"reason": "incomplete_settlement_window"}
+    near = truth.loc[
+        (truth.index >= start - pd.Timedelta(hours=1)) & (truth.index <= end)
+    ]
+    prices = ((stamp, _finite_price(value)) for stamp, value in near.items())
+    p_real = realized_price(
+        action,
+        [(stamp.to_pydatetime(), price, price is not None) for stamp, price in prices],
+        start,
+        end,
+    )
+    if p_real is None:
+        return {"reason": "no_realized_price"}
+    anchor_value = _finite_price(snapshot.get("price_now"))
     if anchor_value is None:
-        return {"reason": "no_emit_price", "action": action}
-    p_real = min(prices)
-    saving = anchor_value - p_real
-    theta = 0.01
-    if action == "wait":
-        outcome = symmetric_threshold_outcome(saving, theta)
-    elif action == "refuel_now":
-        outcome = threshold_outcome(saving, theta, positive_is_win=False)
-    elif action == "refuel_elsewhere":
-        outcome = symmetric_threshold_outcome(saving, theta)
-    else:
-        return {"reason": f"unknown_action:{action}", "action": action}
+        return {"reason": "no_emit_price"}
+    scored = event_outcome(action, anchor_value, p_real, snapshot=snapshot)
+    assert scored is not None  # Aktion oben geprüft
     return {
-        "snapshot": newest,
-        "action": action,
         "p_realized": round(p_real, 3),
         "p_emit": round(anchor_value, 3),
-        "saving_ct": round(saving * 100.0, 2),
-        "outcome": outcome,
+        "saving_ct": round((anchor_value - p_real) * 100.0, 2),
+        "outcome": scored[0],
     }
 
 
@@ -725,6 +767,7 @@ def run_fold(
     _prepared_dataset: bool = False,
     _backtest_cache_dir: Path | None = None,
     calibrated_pass: bool = False,
+    later_decisions: tuple[pd.Timestamp, ...] = (),
 ) -> ReplayFold:
     """Ein Fold: echte Produktionskette ab ``origin`` + Bewertung.
 
@@ -739,9 +782,14 @@ def run_fold(
     keinen Vorgänger und bliebe deshalb für immer ``raw``. Der Kandidat
     entsteht im Backtest ausschließlich aus Daten vor dem Ursprung — der
     zweite Durchgang sieht also nichts, was live unbekannt gewesen wäre.
+
+    ``later_decisions`` sind weitere Entscheidungszeitpunkte desselben Tages.
+    Sie nutzen die Veröffentlichung vom ``origin`` und den Preis, der zu ihrer
+    Zeit bekannt war. Das kostet je Zeitpunkt nur die Entscheidung, keinen
+    neuen Fit, und entspricht dem Betrieb: Dort läuft der Modelljob einmal am
+    Tag, entschieden wird den ganzen Tag über.
     """
     from app.data import LiveData, publication
-    from app.decide import evaluate_decide
     from app.refresh import refresh
 
     workdir.mkdir(parents=True, exist_ok=True)
@@ -749,6 +797,11 @@ def run_fold(
         dataset = dataset.copy()
         dataset["timestamp"] = pd.to_datetime(dataset["timestamp"], utc=True)
         dataset = dataset.sort_values("timestamp", kind="stable")
+    # Meldungen ohne Preis (Station geschlossen) beenden die Gültigkeit des
+    # letzten Preises: in der Abrechnung und beim Preis „jetzt“. Das Training
+    # kennt sie nicht.
+    observed = dataset
+    dataset = dataset.loc[dataset["price"].notna()]
     before = dataset.loc[dataset["timestamp"] < origin]
     after = dataset.loc[dataset["timestamp"] >= origin]
     stations = sorted(before["station_id"].unique())
@@ -856,10 +909,11 @@ def run_fold(
         for station in stations:
             part = after.loc[after["station_id"] == station].set_index("timestamp")
             truth_by_station[station] = part["price"].astype(float)
-            # Settlement benutzt wie live nur offene Beobachtungen und kann
-            # den 30-Minuten-Slack vor dem Ursprung umfassen. Diese Werte
-            # fließen ausschließlich in die nachträgliche Abrechnung.
-            settlement_truth[station] = _settlement_truth(dataset, station)
+            # Settlement benutzt wie live nur offene Beobachtungen. Ein Preis
+            # von kurz vor dem Fenster gilt darin weiter, deshalb reicht der
+            # Bestand hinter den Ursprung zurück. Diese Werte fließen
+            # ausschließlich in die nachträgliche Abrechnung.
+            settlement_truth[station] = _settlement_truth(observed, station)
         per_station_scores: list[tuple[str, dict[str, Any]]] = []
         for row in published.get("forecasts", []):
             if str(row.get("fuel") or "").lower() != fuel:
@@ -876,35 +930,18 @@ def run_fold(
             scores = quantile_scores(frame, truth)
             per_station_scores.append((str(row.get("station_id")), scores))
 
-        def _query(_cfg, flux):
-            rows_out = []
-            for station in stations:
-                part = before.loc[before["station_id"] == station]
-                if part.empty:
-                    continue
-                last = part.iloc[-1]
-                rows_out.append(
-                    {
-                        "_time": str(last["timestamp"]),
-                        "city": str(last.get("city") or "Replay-Stadt"),
-                        "station_id": station,
-                        "station": str(last.get("station_name") or station),
-                        "status": str(last.get("status") or "open"),
-                        fuel: str(last["price"]),
-                    },
-                )
-            return rows_out
+        def query_at(when: pd.Timestamp) -> Callable[..., list]:
+            return partial(_last_prices, observed, stations, when, fuel)
 
-        live = LiveData(
-            settings,
-            query=_query,
-            clock=lambda: origin.to_pydatetime(),
-        )
         if research_callback is not None:
             # Die Forschung erhält den exakt selben einmal gefitteten Stand;
             # sie läuft vor jedem Ledger-Schreibvorgang ausschließlich in Scratch.
             fold.research = research_callback(
-                live=live,
+                live=LiveData(
+                    settings,
+                    query=query_at(origin),
+                    clock=lambda: origin.to_pydatetime(),
+                ),
                 publication=published,
                 params=dict(params or DECISION_PARAMS),
                 origin=origin,
@@ -916,16 +953,8 @@ def run_fold(
         # 90-Tage-Retention lagert historische Tage beim Speichern aus, auf
         # der Platte wäre der Tagesbeweis nach dem Lauf nicht mehr da.
         phase = "decide"
-        captured: dict[str, Any] = {}
-        decision = evaluate_decide(
-            live,
-            dict(params or DECISION_PARAMS),
-            # Der Snapshot selbst wird festgehalten, nicht der Store: Die
-            # Retention archiviert alte Episoden beim Speichern aus dem
-            # Store-Dict — der Snapshot-Knoten bleibt dabei erhalten.
-            on_snapshot=lambda _store, ep: captured.update(
-                snapshot=(ep or {}).get("last_snapshot") or captured.get("snapshot")
-            ),
+        decision, snapshot = _decide_at(
+            settings, query_at(origin), origin, dict(params or DECISION_PARAMS)
         )
         primary = decision.get("primary") or {}
         fold.action = primary.get("action")
@@ -984,11 +1013,9 @@ def run_fold(
         store = load_store(settings)
         # A21-B5.4: Der Tagesbeweis wird **vor** der Bewertung des Gates
         # abgeleitet — er beschreibt den Snapshot, nicht das Verdict.
+        observed_through = dataset["timestamp"].max()
         fold.evidence = fold_evidence(
-            captured.get("snapshot"),
-            origin,
-            settlement_truth,
-            observed_through=dataset["timestamp"].max(),
+            snapshot, origin, settlement_truth, observed_through=observed_through
         )
         # P(correct) muss zur tatsächlich abgerechneten Aktion, Station,
         # Fenster- und Schwellenregel gehören. Fehlende Evidenz darf keinen
@@ -998,6 +1025,20 @@ def run_fold(
         legacy = legacy_mixed_verdict(store)
         fold.gate_legacy_calibrated = legacy.get("calibrated")
         fold.gate_legacy_n = legacy.get("gate_n")
+
+        def evidence_at(when: pd.Timestamp) -> dict[str, Any]:
+            # Eigenes Tagebuch je Zeitpunkt: Sonst schluckte die Kollapsregel
+            # eine wiederholte Ablehnung, und die Hysterese koppelte
+            # Entscheidungen, die Stunden auseinanderliegen.
+            shutil.rmtree(settings.runtime / "feedback", ignore_errors=True)
+            _, taken = _decide_at(
+                settings, query_at(when), when, dict(params or DECISION_PARAMS)
+            )
+            return fold_evidence(
+                taken, when, settlement_truth, observed_through=observed_through
+            )
+
+        fold.later_evidence = [_guarded(evidence_at, when) for when in later_decisions]
     except ReplayDaySkipped as skipped:
         fold.skip_reason = skipped.reason
         fold.skip_detail = skipped.detail
@@ -1009,43 +1050,105 @@ def run_fold(
     if calibrated_pass:
         # Scheitert nur dieser Zusatz, bleibt der rohe Tagesbeweis gültig.
         try:
-            fold.evidence_calibrated, fold.calibration_note = _calibrated_evidence(
-                settings=settings,
+            fold.calibration_note, calibrated = _calibrated_evidence(
                 run_refresh=run_refresh,
                 published=published,
-                query=_query,
-                params=dict(params or DECISION_PARAMS),
-                origin=origin,
-                settlement_truth=settlement_truth,
-                observed_through=dataset["timestamp"].max(),
+                evidence_at=evidence_at,
+                times=(origin, *later_decisions),
                 fuel=fuel,
             )
+            if calibrated:
+                fold.evidence_calibrated, *fold.later_evidence_calibrated = calibrated
         except Exception as exc:
             fold.calibration_note = f"calibrated_pass_failed: {type(exc).__name__}"
             fold.error_detail = error_detail(exc, "calibrated_pass")
     return fold
 
 
-def _calibrated_evidence(
-    *,
-    settings,
-    run_refresh: Callable[[], None],
-    published: dict[str, Any],
-    query: Callable[..., list],
-    params: dict[str, Any],
-    origin: pd.Timestamp,
-    settlement_truth: dict[str, pd.Series],
-    observed_through: pd.Timestamp | None,
+def _last_prices(
+    dataset: pd.DataFrame,
+    stations: list[str],
+    when: pd.Timestamp,
     fuel: str,
-) -> tuple[dict[str, Any] | None, str]:
-    """Zweiter Durchgang mit der eben abgenommenen Kurve → Tagesbeweis ``pit_24h``.
+    _cfg: Any = None,
+    _flux: Any = None,
+) -> list[dict[str, str]]:
+    """Letzte Meldung je Station **vor** ``when`` — der Live-Preis von damals.
 
-    Rückgabe ``(evidence, note)``. Trägt die gewählte Station danach keine
-    aktive Kurve, gibt es keinen zweiten Beweis: Er wäre ein Duplikat des
-    rohen Tages.
+    Die letzte Meldung, nicht der letzte Preis: Hat die Station um 19:50 Uhr
+    geschlossen, gibt es um 20:00 Uhr wie im Betrieb keinen Preis und damit
+    keine Empfehlung für sie.
     """
+    known = dataset.loc[dataset["timestamp"] < when]
+    newest = known.drop_duplicates("station_id", keep="last").set_index("station_id")
+    rows = []
+    for station in stations:
+        if station not in newest.index:
+            continue
+        last = newest.loc[station]
+        status = last.get("status")
+        rows.append(
+            {
+                "_time": str(last["timestamp"]),
+                "city": str(last.get("city") or "Replay-Stadt"),
+                "station_id": station,
+                "station": str(last.get("station_name") or station),
+                "status": "open" if pd.isna(status) else str(status) or "open",
+                fuel: "" if pd.isna(last["price"]) else str(last["price"]),
+            },
+        )
+    return rows
+
+
+def _decide_at(
+    settings, query: Callable[..., list], when: pd.Timestamp, params: dict[str, Any]
+) -> tuple[dict[str, Any], dict[str, Any] | None]:
+    """Produktionsentscheidung zum Zeitpunkt ``when`` samt Ledger-Snapshot."""
     from app.data import LiveData
     from app.decide import evaluate_decide
+
+    captured: dict[str, Any] = {}
+    decision = evaluate_decide(
+        LiveData(settings, query=query, clock=lambda: when.to_pydatetime()),
+        params,
+        # Der Snapshot selbst wird festgehalten, nicht der Store: Die
+        # Retention archiviert alte Episoden beim Speichern aus dem
+        # Store-Dict — der Snapshot-Knoten bleibt dabei erhalten.
+        on_snapshot=lambda _store, ep: captured.update(
+            snapshot=(ep or {}).get("last_snapshot") or captured.get("snapshot")
+        ),
+    )
+    return decision, captured.get("snapshot")
+
+
+def _guarded(
+    evidence_at: Callable[[pd.Timestamp], dict[str, Any]], when: pd.Timestamp
+) -> dict[str, Any]:
+    """Scheitert ein späterer Zeitpunkt, bleiben die übrigen des Tages gültig."""
+    try:
+        return evidence_at(when)
+    except Exception as exc:
+        return {
+            "reason": "decision_error",
+            "decided_at": when.isoformat(),
+            "detail": error_detail(exc, "decide"),
+        }
+
+
+def _calibrated_evidence(
+    *,
+    run_refresh: Callable[[], None],
+    published: dict[str, Any],
+    evidence_at: Callable[[pd.Timestamp], dict[str, Any]],
+    times: tuple[pd.Timestamp, ...],
+    fuel: str,
+) -> tuple[str, list[dict[str, Any]]]:
+    """Zweiter Durchgang mit der eben abgenommenen Kurve → Kohorte ``pit_24h``.
+
+    Rückgabe ``(note, evidence)``. Trägt die gewählte Station zu einem
+    Zeitpunkt keine aktive Kurve, gibt es dort keinen zweiten Beweis: Er wäre
+    ein Duplikat des rohen.
+    """
     from engine.calibration import candidate_accepted
 
     if not any(
@@ -1053,28 +1156,14 @@ def _calibrated_evidence(
         for row in published.get("forecasts") or []
         if str(row.get("fuel") or "").lower() == fuel.lower()
     ):
-        return None, "no_accepted_candidate"
+        return "no_accepted_candidate", []
     run_refresh()
-    # Eigenes Tagebuch: Sonst schluckte die 30-Minuten-Kollapsregel den
-    # zweiten Snapshot desselben Zeitpunkts.
-    shutil.rmtree(settings.runtime / "feedback", ignore_errors=True)
-    live = LiveData(settings, query=query, clock=lambda: origin.to_pydatetime())
-    captured: dict[str, Any] = {}
-    evaluate_decide(
-        live,
-        params,
-        on_snapshot=lambda _store, ep: captured.update(
-            snapshot=(ep or {}).get("last_snapshot") or captured.get("snapshot")
-        ),
-    )
-    snapshot = captured.get("snapshot")
-    context = (snapshot or {}).get("gate_context") or {}
-    if context.get("calibration_mode") != "pit_24h":
-        return None, "station_not_calibrated"
-    evidence = fold_evidence(
-        snapshot, origin, settlement_truth, observed_through=observed_through
-    )
-    return evidence, "pit_24h"
+    rows = [evidence_at(times[0])]
+    rows += [_guarded(evidence_at, when) for when in times[1:]]
+    kept = [row for row in rows if row.get("calibration_mode") == "pit_24h"]
+    # Gescheiterte Zeitpunkte tragen keinen Beleg, stehen aber im Laufbericht.
+    failed = [row for row in rows if row.get("reason") == "decision_error"]
+    return "pit_24h" if kept else "station_not_calibrated", [*kept, *failed]
 
 
 def run_replay(

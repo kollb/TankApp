@@ -72,6 +72,61 @@ REGIME_ALIGN_WINDOW_DAYS = 7
 REGIME_ALIGN_PROOF_SHARE = 0.5
 _ALIGN_MIN_SLOTS = 12
 _ALIGN_MIN_HOURS = 6
+# Ein einzelner Tag zählt je Stunde ab der halben Stundenbelegung.
+_ALIGN_DAY_SLOTS = 6
+# Weitergabe abgeschlossen: So viele volle Tage in Folge liegen ihre Schritte
+# höchstens so weit auseinander. Zieht der Handel noch nach, wächst der Schritt
+# von Tag zu Tag weiter. Gemessen an synthetischen Märkten (Marktrauschen
+# 0,6 ct/Tag): bei sofortiger Weitergabe im Mittel fünf Tage nach der Kante
+# erfüllt, bei Weitergabe über sieben Tage nach acht, über 14 Tage nach elf.
+REGIME_STABLE_DAYS = 3
+REGIME_STABLE_RANGE_EUR = 0.02
+# Längste Wartezeit in vollen Tagen nach dem Kantentag. Reicht der Handel nur
+# einen Teil weiter, würde ``REGIME_ALIGN_PROOF_SHARE`` nie erreicht. Danach
+# gilt das gemessene Niveau, und die App weist darauf hin
+# (``app/gate_context.py::price_step_state``).
+REGIME_STEP_MAX_DAYS = 14
+# Vorlauf vor dem Trainingsfenster, nur zum Messen: Rutscht die Kante hinten
+# aus dem Fenster, liegen die alten Preise schon davor. Ohne sie ginge die
+# Messung am letzten Tag verloren, und eine langsame Weitergabe stünde danach
+# bis zu zwei Wochen als Rampe im Fit.
+REGIME_CONTEXT_DAYS = REGIME_STEP_MAX_DAYS + REGIME_ALIGN_WINDOW_DAYS + 1
+
+
+def _hour_levels(values: np.ndarray, hour: np.ndarray, rows: np.ndarray) -> pd.Series:
+    """Median je Tagesstunde; nur Stunden mit genug Preisen."""
+    grouped = pd.Series(values[rows]).groupby(hour[rows])
+    return grouped.median()[grouped.size() >= _ALIGN_MIN_SLOTS]
+
+
+def _daily_steps(
+    values: np.ndarray, day, hour: np.ndarray, rows: np.ndarray, old: pd.Series
+) -> pd.Series:
+    """Abstand zum alten Niveau je vollem Tag nach der Kante."""
+    if not rows.any():
+        return pd.Series(dtype=float)
+    grouped = pd.Series(values[rows]).groupby([day[rows], hour[rows]])
+    cells = grouped.median()[grouped.size() >= _ALIGN_DAY_SLOTS].unstack()
+    gaps = cells.reindex(columns=old.index).sub(old, axis=1)
+    return gaps.median(axis=1)[gaps.count(axis=1) >= _ALIGN_MIN_HOURS].sort_index()
+
+
+def _settled_since(steps: pd.Series, announced: float) -> pd.Timestamp | None:
+    """Erster Tag, ab dem der Schritt steht — ``None``, solange er noch läuft.
+
+    Nur ein **sichtbarer** Schritt kann stehen: Reicht der Handel die Steuer
+    erst nach drei Tagen weiter, sind die ersten drei Tage auch stabil, aber
+    auf dem alten Niveau.
+    """
+    for first in range(len(steps) - REGIME_STABLE_DAYS + 1):
+        run = steps.iloc[first : first + REGIME_STABLE_DAYS]
+        visible = (
+            announced == 0
+            or float(run.median()) / announced >= REGIME_ALIGN_PROOF_SHARE
+        )
+        if visible and float(run.max() - run.min()) <= REGIME_STABLE_RANGE_EUR + 1e-9:
+            return run.index[0]
+    return None
 
 
 def align_regime_levels(
@@ -82,10 +137,26 @@ def align_regime_levels(
     Ein Steuerschritt verschiebt das Preisniveau, nicht den Tagesverlauf. Ohne
     Angleichung schätzt der Fit ein Niveau zwischen beiden Regimen, bis die
     Kante aus dem Trainingsfenster gefallen ist. Der Schritt wird **gemessen**:
-    Median der Differenzen je Tagesstunde, bis zu sieben Tage davor gegen bis
-    zu sieben Tage danach. Der Kantentag bleibt außen vor, er enthält oft noch
-    beide Niveaus. Verschoben wird immer um den gemessenen Betrag, nie um den
+    Median der Differenzen je Tagesstunde, bis zu sieben Tage davor gegen das
+    neue Niveau. Der Kantentag bleibt außen vor, er enthält oft noch beide
+    Niveaus. Verschoben wird immer um den gemessenen Betrag, nie um den
     angekündigten: Die Weitergabe an der Säule ist offen.
+
+    **Welche Tage das neue Niveau zeigen**, hängt von der Weitergabe ab:
+
+    * Der Schritt steht (``_settled_since``): sieben Tage ab diesem Tag. Bei
+      sofortiger Weitergabe sind das die ersten sieben Tage nach der Kante.
+    * Er läuft noch: die letzten drei vollen Tage. Bis 0.92.0 galten immer die
+      ersten sieben Tage; bei einer Weitergabe über sieben Tage blieb der
+      gemessene Schritt deshalb dauerhaft bei zwei Dritteln stehen.
+    * Er steht auch nach ``REGIME_STEP_MAX_DAYS`` nicht: die letzten sieben
+      Tage dieser Frist, dauerhaft. Dann zählt auch eine Teilweitergabe unter
+      der Belegschwelle, sofern das Vorzeichen stimmt.
+
+    Tage zwischen Kante und Messfenster werden um ihren eigenen Abstand
+    gehoben, damit die Rampe nicht als Verlauf in den Fit eingeht. Den
+    Kantentag blendet die Angleichung aus: Er trägt oft beide Niveaus und
+    ginge sonst als Tag mit Sprung in die Ziehungen ein.
 
     Belegt ist eine Kante durch ihren Status (``CONFIRMED_STATUSES``) oder
     durch die Preise selbst (``REGIME_ALIGN_PROOF_SHARE``). Die Kohorte der
@@ -93,7 +164,8 @@ def align_regime_levels(
 
     Es zählen nur Preise vor ``origin``. Rückgabe: angeglichene Reihe und je
     Kante im Fenster ein Eintrag; ``aligned`` ist ``False``, solange zu wenige
-    Tage vorliegen oder die Preise eine Ankündigung nicht belegen.
+    Tage vorliegen oder die Preise eine Ankündigung nicht belegen. ``stable``
+    heißt: angeglichen **und** die Weitergabe ist abgeschlossen.
     """
     detail: list[dict] = []
     if price.empty:
@@ -116,21 +188,36 @@ def align_regime_levels(
         at = item["at"]
         edge_day = at.tz_convert(cfg.timezone).normalize()
         first = edge_day + pd.DateOffset(days=1)
-        stop = min(first + pd.DateOffset(days=REGIME_ALIGN_WINDOW_DAYS), newer)
-        newer = edge_day
+        limit = first + pd.DateOffset(days=REGIME_STEP_MAX_DAYS)
+        end, newer = newer, edge_day
         values = out.to_numpy(dtype=float)
         known = np.isfinite(values)
-        after = known & np.asarray((day >= first) & (day < stop))
         before = known & np.asarray(
             (day >= edge_day - pd.DateOffset(days=REGIME_ALIGN_WINDOW_DAYS))
             & (day < edge_day)
         )
+        settling = known & np.asarray((day >= first) & (day < min(end, limit)))
+        announced = float(item.get("announced_value") or 0.0) / 100
+        old = _hour_levels(values, hour, before)
+        steps = _daily_steps(values, day, hour, settling, old)
+        settled = _settled_since(steps, announced)
+        expired = end >= limit
+        if settled is not None:
+            start = settled
+        elif expired:
+            start = limit - pd.DateOffset(days=REGIME_ALIGN_WINDOW_DAYS)
+        else:
+            start = end - pd.DateOffset(days=REGIME_STABLE_DAYS)
+        start = max(first, start)
+        stop = min(start + pd.DateOffset(days=REGIME_ALIGN_WINDOW_DAYS), end)
+        after = known & np.asarray((day >= start) & (day < stop))
         confirmed = item.get("status") in CONFIRMED_STATUSES
         entry = {
             "announced_local": item["announced_local"],
             "at_utc": at.isoformat(),
             "confirmed": confirmed,
             "aligned": False,
+            "stable": False,
             "step_eur": None,
             "days_before": int(day[before].nunique()),
             "days_after": int(day[after].nunique()),
@@ -138,24 +225,44 @@ def align_regime_levels(
         detail.append(entry)
         if min(entry["days_before"], entry["days_after"]) < REGIME_ALIGN_MIN_DAYS:
             continue
-        differences = []
-        for value in range(24):
-            old = values[before & (hour == value)]
-            new = values[after & (hour == value)]
-            if min(len(old), len(new)) >= _ALIGN_MIN_SLOTS:
-                differences.append(float(np.median(new) - np.median(old)))
+        differences = (_hour_levels(values, hour, after) - old).dropna()
         if len(differences) < _ALIGN_MIN_HOURS:
             continue
-        step = float(np.median(differences))
+        step = float(differences.median())
         entry["step_eur"] = round(step, 5)
-        announced = float(item.get("announced_value") or 0.0) / 100
-        proven = announced != 0 and step / announced >= REGIME_ALIGN_PROOF_SHARE
+        share = step / announced if announced != 0 else 0.0
+        proven = share > 0 if expired else share >= REGIME_ALIGN_PROOF_SHARE
         if not (confirmed or proven):
             continue
         out = out.where(out.index >= at, out + step)
+        for ramp_day, ramp_step in steps.loc[steps.index < start].items():
+            out = out.where(day != ramp_day, out + step - ramp_step)
+        out = out.where(day != edge_day)
         entry["aligned"] = True
+        entry["stable"] = settled is not None
     detail.reverse()
     return (pd.concat([out, tail]) if len(tail) else out), detail
+
+
+def align_training(
+    price: pd.Series,
+    index: pd.DatetimeIndex,
+    origin: pd.Timestamp,
+    cfg: Config,
+    fuel: str | None = None,
+) -> tuple[pd.Series, list[dict]]:
+    """Angeglichene Preise auf dem Trainingsraster ``index``.
+
+    Misst mit ``REGIME_CONTEXT_DAYS`` Vorlauf, gibt aber nur das
+    Trainingsfenster und die Kanten darin zurück.
+    """
+    if index.empty:  # Ursprung vor der 12-Uhr-Regel: ``fit`` nennt den Grund
+        return price.reindex(index), []
+    start = index[0] - pd.Timedelta(days=REGIME_CONTEXT_DAYS)
+    wide = pd.date_range(start, index[-1], freq=index.freq)
+    aligned, detail = align_regime_levels(price.reindex(wide), origin, cfg, fuel)
+    inside = [entry for entry in detail if pd.Timestamp(entry["at_utc"]) > index[0]]
+    return aligned.reindex(index), inside
 
 
 def distorting_breaks(
@@ -163,15 +270,27 @@ def distorting_breaks(
 ) -> list[dict]:
     """Kanten, die eine Prognose ab ``origin`` noch verzerren.
 
-    Angeglichene Kanten verzerren nichts mehr. Übrig bleiben bestätigte ohne
-    Messung und jede Kante, deren Übergang noch läuft oder erst bevorsteht:
-    Dort kennt der Fit das neue Niveau nicht, gleich welchen Status sie trägt.
+    Eine angeglichene Kante mit abgeschlossener Weitergabe verzerrt nichts
+    mehr. Übrig bleiben:
+
+    * bestätigte Kanten ohne Messung,
+    * jede Kante, die bevorsteht oder erst zwei volle Tage zurückliegt,
+    * jede Kante mit sichtbarem, aber noch laufendem Schritt, längstens
+      ``REGIME_STEP_MAX_DAYS``.
+
+    Ein bloßer Termin ohne sichtbaren Schritt zählt nach der ersten Frist
+    nicht mehr: Er verzerrt nichts.
     """
-    aligned = {entry["at_utc"] for entry in detail if entry.get("aligned")}
-    settling = pd.Timedelta(days=REGIME_ALIGN_MIN_DAYS + 1)
-    return [
-        item
-        for item in breaks
-        if item["at"].isoformat() not in aligned
-        and (item.get("status") in CONFIRMED_STATUSES or origin < item["at"] + settling)
-    ]
+    measured = {entry["at_utc"]: entry for entry in detail}
+    out = []
+    for item in breaks:
+        entry = measured.get(item["at"].isoformat()) or {}
+        if entry.get("stable"):
+            continue
+        confirmed = item.get("status") in CONFIRMED_STATUSES
+        running = abs(entry.get("step_eur") or 0.0) > REGIME_STABLE_RANGE_EUR
+        days = 1 + (REGIME_STEP_MAX_DAYS if running else REGIME_ALIGN_MIN_DAYS)
+        unmeasured = confirmed and not entry.get("aligned")
+        if unmeasured or origin < item["at"] + pd.Timedelta(days=days):
+            out.append(item)
+    return out
