@@ -4,6 +4,18 @@ Alle nennenswerten Änderungen ab jetzt. Format lose an
 [Keep a Changelog](https://keepachangelog.com/de/1.1.0/) angelehnt;
 Version folgt [Semantic Versioning](https://semver.org/lang/de/).
 
+## [0.92.2] – 2026-12-23
+
+**Replay: doppelte Zeitstempel brechen keinen Tag mehr ab**
+
+- **Behoben:** `ValueError: cannot reindex on an axis with duplicate labels`.
+  Der Replay rechnete auf dem rohen Export. Ein einziger doppelter Zeitstempel
+  je Station ließ jeden Tag davor scheitern.
+- **Regel wie im Training:** Je Station, Sorte und Zeitstempel bleibt eine
+  Meldung. InfluxDB schlägt Archiv, ein gemeldeter Status schlägt einen
+  fehlenden, sonst gewinnt die letzte Zeile. Der Lauf meldet die Zahl der
+  entfernten Meldungen im Log und als `export.duplicates_removed`.
+
 ## [0.92.1] – 2026-12-23
 
 **Statistik: P, Abrechnung und Replay messen dasselbe**

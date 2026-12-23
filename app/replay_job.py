@@ -56,7 +56,14 @@ from typing import Any, Callable
 
 import pandas as pd
 
-from .replay import DECISION_PARAMS, REPLAY_SEED, fold_origins, load_holdout, run_fold
+from .replay import (
+    DECISION_PARAMS,
+    REPLAY_SEED,
+    dedupe_dataset,
+    fold_origins,
+    load_holdout,
+    run_fold,
+)
 
 UTC = dt.timezone.utc
 
@@ -249,6 +256,13 @@ def load_dataset(settings, from_date: str, to_date: str, *, fuel: str = "e10"):
     frame, summary["archive"] = _with_archive(
         settings, frame, fuel=fuel, start=export_start, stop=export_stop
     )
+    frame, summary["duplicates_removed"] = dedupe_dataset(frame)
+    if summary["duplicates_removed"]:
+        print(
+            f"replay: {summary['duplicates_removed']} doppelte Meldungen "
+            "(Station/Zeitstempel) entfernt",
+            flush=True,
+        )
     return frame, summary
 
 
