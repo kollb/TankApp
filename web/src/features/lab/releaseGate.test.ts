@@ -16,7 +16,7 @@ const decision = { blocking_reasons: ["m7_pending", "regime_check_pending"] } as
 describe("Freigabe-Checkliste", () => {
   it("trennt erfüllte Stichprobe von offenen statistischen und Regime-Nachweisen", () => {
     const checks = buildReleaseChecks(live, decision, 115, 100);
-    expect(checks).toHaveLength(7);
+    expect(checks).toHaveLength(8);
     expect(checks.map(({ id, passed }) => [id, passed])).toEqual([
       ["sample", true],
       ["skill", false],
@@ -24,6 +24,7 @@ describe("Freigabe-Checkliste", () => {
       ["bias", true],
       ["provenance", true],
       ["regime", false],
+      ["price_step", true],
       ["release", false],
     ]);
     expect(checks[0].detail).toBe("115 / 100 erreicht.");
@@ -33,13 +34,13 @@ describe("Freigabe-Checkliste", () => {
     expect(checks[5].detail).toBe(
       "Preissprünge außerhalb 12:00 an mindestens der Hälfte der letzten 14 Tage. Als Betreiber: Daten prüfen oder echte Regeländerung per A14 bestätigen.",
     );
-    expect(checks[6].detail).toBe("Erst frei, wenn alle anderen Nachweise grün sind.");
+    expect(checks[7].detail).toBe("Erst frei, wenn alle anderen Nachweise grün sind.");
     expect(firstUnmetReleaseCheck(checks)?.id).toBe("skill");
   });
 
   it("hält fehlende Werte unbekannt und meldet keine Scheinerfüllung", () => {
     const checks = buildReleaseChecks({}, null, null, 100);
-    expect(checks).toHaveLength(7);
+    expect(checks).toHaveLength(8);
     expect(checks.every(({ passed }) => passed === null)).toBe(true);
     expect(firstUnmetReleaseCheck(checks)).toBeNull();
   });
@@ -103,6 +104,31 @@ describe("Freigabe-Checkliste", () => {
     const regime = checks.find(({ id }) => id === "regime");
     expect(regime?.passed).toBe(true);
     expect(regime?.detail).toContain("Sperrt nicht");
+  });
+
+  it("führt die Steuerkante als eigenen Sperrgrund, getrennt vom Regime", () => {
+    const checks = buildReleaseChecks(
+      { ...live, release_ready: true, calibrated: true },
+      { blocking_reasons: ["price_step"], warnings: [] } as unknown as DecisionResponse, 100, 100,
+    );
+    const step = checks.find(({ id }) => id === "price_step");
+    expect(step).toMatchObject({ label: "Steuerkante", passed: false });
+    expect(step?.detail).toContain("bis das neue Preisniveau drei Tage stabil ist");
+    expect(checks.find(({ id }) => id === "regime")?.passed).toBe(true);
+    // Die Statistik kann frei sein, während die Kante sperrt: kein „Freigegeben.“ daneben.
+    const release = checks.find(({ id }) => id === "release");
+    expect(release).toMatchObject({ passed: true, partial: true });
+    expect(release?.detail).toBe("Statistisch freigegeben. Empfehlungen pausieren wegen der Steueränderung.");
+  });
+
+  it("zeigt eine unvollständige Weitergabe nach der Schutzfrist als Hinweis ohne Sperre", () => {
+    const checks = buildReleaseChecks(
+      live, { blocking_reasons: [], warnings: ["price_step_unsettled"] } as unknown as DecisionResponse, 100, 100,
+    );
+    const step = checks.find(({ id }) => id === "price_step");
+    expect(step).toMatchObject({ passed: true, partial: true });
+    expect(step?.detail).toContain("Sperrt nicht");
+    expect(firstUnmetReleaseCheck(checks)?.id).not.toBe("price_step");
   });
 
   it("erkennt eine explizit leere Sperrliste als bestandene Regimeprüfung", () => {

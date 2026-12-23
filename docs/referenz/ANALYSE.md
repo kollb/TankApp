@@ -445,7 +445,7 @@ gefahren** — ein Befund über den echten Bestand steht aus
 
 Das Kalibrierungs-Gate zählt **abgeschlossene, bewertbare** Empfehlungen einer
 Kohorte. Kohorte heißt: Kraftstoff, Kalibrierungs-Modus und Entscheidungsvertrag
-zusammen — im Produktivbetrieb `e10 · raw · decision-v1-sliding-60m`. Ein
+zusammen — im Produktivbetrieb `e10 · raw · decision-v2-sliding-60m`. Ein
 Modell- oder Vertragswechsel startet den Zähler kohortenrein bei 0; ältere
 Settlements bleiben im Archiv, fließen aber nie in die aktive Kalibrierung ein
 (`app/feedback.py::gate_context_key`, `app/gate_context.py`).
@@ -504,7 +504,7 @@ Snapshot nicht mehr im Store):
 | `no_anchor` | kein aktueller Stationspreis als Anker |
 | `no_forecast` | keine Prognose für die Station |
 | `no_window` | kein Fenster mehr vor `latest_by` |
-| `gray_zone` | Grauzone der Tabelle (Warte-Signal zu unsicher / Preislage unentschieden) |
+| `gray_zone` | Grauzone der Tabelle (Warte-Signal zu unsicher / Preislage unentschieden). Seit 0.92.1 ein eigener `void_reason` mit Schattenwertung (`gray_zone_shadow`); unter `no_advice` steht sie nur noch bei Altbestand ohne gespeicherte Wahrscheinlichkeit |
 | `unknown` | Altbestand ohne Code, dessen `decline_reason`-Text keinem Anker entspricht |
 
 Die Migration v7 → v8 rekonstruiert Codes aus dem gespeicherten
@@ -608,7 +608,7 @@ versionierte, komprimierte Minima für 120-Minuten-Fenster mit 60-Minuten-Schrit
 die alte Blockmatrix bleibt unverändert. F3 vergleicht ±6 Stunden anhand
 stündlicher Startabstände. Für abgeschnittene Fenster fehlen exakte Rest-Draws,
 daher wird dafür keine Verteilungswahrscheinlichkeit behauptet. Die neue
-Entscheidungs-Kohorte `decision-v1-sliding-60m` wird nicht mit historischen
+Entscheidungs-Kohorte `decision-v2-sliding-60m` wird nicht mit historischen
 Block-Ereignissen vermischt. Das produktive Stationsdatei-Layout begrenzt die
 Größe jeder einzelnen Datei; der unveränderte Alt-Monolith bleibt lesbar.
 

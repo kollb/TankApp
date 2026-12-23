@@ -4,6 +4,51 @@ Alle nennenswerten Änderungen ab jetzt. Format lose an
 [Keep a Changelog](https://keepachangelog.com/de/1.1.0/) angelehnt;
 Version folgt [Semantic Versioning](https://semver.org/lang/de/).
 
+## [0.92.1] – 2026-12-23
+
+**Statistik: P, Abrechnung und Replay messen dasselbe**
+
+- **Nach dem Update nötig:** Der Entscheidungsvertrag heißt jetzt
+  `decision-v2-sliding-60m`. Die Freigabe zählt damit in einer **neuen Kohorte
+  ab null**; bisherige Belege bleiben als Historie. Vor dem langen Backfill
+  zuerst den Probelauf über 30 Tage fahren
+  ([REPLAY](../referenz/REPLAY.md#probelauf-vor-dem-langen-lauf-seit-0921)).
+- **Ein Ereignis für P und Abrechnung:** `wait` und `refuel_now` werden im
+  selben Fenster und an derselben Schwelle (1 ct/L) abgerechnet, für die P
+  berechnet wurde. Vorher zählten 30 min davor und 60 min danach mit, und
+  Ersparnisse zwischen −1 und +1 ct galten bei `wait` als halber Treffer. Ein
+  perfektes Modell konnte so nie freigegeben werden. `refuel_elsewhere` zählt
+  den Preis bei der Ankunft statt eines späteren Fensters und geht nicht mehr
+  in das Gate ein, weil dafür keine Prognose nötig ist
+  (`app/decision_event.py`).
+- **Replay zu vier Uhrzeiten:** 08:00, 13:00, 17:00 und 20:00 statt nur
+  12:00 Uhr. Um 12:00 Uhr fehlte die Mittagserhöhung im letzten bekannten
+  Preis, deshalb kam fast immer „Jetzt tanken“ heraus. Das Modell wird weiter
+  nur einmal je Tag gerechnet; der Lauf dauert rund 3 % länger. Der Bericht
+  nennt Aktionen und Güte je Uhrzeit (`decisions_by_hour`,
+  `calibration_by_hour`).
+- **Replay-Zeilen sind kleiner:** 2,2 statt 5,8 KB je Beleg. Mit vier
+  Uhrzeiten wäre der Speicher sonst über die 10-MB-Grenze gewachsen und
+  unlesbar geworden. Der Deckel steigt von 800 auf 2.400 Zeilen.
+- **Grauzone im Schatten:** Zwischen 40 und 60 % gibt es weiter keine
+  Empfehlung. Ob die Wahrscheinlichkeit stimmte, wird jetzt trotzdem gegen den
+  echten Preis geprüft (`gray_zone_shadow`). Labor und `void_reason_counts`
+  trennen `gray_zone` von „nicht bewertbar“.
+- **Kalibrierungskurve braucht mindestens 90 % Abdeckung:** Vorher genügte der
+  Vergleich mit dem Rohmodell. Eine Kurve mit 77 % ging durch, wenn das
+  Rohmodell noch schlechter war. Früher so abgenommene Kurven werden nicht
+  aktiviert.
+- **Steuerkante endet nach Messung, nicht nach Kalender:** `price_step`
+  sperrt, bis das gemessene Preisniveau drei volle Tage innerhalb von 2 ct
+  steht, höchstens bis 15 Tage nach dem Stichtag. Vorher endete die Sperre
+  nach drei Tagen, auch wenn der Preis noch stieg. Kommt die Steuer nur
+  teilweise an, warnt danach `price_step_unsettled`. Die Zählung der Freigabe
+  läuft am 01.01.2027 weiter.
+- **Niveau nach langsamer Weitergabe:** Der Fit misst den Schritt ab dem Tag,
+  an dem er steht. Vorher blieb er bei einer Weitergabe über sieben Tage bei
+  zwei Dritteln stehen.
+- **Labor:** Die Checkliste zeigt „Steuerkante“ als eigene Prüfung.
+
 ## [0.92.0] – 2026-12-22
 
 **Freigabe-Deadlock: Replay, Kalibrierung und Gate**

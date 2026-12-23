@@ -497,6 +497,16 @@ export interface BacktestSummary {
   [key: string]: unknown;
 }
 
+export interface ShadowStats {
+  n?: number;
+  unscored?: number;
+  mean_p?: number | null;
+  wait_paid_rate?: number | null;
+  bias?: number | null;
+  brier?: number | null;
+  [key: string]: unknown;
+}
+
 export interface LiveAdviceStats {
   wins?: number | null;
   losses?: number | null;
@@ -565,6 +575,9 @@ export interface LiveAdviceStats {
   // gebrochene Glieder der Freigabekette (blocking_reasons) je Vorkommen.
   no_advice_reason_counts?: Record<string, number>;
   no_advice_reason_counts_all?: Record<string, number>;
+  /** Grauzone (40–60 %): keine Live-Empfehlung, im Schatten abgerechnet. Zählt nicht zum Gate. */
+  gray_zone_shadow?: ShadowStats;
+  gray_zone_shadow_all?: ShadowStats;
   no_advice_n?: number | null;
   no_advice_n_all?: number | null;
   release_block_counts?: Record<string, number>;
@@ -678,6 +691,13 @@ export interface ReplayRunRecord {
   days_skipped?: number;
   days_archive?: number;
   skipped_days?: Array<Record<string, unknown>>;
+  /** Entscheidungen je Lauf: ein Modell je Tag, mehrere Uhrzeiten. */
+  decisions?: number;
+  decision_hours?: string[];
+  decisions_by_hour?: Record<string, Record<string, number>>;
+  /** Vorhergesagt gegen eingetroffen je Kohorte und Uhrzeit. */
+  calibration_by_hour?: Record<string, Record<string, { n?: number; mean_p?: number; hit_rate?: number; bias?: number }>>;
+  gray_zone_shadow?: ShadowStats;
   evidence_by_mode?: Record<string, number>;
   calibrated_pass?: Record<string, number>;
   /** Teilausfälle ohne verlorenen Tag, z. B. ein nicht lesbares Archiv. */

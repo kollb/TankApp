@@ -843,11 +843,34 @@ und Kalibrierung bleiben erhalten. Ist der Schritt nicht klar größer als die
 Modellartefakt unter `regime_alignment`. Ein leerer Kalender ändert nichts.
 
 Gemessen auf synthetischen Reihen mit −17 ct über Nacht: Bias an Tag 7–13
-+0,2 statt −3,3 ct, PICP95 97 % statt 36 %. Am Kantentag und den zwei Tagen
-danach hilft die Angleichung nicht; dort sperrt `price_step` die Empfehlung,
-bis ein Modell mit zwei vollen Tagen auf dem neuen Niveau vorliegt.
-Verteilt sich die Weitergabe auf sechs Tage, hilft sie nur teilweise (Bias an
-Tag 7–13 −1,7 statt −3,2 ct).
++0,2 statt −3,3 ct, PICP95 97 % statt 36 %.
+
+**Wann der Schritt steht (seit 0.92.1).** Der Handel kann eine Steuer über
+mehrere Tage weitergeben. `regime_alignment[].stable` ist wahr, sobald die
+Tagesschritte dreier voller Tage in Folge höchstens 2 ct auseinanderliegen und
+mindestens die Hälfte des angekündigten Betrags zeigen. Ab diesem Tag misst der
+Fit das neue Niveau über bis zu sieben Tage; davor gelten die letzten drei
+vollen Tage. Bis 0.92.0 zählten immer die ersten sieben Tage nach der Kante:
+Bei sieben Tagen Weitergabe blieb der Schritt dauerhaft bei 11 von 17 ct.
+
+Bis der Schritt steht, sperrt `price_step` die Empfehlung und die Tage fehlen
+im PIT-Training. Steht er nach 14 vollen Tagen nicht, gilt das gemessene
+Niveau, auch bei Teilweitergabe. Die Sperre endet, und
+`warnings: ["price_step_unsettled"]` weist darauf hin, solange die Kante im
+Trainingsfenster liegt. Synthetisch (+17 ct, 30 Reihen je Fall,
+Marktrauschen 0,6 ct je Tag):
+
+| Weitergabe | Sperre endet (Tage nach der Kante, Median, 10–90 %) | Schritt steht | Mittlerer Niveaufehler am Ende |
+|---|---|---|---|
+| sofort, 100 % | 5 (4–8) | 100 % | 0,9 ct |
+| drei Tage verspätet | 7 (6–11) | 100 % | 1,0 ct |
+| über 7 Tage | 9 (6–12) | 97 % | 1,4 ct |
+| über 14 Tage | 11 (8–15) | 87 % | 1,7 ct |
+| sofort, nur 40 % | 15 (9–15) | 47 % | 1,2 ct |
+| gar nicht | 15 (15–15) | 0 % | 1,5 ct |
+
+Die Kohorte der Freigabe hängt nicht daran: Sie beginnt nur bei `detected` oder
+`in_force` neu.
 
 ### Referenzmessung vor B2/B3 (Rezept, noch nicht gelaufen)
 
@@ -888,7 +911,7 @@ Rechtsregel verletzen.
 Der Kandidat wird **station-, sorten-, Modellkern- und Ziehungsmodusgenau**
 gespeichert (`model_kind`, `shared_draws`). Er nimmt nur 24-h-PITs, deren
 Fit den Schritt einer Kante herausrechnen konnte (`regime_confirmed_spanned`,
-seit 0.92.0: Kantentag und zwei Folgetage fallen weg; vorher fiel jedes
+seit 0.92.1: Kantentag und Folgetage fallen weg, bis der Schritt steht; vor 0.92.0 fiel jedes
 Fenster weg, dessen Training die Kante berührte, also rund sieben Wochen); frühere zwei Drittel der Backtest-Origins trainieren
 die Kurve, das letzte Drittel nimmt sie ab. Die Abnahme veröffentlicht
 `raw_coverage`/`calibrated_coverage` für die Quantilniveaus 2,5 %, 10 %,
@@ -1114,6 +1137,28 @@ Freigabe rückwirkend.
   Tagen, also eine Zahl, die mit Zeitraum und Stationszahl von selbst wuchs.
   Der Monitor steht in `/v1/health` unter `models.regime_monitor`.
 
+## Ein Ereignis für P und Abrechnung (seit 0.92.1)
+
+`app/decision_event.py` legt als einzige Stelle fest, was „eingetroffen“ heißt.
+P, Live-Abrechnung und Replay lesen es dort:
+
+| Aktion | Zeitraum | Eingetroffen, wenn |
+|---|---|---|
+| `wait` | Rasterpunkte im empfohlenen Fenster | `p_jetzt − Minimum > 1 ct` |
+| `refuel_now` | dieselben | `p_jetzt − Minimum < 1 ct` |
+| `refuel_elsewhere` | Ankunft an der Alternative (Umweg ÷ Tempo, höchstens 45 min) | Nettovorteil über 0 € |
+
+Genau 1 ct ist ein Gleichstand und zählt halb. Eine Meldung gilt 30 min weiter,
+eine Schließung beendet sie. Die Kulanz von 30 und 60 min gilt nur noch für
+Belege und Erinnerungen.
+
+`refuel_elsewhere` trägt keine Verteilungs-P: Beide Preise sind beim Ausspielen
+bekannt. Diese Zeilen zählen in der Trefferquote, aber nicht im M7-Gate.
+
+Gemessen mit einem perfekten synthetischen Modell, nur `wait` nach 12 Uhr,
+n = 400: Bias −0,1 pp, Steigung 0,98, volle Freigabe in 90 % der Reihen.
+Mit der alten Abrechnung waren es 0 %. Bei n = 200 sind es 60 %.
+
 ## Abnahme der 24-h-Kurve (seit 0.92.0)
 
 `engine/calibration.py::assess_candidate` lernt auf den früheren zwei Dritteln
@@ -1122,8 +1167,12 @@ der Ursprungstage und prüft auf dem letzten Drittel:
 - **Innere Quantile** (0,10 / 0,50 / 0,90) müssen einzeln in ihrem
   Tagesblock-Bootstrap-Band liegen.
 - **Flanken** (0,025 / 0,975) prüft die gemeinsame Abdeckung:
-  `PICP95 ≥ min(PICP95_roh; 95 %) − 2 pp`. Eine Kurve darf zu breite
-  Rohbänder also auf das Soll verengen.
+  `PICP95 ≥ min(PICP95_roh; 95 %) − 2 pp` **und** `PICP95 ≥ 90 %`. Eine Kurve
+  darf zu breite Rohbänder also auf das Soll verengen. Die Untergrenze gilt
+  seit 0.92.1 (`min_calibrated_picp95`): Vorher bestand eine Kurve mit 77 %,
+  wenn das Rohmodell noch schlechter war. Synthetisch sinkt die Annahme bei
+  halb so breiten Rohpfaden von 30 auf 9 %, bei passenden und zu breiten bleibt
+  sie gleich. Auf neuen Tagen lagen die verbliebenen Kurven bei 86 bis 92 %.
 - **Holdout-Gewinn:** Der integrierte Brier-Score muss im Holdout belegt
   sinken. Belegt heißt: Das einseitige 95-%-Limit über ganze Tage liegt unter
   null (`holdout_skill_upper95`, `holdout_skill_proven`).

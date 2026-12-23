@@ -64,7 +64,7 @@ describe("AP4 — Gate-Status & Pipeline im Labor", () => {
         gate_context: {
           fuel: "e10",
           calibration_mode: "raw",
-          decision_contract: "decision-v1-sliding-60m",
+          decision_contract: "decision-v2-sliding-60m",
         },
         ...overrides,
       },
@@ -90,7 +90,7 @@ describe("AP4 — Gate-Status & Pipeline im Labor", () => {
 
     const text = host.textContent ?? "";
     expect(text).toContain("Gate-Status & Pipeline");
-    expect(text).toContain("e10 · raw · decision-v1-sliding-60m");
+    expect(text).toContain("e10 · raw · decision-v2-sliding-60m");
     expect(text).toContain("Letzter erfolgreicher Lauf: vor 8 min");
     expect(text).toContain("13 / 100 Empfehlungen gezählt");
     expect(text).toContain("~84 Tage");
@@ -269,7 +269,7 @@ describe("A21-B5.4 — Historie nachrechnen im Labor", () => {
       gate_context: {
         fuel: "e10",
         calibration_mode: "raw",
-        decision_contract: "decision-v1-sliding-60m",
+        decision_contract: "decision-v2-sliding-60m",
       },
       ...overrides,
     },
@@ -403,6 +403,58 @@ describe("A21-B5.4 — Historie nachrechnen im Labor", () => {
     expect(text).toContain("Keine Empfehlung: 1");
     expect(text).toContain("ValueError: invalid fold");
     expect(text).toContain("replay: Tag 4/5 · Fehler");
+  });
+
+  it("trennt die Grauzone im Schatten von nicht bewertbaren Fällen", async () => {
+    vi.spyOn(api, "get").mockResolvedValue({ jobs_enabled: true, jobs: {} });
+    host = document.createElement("div");
+    document.body.append(host);
+    root = createRoot(host);
+    await act(async () => root?.render(
+      <LabDiagnosis
+        stats={stageStats({
+          void_reason_counts: { gray_zone: 41, no_realized_price: 2 },
+          gray_zone_shadow: { n: 40, unscored: 1, mean_p: 0.5, wait_paid_rate: 0.55 },
+        })}
+      />,
+    ));
+    await settle();
+    const text = host.textContent ?? "";
+    expect(text).toContain("Grauzone im Schatten");
+    expect(text).toContain("40 Fälle geprüft · vorhergesagt 50 %, eingetroffen 55 %");
+    const voidList = host.querySelector(".lab-void-list")?.textContent ?? "";
+    expect(voidList).toContain("no_realized_price");
+    expect(voidList).not.toContain("gray_zone");
+  });
+
+  it("zeigt je Uhrzeit, wie oft der Replay Warten und Jetzt empfahl", async () => {
+    vi.spyOn(api, "get").mockResolvedValue({
+      jobs_enabled: true,
+      jobs: {
+        replay: {
+          state: "ok",
+          runs: [{
+            run_id: "run-789",
+            status: "ok",
+            days_total: 30,
+            days_ok: 30,
+            decisions_by_hour: { "08:00": { refuel_now: 22, wait: 8 }, "13:00": { wait: 26, refuel_now: 4 } },
+            calibration_by_hour: { raw: { "08:00": { n: 30, mean_p: 0.5, hit_rate: 0.42, bias: -0.08 } } },
+            gray_zone_shadow: { n: 0, unscored: 0 },
+            skip_reasons: { gray_zone: 3 },
+          }],
+        },
+      },
+    });
+    host = document.createElement("div");
+    document.body.append(host);
+    root = createRoot(host);
+    await act(async () => root?.render(<LabDiagnosis stats={stageStats()} />));
+    await settle();
+    const text = host.textContent ?? "";
+    expect(text).toContain("08:00: Jetzt 22, Warten 8 · 13:00: Warten 26, Jetzt 4");
+    expect(text).toContain("raw 08:00: 50 % → 42 % (30)");
+    expect(text).toContain("Grauzone (nur Schatten): 3");
   });
 
   it("nennt übersprungene Tage mit Grund und Fehler mit Phase und Codestelle", async () => {

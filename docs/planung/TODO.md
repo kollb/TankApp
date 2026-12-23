@@ -1,12 +1,13 @@
 # Notwendige nächste Schritte
 
-> Stand: 22.12.2026 · App-Version 0.92.0
+> Stand: 23.12.2026 · App-Version 0.92.1
 
 ## Inhaltsverzeichnis
 
 - [A14: Rechts- und Terminbasis klären](#a14-rechts--und-terminbasis-klären)
 - [N1: NAS/Pi-Integrationsfehler beheben](#n1-naspi-integrationsfehler-beheben)
 - [B54: Replay-Evidenz im Betrieb erzeugen](#b54-replay-evidenz-im-betrieb-erzeugen)
+- [B55: Modellalter am Abend](#b55-modellalter-am-abend)
 - [D2: GUI von der als veraltet markierten Stationsroute trennen](#d2-gui-von-der-als-veraltet-markierten-stationsroute-trennen)
 
 **Statusmodell:** Drei Zustände, keine vierte Liste. **Offen** sind A14 und
@@ -92,10 +93,14 @@ Gegenproben des Befunds laufen als dauerhafte Regressionstests.
 **P1 · einmalig, danach ist die vorläufige Stufe belegt oder begründet
 abgelehnt.**
 
+- [ ] Probelauf über 30 Tage auf dem NAS und `calibration_by_hour` lesen
+  ([Anleitung](../referenz/REPLAY.md#probelauf-vor-dem-langen-lauf-seit-0921)).
+  Abnahmekriterium: Vorhergesagt und eingetroffen liegen um 17:00 und
+  20:00 Uhr höchstens etwa 10 Punkte auseinander. Sonst zuerst B55.
 - [ ] Auf dem NAS `POST /api/lab/replay` mit `{"from_date": "2026-07-01"}`
   auslösen (oder `data-tools/run_replay.py --backfill --first-day 2026-07-01`,
-  ab 0.92.0). Der Lauf ist nach dem Update auf 0.92.0 **erneut** nötig, weil
-  der Modellvertrag eine neue Kohorte beginnt. Abnahmekriterium:
+  ab 0.92.0). Der Lauf ist nach dem Update auf 0.92.1 **erneut** nötig, weil
+  der Entscheidungsvertrag eine neue Kohorte beginnt. Abnahmekriterium:
   `GET /api/v1/jobs` → `jobs.replay.state` endet in `success`, und
   `stats/summary` meldet `gate_n_replay > 0` sowie `gate_n_live +
   gate_n_replay = gate_n`.
@@ -116,6 +121,24 @@ gate_n_replay > 0`, für jeden übersprungenen Tag ein `skip_reason`-Eintrag, un
 `gate_stage` entweder `calibrated_early` mit `early_calibration.status =
 accepted_early` und `picp ≥ 0.90` oder `raw` mit dokumentiertem
 Ablehnungsgrund.
+
+### B55: Modellalter am Abend
+
+**P1 · vor dem langen Backfill entscheiden.** Der Modell-Job läuft alle 24 h.
+P vergleicht Pfade von diesem Lauf mit dem aktuellen Preis. Weicht der Tag vom
+erwarteten Verlauf ab, ist P abends zu sicher (synthetisch 29 Punkte um
+20:00 Uhr, siehe [LUECKEN](LUECKEN.md)).
+
+- [ ] Am Probelauf aus B54 prüfen, ob der Fehler auch auf echten Preisen
+  auftritt. Abnahmekriterium: `calibration_by_hour` je Uhrzeit mit n ≥ 25
+  liegt vor und ist in `LUECKEN.md` festgehalten.
+- [ ] Falls ja: einen der beiden Wege wählen, die Pfade vor P auf den aktuellen
+  Preis beziehen oder den Modell-Job nachmittags erneut rechnen. Der erste Weg
+  ändert den Entscheidungsvertrag und damit die Kohorte. Abnahmekriterium:
+  Abstand um 17:00 und 20:00 Uhr höchstens 10 Punkte auf denselben Tagen.
+
+**Abnahme:** Entscheidung mit Messwerten dokumentiert; erst danach startet der
+lange Lauf aus B54.
 
 ### D2: GUI von der als veraltet markierten Stationsroute trennen
 

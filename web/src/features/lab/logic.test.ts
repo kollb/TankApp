@@ -7,6 +7,7 @@ import {
   REPLAY_OPTIONS,
   gateCountdown,
   gateStageLabel,
+  grayZoneShadowText,
   jobRunLine,
   picpExplanation,
   reliabilityBinView,
@@ -256,5 +257,25 @@ describe("A21-B5.4 — Stufen des Gates", () => {
     expect(REPLAY_OPTIONS[0].label).toContain("01.07.2026");
     // Der weitere Rückgriff (01.04.2026) ist bewusst kein Knopf mehr.
     expect(REPLAY_OPTIONS.map((option) => option.fromDate)).not.toContain("2026-04-01");
+  });
+});
+
+describe("Labor: Grauzone im Schatten", () => {
+  it("vergleicht vorhergesagte und eingetroffene Quote", () => {
+    expect(grayZoneShadowText({ n: 40, unscored: 2, mean_p: 0.52, wait_paid_rate: 0.475 })).toBe(
+      "40 Fälle geprüft · vorhergesagt 52 %, eingetroffen 48 % · 2 ohne Preis im Fenster",
+    );
+  });
+
+  it("kennzeichnet wenige Fälle und erfindet ohne Zähler nichts", () => {
+    expect(grayZoneShadowText({ n: 1, unscored: 0, mean_p: 0.5, wait_paid_rate: 1 })).toContain("noch zu wenige Fälle");
+    expect(grayZoneShadowText({ n: 0, unscored: 0 })).toBe("Noch kein Fall");
+    expect(grayZoneShadowText({ n: 0, unscored: 3 })).toBe("Noch kein Fall geprüft · 3 ohne Preis im Fenster");
+    expect(grayZoneShadowText({})).toBeNull();
+    expect(grayZoneShadowText(undefined)).toBeNull();
+  });
+
+  it("erklärt den Void-Grund gray_zone, falls er roh angezeigt wird", () => {
+    expect(voidReasonViews({ gray_zone: 4 })[0].text).toContain("Keine Live-Empfehlung");
   });
 });

@@ -36,22 +36,6 @@ def outcome_credit(outcome: str | None) -> float:
     return 0.0
 
 
-def symmetric_threshold_outcome(value: float, threshold: float) -> str:
-    """Dreiweg-Outcome mit neutraler Zone und gleichen ±Grenzen.
-
-    Das Advice-Settlement bewertet einen Vorteil erst außerhalb ``±theta``.
-    Beide exakten Grenzen sind explizit ``tie`` — nicht zufällig Verlust auf
-    der negativen und Gewinn auf der positiven Seite.
-    """
-    if math.isclose(abs(value), threshold, abs_tol=COMPARISON_EPSILON):
-        return "tie"
-    if value > threshold:
-        return "win"
-    if value < -threshold:
-        return "loss"
-    return "tie"
-
-
 def threshold_outcome(
     value: float, threshold: float, positive_is_win: bool = True
 ) -> str:

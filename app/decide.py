@@ -55,7 +55,8 @@ from .decision_policy import (
     worst_case_saving,
 )
 from .gate_context import (
-    price_step_transition,
+    PRICE_STEP_UNSETTLED_CODE,
+    price_step_state,
     forecast_calibration_mode,
     normalize_gate_context,
     regime_notice_for,
@@ -223,8 +224,8 @@ _BLOCK_REASON_TEXT = {
         "keine Empfehlung."
     ),
     "price_step": (
-        "Rund um eine Steueränderung springt der Preis. Die Prognose kennt "
-        "das neue Niveau erst nach drei Tagen — bis dahin keine Empfehlung."
+        "Rund um eine Steueränderung springt der Preis. Die Prognose lernt "
+        "das neue Niveau erst noch — bis dahin keine Empfehlung."
     ),
     # UI-Neugestaltung (2026-09-26): Handlung zuerst, dann der Grund,
     # dann das Nützliche — „Kalibrierung“ bleibt als Fachbegriff stehen
@@ -2534,42 +2535,6 @@ def _evaluate_decide(
         else rec_start
     )
     p_better_own = _p_besser_value(rec_draw_view, rec_block_key, anchor)
-    alt_draws = (
-        by_station.get(best_alt["station_id"], {}).get("draws_24h")
-        if best_alt
-        else None
-    )
-    if windows_today:
-        # Auch im nicht-sliding-Fall muss die Alt-Bewertung das Policy-Quantil
-        # treffen — sonst vergleicht sie ex-post-Minimum gegen erreichbares Quantil.
-        alt_scoped, alt_index, alt_scope = _draws_for_window(
-            windows_today[0], alt_draws, latest_by, quantile=reachable_quantile
-        )
-        if alt_scoped is not None:
-            alt_minima, _ = _scoped_minima(
-                windows_today[0], alt_scoped, alt_index, alt_scope
-            )
-            # KHPV: gleicher Cap wie für das Empfehlungsfenster.
-            if alt_minima is not None:
-                try:
-                    _khpv_aw = _khpv_window_args(
-                        khpv_config, fuel, windows_today[0], clock_now
-                    )
-                    if _khpv_aw.get("khpv_suppress_draws"):
-                        alt_minima = None
-                    elif _khpv_aw.get("khpv_cap_floor") is not None:
-                        from .khpv import clip_minima as _khpv_clip_minima
-
-                        alt_minima = _khpv_clip_minima(
-                            alt_minima, _khpv_aw["khpv_cap_floor"]
-                        )
-                except Exception:
-                    pass
-            alt_draws = (
-                {**alt_scoped, "minima": alt_minima} if alt_minima is not None else None
-            )
-    p_better_alt = _p_besser_value(alt_draws, rec_block_key, anchor)
-
     no_window_reason = (
         "Kein Fenster mehr vor deinem spätesten Tankzeitpunkt "
         f"({latest_by.astimezone(BERLIN_TZ).strftime('%d.%m. %H:%M')} Uhr) — "
@@ -2694,14 +2659,15 @@ def _evaluate_decide(
         reason = tank["message"]
     else:
         action_base = table_action
-    # Die P, die zum Settlement-Ereignis passt (§5.2): wait → P(min ≤ p−θ),
-    # refuel_now → 1 − P(min ≤ p−θ), refuel_elsewhere → P(Alt-Fenster ≤ p−θ).
+    # Die P, die zum Settlement-Ereignis passt (§5.2, ``decision_event``):
+    # wait → P(min ≤ p−θ), refuel_now → 1 − P(min ≤ p−θ). „Jetzt woanders
+    # tanken“ vergleicht zwei **bekannte** Preise; die Prognose sagt dazu
+    # nichts. Vorher stand hier die P eines Fensters Stunden später, also die
+    # Antwort auf eine Frage, die niemand gestellt hat.
     if action_base == "wait":
         p_decision = p_better_own
     elif action_base == "refuel_now":
         p_decision = None if p_better_own is None else round(1.0 - p_better_own, 4)
-    elif action_base == "refuel_elsewhere":
-        p_decision = p_better_alt
     else:
         p_decision = None
 
@@ -2724,16 +2690,17 @@ def _evaluate_decide(
     for code in khpv_window_blockers:
         if code not in chain_reasons:
             chain_reasons.append(code)
-    # 10 — Steuerkante: Am Tag davor und bis zum ersten Modell mit zwei vollen
-    # Tagen auf dem neuen Niveau (frühestens drei Tage danach) rechnet die
-    # Prognose mit dem falschen Niveau. „Morgen günstiger“ am 31.12. wäre ein
-    # Rat gegen einen bekannten Aufschlag von bis zu 17 ct.
-    if price_step_transition(
+    # 10 — Steuerkante: Am Tag davor und bis der gemessene Schritt steht,
+    # rechnet die Prognose mit dem falschen Niveau. „Morgen günstiger“ am
+    # 31.12. wäre ein Rat gegen einen bekannten Aufschlag von bis zu 17 ct.
+    price_step = price_step_state(
         fuel,
         clock_now,
         _effective_regimes(live_data.settings),
         model_origin=_parse_ts(forecast_data.get("origin")),
-    ):
+        alignment=forecast_data.get("regime_alignment"),
+    )
+    if price_step == "blocked":
         chain_reasons.append("price_step")
     if len(chain_reasons) > 1:
         _order = {c: i for i, c in enumerate(ACTION_BLOCKING_REASONS)}
@@ -2795,6 +2762,8 @@ def _evaluate_decide(
     decision_warnings: list[str] = []
     if _regime_warning(forecast_data):
         decision_warnings.append(REGIME_WARNING_CODE)
+    if price_step == "unsettled":
+        decision_warnings.append(PRICE_STEP_UNSETTLED_CODE)
     benefit_contract = build_benefit_contract(
         liters=liters,
         quantity=quantity,
@@ -2895,6 +2864,12 @@ def _evaluate_decide(
         # Ledger-Statistik die ``no_advice``-Summe je Ursache aufschlüsselt
         # (``compute_advice_stats`` → ``no_advice_reason_counts``).
         "decline_code": reason_code if action_base == "no_advice" else None,
+        # Grauzone (40–60 %): kein Rat an den Nutzer, aber die Zahl war eine
+        # Aussage. Sie wird im Schatten gegen den echten Preis geprüft
+        # (``decision_event.shadow_view``).
+        "shadow_p_wait": p_better_own
+        if action_base == "no_advice" and reason_code == "gray_zone"
+        else None,
         "blocking_reasons": list(blocking_reasons),
         # Schattenmessung: Die Tabelle hat gerechnet, angezeigt wurde die
         # Handlung wegen des roten Güte-Gates nicht.

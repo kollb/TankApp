@@ -64,7 +64,9 @@ from .model_contracts import BOOTSTRAP_MODES
 # vs. Anker − θ), θ, die Symmetrie der Win-/Loss-Regeln, der
 # Restfenster-Zuschnitt oder der Mengenvertrag. Nicht anheben für Fixes ohne
 # Änderung dieser Definition — sonst startet das Gate bei jedem Release neu.
-STATISTICAL_CONTRACT_VERSION = 1
+#   1 = Abrechnung mit Kulanz (−30/+60 Minuten) und neutraler Zone ±θ
+#   2 = ein Ereignis für P und Abrechnung (``app/decision_event.py``)
+STATISTICAL_CONTRACT_VERSION = 2
 
 # Reihenfolge ist die Anzeige-Reihenfolge des Gültigkeitsbereichs.
 GATE_CONTRACT_FIELDS = (
@@ -321,25 +323,47 @@ def regime_ref_for(
 # dem Fit noch die Tage, um ihn zu messen (``engine/regimes.py``).
 PRICE_STEP_AHEAD_HOURS = 24
 PRICE_STEP_SETTLING_DAYS = 3
+#: Hinweis nach Ablauf der Schutzfrist: Die Steuer kam nur teilweise oder nicht
+#: erkennbar an der Säule an. Sperrt nicht.
+PRICE_STEP_UNSETTLED_CODE = "price_step_unsettled"
 
 
-def price_step_transition(
+def price_step_state(
     fuel: Any,
     now: dt.datetime,
     regimes: Any,
     *,
     model_origin: dt.datetime | None = None,
-) -> bool:
-    """Liegt ``now`` im Übergang einer Steuerkante, gleich welchen Status?
+    alignment: Any = None,
+) -> str | None:
+    """``"blocked"``, ``"unsettled"`` (Hinweis) oder ``None`` für ``now``.
 
-    Die Uhr allein genügt nicht: Das Modell rechnet einmal am Tag. Am dritten
-    Tag um 0:00 gilt noch die Prognose vom Vortag, und die kennt erst einen
-    vollen Tag auf dem neuen Niveau. ``model_origin`` hält die Sperre bis zum
-    ersten Lauf, der beide Tage gesehen hat.
+    Gesperrt ist von 24 Stunden vor einer Steuerkante, gleich welchen Status,
+    bis der gemessene Schritt **steht** (``alignment[].stable`` der gewählten
+    Prognose, ``engine.regimes.align_regime_levels``). Bis 0.92.0 endete die
+    Sperre nach drei Tagen, auch wenn der Preis noch jeden Tag weiter stieg.
 
-    Kurz und selbst endend. Kohorten und Kalibrierung hängen nicht daran.
-    Preisdeckel haben eigene Sperrgründe (``price_cap_*``).
+    Die Uhr allein genügt nicht: Das Modell rechnet einmal am Tag.
+    ``model_origin`` hält die Sperre bis zum ersten Lauf, der die nötigen Tage
+    gesehen hat.
+
+    Steht der Schritt auch nach ``REGIME_STEP_MAX_DAYS`` vollen Tagen nicht,
+    endet die Sperre trotzdem: Das Modell rechnet dann mit dem gemessenen
+    Niveau, und ``"unsettled"`` weist darauf hin, solange die Kante im
+    Trainingsfenster liegt.
+
+    Kohorten und Kalibrierung hängen nicht daran. Preisdeckel haben eigene
+    Sperrgründe (``price_cap_*``).
     """
+    from engine.regimes import REGIME_STEP_MAX_DAYS
+
+    measured = {
+        str(entry.get("announced_local")): entry
+        for entry in alignment or ()
+        if isinstance(entry, dict)
+    }
+    seen = now if model_origin is None else min(now, model_origin)
+    state = None
     for entry in regimes or ():
         if not isinstance(entry, dict) or not _fuel_matches(entry.get("fuel"), fuel):
             continue
@@ -348,14 +372,18 @@ def price_step_transition(
         if not entry.get("announced_value"):
             continue
         stamp = _regime_stamp(entry)
-        if stamp is None:
+        if stamp is None or now < stamp - dt.timedelta(hours=PRICE_STEP_AHEAD_HOURS):
             continue
-        settled = stamp + dt.timedelta(days=PRICE_STEP_SETTLING_DAYS)
-        if now < stamp - dt.timedelta(hours=PRICE_STEP_AHEAD_HOURS):
+        if seen < stamp + dt.timedelta(days=PRICE_STEP_SETTLING_DAYS):
+            return "blocked"
+        level = measured.get(str(entry.get("announced_local")))
+        if level is not None and level.get("stable") is True:
             continue
-        if now < settled or (model_origin is not None and model_origin < settled):
-            return True
-    return False
+        if seen < stamp + dt.timedelta(days=REGIME_STEP_MAX_DAYS + 1):
+            return "blocked"
+        if level is not None:
+            state = "unsettled"
+    return state
 
 
 # Wie weit voraus / zurück ein Regime-Termin in der Oberfläche auftaucht: die

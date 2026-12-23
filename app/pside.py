@@ -24,11 +24,12 @@ from __future__ import annotations
 
 import statistics
 
+# Signifikanzschwelle gegen Rauschen (§4.1: θ = 1 ct/L) — P und Abrechnung
+# lesen denselben Wert.
+from .decision_event import THETA_CT
 from .outcomes import threshold_credit
 from .route import net_economics
 
-# Signifikanzschwelle gegen Rauschen (§4.1: θ = 1 ct/L).
-THETA_CT = 1.0
 # F3-Fenster-P: Umfeld ± 6 h (§4.3).
 SURROUNDING_HOURS = 6.0
 

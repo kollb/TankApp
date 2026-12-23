@@ -93,7 +93,7 @@ describe("Freigabe-Checkliste UI", () => {
       <ReleaseChecklist live={null} decision={null} gateN={null} target={100} />,
     ));
 
-    expect(host.querySelectorAll("tbody tr")).toHaveLength(7);
+    expect(host.querySelectorAll("tbody tr")).toHaveLength(8);
     expect(host.querySelectorAll("tbody tr")[0].querySelector("td:last-child")?.textContent).toBe("—");
     expect(host.querySelectorAll("tbody tr")[5].querySelector("td:last-child")?.textContent).toBe("—");
   });

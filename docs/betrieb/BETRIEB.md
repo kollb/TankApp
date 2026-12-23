@@ -708,9 +708,9 @@ weiterhin `regime_ref`/`regime_notice`, ändert aber keinen Vertrag.
    getrennt ausgewiesen. Ein wiederholter Lauf derselben Schlüssel wird
    dedupliziert; er ersetzt keine Prüfung der Herkunft. Synthetische Daten
    sind kein Betriebsnachweis. Frühkalibrierungsartefakte ohne
-   `evidence_contract: minimum-event-only-v3` öffnen nicht: Sie müssen aus
+   `evidence_contract: decision-event-v4` öffnen nicht: Sie müssen aus
    bereinigter Evidenz neu erzeugt werden. Alte Replay-Abrechnungen ohne
-   `settlement_contract: minimum-open-slack-complete-v3` und Quantil-Snapshots bleiben
+   `settlement_contract: decision-event-v4` und Quantil-Snapshots bleiben
    im Ledger, zählen aber weder für das Gate noch die Frühkalibrierung.
    Ein neuer Replay derselben Tage unter dem neuen Vertrag wird getrennt
    erfasst; erneute Läufe desselben Vertrags bleiben idempotent.

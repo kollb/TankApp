@@ -3191,8 +3191,14 @@ class LiveData:
                 for s in ep.get("snapshots", []) or []
             }
             rows = []
+            settled_total = 0
             for settlement in store.get("settlements", []) or []:
                 snap = snapshots.get(settlement.get("snapshot_id")) or {}
+                # Grauzone: Der Schatten misst alle 30 Minuten. Im Tagebuch
+                # steht dieselbe Ablehnung trotzdem nur einmal.
+                if snap.get("shadow_repeat"):
+                    continue
+                settled_total += 1
                 if outcome and settlement.get("outcome") != outcome:
                     continue
                 rows.append(
@@ -3245,7 +3251,7 @@ class LiveData:
                 "generated_at": self.clock().isoformat(),
                 "count": len(rows),
                 "entries": rows[:limit],
-                "settled_total": len(store.get("settlements", []) or []),
+                "settled_total": settled_total,
                 "reason": None
                 if rows
                 else ("no_settlements" if pending else "no_advice_history"),

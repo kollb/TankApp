@@ -33,6 +33,7 @@ function evidenceText(
   }
   if (id === "provenance") return passed === true ? "vollständig" : passed === false ? "nicht vollständig" : "—";
   if (id === "regime") return passed === true ? "keine Sperre" : passed === false ? "anhaltende Preissprünge außerhalb 12:00" : "—";
+  if (id === "price_step") return passed === true ? "keine Sperre" : passed === false ? "Preisniveau noch nicht stabil" : "—";
   if (id === "release" && passed === true && live?.calibrated_early === true && live.calibrated !== true) {
     return "vorläufig freigegeben";
   }

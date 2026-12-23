@@ -125,6 +125,10 @@ def _outcome_counts(store: dict | None, now: dt.datetime) -> dict[str, int]:
         stamp = parse_stamp(row.get("settled_at"))
         if stamp is None or stamp < cutoff:
             continue
+        # Grauzone: bewusst keine Empfehlung, also auch kein Ergebnis. Sie
+        # wird im Schatten alle 30 Minuten gemessen und füllte die Zählung.
+        if row.get("void_reason") == "gray_zone":
+            continue
         outcome = row.get("outcome")
         if outcome in counts:
             counts[outcome] += 1

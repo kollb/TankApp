@@ -131,7 +131,7 @@ def day_origins(
     *,
     to_date: str | None = None,
     cfg,
-    decision_hour: int = 12,
+    decision_hour: float = 12,
     today: dt.date | None = None,
 ) -> list[pd.Timestamp]:
     """Ein Point-in-Time-Ursprung je lokalem Tag um ``decision_hour``."""
@@ -142,6 +142,29 @@ def day_origins(
         cfg,
         origin_hours=(float(decision_hour),),
     )
+
+
+# Entscheidungszeitpunkte je Replay-Tag (Ortszeit). Bis 0.92.0 gab es nur
+# 12:00, den Augenblick des täglichen Preissprungs: In der synthetischen
+# Prüfung ergab das 30-mal ``refuel_now`` und kein einziges ``wait``. Das Gate
+# hätte damit genau die Empfehlung nie geprüft, um die es geht. Die vier Zeiten
+# decken Morgenspitze, Zeit nach dem Mittagssprung, Berufsverkehr und Abend ab.
+# Das Modell rechnet einmal zum ersten Zeitpunkt; die übrigen nutzen denselben
+# Fit, wie im Betrieb (dort läuft der Modelljob einmal am Tag).
+REPLAY_DECISION_HOURS = (8.0, 13.0, 17.0, 20.0)
+
+
+def later_decision_times(
+    origin: pd.Timestamp, cfg, hours: tuple[float, ...] = REPLAY_DECISION_HOURS
+) -> tuple[pd.Timestamp, ...]:
+    """Weitere Zeitpunkte desselben Ortstags nach ``origin`` (DST-sicher)."""
+    from engine.models import wall_clock_hour
+
+    day = origin.tz_convert(cfg.timezone).normalize()
+    times = (
+        pd.Timestamp(wall_clock_hour(day, hour)).tz_convert("UTC") for hour in hours
+    )
+    return tuple(sorted(when for when in times if when > origin))
 
 
 def _scratch_settings(settings, workdir):
@@ -258,6 +281,39 @@ def _with_archive(settings, frame, *, fuel: str, start, stop):
     return merged.sort_values("timestamp", kind="stable", ignore_index=True), quality
 
 
+# Was eine Replay-Zeile vom Snapshot braucht: die Frage (Aktion, Station,
+# Fenster, Preis), die Antwort (P und erwarteter Preis) und die Kohorte. Der
+# volle Snapshot wiegt 5,7 KB auf der Platte und erklärt vor allem die
+# Live-Kachel; bei vier Entscheidungen je Tag sprengte er die 10-MB-Grenze.
+REPLAY_SNAPSHOT_FIELDS = frozenset(
+    {
+        "id",
+        "source",
+        "emitted_at",
+        "action",
+        "station_id",
+        "station_name",
+        "alt_station_id",
+        "city",
+        "fuel",
+        "price_now",
+        "liters_assumed",
+        "elsewhere_economics",
+        "window_start",
+        "window_end",
+        "window_block_start",
+        "expected_price",
+        "expected_min_price",
+        "p_besser",
+        "p_correct",
+        "p_source",
+        "reachable_quantile",
+        "forecast_calibration_state",
+        "gate_context",
+    }
+)
+
+
 def evidence_entry(
     fold, *, fuel: str = "e10", evidence: dict[str, Any] | None = None
 ) -> dict[str, Any] | None:
@@ -274,7 +330,11 @@ def evidence_entry(
     snapshot = evidence.get("snapshot")
     if not isinstance(snapshot, dict):
         return None
-    snap = {**snapshot, "source": REPLAY_SOURCE}
+    snap = {
+        key: value
+        for key, value in {**snapshot, "source": REPLAY_SOURCE}.items()
+        if value is not None and key in REPLAY_SNAPSHOT_FIELDS
+    }
     # Identischer Ursprung je neuer Kohorte ist neue Evidenz, kein Duplikat
     # der Alt-Kohorte; Wiederholung desselben Vertrags bleibt idempotent.
     key = (
@@ -288,10 +348,11 @@ def evidence_entry(
         "replay_day": fold.day,
         "replay_origin": fold.origin,
         "fuel": fuel,
+        "decided_at": evidence.get("decided_at") or fold.origin,
         "snapshot_id": snap.get("id"),
         "snapshot": snap,
         "episode_id": None,
-        "settled_at": fold.origin,
+        "settled_at": evidence.get("decided_at") or fold.origin,
         "p_emit": evidence.get("p_emit"),
         "p_realized": evidence.get("p_realized"),
         "saving_ct": evidence.get("saving_ct"),
@@ -304,12 +365,11 @@ def evidence_entry(
 
 
 # Der Store hat eine harte Obergrenze (``FEEDBACK_MAX_BYTES`` = 10 MB) und
-# wird bei Überschreitung fail-closed unlesbar. Ein Replay-Eintrag wiegt
-# ~2 KB. Seit 0.92.0 liefert ein Tag bis zu zwei Zeilen (``raw`` und
-# ``pit_24h``): 800 Zeilen (~1,6 MB) decken ein volles Fenster (01.04.–gestern
-# ≈ 265 Tage) in beiden Kohorten und eine Altkohorte daneben. Mehr wäre kein
-# Nachweis, sondern ein Risiko für den Live-Ledger.
-REPLAY_MAX_SETTLEMENTS = 800
+# wird bei Überschreitung fail-closed unlesbar. Eine Zeile wiegt rund 2,2 KB.
+# Ein Tag liefert bis zu acht Zeilen (vier Uhrzeiten, je ``raw`` und
+# ``pit_24h``); ein volles Fenster (01.04.–gestern ≈ 265 Tage) sind 2.120.
+# 2.400 Zeilen belegen 5,3 MB, der Rest bleibt für den Live-Ledger.
+REPLAY_MAX_SETTLEMENTS = 2400
 # Nach so vielen neuen Zeilen wandert ein Zwischenstand ins Tagebuch. Ein
 # Backfill rechnet Stunden; ein Neustart des Containers kostet so höchstens
 # diese Zeilen statt den ganzen Lauf.
@@ -338,7 +398,7 @@ def record_evidence(
     treiben. ``saved`` sind die Zähler der Zwischenstände desselben Laufs; der
     Bericht nennt die Summe.
     """
-    from .feedback import locked_store
+    from .feedback import REPLAY_SETTLEMENT_CONTRACT, locked_store
 
     now = now or dt.datetime.now(UTC)
     written = int((saved or {}).get("written", 0))
@@ -377,21 +437,68 @@ def record_evidence(
         settlements = sorted(
             replay.get("settlements") or [],
             key=lambda item: (
-                str(item.get("replay_origin") or item.get("replay_day") or ""),
+                str(
+                    item.get("decided_at")
+                    or item.get("replay_origin")
+                    or item.get("replay_day")
+                    or ""
+                ),
                 str(item.get("id") or ""),
             ),
         )
         replay["settlements"] = settlements
         if len(settlements) > REPLAY_MAX_SETTLEMENTS:
-            # Älteste zuerst — die jüngste Historie ist die nächste an der
-            # aktuellen Regime-Kante.
-            settlements.sort(key=lambda item: str(item.get("replay_day") or ""))
+            # Zuerst weichen Zeilen eines alten Vertrags: Das Gate zählt sie
+            # nicht mehr. Danach die ältesten — die jüngste Historie ist die
+            # nächste an der aktuellen Regime-Kante.
+            settlements.sort(
+                key=lambda item: (
+                    item.get("settlement_contract") == REPLAY_SETTLEMENT_CONTRACT,
+                    str(item.get("replay_day") or ""),
+                )
+            )
             replay["settlements"] = settlements[-REPLAY_MAX_SETTLEMENTS:]
             replay["truncated"] = True
         replay["updated_at"] = now.isoformat()
         replay["source"] = REPLAY_SOURCE
         store["replay"] = replay
     return {"written": written, "skipped": skipped, "total": written + skipped}
+
+
+def _hour_label(hour: float) -> str:
+    return f"{int(hour):02d}:{int(round((hour % 1) * 60)):02d}"
+
+
+def shadow_summary(rows: list[dict[str, Any]]) -> dict[str, Any]:
+    """Schattenwertung der Grauzone: Hätte Warten so oft gelohnt wie gesagt?"""
+    from .feedback import shadow_statistics
+
+    return shadow_statistics([(row.get("p"), row.get("outcome")) for row in rows])
+
+
+def hourly_calibration(
+    rows: list[tuple[str, str, float, float]],
+) -> dict[str, dict[str, dict[str, Any]]]:
+    """Vorhergesagt gegen eingetroffen je Kohorte und Uhrzeit.
+
+    Ein Modell gilt den ganzen Tag. Passt P morgens und liegt abends daneben,
+    mittelt der Gesamtwert das weg. Hier steht es getrennt.
+    """
+    groups: dict[tuple[str, str], list[tuple[float, float]]] = {}
+    for mode, hour, p, outcome in rows:
+        groups.setdefault((mode, hour), []).append((p, outcome))
+    out: dict[str, dict[str, dict[str, Any]]] = {}
+    for (mode, hour), pairs in sorted(groups.items()):
+        n = len(pairs)
+        mean_p = sum(p for p, _ in pairs) / n
+        rate = sum(outcome for _, outcome in pairs) / n
+        out.setdefault(mode, {})[hour] = {
+            "n": n,
+            "mean_p": round(mean_p, 4),
+            "hit_rate": round(rate, 4),
+            "bias": round(rate - mean_p, 4),
+        }
+    return out
 
 
 def replay_gate_summary(
@@ -424,7 +531,15 @@ def replay_gate_summary(
 _REPLAY_WORKER_DATA: dict[str, Any] = {}
 
 
-def _init_replay_worker(dataset, settings, cfg, params, fuel, backtest_cache_dir):
+def _init_replay_worker(
+    dataset,
+    settings,
+    cfg,
+    params,
+    fuel,
+    backtest_cache_dir,
+    decision_hours=REPLAY_DECISION_HOURS,
+):
     _REPLAY_WORKER_DATA.update(
         dataset=dataset,
         settings=settings,
@@ -432,6 +547,7 @@ def _init_replay_worker(dataset, settings, cfg, params, fuel, backtest_cache_dir
         params=params,
         fuel=fuel,
         backtest_cache_dir=backtest_cache_dir,
+        decision_hours=decision_hours,
     )
 
 
@@ -448,10 +564,13 @@ def _run_replay_worker(origin, workdir):
         fuel=state["fuel"],
         _backtest_cache_dir=state["backtest_cache_dir"],
         calibrated_pass=True,
+        later_decisions=later_decision_times(
+            origin, state["cfg"], state["decision_hours"]
+        ),
     )
 
 
-def _lost_fold(origin, exc: BaseException, *, cfg, decision_hour: int, fuel: str):
+def _lost_fold(origin, exc: BaseException, *, cfg, decision_hour: float, fuel: str):
     """Fold ohne Ergebnis: Der Prozess ist gestorben oder antwortet nicht."""
     from .replay import ReplayFold, error_detail
 
@@ -594,6 +713,7 @@ def run_replay_job(
     cfg=None,
     params: dict[str, Any] | None = None,
     today: dt.date | None = None,
+    decision_hours: tuple[float, ...] = REPLAY_DECISION_HOURS,
 ) -> dict[str, Any]:
     """Replay über die Historie, Evidenz in den Store, Kalibrierung danach.
 
@@ -603,10 +723,12 @@ def run_replay_job(
     umgelenkt).
     """
     from .config import engine_config
+    from .feedback import gate_row_from
 
     from_date = from_date or REPLAY_FROM_DEFAULT
     cfg = cfg or engine_config(settings)
-    decision_hour = int(getattr(settings, "decision_hour", 12) or 12)
+    decision_hours = tuple(sorted(float(hour) for hour in decision_hours))
+    decision_hour = decision_hours[0]
     origins = day_origins(
         from_date,
         to_date=to_date,
@@ -706,8 +828,17 @@ def run_replay_job(
         dataset["timestamp"], utc=True, errors="coerce"
     )
     dataset["price"] = pd.to_numeric(dataset["price"], errors="coerce")
-    dataset = dataset.dropna(subset=["timestamp", "price", "station_id"])
-    if dataset.empty:
+    dataset = dataset.dropna(subset=["timestamp", "station_id"])
+    # Schließmeldungen haben keinen Preis, zählen aber in der Abrechnung
+    # (``run_fold``). Offene Zeilen ohne Preis sind dagegen nur Lücken.
+    priced = dataset["price"].notna()
+    closed = (
+        dataset["status"].fillna("open").astype(str).str.strip().str.lower().ne("open")
+        if "status" in dataset.columns
+        else ~priced & False
+    )
+    dataset = dataset.loc[priced | closed]
+    if dataset["price"].isna().all():
         return empty_dataset_result()
 
     actions: dict[str, int] = {}
@@ -722,6 +853,9 @@ def run_replay_job(
     entries_by_mode: dict[str, int] = {}
     archive_days: set[str] = set()
     fold_days: set[str] = set()
+    decisions_by_hour: dict[str, dict[str, int]] = {}
+    shadow_rows: list[dict[str, Any]] = []
+    scored_rows: list[tuple[str, str, float, float]] = []
     if progress:
         progress.phase(
             "replay_simulate",
@@ -746,9 +880,6 @@ def run_replay_job(
         .to_dict()
     )
 
-    def origin_of(fold):
-        return pd.Timestamp(fold.origin)
-
     pending = []
     completed = 0
     for index, origin in enumerate(origins, start=1):
@@ -763,10 +894,58 @@ def run_replay_job(
         else:
             pending.append((index, origin))
 
+    def tally(fold, evidence):
+        """Zähler des Laufberichts — je Entscheidung, nicht je Tag."""
+        action = evidence.get("action") or "no_advice"
+        actions[action] = actions.get(action, 0) + 1
+        gray = evidence.get("shadow")
+        when = pd.Timestamp(evidence.get("decided_at") or fold.origin)
+        hour = when.tz_convert(cfg.timezone).strftime("%H:%M")
+        slot = decisions_by_hour.setdefault(hour, {})
+        name = "gray_zone" if gray else action
+        slot[name] = slot.get(name, 0) + 1
+        if gray:
+            shadow_rows.append(gray)
+        if isinstance(evidence.get("snapshot"), dict):
+            return
+        reason = str(evidence.get("reason") or "no_evidence")
+        reasons[reason] = reasons.get(reason, 0) + 1
+        # Warum die Tabelle schwieg, ist die eigentliche Frage: Der
+        # ``decline_reason`` steht im Snapshot und wird hier gezählt, damit der
+        # Laufbericht "kein Vorteil ≥ θ" von "keine Daten" trennt — sonst
+        # bleibt ``no_advice`` eine leere Antwort. Die Grauzone hat ihren
+        # eigenen Grund und eine Schattenwertung (``gray_zone_shadow``).
+        decline = evidence.get("decline_reason")
+        if decline and not gray:
+            declines[str(decline)] = declines.get(str(decline), 0) + 1
+
+    def keep(fold, evidence):
+        """Abgerechnete Entscheidung als Store-Zeile vormerken."""
+        row = evidence_entry(fold, fuel=fuel, evidence=evidence)
+        if row is None:
+            return
+        scored = gate_row_from(row["snapshot"], row)
+        if scored is not None:
+            when = pd.Timestamp(row["decided_at"]).tz_convert(cfg.timezone)
+            mode = str(scored["context"].get("calibration_mode") or "unknown")
+            scored_rows.append(
+                (mode, when.strftime("%H:%M"), scored["p"], scored["outcome"])
+            )
+        station = str(row["snapshot"].get("station_id") or "")
+        first_live = live_start.get(station)
+        from_archive = (
+            first_live is None or pd.Timestamp(row["decided_at"]) < first_live
+        )
+        row["price_basis"] = "archive" if from_archive else "live"
+        if from_archive:
+            archive_days.add(fold.day)
+        mode = str((row.get("gate_context") or {}).get("calibration_mode") or "unknown")
+        entries_by_mode[mode] = entries_by_mode.get(mode, 0) + 1
+        entries.append(row)
+
     def collect(index, fold):
         nonlocal completed
         completed += 1
-        evidence = fold.evidence or {}
         fold_dir = workdir / f"fold-{index:04d}"
         if fold.error:
             errors.append(
@@ -788,8 +967,6 @@ def run_replay_job(
             )
         else:
             fold_days.add(fold.day)
-            action = evidence.get("action") or "no_advice"
-            actions[action] = actions.get(action, 0) + 1
             if fold.calibration_note:
                 calibration_notes[fold.calibration_note] = (
                     calibration_notes.get(fold.calibration_note, 0) + 1
@@ -802,36 +979,11 @@ def run_replay_job(
                             **(fold.error_detail or {}),
                         }
                     )
-            entry = evidence_entry(fold, fuel=fuel)
-            twin = (
-                evidence_entry(fold, fuel=fuel, evidence=fold.evidence_calibrated)
-                if fold.evidence_calibrated
-                else None
-            )
-            for row in (entry, twin):
-                if row is None:
-                    continue
-                station = str(row["snapshot"].get("station_id") or "")
-                first_live = live_start.get(station)
-                from_archive = first_live is None or origin_of(fold) < first_live
-                row["price_basis"] = "archive" if from_archive else "live"
-                if from_archive:
-                    archive_days.add(fold.day)
-                mode = str(
-                    (row.get("gate_context") or {}).get("calibration_mode") or "unknown"
-                )
-                entries_by_mode[mode] = entries_by_mode.get(mode, 0) + 1
-                entries.append(row)
-            if entry is None:
-                reason = str(evidence.get("reason") or "no_evidence")
-                reasons[reason] = reasons.get(reason, 0) + 1
-                # Warum die Tabelle schwieg, ist die eigentliche Frage: Der
-                # ``decline_reason`` steht im Snapshot und wird hier gezählt,
-                # damit der Laufbericht "kein Vorteil ≥ θ" von "keine Daten"
-                # trennt — sonst bleibt ``no_advice`` eine leere Antwort.
-                decline = evidence.get("decline_reason")
-                if decline:
-                    declines[str(decline)] = declines.get(str(decline), 0) + 1
+            for evidence in fold.raw_evidence():
+                tally(fold, evidence)
+                keep(fold, evidence)
+            for evidence in fold.calibrated_evidence():
+                keep(fold, evidence)
             if len(entries) >= REPLAY_FLUSH_ROWS:
                 try:
                     interim = record_evidence(settings, entries, saved=saved)
@@ -876,6 +1028,7 @@ def run_replay_job(
                 fuel=fuel,
                 _backtest_cache_dir=backtest_cache_dir,
                 calibrated_pass=True,
+                later_decisions=later_decision_times(origin, cfg, decision_hours),
             )
             collect(index, fold)
     else:
@@ -892,6 +1045,7 @@ def run_replay_job(
                     params or DECISION_PARAMS,
                     fuel,
                     backtest_cache_dir,
+                    decision_hours,
                 ),
             )
 
@@ -907,7 +1061,7 @@ def run_replay_job(
         )
     shutil.rmtree(backtest_cache_dir, ignore_errors=True)
     entries.sort(
-        key=lambda entry: (entry.get("replay_origin") or "", entry.get("id") or "")
+        key=lambda entry: (entry.get("decided_at") or "", entry.get("id") or "")
     )
     errors.sort(key=lambda error: error.get("day") or "")
     skipped_days.sort(key=lambda row: row.get("day") or "")
@@ -927,6 +1081,14 @@ def run_replay_job(
     breakdown = {
         "days_skipped": days_skipped,
         "days_archive": len(archive_days),
+        "decisions": sum(actions.values()),
+        "decision_hours": [_hour_label(hour) for hour in decision_hours],
+        "decisions_by_hour": {
+            hour: dict(sorted(counts.items()))
+            for hour, counts in sorted(decisions_by_hour.items())
+        },
+        "calibration_by_hour": hourly_calibration(scored_rows),
+        "gray_zone_shadow": shadow_summary(shadow_rows),
         "evidence_by_mode": dict(sorted(entries_by_mode.items())),
         "calibrated_pass": dict(sorted(calibration_notes.items())),
         "skipped_days": skipped_days[-20:],
