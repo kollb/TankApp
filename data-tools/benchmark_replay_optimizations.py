@@ -65,6 +65,7 @@ import numpy as np
 import pandas as pd
 
 from app.config import Settings
+from app.gate_context import STATISTICAL_CONTRACT_VERSION
 from app.replay import fold_origins, run_replay
 from engine import holidays, models, selection, storage
 from engine.config import Config
@@ -584,7 +585,7 @@ def synthetic_settings_factory(workdir):
         "fuel": "e10",
         "model_contract": "profile_ar2+day_pair=1+shared=1+bootstrap=default",
         "calibration_mode": "raw",
-        "decision_contract": "decision-v1-sliding-60m",
+        "decision_contract": f"decision-v{STATISTICAL_CONTRACT_VERSION}-sliding-60m",
         "regime_ref": "2026-07-01T00:00",
     }
     snaps, settlements = [], []

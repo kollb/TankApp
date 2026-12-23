@@ -703,6 +703,7 @@ export interface ReplayRunRecord {
   /** Teilausfälle ohne verlorenen Tag, z. B. ein nicht lesbares Archiv. */
   degraded?: string[];
   calibrated_errors?: Array<Record<string, unknown>>;
+  decision_errors?: Array<Record<string, unknown>>;
   evidence_written?: number;
   evidence_skipped?: number;
   written?: number;

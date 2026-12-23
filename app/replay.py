@@ -610,6 +610,12 @@ def synthetic_holdout(
     return pd.concat(rows, ignore_index=True)
 
 
+def _reported_open(status: pd.Series) -> pd.Series:
+    """Offen gemeldet? Leerer Status gilt wie in ``engine/data.py`` als offen."""
+    text = status.fillna("open").astype(str).str.strip().str.lower()
+    return text.isin(("open", ""))
+
+
 def _settlement_truth(dataset: pd.DataFrame, station: str) -> pd.Series:
     """Beobachtungen einer Station für die nachträgliche Abrechnung.
 
@@ -619,7 +625,7 @@ def _settlement_truth(dataset: pd.DataFrame, station: str) -> pd.Series:
     if "status" not in dataset.columns:
         return pd.Series(dtype=float, index=pd.DatetimeIndex([], tz="UTC"))
     selected = dataset.loc[dataset["station_id"] == station].set_index("timestamp")
-    return selected["price"].where(selected["status"] == "open")
+    return selected["price"].where(_reported_open(selected["status"]))
 
 
 def fold_evidence(
@@ -791,8 +797,9 @@ def run_fold(
         dataset = dataset.copy()
         dataset["timestamp"] = pd.to_datetime(dataset["timestamp"], utc=True)
         dataset = dataset.sort_values("timestamp", kind="stable")
-    # Meldungen ohne Preis (Station geschlossen) beenden in der Abrechnung die
-    # Gültigkeit des letzten Preises. Training und Live-Preis kennen sie nicht.
+    # Meldungen ohne Preis (Station geschlossen) beenden die Gültigkeit des
+    # letzten Preises: in der Abrechnung und beim Preis „jetzt“. Das Training
+    # kennt sie nicht.
     observed = dataset
     dataset = dataset.loc[dataset["price"].notna()]
     before = dataset.loc[dataset["timestamp"] < origin]
@@ -924,7 +931,7 @@ def run_fold(
             per_station_scores.append((str(row.get("station_id")), scores))
 
         def query_at(when: pd.Timestamp) -> Callable[..., list]:
-            return partial(_last_prices, dataset, stations, when, fuel)
+            return partial(_last_prices, observed, stations, when, fuel)
 
         if research_callback is not None:
             # Die Forschung erhält den exakt selben einmal gefitteten Stand;
@@ -1066,7 +1073,12 @@ def _last_prices(
     _cfg: Any = None,
     _flux: Any = None,
 ) -> list[dict[str, str]]:
-    """Letzte Meldung je Station **vor** ``when`` — der Live-Preis von damals."""
+    """Letzte Meldung je Station **vor** ``when`` — der Live-Preis von damals.
+
+    Die letzte Meldung, nicht der letzte Preis: Hat die Station um 19:50 Uhr
+    geschlossen, gibt es um 20:00 Uhr wie im Betrieb keinen Preis und damit
+    keine Empfehlung für sie.
+    """
     known = dataset.loc[dataset["timestamp"] < when]
     newest = known.drop_duplicates("station_id", keep="last").set_index("station_id")
     rows = []
@@ -1074,14 +1086,15 @@ def _last_prices(
         if station not in newest.index:
             continue
         last = newest.loc[station]
+        status = last.get("status")
         rows.append(
             {
                 "_time": str(last["timestamp"]),
                 "city": str(last.get("city") or "Replay-Stadt"),
                 "station_id": station,
                 "station": str(last.get("station_name") or station),
-                "status": str(last.get("status") or "open"),
-                fuel: str(last["price"]),
+                "status": "open" if pd.isna(status) else str(status) or "open",
+                fuel: "" if pd.isna(last["price"]) else str(last["price"]),
             },
         )
     return rows
@@ -1148,7 +1161,9 @@ def _calibrated_evidence(
     rows = [evidence_at(times[0])]
     rows += [_guarded(evidence_at, when) for when in times[1:]]
     kept = [row for row in rows if row.get("calibration_mode") == "pit_24h"]
-    return ("pit_24h", kept) if kept else ("station_not_calibrated", [])
+    # Gescheiterte Zeitpunkte tragen keinen Beleg, stehen aber im Laufbericht.
+    failed = [row for row in rows if row.get("reason") == "decision_error"]
+    return "pit_24h" if kept else "station_not_calibrated", [*kept, *failed]
 
 
 def run_replay(

@@ -32,8 +32,9 @@ Version folgt [Semantic Versioning](https://semver.org/lang/de/).
   unlesbar geworden. Der Deckel steigt von 800 auf 2.400 Zeilen.
 - **Grauzone im Schatten:** Zwischen 40 und 60 % gibt es weiter keine
   Empfehlung. Ob die Wahrscheinlichkeit stimmte, wird jetzt trotzdem gegen den
-  echten Preis geprüft (`gray_zone_shadow`). Labor und `void_reason_counts`
-  trennen `gray_zone` von „nicht bewertbar“.
+  echten Preis geprüft (`gray_zone_shadow`), höchstens alle zwei Stunden je
+  Fenster. Labor und `void_reason_counts` trennen `gray_zone` von „nicht
+  bewertbar“.
 - **Kalibrierungskurve braucht mindestens 90 % Abdeckung:** Vorher genügte der
   Vergleich mit dem Rohmodell. Eine Kurve mit 77 % ging durch, wenn das
   Rohmodell noch schlechter war. Früher so abgenommene Kurven werden nicht
@@ -46,7 +47,14 @@ Version folgt [Semantic Versioning](https://semver.org/lang/de/).
   läuft am 01.01.2027 weiter.
 - **Niveau nach langsamer Weitergabe:** Der Fit misst den Schritt ab dem Tag,
   an dem er steht. Vorher blieb er bei einer Weitergabe über sieben Tage bei
-  zwei Dritteln stehen.
+  zwei Dritteln stehen. Der Kantentag selbst fällt aus dem Fit, weil er oft
+  beide Niveaus trägt.
+- **Vorläufige Stufe bei Gleichstand:** Liegt der Preis genau 1 ct tiefer, zählte
+  das beim Lernen als Treffer und beim Prüfen als Fehlschlag. Bei Preisen in
+  Cent-Schritten ist das häufig; ein perfektes Testmodell bestand mit 20 %
+  Gleichständen nur in 14 statt 41 % der Fälle.
+- **Replay nach Ladenschluss:** Hat eine Station vor der Entscheidung
+  geschlossen, gibt es für sie wie im Betrieb keine Empfehlung.
 - **Labor:** Die Checkliste zeigt „Steuerkante“ als eigene Prüfung.
 
 ## [0.92.0] – 2026-12-22

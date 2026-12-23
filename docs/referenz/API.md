@@ -720,7 +720,7 @@ Ehrlichkeits-Regeln:
   `stats/summary` die `no_advice`-Voids aufschlüsselt.
 - Grauzone (seit 0.92.1): `outcome` ist `void`, `void_reason` ist `gray_zone`.
   Das Tagebuch zeigt dieselbe Ablehnung einmal, auch wenn der Schatten sie alle
-  30 Minuten misst; `settled_total` zählt ebenso.
+  zwei Stunden misst; `settled_total` und `release_block_counts` zählen ebenso.
 - Eine erneut bestätigte Entscheidung ist **keine neue Zeile** und schreibt
   auch nichts in den Store (`_same_advice` in `app/feedback.py`): Ablehnungen
   kollabieren ohne Zeitfenster, Handlungsempfehlungen innerhalb von 30
@@ -1886,8 +1886,9 @@ Felder seit 0.92.0:
   `errors[]` mit Phase, Fehlertyp und Codestelle, `evidence_by_mode`
   (Belege je `raw`/`pit_24h`) und `calibrated_pass` (Ausgang des zweiten
   Durchgangs). `degraded` nennt Teilausfälle ohne verlorenen Tag (Archiv nicht
-  lesbar, kalibrierter Durchgang gescheitert), `calibrated_errors` deren
-  Einzelfehler; der Lauf endet dann mit `partial` statt `success`.
+  lesbar, kalibrierter Durchgang oder einzelne Entscheidungen gescheitert),
+  `calibrated_errors` und `decision_errors` (seit 0.92.1) deren Einzelfehler;
+  der Lauf endet dann mit `partial` statt `success`.
 - Statistik je Kohorte: `gate_n_effective` (wirksame Zahl der Tage; viele
   Snapshots an einem Abend zählen kaum mehr als einer) und
   `gate_max_day_share` (Anteil des stärksten Tages). Beide sind Anzeige, kein

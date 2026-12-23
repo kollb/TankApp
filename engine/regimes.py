@@ -86,6 +86,11 @@ REGIME_STABLE_RANGE_EUR = 0.02
 # gilt das gemessene Niveau, und die App weist darauf hin
 # (``app/gate_context.py::price_step_state``).
 REGIME_STEP_MAX_DAYS = 14
+# Vorlauf vor dem Trainingsfenster, nur zum Messen: Rutscht die Kante hinten
+# aus dem Fenster, liegen die alten Preise schon davor. Ohne sie ginge die
+# Messung am letzten Tag verloren, und eine langsame Weitergabe stünde danach
+# bis zu zwei Wochen als Rampe im Fit.
+REGIME_CONTEXT_DAYS = REGIME_STEP_MAX_DAYS + REGIME_ALIGN_WINDOW_DAYS + 1
 
 
 def _hour_levels(values: np.ndarray, hour: np.ndarray, rows: np.ndarray) -> pd.Series:
@@ -149,7 +154,9 @@ def align_regime_levels(
       der Belegschwelle, sofern das Vorzeichen stimmt.
 
     Tage zwischen Kante und Messfenster werden um ihren eigenen Abstand
-    gehoben, damit die Rampe nicht als Verlauf in den Fit eingeht.
+    gehoben, damit die Rampe nicht als Verlauf in den Fit eingeht. Den
+    Kantentag blendet die Angleichung aus: Er trägt oft beide Niveaus und
+    ginge sonst als Tag mit Sprung in die Ziehungen ein.
 
     Belegt ist eine Kante durch ihren Status (``CONFIRMED_STATUSES``) oder
     durch die Preise selbst (``REGIME_ALIGN_PROOF_SHARE``). Die Kohorte der
@@ -230,10 +237,32 @@ def align_regime_levels(
         out = out.where(out.index >= at, out + step)
         for ramp_day, ramp_step in steps.loc[steps.index < start].items():
             out = out.where(day != ramp_day, out + step - ramp_step)
+        out = out.where(day != edge_day)
         entry["aligned"] = True
         entry["stable"] = settled is not None
     detail.reverse()
     return (pd.concat([out, tail]) if len(tail) else out), detail
+
+
+def align_training(
+    price: pd.Series,
+    index: pd.DatetimeIndex,
+    origin: pd.Timestamp,
+    cfg: Config,
+    fuel: str | None = None,
+) -> tuple[pd.Series, list[dict]]:
+    """Angeglichene Preise auf dem Trainingsraster ``index``.
+
+    Misst mit ``REGIME_CONTEXT_DAYS`` Vorlauf, gibt aber nur das
+    Trainingsfenster und die Kanten darin zurück.
+    """
+    if index.empty:  # Ursprung vor der 12-Uhr-Regel: ``fit`` nennt den Grund
+        return price.reindex(index), []
+    start = index[0] - pd.Timedelta(days=REGIME_CONTEXT_DAYS)
+    wide = pd.date_range(start, index[-1], freq=index.freq)
+    aligned, detail = align_regime_levels(price.reindex(wide), origin, cfg, fuel)
+    inside = [entry for entry in detail if pd.Timestamp(entry["at_utc"]) > index[0]]
+    return aligned.reindex(index), inside
 
 
 def distorting_breaks(

@@ -853,6 +853,13 @@ Fit das neue Niveau über bis zu sieben Tage; davor gelten die letzten drei
 vollen Tage. Bis 0.92.0 zählten immer die ersten sieben Tage nach der Kante:
 Bei sieben Tagen Weitergabe blieb der Schritt dauerhaft bei 11 von 17 ct.
 
+Den Kantentag blendet der Fit aus, weil er oft beide Niveaus trägt. Blieb er
+drin, zogen die Bootstrap-Pfade ihn als Tag mit Sprung: Bei sieben Tagen
+Weitergabe war das 95-%-Band am zehnten Tag 8,3 statt 2,4 ct breit (eine
+synthetische Reihe). Gemessen wird mit 22 Tagen Vorlauf vor dem
+Trainingsfenster (`align_training`), damit die Messung hält, bis die Kante das
+Fenster ganz verlassen hat.
+
 Bis der Schritt steht, sperrt `price_step` die Empfehlung und die Tage fehlen
 im PIT-Training. Steht er nach 14 vollen Tagen nicht, gilt das gemessene
 Niveau, auch bei Teilweitergabe. Die Sperre endet, und

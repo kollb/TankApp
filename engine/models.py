@@ -16,7 +16,7 @@ import pandas as pd
 from .config import Config
 from .data import PriceSeries
 from .holidays import holiday_flags
-from .regimes import align_regime_levels
+from .regimes import align_regime_levels, align_training
 from .storage import json_safe
 
 QUANTILES = (0.025, 0.10, 0.50, 0.90, 0.975)
@@ -2087,7 +2087,9 @@ def fit(series: PriceSeries, origin, cfg: Config) -> dict:
         start, origin, freq=f"{cfg.step_minutes}min", inclusive="left"
     )
     frame = series.frame.reindex(index)
-    price, regime_alignment = align_regime_levels(frame.price, origin, cfg, series.fuel)
+    price, regime_alignment = align_training(
+        series.frame.price, index, origin, cfg, series.fuel
+    )
     valid = price.notna().to_numpy()
     drift = market_drift(price, origin, cfg)
     # Lokales Raster einmal bauen und weiterreichen (``features``, ``slots``,

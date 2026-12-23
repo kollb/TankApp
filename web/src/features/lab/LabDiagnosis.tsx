@@ -643,6 +643,7 @@ export function LabDiagnosis({
             const errorRows = Array.isArray(run.errors) ? run.errors : [];
             const degraded = Array.isArray(run.degraded) ? run.degraded : [];
             const calibratedErrors = Array.isArray(run.calibrated_errors) ? run.calibrated_errors : [];
+            const decisionErrors = Array.isArray(run.decision_errors) ? run.decision_errors : [];
             const started = text(run.started_at);
             const runKey = text(run.run_id) ?? `${started ?? "replay"}-${index}`;
             return (
@@ -678,6 +679,7 @@ export function LabDiagnosis({
                     {num(run.days_archive) ? <div><dt>Aus dem Preisarchiv</dt><dd>{countLabel(num(run.days_archive) ?? 0)} Tage</dd></div> : null}
                     {degraded.length > 0 && <div><dt>Unvollständig</dt><dd>{degraded.join(" · ")}</dd></div>}
                     {calibratedErrors.length > 0 && <div><dt>Fehler im kalibrierten Durchgang</dt><dd><code>{calibratedErrors.map((error) => replayErrorLine(obj(error))).join(" · ")}</code></dd></div>}
+                    {decisionErrors.length > 0 && <div><dt>Gescheiterte Entscheidungen</dt><dd><code>{decisionErrors.map((error) => replayErrorLine(obj(error))).join(" · ")}</code></dd></div>}
                     {errorRows.length > 0 && <div><dt>Fold-Fehler</dt><dd><code>{errorRows.map((error) => replayErrorLine(obj(error))).join(" · ")}</code></dd></div>}
                   </dl>
                   {logs.length > 0 ? <pre className="job-log-view">{logs.join("\n")}</pre> : <p className="muted-line">Keine zusätzlichen Logzeilen vorhanden.</p>}

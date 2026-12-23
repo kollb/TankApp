@@ -3194,7 +3194,7 @@ class LiveData:
             settled_total = 0
             for settlement in store.get("settlements", []) or []:
                 snap = snapshots.get(settlement.get("snapshot_id")) or {}
-                # Grauzone: Der Schatten misst alle 30 Minuten. Im Tagebuch
+                # Grauzone: Der Schatten misst alle zwei Stunden. Im Tagebuch
                 # steht dieselbe Ablehnung trotzdem nur einmal.
                 if snap.get("shadow_repeat"):
                     continue

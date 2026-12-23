@@ -175,7 +175,9 @@ mit späterem `--first-day` fortsetzen. Bereits gespeicherte Tage zählen nie do
   die Alternativstation) und dasselbe Ereignis wie `_settle_one_snapshot`.
   Beide lesen es aus `app/decision_event.py`, demselben Modul wie P
   ([Engine](ENGINE.md#ein-ereignis-für-p-und-abrechnung-seit-0921)). Eine
-  Meldung gilt 30 min weiter, eine Schließung beendet sie. Ohne Preis im
+  Meldung gilt 30 min weiter, eine Meldung ohne Preis (etwa „geschlossen“)
+  beendet sie. Das gilt auch für den Preis „jetzt“: Hat die Station um 19:50 Uhr
+  geschlossen, gibt es um 20:00 Uhr keine Empfehlung für sie. Ohne Preis im
   Fenster gibt es keine Evidenz; ein beliebiger späterer Preis ersetzt sie
   nicht.
 - **Gemessen wird die Tabellenaktion** (`action` im Snapshot, Shadow-Betrieb),
@@ -281,9 +283,13 @@ docker exec -d "$APP" sh -c '
 ```
 
 Danach im Labor unter „Details und Laufmeldungen“ die Zeile „Vorhergesagt →
-eingetroffen“ lesen. Liegen 17:00 und 20:00 im Rahmen von etwa 10 Punkten, den
-langen Lauf starten; die 30 Tage zählen dann nicht doppelt. Sonst zuerst das
-Modellalter lösen ([TODO](../planung/TODO.md#b55-modellalter-am-abend)).
+eingetroffen“ lesen. Maßgeblich ist die größere Abweichung von 17:00 und 20:00:
+
+| Abweichung | Nächster Schritt |
+|---|---|
+| bis 10 Punkte | Langen Lauf starten; die 30 Tage zählen nicht doppelt |
+| 10 bis 20 Punkte | Kann Zufall sein: Ein fehlerfreies Modell liegt bei 30 Tagen in 37 % der Fälle über 10 Punkten (simuliert). 30 weitere Tage davor rechnen (`--first-day 2026-10-23 --last-day 2026-11-22`) und beide Läufe mitteln; dann sind es 12 % |
+| über 20 Punkte | Zuerst das Modellalter lösen ([TODO](../planung/TODO.md#b55-modellalter-am-abend)). Bei einem fehlerfreien Modell kommt das in 2 % der Fälle vor |
 
 **Laufzeit und Platz.** Ein Fold fährt die volle Modellkette (Fit, Bootstrap,
 Backtest, Veröffentlichung), mit abgenommener Kurve zweimal. Deshalb läuft der Job im Hintergrund und der Knopf ist währenddessen gesperrt.

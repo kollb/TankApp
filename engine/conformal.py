@@ -174,7 +174,12 @@ def prediction_sets(p: np.ndarray, q: float) -> list[list[int]]:
 
 
 def coverage(p: Any, y: Any, q: float | None) -> float | None:
-    """Gemessene PICP: Anteil der Ergebnisse in der Vorhersagemenge."""
+    """Gemessene PICP: Anteil der Ergebnisse in der Vorhersagemenge.
+
+    Ein Gleichstand (0,5) zählt wie in :func:`nonconformity` als eingetreten.
+    ``round(0.5)`` ergab hier 0: Gelernt wurde eine Regel, geprüft eine andere,
+    und bei Preisen in Cent-Schritten ist genau θ kein seltener Fall.
+    """
     if q is None:
         return None
     probs, outcomes = _finite_pairs(p, y)
@@ -182,7 +187,7 @@ def coverage(p: Any, y: Any, q: float | None) -> float | None:
         return None
     sets = prediction_sets(probs, float(q))
     hits = sum(
-        1 for labels, outcome in zip(sets, outcomes) if int(round(outcome)) in labels
+        1 for labels, outcome in zip(sets, outcomes) if int(outcome >= 0.5) in labels
     )
     return round(hits / len(probs), 4)
 

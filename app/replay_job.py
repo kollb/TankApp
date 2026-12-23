@@ -314,6 +314,15 @@ REPLAY_SNAPSHOT_FIELDS = frozenset(
 )
 
 
+def _slim_snapshot(snapshot: dict[str, Any]) -> dict[str, Any]:
+    """Nur die Felder, die eine Replay-Zeile braucht."""
+    return {
+        key: value
+        for key, value in snapshot.items()
+        if value is not None and key in REPLAY_SNAPSHOT_FIELDS
+    }
+
+
 def evidence_entry(
     fold, *, fuel: str = "e10", evidence: dict[str, Any] | None = None
 ) -> dict[str, Any] | None:
@@ -330,11 +339,7 @@ def evidence_entry(
     snapshot = evidence.get("snapshot")
     if not isinstance(snapshot, dict):
         return None
-    snap = {
-        key: value
-        for key, value in {**snapshot, "source": REPLAY_SOURCE}.items()
-        if value is not None and key in REPLAY_SNAPSHOT_FIELDS
-    }
+    snap = _slim_snapshot({**snapshot, "source": REPLAY_SOURCE})
     # Identischer Ursprung je neuer Kohorte ist neue Evidenz, kein Duplikat
     # der Alt-Kohorte; Wiederholung desselben Vertrags bleibt idempotent.
     key = (
@@ -433,6 +438,11 @@ def record_evidence(
                 }
             )
             replay["runs"] = runs[-REPLAY_MAX_RUNS:]
+        # Zeilen aus 0.92.0 tragen noch den vollen Snapshot (5,8 KB). 800 davon
+        # neben einem neuen Backfill brächten den Speicher an die Grenze.
+        for entry in replay["settlements"]:
+            if isinstance(entry.get("snapshot"), dict):
+                entry["snapshot"] = _slim_snapshot(entry["snapshot"])
         # Zwischenstände kommen in der Reihenfolge der Rechenprozesse an.
         settlements = sorted(
             replay.get("settlements") or [],
@@ -829,15 +839,8 @@ def run_replay_job(
     )
     dataset["price"] = pd.to_numeric(dataset["price"], errors="coerce")
     dataset = dataset.dropna(subset=["timestamp", "station_id"])
-    # Schließmeldungen haben keinen Preis, zählen aber in der Abrechnung
-    # (``run_fold``). Offene Zeilen ohne Preis sind dagegen nur Lücken.
-    priced = dataset["price"].notna()
-    closed = (
-        dataset["status"].fillna("open").astype(str).str.strip().str.lower().ne("open")
-        if "status" in dataset.columns
-        else ~priced & False
-    )
-    dataset = dataset.loc[priced | closed]
+    # Meldungen ohne Preis bleiben: Sie beenden wie im Livebetrieb die
+    # Gültigkeit des vorherigen Preises (``run_fold``, ``engine/data.py``).
     if dataset["price"].isna().all():
         return empty_dataset_result()
 
@@ -850,6 +853,7 @@ def run_replay_job(
     skipped_days: list[dict[str, Any]] = []
     calibration_notes: dict[str, int] = {}
     calibrated_errors: list[dict[str, Any]] = []
+    decision_errors: list[dict[str, Any]] = []
     entries_by_mode: dict[str, int] = {}
     archive_days: set[str] = set()
     fold_days: set[str] = set()
@@ -984,6 +988,15 @@ def run_replay_job(
                 keep(fold, evidence)
             for evidence in fold.calibrated_evidence():
                 keep(fold, evidence)
+            decision_errors.extend(
+                {
+                    "day": fold.day,
+                    "error": "{type}: {message}".format(**failed["detail"]),
+                    **failed["detail"],
+                }
+                for failed in (*fold.raw_evidence(), *fold.calibrated_evidence())
+                if failed.get("reason") == "decision_error"
+            )
             if len(entries) >= REPLAY_FLUSH_ROWS:
                 try:
                     interim = record_evidence(settings, entries, saved=saved)
@@ -1078,6 +1091,8 @@ def run_replay_job(
         degraded.append(
             f"kalibrierter Durchgang an {len(calibrated_errors)} Tagen gescheitert"
         )
+    if decision_errors:
+        degraded.append(f"{len(decision_errors)} Entscheidungen gescheitert")
     breakdown = {
         "days_skipped": days_skipped,
         "days_archive": len(archive_days),
@@ -1093,6 +1108,7 @@ def run_replay_job(
         "calibrated_pass": dict(sorted(calibration_notes.items())),
         "skipped_days": skipped_days[-20:],
         "calibrated_errors": calibrated_errors[-20:],
+        "decision_errors": decision_errors[-20:],
         "degraded": degraded,
     }
 
@@ -1200,6 +1216,24 @@ def run_replay_job(
 # über dieselbe Fortschrittsdatei wie die Intervall-Jobs und schreibt seinen
 # Zustand nach ``runtime/jobs/replay.json`` (``public_job`` liest dort).
 REPLAY_JOB = "replay"
+
+# Aufschlüsselung eines Laufs. Dieselbe Liste geht in das Ergebnis und in das
+# Protokoll für das Labor; vorher fehlten dort die Werte je Uhrzeit.
+RUN_BREAKDOWN_FIELDS = (
+    "days_skipped",
+    "days_archive",
+    "decisions",
+    "decision_hours",
+    "decisions_by_hour",
+    "calibration_by_hour",
+    "gray_zone_shadow",
+    "evidence_by_mode",
+    "calibrated_pass",
+    "skipped_days",
+    "calibrated_errors",
+    "decision_errors",
+    "degraded",
+)
 _REPLAY_LOCK = threading.Lock()
 _REPLAY_ACTIVE = threading.Event()
 
@@ -1360,13 +1394,7 @@ def _run_replay_thread(settings, from_date: str, to_date: str | None) -> None:
                 "days_total",
                 "days_ok",
                 "days_error",
-                "days_skipped",
-                "days_archive",
-                "skipped_days",
-                "evidence_by_mode",
-                "calibrated_pass",
-                "calibrated_errors",
-                "degraded",
+                *RUN_BREAKDOWN_FIELDS,
                 "export",
                 "evidence_written",
                 "evidence_skipped",

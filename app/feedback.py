@@ -179,6 +179,11 @@ def snapshot_decline_code(snapshot: dict[str, Any]) -> str:
 
 
 SNAPSHOT_COLLAPSE_MINUTES = 30
+# Schattenwertung der Grauzone: höchstens alle zwei Stunden je Fenster. Eine
+# Anzeige, die den ganzen Tag offen steht, schriebe sonst 48 Zeilen am Tag für
+# eine Ablehnung — in 90 Tagen über die 10-MB-Grenze des Speichers. Dichtere
+# Messungen desselben Fensters sagen auch nichts Neues.
+SHADOW_COLLAPSE_MINUTES = 120
 EPISODE_MAX_HOURS = 72
 NOW_GRACE_MINUTES = 45
 WAIT_SLACK_BEFORE_MINUTES = 30
@@ -1415,8 +1420,8 @@ def _same_advice(a: dict, b: dict) -> bool:
         delta_m = 999.0
     if not (action_match and station_match and alt_match and fuel_match):
         return False
-    # Grauzone mit Schattenwertung: Hier wird gemessen, also gelten dieselben
-    # Regeln wie für eine Empfehlung (gleiches Fenster, 30 Minuten). Der Text
+    # Grauzone mit Schattenwertung: Hier wird gemessen, also zählen wie bei
+    # einer Empfehlung Fenster und Zeitabstand (``SHADOW_COLLAPSE_MINUTES``). Der Text
     # trägt die Prozentzahl und wechselt mit jedem Prozentpunkt; er trennt
     # deshalb keine zwei Zeilen.
     shadow = shadow_view(a) is not None and shadow_view(b) is not None
@@ -1463,7 +1468,7 @@ def _same_advice(a: dict, b: dict) -> bool:
     # trägt.
     if a.get("action") == "no_advice" and not shadow:
         return True
-    return delta_m < SNAPSHOT_COLLAPSE_MINUTES
+    return delta_m < (SHADOW_COLLAPSE_MINUTES if shadow else SNAPSHOT_COLLAPSE_MINUTES)
 
 
 def _open_episode(store: dict[str, Any]) -> dict[str, Any] | None:
@@ -1886,6 +1891,16 @@ def record_snapshot(
         # (Alt-Clients, Tests), bleibt der Kontext ehrlich ``unknown``.
         gate_context = normalize_gate_context(snapshot_data.get("gate_context"))
 
+        # Wiederholte Messung derselben Ablehnung: zählt in der Schattenwertung,
+        # aber nicht als neue Zeile im Tagebuch.
+        last_seen = (ep or {}).get("last_snapshot") or {}
+        shadow_repeat = (
+            shadow_view(last_seen) is not None
+            and shadow_view({**snapshot_data, "action": action}) is not None
+            and last_seen.get("station_id") == snapshot_data.get("station_id")
+            and last_seen.get("fuel", "e10") == snapshot_data.get("fuel", "e10")
+        )
+
         snap_id = _uid("snap")
         snap = {
             "id": snap_id,
@@ -1924,15 +1939,7 @@ def record_snapshot(
             "decline_code": _decline_code_input(snapshot_data, action),
             # Grauzone: P(Warten lohnt), nur für die Schattenwertung.
             "shadow_p_wait": _to_float(snapshot_data.get("shadow_p_wait")),
-            # Wiederholte Messung derselben Ablehnung: zählt in der
-            # Schattenwertung, aber nicht als neue Zeile im Tagebuch.
-            "shadow_repeat": bool(
-                ep
-                and shadow_view(ep.get("last_snapshot") or {}) is not None
-                and shadow_view({**snapshot_data, "action": action}) is not None
-                and (ep["last_snapshot"].get("station_id"))
-                == snapshot_data.get("station_id")
-            ),
+            "shadow_repeat": shadow_repeat,
             "blocking_reasons": _blocking_reasons_input(
                 snapshot_data.get("blocking_reasons")
             ),
@@ -1954,7 +1961,11 @@ def record_snapshot(
             "liters_requested": snapshot_data.get("liters_requested"),
             "quantity_mode": snapshot_data.get("quantity_mode", "physical"),
             "quantity_source": snapshot_data.get("quantity_source"),
-            "benefit_contract": snapshot_data.get("benefit_contract"),
+            # Der Nutzenvertrag erklärt die Kachel und ist das größte Feld. Bei
+            # einer Wiederholung steht er schon in der ersten Zeile.
+            "benefit_contract": None
+            if shadow_repeat
+            else snapshot_data.get("benefit_contract"),
             "fuel": snapshot_data.get("fuel", "e10"),
             # Konzepteigene Felder (Prüfstand §3.7): Fahrtmodus und
             # Deadline müssen im Store landen, sonst sind spätere
@@ -3869,6 +3880,8 @@ def compute_advice_stats(
             no_advice_all[code] = no_advice_all.get(code, 0) + 1
             if fresh:
                 no_advice_window[code] = no_advice_window.get(code, 0) + 1
+        if snap is not None and snap.get("shadow_repeat"):
+            continue  # dieselbe Ablehnung noch einmal gemessen
         reasons = snap.get("blocking_reasons") if snap is not None else None
         if not isinstance(reasons, list):
             block_unknown_all += 1

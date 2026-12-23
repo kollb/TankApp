@@ -172,7 +172,7 @@ def sliding_block_minima(
     Additiv zum Altformat veröffentlicht: ``app/model_jobs.py::_draws`` legt
     die Minima als versioniertes ``sliding``-Artefakt neben die disjunkten
     Blöcke, ``app/decide.py`` entscheidet daraus (``_overlapping_windows``)
-    und vergibt die eigene M7-Kohorte ``decision-v1-sliding-60m``. Ein
+    und vergibt die eigene M7-Kohorte ``decision-v2-sliding-60m``. Ein
     angeschnittenes Fenster erhält bewusst keine Verteilungswahrscheinlichkeit
     — dafür fehlen Präfix-/Suffix-Draws.
     """

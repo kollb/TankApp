@@ -195,7 +195,7 @@ def _falling_market(days: int, start: str, seed: int = 5) -> pd.DataFrame:
 def test_replay_decides_four_times_a_day_with_one_fit(tmp_path, monkeypatch):
     """08/13/17/20 Uhr, beide Aktionen, aber nur ein Modell je Tag."""
     import app.refresh
-    from app.replay_job import run_replay_job
+    from app.replay_job import RUN_BREAKDOWN_FIELDS, run_replay_job
     from engine.config import Config
 
     cfg = Config(train_days=35, min_train_days=28, bootstrap_samples=100, seed=11)
@@ -220,6 +220,7 @@ def test_replay_decides_four_times_a_day_with_one_fit(tmp_path, monkeypatch):
         today=dt.date(2026, 11, 29),
     )
     assert result["errors"] == []
+    assert set(RUN_BREAKDOWN_FIELDS) <= set(result)
     assert result["decision_hours"] == ["08:00", "13:00", "17:00", "20:00"]
     assert result["decisions"] == 16
     # Ein Fit je Tag; ein zweiter nur, wenn die Kurve abgenommen wurde.
@@ -247,8 +248,8 @@ def test_replay_decides_four_times_a_day_with_one_fit(tmp_path, monkeypatch):
     assert stats["gate_n_effective"] <= 4
 
 
-def test_replay_job_keeps_closed_reports_without_a_price(tmp_path, monkeypatch):
-    """Eine Schließung beendet den letzten Preis; eine offene Lücke sagt nichts."""
+def test_replay_job_keeps_reports_without_a_price(tmp_path, monkeypatch):
+    """Wie im Betrieb zählt die letzte Meldung, auch wenn sie keinen Preis trägt."""
     import app.replay_job as job
     from engine.config import Config
 
@@ -275,8 +276,71 @@ def test_replay_job_keeps_closed_reports_without_a_price(tmp_path, monkeypatch):
             today=dt.date(2026, 11, 29),
         )
     unpriced = seen["data"].loc[seen["data"]["price"].isna()]
-    assert set(unpriced["status"]) == {"closed"}
-    assert len(unpriced) == int((data["status"] == "closed").sum())
+    assert set(unpriced["status"]) == {"open", "closed"}
+    assert len(unpriced) == int(data["price"].isna().sum())
+
+
+@pytest.mark.parametrize(
+    ("status", "price", "expected"),
+    [("closed", None, None), ("open", None, None), ("open", 1.77, 1.77)],
+)
+def test_replay_price_now_is_the_last_report_not_the_last_price(
+    decide_settings, status, price, expected
+):
+    """Um 19:50 geschlossen: um 20:00 gibt es keinen Preis, also keinen Rat."""
+    from app.replay import _last_prices
+
+    station = a70._evidence_row()["station_id"]
+    when = pd.Timestamp("2026-09-10T18:00", tz="UTC")
+    reports = pd.DataFrame(
+        {
+            "timestamp": [when - pd.Timedelta(minutes=m) for m in (15, 10)],
+            "station_id": station,
+            "city": a70._evidence_row()["city"],
+            "status": ["open", status],
+            "price": [1.80, price],
+        }
+    )
+    live = LiveData(
+        decide_settings,
+        query=lambda *_a, **_k: _last_prices(reports, [station], when, "e10"),
+        clock=lambda: when.to_pydatetime(),
+    )
+    rows = [r for r in live.stations("e10")["stations"] if r["station_id"] == station]
+    assert [row["price"] for row in rows] == [expected]
+
+
+@pytest.mark.parametrize("status", [None, float("nan"), "", " Open ", "OPEN"])
+def test_settlement_reads_the_status_like_the_engine(status):
+    from app.replay import _settlement_truth
+
+    data = pd.DataFrame(
+        {
+            "timestamp": pd.date_range("2026-07-01", periods=2, freq="5min", tz="UTC"),
+            "station_id": "a",
+            "status": [status, "closed"],
+            "price": [1.70, 1.60],
+        }
+    )
+    prices = _settlement_truth(data, "a")
+    assert prices.iloc[0] == 1.70 and np.isnan(prices.iloc[1])
+
+
+def test_lab_protocol_carries_the_figures_per_hour(tmp_path, monkeypatch):
+    """Der Probelauf wird im Labor beurteilt; dort fehlten die Uhrzeiten."""
+    import app.replay_job as job
+    from app.data import public_job
+
+    breakdown = {name: {"08:00": 1} for name in job.RUN_BREAKDOWN_FIELDS}
+    monkeypatch.setattr(
+        job, "run_replay_job", lambda *_a, **_k: {"status": "ok", **breakdown}
+    )
+    settings = b5._settings(tmp_path)
+    settings.runtime.mkdir(parents=True, exist_ok=True)
+    job.start_replay(settings, from_date="2026-11-22", wait=True)
+    run = public_job(settings, "replay")["runs"][-1]
+    assert {name: run.get(name) for name in breakdown} == breakdown
+    assert {"decisions_by_hour", "calibration_by_hour", "gray_zone_shadow"} <= set(run)
 
 
 def test_repeated_measurements_of_a_day_do_not_narrow_the_interval():
@@ -368,14 +432,14 @@ def _record(settings, snapshot):
 def test_gray_zone_is_scored_in_the_shadow_without_a_live_recommendation(tmp_path):
     settings = b5._settings(tmp_path)
     _record(settings, _gray(EMIT, 0.52))
-    # Zehn Minuten später: dieselbe Messung. Nach einer Stunde: eine neue.
-    _record(settings, _gray(EMIT + dt.timedelta(minutes=10), 0.53))
-    _record(settings, _gray(EMIT + dt.timedelta(minutes=60), 0.55))
+    # Eine Stunde später: dieselbe Messung. Nach zwei Stunden: eine neue.
+    _record(settings, _gray(EMIT + dt.timedelta(minutes=60), 0.53))
+    _record(settings, _gray(EMIT + dt.timedelta(minutes=120), 0.55))
     # Ablehnung ohne prüfbare Aussage: bleibt „keine Empfehlung“.
     _record(
         settings,
         _gray(
-            EMIT + dt.timedelta(minutes=120),
+            EMIT + dt.timedelta(minutes=130),
             decline_code="no_forecast",
             decline_reason="Keine Prognose.",
             shadow_p_wait=None,
@@ -469,6 +533,42 @@ def test_gray_zone_without_probability_stays_plain_no_advice(tmp_path):
     settle_snapshots(settings, live_data=_Series([]), clock=lambda: now)
     assert [s["void_reason"] for s in load_store(settings)["settlements"]] == [
         "no_advice"
+    ]
+
+
+def test_lasting_gray_zone_keeps_the_store_small(tmp_path):
+    """Offene Anzeige, zwei Tage im 5-Minuten-Takt: 90 Tage bleiben unter 4 MB."""
+    settings = b5._settings(tmp_path)
+    path = settings.runtime / "feedback" / "store.json"
+    sizes = []
+    for poll in range(2 * 288):
+        at = EMIT + dt.timedelta(minutes=5 * poll)
+        window = {
+            name: (at + dt.timedelta(hours=8)).replace(minute=0).isoformat()
+            for name in ("window_start", "window_end")
+        }
+        block = at.replace(hour=at.hour // 6 * 6, minute=0).isoformat()
+        contract = {"text": "x" * 1400}
+        _record(
+            settings,
+            _gray(at, benefit_contract=contract, window_block_start=block, **window),
+        )
+        if poll % 288 == 287:
+            sizes.append(path.stat().st_size)
+    assert (sizes[1] - sizes[0]) * 90 < 4_000_000 < FEEDBACK_MAX_BYTES
+    snaps = [s for e in load_store(settings)["episodes"] for s in e["snapshots"]]
+    assert [bool(s["benefit_contract"]) for s in snaps[:3]] == [True, False, False]
+
+
+def test_gray_zone_of_another_fuel_is_its_own_diary_entry(tmp_path):
+    settings = b5._settings(tmp_path)
+    for minutes, fuel in ((0, "e10"), (5, "diesel"), (130, "diesel")):
+        _record(settings, _gray(EMIT + dt.timedelta(minutes=minutes), fuel=fuel))
+    snaps = [s for e in load_store(settings)["episodes"] for s in e["snapshots"]]
+    assert [(s["fuel"], s["shadow_repeat"]) for s in snaps] == [
+        ("e10", False),
+        ("diesel", False),
+        ("diesel", True),
     ]
 
 

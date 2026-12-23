@@ -95,8 +95,8 @@ abgelehnt.**
 
 - [ ] Probelauf über 30 Tage auf dem NAS und `calibration_by_hour` lesen
   ([Anleitung](../referenz/REPLAY.md#probelauf-vor-dem-langen-lauf-seit-0921)).
-  Abnahmekriterium: Vorhergesagt und eingetroffen liegen um 17:00 und
-  20:00 Uhr höchstens etwa 10 Punkte auseinander. Sonst zuerst B55.
+  Abnahmekriterium: Der nächste Schritt ist nach der Tabelle dort gewählt
+  (bis 10 Punkte Abweichung starten, bis 20 nachmessen, darüber zuerst B55).
 - [ ] Auf dem NAS `POST /api/lab/replay` mit `{"from_date": "2026-07-01"}`
   auslösen (oder `data-tools/run_replay.py --backfill --first-day 2026-07-01`,
   ab 0.92.0). Der Lauf ist nach dem Update auf 0.92.1 **erneut** nötig, weil
