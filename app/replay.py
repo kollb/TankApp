@@ -44,6 +44,7 @@ import numpy as np
 import pandas as pd
 
 from engine.config import Config
+from engine.data import drop_duplicate_observations
 from engine.models import utc_time
 
 from .model_contracts import BOOTSTRAP_MODE_DEFAULT
@@ -610,6 +611,26 @@ def synthetic_holdout(
     return pd.concat(rows, ignore_index=True)
 
 
+def dedupe_dataset(dataset: pd.DataFrame) -> tuple[pd.DataFrame, int]:
+    """Je Station, Sorte und Zeitstempel eine Meldung; Rückgabe mit Anzahl.
+
+    Der Replay rechnet auf dem rohen Export, nicht auf ``normalize_observations``.
+    InfluxDB kann denselben Zeitpunkt doppelt liefern (Punkte vor 0.63.0 trugen
+    Stadt und Name als Tags und bilden eine eigene Serie). Ohne diesen Schritt
+    bricht ``truth.reindex`` jeden Fold ab, dessen Ursprung davor liegt. Die
+    Stadt gehört nicht zum Schlüssel: Eine UUID gehört zu genau einem Set.
+    """
+    keys = ["station_id", "timestamp"]
+    if "fuel" in dataset.columns:
+        keys.insert(1, "fuel")
+    if not dataset.duplicated(keys).any():
+        return dataset, 0
+    unique = drop_duplicate_observations(dataset, keys).sort_values(
+        "timestamp", kind="stable", ignore_index=True
+    )
+    return unique, len(dataset) - len(unique)
+
+
 def _reported_open(status: pd.Series) -> pd.Series:
     """Offen gemeldet? Leerer Status gilt wie in ``engine/data.py`` als offen."""
     text = status.fillna("open").astype(str).str.strip().str.lower()
@@ -797,6 +818,7 @@ def run_fold(
         dataset = dataset.copy()
         dataset["timestamp"] = pd.to_datetime(dataset["timestamp"], utc=True)
         dataset = dataset.sort_values("timestamp", kind="stable")
+    dataset, _ = dedupe_dataset(dataset)
     # Meldungen ohne Preis (Station geschlossen) beenden die Gültigkeit des
     # letzten Preises: in der Abrechnung und beim Preis „jetzt“. Das Training
     # kennt sie nicht.

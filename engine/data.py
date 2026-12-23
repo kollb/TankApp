@@ -35,6 +35,30 @@ def parse_times(values: pd.Series, timezone: str) -> pd.Series:
     return out
 
 
+def drop_duplicate_observations(df: pd.DataFrame, keys: list[str]) -> pd.DataFrame:
+    """Eine Meldung je Schlüssel, für Training und Replay nach derselben Regel.
+
+    Influx schlägt Archiv, ein gemeldeter Status schlägt einen fehlenden; bei
+    Gleichstand gewinnt die letzte Eingabezeile (stabile Sortierung). Das
+    Ergebnis ist nach ``keys`` sortiert.
+    """
+    rank = pd.Series(0, index=range(len(df)))
+    if "source" in df.columns:
+        source = df["source"].astype("string").str.strip().str.lower()
+        rank += 2 * source.eq("influxdb").fillna(False).to_numpy(dtype=int)
+    if "status_known" in df.columns:
+        rank += df["status_known"].to_numpy(dtype=int)
+    elif "status" in df.columns:
+        status = df["status"].astype("string").str.strip()
+        rank += status.ne("").fillna(False).to_numpy(dtype=int)
+    return (
+        df.assign(_priority=rank.to_numpy())
+        .sort_values(keys + ["_priority"], kind="stable")
+        .drop_duplicates(keys, keep="last")
+        .drop(columns="_priority")
+    )
+
+
 def normalize_observations(raw: pd.DataFrame, cfg: Config) -> tuple[pd.DataFrame, dict]:
     missing = REQUIRED - set(raw.columns)
     if missing:
@@ -79,22 +103,11 @@ def normalize_observations(raw: pd.DataFrame, cfg: Config) -> tuple[pd.DataFrame
     quality["invalid_open_prices"] = int((~valid_price & df.status.eq("open")).sum())
     df["price"] = price.where(valid_price & df.status.eq("open"))
     quality["rows_without_status"] = int((~df.status_known).sum())
-    # Explicit live status wins over an overlapping legacy history file, in
-    # either file order. Within the same source the last input row wins.
-    df["_priority"] = df.status_known.astype(int) + 2 * df.source.eq("influxdb").astype(
-        int
-    )
     keys = ["city", "station_id", "fuel", "timestamp"]
     before = len(df)
-    df = df.sort_values(keys + ["_priority"], kind="stable").drop_duplicates(
-        keys, keep="last"
-    )
+    df = drop_duplicate_observations(df, keys)
     quality["duplicates_removed"] = before - len(df)
-    df = (
-        df.drop(columns="_priority")
-        .sort_values("timestamp", kind="stable")
-        .reset_index(drop=True)
-    )
+    df = df.sort_values("timestamp", kind="stable").reset_index(drop=True)
     quality["rows"] = len(df)
     quality["sources"] = sorted(df.source.unique().tolist())
     quality["first_timestamp"] = df.timestamp.min().isoformat()

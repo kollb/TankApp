@@ -1,6 +1,6 @@
 # Prüfstände der technischen Referenzen
 
-> Stand: 23.12.2026 · App-Version 0.92.1
+> Stand: 23.12.2026 · App-Version 0.92.2
 
 ## Inhaltsverzeichnis
 
