@@ -67,6 +67,8 @@ Version folgt [Semantic Versioning](https://semver.org/lang/de/).
 - **Überschätzung nach Preisrutschen:** Alte Tagesniveaus hoben den Median
   nach einem Sprung um bis zu 10 ct. Niveaubrüche werden jetzt vorher
   herausgerechnet.
+- **Labor springt beim Laden nicht mehr:** Kennzahlentext und Stationsauswahl
+  reservieren ihren Platz (Layout-Verschiebung bis 0,26, jetzt 0,03).
 - **Nachtfenster:** Das letzte Fenster vor der Nachtlücke galt als gekürzt und
   verlor seine Wahrscheinlichkeit. Es zählt jetzt wieder.
 - **Preisfrische:** Schwelle = zwei Pollperioden plus 5 min Lieferweg
