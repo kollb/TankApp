@@ -97,17 +97,21 @@ def isotonic_map(p: Any, y: Any) -> dict[str, Any]:
 
 
 def apply_isotonic(curve: dict[str, Any], values: Any) -> np.ndarray:
-    """Isotonic-Kurve auf Wahrscheinlichkeiten anwenden (stückweise konstant)."""
+    """Isotonic-Kurve auf Wahrscheinlichkeiten anwenden (linear interpoliert).
+
+    Ein Knoten ist der **Schwerpunkt** eines gepoolten Blocks. Bis 0.91.x galt
+    zwischen zwei Knoten der Wert des oberen: Jede Wahrscheinlichkeit knapp
+    über dem Schwerpunkt bekam dadurch die Trefferquote des nächsten Blocks,
+    schon ein Rundungsrest an der sechsten Stelle genügte. Die Prüfmenge sah
+    eine nach oben verschobene Kurve, und die vorläufige Stufe wurde trotz
+    guter Evidenz abgelehnt. Außerhalb der Knoten gilt der Randwert.
+    """
     probs = np.asarray(values, dtype=float).reshape(-1)
     xs = np.asarray(curve.get("x") or [], dtype=float)
     ys = np.asarray(curve.get("y") or [], dtype=float)
     if len(xs) == 0:
         return probs
-    # ``searchsorted`` mit ``side="right"``: Werte unter dem ersten Knoten
-    # bekommen den linken Rand, Werte über dem letzten den rechten.
-    idx = np.searchsorted(xs, probs, side="left")
-    idx = np.clip(idx, 0, len(xs) - 1)
-    return ys[idx]
+    return np.interp(probs, xs, ys)
 
 
 def nonconformity(p: Any, y: Any) -> np.ndarray:
@@ -272,15 +276,42 @@ def assess_early(
     picp = coverage(test_cal, test_y, q)
     brier_raw = brier(test_p, test_y)
     brier_iso = brier(test_cal, test_y)
-    accepted = bool(
+    curve_ok = bool(
         picp is not None
         and picp >= float(target_coverage)
         and brier_iso is not None
         and brier_raw is not None
         and brier_iso <= brier_raw
     )
+    # Eigenprüfung der **ausgespielten** Wahrscheinlichkeit (0.92.0). Die Kurve
+    # wird nie auf sie angewendet; verlangt wurde trotzdem nur, dass die Kurve
+    # den Brier verbessert. Bei einer bereits passenden Wahrscheinlichkeit gibt
+    # es nichts zu verbessern, die Kurve lernt dann Rauschen: In der Simulation
+    # wurden rund 80 % der gut kalibrierten Reihen abgelehnt, die rekalibrierte
+    # Kohorte (``pit_24h``) also am ehesten. Alternativ genügt deshalb, dass die
+    # ausgespielte Zahl selbst auf derselben Prüfmenge die Abdeckung erreicht
+    # und die Trefferquote der Lernmenge als Vorhersage schlägt.
+    q_published = conformal_quantile(nonconformity(conf_p, conf_y), target_coverage)
+    picp_published = coverage(test_p, test_y, q_published)
+    brier_base = brier(np.full(len(test_y), float(np.mean(train_y))), test_y)
+    published_ok = bool(
+        picp_published is not None
+        and picp_published >= float(target_coverage)
+        and brier_raw is not None
+        and brier_base is not None
+        and brier_raw < brier_base
+    )
+    if not curve_ok and published_ok:
+        q, picp = q_published, picp_published
     return {
-        "status": "accepted_early" if accepted else "rejected_validation",
+        "status": "accepted_early"
+        if curve_ok or published_ok
+        else "rejected_validation",
+        "accepted_by": "isotonic"
+        if curve_ok
+        else "published_probability"
+        if published_ok
+        else None,
         "n": n_total,
         "n_train": int(len(train_p)),
         "n_test": int(len(test_p)),
@@ -304,4 +335,6 @@ def assess_early(
         "picp_target": float(target_coverage),
         "brier_raw": brier_raw,
         "brier_isotonic": brier_iso,
+        "brier_base": brier_base,
+        "picp_published": picp_published,
     }

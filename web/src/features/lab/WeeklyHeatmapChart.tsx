@@ -217,7 +217,11 @@ export function WeeklyHeatmapChart({
         )
       }
     >
-      {(heat?.refreshing || (!heat && !loadErrorCode)) && <p className="muted-line" role="status">Heatmap wird im Hintergrund aktualisiert…</p>}
+      {(!heat && !loadErrorCode) || (heat?.refreshing && series.length === 0) ? (
+        <p className="muted-line" role="status">Heatmap wird im Hintergrund aktualisiert…</p>
+      ) : heat?.refreshing ? (
+        <p className="muted-line" role="status">Letzter Stand; neue Preise werden eingerechnet.</p>
+      ) : null}
       {heat?.stale && !heat.refreshing && <p className="muted-line" role="status">Aktualisierung fehlgeschlagen. Der letzte Stand wird angezeigt.</p>}
       <div className="lab-chart-slot lab-chart-slot-260">
         {series.length > 0 ? (

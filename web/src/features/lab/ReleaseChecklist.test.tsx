@@ -51,7 +51,7 @@ describe("Freigabe-Checkliste UI", () => {
     expect(host.textContent).toContain("Systematische Abweichung noch nicht sicher um 0.");
     expect(host.textContent).toContain("nicht vollständig");
     expect(host.textContent).toContain("Datenherkunft nicht vollständig bestätigt.");
-    expect(host.textContent).toContain("≥ 10 Preissprünge außerhalb 12:00");
+    expect(host.textContent).toContain("anhaltende Preissprünge außerhalb 12:00");
     expect(host.textContent).toContain("Als Betreiber: Daten prüfen oder echte Regeländerung per A14 bestätigen.");
     expect(host.textContent).toContain("Erst frei, wenn alle anderen Nachweise grün sind.");
     expect(host.textContent).not.toContain("Gate-Zähler");

@@ -1619,6 +1619,8 @@ _GATE_VIEW_KEYS = (
     "gate_skill_ok",
     "gate_reliability_bins",
     "n_day_blocks",
+    "gate_n_effective",
+    "gate_max_day_share",
     "statistical_verdict",
     "calibrated",
     "calibrated_early",
@@ -1898,6 +1900,9 @@ def record_snapshot(
             "blocking_reasons": _blocking_reasons_input(
                 snapshot_data.get("blocking_reasons")
             ),
+            # Schattenmessung bei rotem Güte-Gate: Die Tabelle hat gerechnet,
+            # der Nutzer hat die Handlung aber nicht als Empfehlung gesehen.
+            "shadow_quality_gate": bool(snapshot_data.get("shadow_quality_gate")),
             "profile_id": _profile_id_input(snapshot_data.get("profile_id")),
             "p_besser": p_dist,
             "p_correct": p_besser,
@@ -3118,6 +3123,16 @@ def _gate_stats_for_rows(
         bias_blocks.setdefault(key, []).append(row["outcome"] - row["p"])
         skill_blocks.setdefault(key, []).append(row)
     n_day_blocks = len(day_blocks)
+    # Pseudoreplikation: 14 Empfehlungen aus einem Abend sind ein Beleg, nicht
+    # 14. Die Intervalle rechnen längst über Tagesblöcke; der Zähler ``gate_n``
+    # verschwieg es. Kish-Maß über die Blockgrößen: gleich große Tage ergeben
+    # die Zahl der Tage, ein dominanter Tag drückt den Wert.
+    block_sizes = [len(values) for values in day_blocks.values()]
+    gate_n_effective = (
+        round(sum(block_sizes) ** 2 / sum(size * size for size in block_sizes), 1)
+        if block_sizes
+        else None
+    )
     if n_day_blocks >= GATE_MIN_DAY_BLOCKS:
         gate_ci_lo, gate_ci_hi = _block_bootstrap_ci(list(day_blocks.values()))
         gate_slope_ci_lo, gate_slope_ci_hi = _block_bootstrap_reliability_ci(
@@ -3284,8 +3299,11 @@ def _gate_stats_for_rows(
         and gate_skill_diff < 0
         and (gate_bias is None or abs(gate_bias) <= GATE_EARLY_MAX_BIAS)
     )
+    recalibrated = (context or {}).get("calibration_mode") == "pit_24h"
     calibrated_early = bool(
-        GATE_EARLY_MIN_N <= gate_n < M7_MIN_RECOMMENDATIONS
+        not calibrated
+        and gate_n >= GATE_EARLY_MIN_N
+        and (gate_n < M7_MIN_RECOMMENDATIONS or recalibrated)
         and provenance_complete
         and early_calibration_ready
         and early_statistics_ok
@@ -3297,9 +3315,9 @@ def _gate_stats_for_rows(
             f"n={gate_n} (voll ab {M7_MIN_RECOMMENDATIONS}), "
             f"Brier {_de(gate_brier)} < Basis {_de(gate_ref_base)} "
             f"/ Klima {_de(gate_ref_climate)}, Bias {_de(gate_bias)}; "
-            "Isotonic-Kurve und Conformal-Quantil sind zeitgetrennt "
-            "abgenommen (PICP ≥ 90 %). Ausgespielt wird weiter die "
-            "Verteilungs-P — die Kurve ändert das Urteil, nicht die Zahl. "
+            "die Wahrscheinlichkeit ist zeitgetrennt abgenommen "
+            "(PICP ≥ 90 %). Ausgespielt wird weiter die Verteilungs-P — "
+            "eine Kurve ändert das Urteil, nicht die Zahl. "
             "Das gilt bis zur vollen Stufe."
         )
     brier_score = gate_brier if gate_n >= PROVISIONAL_MIN_RECOMMENDATIONS else None
@@ -3355,6 +3373,10 @@ def _gate_stats_for_rows(
         "gate_skill_ok": gate_skill_ok,
         "gate_reliability_bins": _reliability_bins(rows),
         "n_day_blocks": n_day_blocks,
+        "gate_n_effective": gate_n_effective,
+        "gate_max_day_share": (
+            round(max(block_sizes) / gate_n, 4) if block_sizes else None
+        ),
         "provenance_complete": provenance_complete,
         "statistical_verdict": statistical_verdict,
         "calibrated": calibrated,
@@ -3373,6 +3395,7 @@ def _gate_stats_for_rows(
         "early_calibration": (
             {
                 "status": early_entry.get("status"),
+                "accepted_by": early_entry.get("accepted_by"),
                 "context_key": early_entry.get("context_key"),
                 "picp": early_entry.get("picp"),
                 "picp_target": early_entry.get("picp_target"),
@@ -4048,6 +4071,8 @@ def compute_advice_stats(
         # Binomialbändern) — die globale Steigung mittelt lokale Mängel.
         "gate_reliability_bins": selected["gate_reliability_bins"],
         "n_day_blocks": selected["n_day_blocks"],
+        "gate_n_effective": selected.get("gate_n_effective"),
+        "gate_max_day_share": selected.get("gate_max_day_share"),
         "min_day_blocks": GATE_MIN_DAY_BLOCKS,
         "block_days": GATE_BLOCK_DAYS,
         "bootstrap_samples": GATE_BOOTSTRAP_SAMPLES,

@@ -44,6 +44,7 @@ tests/test_phase3_reachable_quantile.py
 tests/test_probabilities.py
 tests/test_reason_codes.py
 tests/test_regime_check.py
+tests/test_release_deadlock.py
 tests/test_rp2_cache.py
 tests/test_rp2_fallback.py
 tests/test_rp2_read_model.py

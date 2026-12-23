@@ -162,6 +162,9 @@ def test_backtest_zeilen_tragen_pit_und_marker(series, cfg_with_break):
         "2026-07-30T22:00:00+00:00": 1.0,
         "2026-07-31T22:00:00+00:00": 1.0,
     }
+    # 0.92.0: Der bloß angekündigte Termin markiert, belegt aber keinen Bruch.
+    assert BREAK["status"] == "announced"
+    assert not rows.regime_confirmed_spanned.any()
     scored = [fold for fold in report["folds"] if fold["status"] == "scored"]
     assert [fold["regime_break_spanned"] for fold in scored] == [False, True, True]
     assert scored[1]["regime_breaks"] == ["2026-07-31T00:00"]

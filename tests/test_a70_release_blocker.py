@@ -215,9 +215,24 @@ def test_decide_blocks_ensemble_with_model_not_released(settings):
     assert "nicht für Empfehlungen freigegeben" in body["primary"]["reason_short"]
 
 
-def test_decide_blocks_regime_rises_with_regime_check_pending(settings):
+def test_decide_only_warns_on_unconfirmed_regime_rises(settings):
+    """12 Anstiege ohne Muster: Hinweis statt Sperre (0.92.0)."""
     _publish(settings, _evidence_row(law_rise_outside_noon=12))
     body = evaluate_decide(_live(settings), dict(CITY_PARAMS))
+    assert body["blocking_reasons"] == ["m7_pending"]
+    assert body["warnings"] == ["regime_scenario_pending"]
+
+
+def test_decide_blocks_persistent_regime_rises(settings):
+    _publish(
+        settings,
+        _evidence_row(
+            law_rise_outside_noon=12,
+            law_rise_profile={"days_with_rise": 8, "days_observed": 14},
+        ),
+    )
+    body = evaluate_decide(_live(settings), dict(CITY_PARAMS))
+    assert body["warnings"] == []
     assert body["decision_ready"] is False
     assert "regime_check_pending" in body["blocking_reasons"]
     assert "12-Uhr-Regel" in body["primary"]["reason_short"]
@@ -312,13 +327,32 @@ def test_regime_monitor_warns_and_blocks_on_accumulation():
         ]
     )
     assert warn["status"] == "warn"
-    blocked = regime_monitor.evaluate_publication(
-        [{"station_id": f"s{i}", "law_rise_outside_noon": 1} for i in range(6)]
-    )
+
+    def rows(hit, count):
+        profile = {"days_with_rise": hit, "days_observed": 14}
+        return [
+            {
+                "station_id": f"s{i}",
+                "law_rise_outside_noon": hit,
+                "law_rise_profile": profile if i < count else {},
+            }
+            for i in range(6)
+        ]
+
+    # Viele Stationen mit Einzelfällen sind kein Regimewechsel …
+    assert regime_monitor.evaluate_publication(rows(1, 6))["status"] == "warn"
+    # … zwei beharrliche Stationen noch kein marktweiter …
+    assert regime_monitor.evaluate_publication(rows(7, 2))["status"] == "warn"
+    # … drei von sechs schon.
+    blocked = regime_monitor.evaluate_publication(rows(7, 3))
     assert blocked["status"] == "blocked"
-    assert blocked["stations_affected"] == 6
-    assert regime_monitor.station_blocked({"law_rise_outside_noon": 12}) is True
-    assert regime_monitor.station_blocked({"law_rise_outside_noon": 3}) is False
+    assert blocked["stations_persistent"] == 3
+    # Der absolute Zähler allein belegt kein Muster, auch bei hohen Werten.
+    assert regime_monitor.station_blocked({"law_rise_outside_noon": 120}) is False
+    # Unter sieben beobachteten Tagen ist jede Quote Zufall.
+    young = {"law_rise_profile": {"days_with_rise": 5, "days_observed": 6}}
+    assert regime_monitor.station_blocked(young) is False
+    assert regime_monitor.station_warning(young) is True
 
 
 # --- Forecast-Versionierung (M2) ---------------------------------------------

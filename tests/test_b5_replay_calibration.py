@@ -348,7 +348,7 @@ def test_settlement_rebuilds_early_calibration_once_a_day(tmp_path, monkeypatch)
     settings.runtime.mkdir(parents=True, exist_ok=True)
 
     # 1) Kein Artefakt → bauen.
-    monkeypatch.setattr(calibration_job, "calibrated_early", lambda settings, key: None)
+    monkeypatch.setattr(calibration_job, "latest_calibration_at", lambda settings: None)
     assert _calibrate_once_a_day(settings) == {
         "status": "accepted_early",
         "gate_n": 40,
@@ -359,8 +359,8 @@ def test_settlement_rebuilds_early_calibration_once_a_day(tmp_path, monkeypatch)
     today = dt.datetime.now(dt.timezone.utc).isoformat()
     monkeypatch.setattr(
         calibration_job,
-        "calibrated_early",
-        lambda settings, key: {"status": "accepted_early", "built_at": today},
+        "latest_calibration_at",
+        lambda settings: today,
     )
     assert _calibrate_once_a_day(settings) is None
     assert len(calls) == 1
@@ -369,8 +369,8 @@ def test_settlement_rebuilds_early_calibration_once_a_day(tmp_path, monkeypatch)
     yesterday = (dt.datetime.now(dt.timezone.utc) - dt.timedelta(days=3)).isoformat()
     monkeypatch.setattr(
         calibration_job,
-        "calibrated_early",
-        lambda settings, key: {"status": "accepted_early", "built_at": yesterday},
+        "latest_calibration_at",
+        lambda settings: yesterday,
     )
     assert _calibrate_once_a_day(settings) is not None
     assert len(calls) == 2
@@ -1246,7 +1246,10 @@ def test_fold_reports_refresh_waiting_and_does_not_patch_archive(tmp_path, monke
         cfg=cfg,
         workdir=tmp_path / "fold",
     )
-    assert "replay_refresh_failed: insufficient_history" in fold.error
+    # 0.92.0: fehlende Historie ist ein übersprungener Tag, kein Fold-Fehler.
+    assert fold.error is None
+    assert fold.skip_reason == "insufficient_data"
+    assert "Minimum 28" in fold.skip_detail
     assert observed["offline_config"] is cfg
     assert app.history.prepare_archive is original
 

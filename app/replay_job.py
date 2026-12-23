@@ -47,7 +47,7 @@ import shutil
 import hashlib
 import multiprocessing as mp
 import os
-from concurrent.futures import ProcessPoolExecutor, as_completed
+from concurrent.futures import BrokenExecutor, ProcessPoolExecutor, as_completed
 from functools import partial
 import threading
 import time
@@ -215,15 +215,54 @@ def load_dataset(settings, from_date: str, to_date: str, *, fuel: str = "e10"):
     summary["history_file"] = target.name
     summary["history_from"] = export_start.isoformat()
     summary["history_until_exclusive"] = export_stop.isoformat()
+    frame, summary["archive"] = _with_archive(
+        settings, frame, fuel=fuel, start=export_start, stop=export_stop
+    )
     return frame, summary
 
 
-def evidence_entry(fold, *, fuel: str = "e10") -> dict[str, Any] | None:
-    """Store-Eintrag eines Folds — oder ``None`` (mit Grund im Laufbericht)."""
+def _with_archive(settings, frame, *, fuel: str, start, stop):
+    """Archivpolls vor dem Live-Beginn je Station ergänzen (``replay_archive``).
+
+    Ein fehlendes oder defektes Archiv darf den Lauf nicht verhindern — die
+    betroffenen Tage werden dann mit Grund übersprungen. Der Zustand steht im
+    Laufbericht, damit „übersprungen“ nicht ohne Erklärung bleibt.
+    """
+    from .config import engine_config
+    from .replay_archive import archive_polls
+
+    try:
+        polls, quality = archive_polls(
+            settings,
+            fuel=fuel,
+            start=start.date(),
+            stop=stop.date(),
+            live=frame,
+            cfg=engine_config(settings),
+        )
+    except Exception as exc:
+        return frame, {"error": f"{type(exc).__name__}: {str(exc)[:200]}"}
+    if polls.empty:
+        return frame, quality
+    if frame.empty:
+        return polls, quality
+    merged = pd.concat([polls, frame], ignore_index=True)
+    return merged.sort_values("timestamp", kind="stable", ignore_index=True), quality
+
+
+def evidence_entry(
+    fold, *, fuel: str = "e10", evidence: dict[str, Any] | None = None
+) -> dict[str, Any] | None:
+    """Store-Eintrag eines Folds — oder ``None`` (mit Grund im Laufbericht).
+
+    ``evidence`` überschreibt den rohen Tagesbeweis, z. B. mit dem des
+    kalibrierten Durchgangs. Die Kohorte steht im Snapshot und im Schlüssel;
+    beide Beweise eines Tages landen deshalb in getrennten Kohorten.
+    """
     from .feedback import REPLAY_SETTLEMENT_CONTRACT
     from .gate_context import gate_context_key
 
-    evidence = fold.evidence or {}
+    evidence = evidence or fold.evidence or {}
     snapshot = evidence.get("snapshot")
     if not isinstance(snapshot, dict):
         return None
@@ -258,10 +297,11 @@ def evidence_entry(fold, *, fuel: str = "e10") -> dict[str, Any] | None:
 
 # Der Store hat eine harte Obergrenze (``FEEDBACK_MAX_BYTES`` = 10 MB) und
 # wird bei Überschreitung fail-closed unlesbar. Ein Replay-Eintrag wiegt
-# ~2 KB; 500 Zeilen (~1 MB) decken zwei volle Fenster (01.04.–gestern ≈ 240
-# Tage) und lassen Luft für eine zweite Kohorte. Mehr wäre kein Nachweis,
-# sondern ein Risiko für den Live-Ledger.
-REPLAY_MAX_SETTLEMENTS = 500
+# ~2 KB. Seit 0.92.0 liefert ein Tag bis zu zwei Zeilen (``raw`` und
+# ``pit_24h``): 800 Zeilen (~1,6 MB) decken ein volles Fenster (01.04.–gestern
+# ≈ 265 Tage) in beiden Kohorten und eine Altkohorte daneben. Mehr wäre kein
+# Nachweis, sondern ein Risiko für den Live-Ledger.
+REPLAY_MAX_SETTLEMENTS = 800
 REPLAY_MAX_RUNS = 50
 
 
@@ -385,7 +425,89 @@ def _run_replay_worker(origin, workdir):
         params=state["params"],
         fuel=state["fuel"],
         _backtest_cache_dir=state["backtest_cache_dir"],
+        calibrated_pass=True,
     )
+
+
+def _lost_fold(origin, exc: BaseException, *, cfg, decision_hour: int, fuel: str):
+    """Fold ohne Ergebnis: Der Prozess ist gestorben oder antwortet nicht."""
+    from .replay import ReplayFold, error_detail
+
+    return ReplayFold(
+        origin=origin.isoformat(),
+        day=origin.tz_convert(cfg.timezone).date().isoformat(),
+        origin_hour=decision_hour,
+        fuel=fuel,
+        pooling="shared",
+        model_contract="unknown",
+        horizon_hours=168,
+        data_quality="unknown",
+        regime_ref=None,
+        error=f"{type(exc).__name__}: {exc}",
+        error_detail=error_detail(exc, "worker"),
+    )
+
+
+# So viele Prozessabbrüche verträgt der Einzelbetrieb, bevor der Rest als
+# verloren gilt — ein dauerhaft zu kleiner Speicher soll nicht stundenlang
+# neue Prozesse starten.
+REPLAY_MAX_WORKER_LOSSES = 5
+
+
+def _run_pool(pending, make_pool, submit, collect, lost, *, note=None) -> None:
+    """Folds im Pool rechnen; ein gestorbener Prozess kostet nur seinen Tag.
+
+    ``ProcessPoolExecutor`` ist nach einem Prozess-Tod (OOM-Killer) als Ganzes
+    unbrauchbar und meldet **alle** offenen Tage als Fehler. Offene Tage laufen
+    deshalb einzeln in einem frischen Pool weiter; erst wer dort noch einmal
+    stirbt, gilt als verloren.
+    """
+    remaining: list = []
+    pool = make_pool(None)
+    try:
+        futures = {
+            submit(pool, index, origin): (index, origin) for index, origin in pending
+        }
+        for future in as_completed(futures):
+            index, origin = futures[future]
+            try:
+                fold = future.result()
+            except BrokenExecutor:
+                remaining.append((index, origin))
+                continue
+            except Exception as exc:
+                fold = lost(origin, exc)
+            collect(index, fold)
+    finally:
+        pool.shutdown(wait=True, cancel_futures=True)
+    if not remaining:
+        return
+    remaining.sort(key=lambda item: item[0])
+    if note:
+        note(
+            f"Rechenprozess abgebrochen (vermutlich Speicher) — {len(remaining)} "
+            "Tage laufen einzeln weiter"
+        )
+    losses = 0
+    pool = make_pool(1)
+    try:
+        for index, origin in remaining:
+            if losses >= REPLAY_MAX_WORKER_LOSSES:
+                exc = RuntimeError("worker_lost: Rechenprozess mehrfach abgebrochen")
+                collect(index, lost(origin, exc))
+                continue
+            try:
+                fold = submit(pool, index, origin).result()
+            except BrokenExecutor as exc:
+                losses += 1
+                fold = lost(origin, exc)
+                pool.shutdown(wait=True, cancel_futures=True)
+                pool = make_pool(1)
+            except Exception as exc:
+                fold = lost(origin, exc)
+            collect(index, fold)
+    finally:
+        pool.shutdown(wait=True, cancel_futures=True)
 
 
 # RAM-Deckel für den NAS-Betrieb. Jeder Fold lädt den vorbereiteten Datensatz
@@ -565,6 +687,10 @@ def run_replay_job(
     declines: dict[str, int] = {}
     entries: list[dict[str, Any]] = []
     errors: list[dict[str, Any]] = []
+    skipped_days: list[dict[str, Any]] = []
+    calibration_notes: dict[str, int] = {}
+    entries_by_mode: dict[str, int] = {}
+    archive_days: set[str] = set()
     fold_days: set[str] = set()
     if progress:
         progress.phase(
@@ -578,6 +704,21 @@ def run_replay_job(
         else dt.datetime.now(UTC)
     )
     regime_start = active_regime_start(settings, fuel, now)
+    # Ab hier je Station: echte Polls statt nachgestellter Archivpreise.
+    live_rows = (
+        dataset.loc[dataset["source"].astype(str).str.lower() == "influxdb"]
+        if "source" in dataset.columns
+        else dataset.iloc[:0]
+    )
+    live_start = (
+        live_rows.groupby(live_rows["station_id"].astype(str))["timestamp"]
+        .min()
+        .to_dict()
+    )
+
+    def origin_of(fold):
+        return pd.Timestamp(fold.origin)
+
     pending = []
     completed = 0
     for index, origin in enumerate(origins, start=1):
@@ -598,16 +739,52 @@ def run_replay_job(
         evidence = fold.evidence or {}
         fold_dir = workdir / f"fold-{index:04d}"
         if fold.error:
-            errors.append({"day": fold.day, "error": fold.error})
+            errors.append(
+                {
+                    "day": fold.day,
+                    "error": fold.error,
+                    **(fold.error_detail or {}),
+                }
+            )
             reasons["fold_error"] = reasons.get("fold_error", 0) + 1
+        elif fold.skip_reason:
+            reasons[fold.skip_reason] = reasons.get(fold.skip_reason, 0) + 1
+            skipped_days.append(
+                {
+                    "day": fold.day,
+                    "reason": fold.skip_reason,
+                    "detail": fold.skip_detail,
+                }
+            )
         else:
             fold_days.add(fold.day)
             action = evidence.get("action") or "no_advice"
             actions[action] = actions.get(action, 0) + 1
+            if fold.calibration_note:
+                calibration_notes[fold.calibration_note] = (
+                    calibration_notes.get(fold.calibration_note, 0) + 1
+                )
             entry = evidence_entry(fold, fuel=fuel)
-            if entry is not None:
-                entries.append(entry)
-            else:
+            twin = (
+                evidence_entry(fold, fuel=fuel, evidence=fold.evidence_calibrated)
+                if fold.evidence_calibrated
+                else None
+            )
+            for row in (entry, twin):
+                if row is None:
+                    continue
+                station = str(row["snapshot"].get("station_id") or "")
+                first_live = live_start.get(station)
+                from_archive = first_live is None or origin_of(fold) < first_live
+                row["price_basis"] = "archive" if from_archive else "live"
+                if from_archive:
+                    archive_days.add(fold.day)
+                mode = str(
+                    (row.get("gate_context") or {}).get("calibration_mode") or "unknown"
+                )
+                entries_by_mode[mode] = entries_by_mode.get(mode, 0) + 1
+                entries.append(row)
+            if entry is None:
                 reason = str(evidence.get("reason") or "no_evidence")
                 reasons[reason] = reasons.get(reason, 0) + 1
                 # Warum die Tabelle schwieg, ist die eigentliche Frage: Der
@@ -625,6 +802,8 @@ def run_replay_job(
             shutil.rmtree(fold_dir, ignore_errors=True)
         if progress:
             label = f"Tag {completed}/{total} · {fold.day}"
+            if fold.skip_reason:
+                label += f" · übersprungen ({fold.skip_reason})"
             if fold.error:
                 label += " · Fehler"
                 progress.note(f"{label}: {fold.error[:160]}", sticky=False)
@@ -644,56 +823,51 @@ def run_replay_job(
                 params=params or DECISION_PARAMS,
                 fuel=fuel,
                 _backtest_cache_dir=backtest_cache_dir,
+                calibrated_pass=True,
             )
             collect(index, fold)
     else:
-        pool = ProcessPoolExecutor(
-            max_workers=workers,
-            mp_context=mp.get_context("spawn"),
-            initializer=_init_replay_worker,
-            initargs=(
-                dataset,
-                settings,
-                cfg,
-                params or DECISION_PARAMS,
-                fuel,
-                backtest_cache_dir,
-            ),
-        )
-        try:
-            futures = {
-                pool.submit(
-                    _run_replay_worker, origin, workdir / f"fold-{index:04d}"
-                ): (index, origin)
-                for index, origin in pending
-            }
-            for future in as_completed(futures):
-                index, origin = futures[future]
-                try:
-                    fold = future.result()
-                except Exception as exc:
-                    from .replay import ReplayFold
 
-                    fold = ReplayFold(
-                        origin=origin.isoformat(),
-                        day=origin.tz_convert(cfg.timezone).date().isoformat(),
-                        origin_hour=decision_hour,
-                        fuel=fuel,
-                        pooling="shared",
-                        model_contract="unknown",
-                        horizon_hours=168,
-                        data_quality="unknown",
-                        regime_ref=None,
-                        error=f"{type(exc).__name__}: {exc}",
-                    )
-                collect(index, fold)
-        finally:
-            pool.shutdown(wait=True, cancel_futures=True)
+        def make_pool(size):
+            return ProcessPoolExecutor(
+                max_workers=size or workers,
+                mp_context=mp.get_context("spawn"),
+                initializer=_init_replay_worker,
+                initargs=(
+                    dataset,
+                    settings,
+                    cfg,
+                    params or DECISION_PARAMS,
+                    fuel,
+                    backtest_cache_dir,
+                ),
+            )
+
+        _run_pool(
+            pending,
+            make_pool,
+            lambda pool, index, origin: pool.submit(
+                _run_replay_worker, origin, workdir / f"fold-{index:04d}"
+            ),
+            collect,
+            partial(_lost_fold, cfg=cfg, decision_hour=decision_hour, fuel=fuel),
+            note=(lambda text: progress.note(text)) if progress else None,
+        )
     shutil.rmtree(backtest_cache_dir, ignore_errors=True)
     entries.sort(
         key=lambda entry: (entry.get("replay_origin") or "", entry.get("id") or "")
     )
     errors.sort(key=lambda error: error.get("day") or "")
+    skipped_days.sort(key=lambda row: row.get("day") or "")
+    # Jeder Tag steht in genau einer Spalte: gerechnet, übersprungen, Fehler.
+    days_skipped = total - len(fold_days) - len(errors)
+    breakdown = {
+        "days_skipped": days_skipped,
+        "days_archive": len(archive_days),
+        "evidence_by_mode": dict(sorted(entries_by_mode.items())),
+        "calibrated_pass": dict(sorted(calibration_notes.items())),
+        "skipped_days": skipped_days[-20:],
+    }
 
     if progress:
         progress.phase(
@@ -720,6 +894,7 @@ def run_replay_job(
             "skip_reasons": dict(sorted(reasons.items())),
             "decline_reasons": dict(sorted(declines.items())),
             "errors": errors[-20:],
+            **breakdown,
         },
     )
 
@@ -755,6 +930,7 @@ def run_replay_job(
         "folds_ok": len(fold_days),
         "folds_failed": len(errors),
         "errors": errors[:20],
+        **breakdown,
         "actions": dict(sorted(actions.items())),
         "skip_reasons": dict(sorted(reasons.items())),
         "decline_reasons": dict(
@@ -775,7 +951,9 @@ def run_replay_job(
         summary["gate"] = {"error": f"{type(exc).__name__}: {exc}"}
     if progress:
         gate = summary.get("gate") or {}
-        message = f"{stored['written']} Replay-Tage geschrieben"
+        message = f"{stored['written']} Replay-Zeilen geschrieben"
+        if days_skipped:
+            message += f" · {days_skipped} Tage übersprungen"
         if errors:
             message += f" · {len(errors)} Fold-Fehler"
         message += (
@@ -853,8 +1031,13 @@ def start_replay(
     *,
     from_date: str | None = None,
     to_date: str | None = None,
+    wait: bool = False,
 ) -> dict[str, Any]:
     """Replay asynchron starten (Labor-Knopf, ``POST /api/lab/replay``).
+
+    ``wait=True`` ist der Weg der Kommandozeile
+    (``data-tools/run_replay.py --backfill``): derselbe Lauf mit demselben
+    Zustand und Protokoll, der Aufruf kehrt erst nach dem Ende zurück.
 
     Doppelstart ist ein Zustand, kein Fehler: ``status="running"`` samt
     laufendem Fortschritt — die GUI pollt ohnehin dieselbe Datei.
@@ -893,6 +1076,15 @@ def start_replay(
         daemon=True,
     )
     thread.start()
+    if wait:
+        thread.join()
+        job = _read_job_state(settings)
+        return {
+            "status": job.get("state"),
+            "job": REPLAY_JOB,
+            "from_date": from_date,
+            "result": job.get("last_result"),
+        }
     return {"status": "started", "job": REPLAY_JOB, "from_date": from_date}
 
 
@@ -935,6 +1127,12 @@ def _run_replay_thread(settings, from_date: str, to_date: str | None) -> None:
                 "days_total",
                 "days_ok",
                 "days_error",
+                "days_skipped",
+                "days_archive",
+                "skipped_days",
+                "evidence_by_mode",
+                "calibrated_pass",
+                "export",
                 "evidence_written",
                 "evidence_skipped",
                 "folds_ok",

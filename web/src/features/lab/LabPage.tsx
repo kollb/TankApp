@@ -181,10 +181,13 @@ export function LabPage({
   const qualityMetrics = obj(stats?.quality_metrics);
   const liveStats = stats?.live_advice ?? stats?.live ?? stats?.advice;
   const live = obj(liveStats);
-  const bins = Array.isArray(live.reliability)
-    ? (live.reliability as Obj[])
-    : Array.isArray(live.gate_reliability_bins)
-      ? (live.gate_reliability_bins as Obj[])
+  // Die Kohorte zuerst: `reliability` zählt alle Kohorten seit Beginn und
+  // darf nicht als „Aktive Kohorte“ erscheinen.
+  const cohortBins = Array.isArray(live.gate_reliability_bins) && live.gate_reliability_bins.length > 0;
+  const bins = cohortBins
+    ? (live.gate_reliability_bins as Obj[])
+    : Array.isArray(live.reliability)
+      ? (live.reliability as Obj[])
       : [];
   const gateContext = obj(live.gate_context ?? stats?.gate_context);
   const cohortSummary = [
@@ -399,7 +402,7 @@ export function LabPage({
             setHeatKind(next);
           }}
         />
-        <CalibrationChart id="lab-calibration" bins={bins} />
+        <CalibrationChart id="lab-calibration" bins={bins} scope={cohortBins ? "cohort" : "all"} />
         <M3Card eyebrow="Bilanz" title="Allzeitbilanz · Ergebnis-Aufschlüsselung">
           <dl className="kv-list">
             <div>

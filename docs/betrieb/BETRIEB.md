@@ -1445,7 +1445,7 @@ Klartext.
 | `polling_missing` | error | gemeinsames Polling-Set fehlt | `data/analysis/stations/polling.json` vom Pi bereitstellen → [INSTALL.md](INSTALL.md#private-dateien) |
 | `polling_invalid` | error | Polling-Set ungültig (Format, leere/doppelte Sets) | Set prüfen und neu aufbauen → [STATIONEN-TAUSCH.md](STATIONEN-TAUSCH.md) |
 | `collector_no_heartbeat` | error | noch kein Herzschlag des Pi auf dem NAS | Uploader + Heartbeat prüfen → [Heartbeat B3.11](#heartbeat-b311) |
-| `collector_stale` | warn | Herzschlag älter als 15 min — Preise können eingefroren sein | `systemctl status tankapp-collector tankapp-uploader` auf dem Pi |
+| `collector_stale` | warn | Herzschlag älter als 15 min, bei langem Polltakt entsprechend später (Preisfrische, höchstens 30 min) — Preise können eingefroren sein | `systemctl status tankapp-collector tankapp-uploader` auf dem Pi |
 | `job_failed` (mit `job`) | error | NAS-Job `archive`, `models`, `selection` oder `settlement` ist fehlgeschlagen | Ursache im Job-Log → [Fehlgeschlagener Lauf](#fehlgeschlagener-lauf-ursache-statt-raten) |
 | `job_partial` (mit `job`) | warn | Lauf unvollständig: mindestens eine Station ohne neues Modell (`state: partial`) | Nichts tun — nächster Versuch im regulären Intervall, nicht stündlich |
 | `job_aborted` (mit `job`) | warn | Lauf hart beendet, z. B. Container-Neustart (`state: aborted`) | Nichts tun — letzte Ergebnisse bleiben erhalten; nächster Versuch folgt |

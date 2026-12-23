@@ -14,7 +14,12 @@ from .models import (
     utc_time,
     wall_clock_hour,
 )
-from .regimes import break_summary, breaks_within, regime_breaks_utc
+from .regimes import (
+    break_summary,
+    breaks_within,
+    confirmed_breaks,
+    regime_breaks_utc,
+)
 
 PENDING = [
     "M3-Zweitmodell (ETS/Local-Level) und inverse-MASE-Ensemble",
@@ -737,6 +742,13 @@ def run_backtest(
             rows["regime_break_spanned"] = _spanned(
                 station_breaks, training_start, rows.index
             )
+            # B2: Nur eine **bestätigte** Kante nimmt eine Zeile aus der
+            # Kalibrierung. Ein angekündigter Termin (1. Oktober) hat sonst
+            # sieben Wochen lang jede Kurve verhindert: Trainingsfenster plus
+            # die Tage, bis wieder genug PIT-Werte beisammen sind.
+            rows["regime_confirmed_spanned"] = _spanned(
+                confirmed_breaks(station_breaks), training_start, rows.index
+            )
             # M1: Tagesfenster = Vorlauf 0 (Fensterlänge 24 h). Siehe
             # ``DAILY_LEAD_HOURS``; der NAS-Kandidat selektiert denselben Wert.
             rows["horizon_hours"] = DAILY_LEAD_HOURS
@@ -843,6 +855,9 @@ def run_backtest(
                 )
                 h_rows["regime_break_spanned"] = _spanned(
                     station_breaks, training_start, h_rows.index
+                )
+                h_rows["regime_confirmed_spanned"] = _spanned(
+                    confirmed_breaks(station_breaks), training_start, h_rows.index
                 )
                 horizon_predictions[horizon_hours].append(h_rows)
                 horizon_folds[horizon_hours]["evaluated"] += 1

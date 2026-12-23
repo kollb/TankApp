@@ -44,6 +44,15 @@ MIN_COVERAGE_BAND = 0.02
 # Freigabe (MAX_PICP_DEGRADATION 2 pp) entscheidend.
 PIT_LEVELS = tuple(float(value) for value in np.linspace(0.0, 1.0, 401))
 QUANTILE_LEVELS = (0.025, 0.10, 0.50, 0.90, 0.975)
+# Abnahme je Quantil (0.92.0): Die inneren Quantile tragen die Entscheidung und
+# müssen einzeln in ihr Tagesblock-Band. Die 2,5-%-Flanken stehen dagegen auf
+# wenigen Beobachtungen je Tag; ein einzelner Flankenpunkt knapp neben dem Band
+# darf eine im Holdout bessere Kurve nicht verwerfen. Für sie gilt der
+# gemeinsame Intervallnachweis (PICP95 ≥ roh − ``MAX_PICP_DEGRADATION``) und,
+# falls eine Flanke ihr Band verlässt, zusätzlich ein im Holdout **sinkender**
+# integrierter Brier-Score (``holdout_brier``).
+INNER_QUANTILES = (0.10, 0.50, 0.90)
+FLANK_QUANTILES = (0.025, 0.975)
 
 
 def _finite_pits(values: Any) -> np.ndarray:
@@ -285,6 +294,25 @@ def _coverage_bands_by_day(
     return bands
 
 
+def holdout_brier(pits: Any, spec: dict[str, Any] | None = None) -> float | None:
+    """Integrierter Brier-Score (CRPS) der Prognose-CDF auf der PIT-Achse.
+
+    Auf der PIT-Achse ist die Rohverteilung die Winkelhalbierende, die
+    kalibrierte ist H. Gemittelt wird ``(CDF(x) − 1{u ≤ x})²`` über das feste
+    401er-Gitter und alle Holdout-PITs. Das ist eine strikt eigentliche
+    Bewertung: Sie sinkt nur, wenn die Kurve die Verteilung wirklich besser
+    beschreibt, nicht wenn sie die Intervalle bloß weitet.
+    """
+    values = _finite_pits(pits)
+    if not len(values):
+        return None
+    grid = np.asarray(PIT_LEVELS, dtype=float)
+    cdf = grid if spec is None else calibrated_pit(grid, spec)
+    observed = np.searchsorted(np.sort(values), grid, side="right") / len(values)
+    # E[(c − 1{u≤x})²] = c² − 2·c·F_n(x) + F_n(x)
+    return round(float(np.mean(cdf**2 - 2.0 * cdf * observed + observed)), 6)
+
+
 def assess_candidate(
     pits: Any,
     origins: Any = None,
@@ -357,11 +385,18 @@ def assess_candidate(
     test_blocks = _day_blocks(test, test_origins)
     ess_days = _effective_sample_size(test_blocks)
     target_bands = _coverage_bands_by_day(test, test_origins)
-    target_ok = all(
-        target_bands[key][0] <= calibrated_coverage[key] <= target_bands[key][1]
-        for key in calibrated_coverage
-        if calibrated_coverage[key] is not None
-    )
+    failed_quantiles = [
+        level
+        for level in QUANTILE_LEVELS
+        if calibrated_coverage[f"{level:g}"] is not None
+        and not (
+            target_bands[f"{level:g}"][0]
+            <= calibrated_coverage[f"{level:g}"]
+            <= target_bands[f"{level:g}"][1]
+        )
+    ]
+    inner_ok = not any(level in INNER_QUANTILES for level in failed_quantiles)
+    flanks_in_band = not any(level in FLANK_QUANTILES for level in failed_quantiles)
     raw_picp = _interval_95(test)
     calibrated_picp = _interval_95(calibrated)
     picp_ok = (
@@ -369,6 +404,14 @@ def assess_candidate(
         and calibrated_picp is not None
         and calibrated_picp >= raw_picp - MAX_PICP_DEGRADATION
     )
+    raw_brier = holdout_brier(test)
+    calibrated_brier = holdout_brier(test, candidate)
+    brier_improves = (
+        raw_brier is not None
+        and calibrated_brier is not None
+        and calibrated_brier < raw_brier
+    )
+    flanks_ok = flanks_in_band or brier_improves
     candidate.update(
         {
             "n_pit": int(len(train)),
@@ -392,12 +435,23 @@ def assess_candidate(
                 "raw_picp95": raw_picp,
                 "calibrated_picp95": calibrated_picp,
                 "max_picp_degradation_pp": int(MAX_PICP_DEGRADATION * 100),
-                "quantiles_in_target_band": bool(target_ok),
+                "quantiles_in_target_band": not failed_quantiles,
+                # Welche Quantile ihr Band verlassen haben — leer heißt „alle
+                # fünf im Band“. Eine Flanke darf hier stehen, ohne die Kurve
+                # zu verwerfen (siehe ``FLANK_QUANTILES``).
+                "failed_quantiles": failed_quantiles,
+                "inner_quantiles_in_band": bool(inner_ok),
+                "flanks_in_band": bool(flanks_in_band),
+                "flank_tolerance_used": bool(flanks_ok and not flanks_in_band),
+                "raw_holdout_brier": raw_brier,
+                "calibrated_holdout_brier": calibrated_brier,
                 "picp_release_gate": bool(picp_ok),
             },
         }
     )
-    candidate["status"] = "accepted" if target_ok and picp_ok else "rejected_validation"
+    candidate["status"] = (
+        "accepted" if inner_ok and flanks_ok and picp_ok else "rejected_validation"
+    )
     return candidate
 
 
@@ -405,6 +459,21 @@ def _provenance_fingerprint(parts: dict[str, Any]) -> str:
     """Stabiler SHA-256 über die Aktivierungs-Herkunft (M6)."""
     payload = json.dumps(parts, sort_keys=True, default=str)
     return hashlib.sha256(payload.encode("utf-8")).hexdigest()
+
+
+def candidate_accepted(candidate: Any) -> bool:
+    """Trägt dieser Kandidat (Umschlag oder flache Kurve) die 24-h-Abnahme?"""
+    if not isinstance(candidate, dict):
+        return False
+    # Der veröffentlichte Umschlag trägt den Status nur je Horizont.
+    if candidate.get("status") not in (None, "accepted"):
+        return False
+    spec = candidate.get("24h") or (candidate.get("by_horizon") or {}).get("24h")
+    return (
+        isinstance(spec, dict)
+        and spec.get("status") == "accepted"
+        and valid_calibration(spec)
+    )
 
 
 def calibration_envelope(
@@ -415,6 +484,7 @@ def calibration_envelope(
     shared_draws: bool,
     day_pair: bool = True,
     activation_blocked: bool = False,
+    regime_warning: bool = False,
 ) -> dict[str, Any]:
     """Macht einen geprüften Backtest-Kandidaten zum Modell-Artefakt.
 
@@ -428,6 +498,11 @@ def calibration_envelope(
     Modellkern, Verteilungsmodi, Horizontdefinition (24-h-Fenster am
     Vorlauf 0), Datenstand (``end_local``) und Regime-Referenz — dieselbe
     Kurve in anderer Herkunft bekommt einen anderen Fingerabdruck.
+
+    ``activation_blocked`` ist der **bestätigte** Regimebruch und verwirft die
+    Kurve. ``regime_warning`` ist der unbestätigte Hinweis (angekündigte
+    Kante, vereinzelte 12-Uhr-Verstöße): Die abgenommene Kurve bleibt aktiv,
+    die Hülle trägt den Hinweis sichtbar weiter.
     """
     base = {
         "schema_version": CALIBRATION_SCHEMA_VERSION,
@@ -438,6 +513,7 @@ def calibration_envelope(
         "model_kind": str(model_kind),
         "shared_draws": bool(shared_draws),
         "day_pair": bool(day_pair),
+        "regime_warning": bool(regime_warning),
     }
     if not enabled:
         return {**base, "status": "disabled"}

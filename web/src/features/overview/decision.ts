@@ -44,6 +44,10 @@ const BLOCKING_REASON_LABELS: Record<string, string> = {
   paths_missing: "Keine vollständigen Prognosepfade verfügbar.",
   forecast_missing: "Für diese Station liegt noch keine Prognose vor.",
   price_stale: "Aktueller Preis ist veraltet.",
+  price_missing: "Für diese Station fehlt ein aktueller Preis.",
+  station_unusable: "Station ist geschlossen oder nicht nutzbar.",
+  data_stale: "Eingangsdaten der Prognose sind veraltet.",
+  forecast_expired: "Prognosezeitraum ist abgelaufen.",
   station_closed: "Station ist derzeit geschlossen.",
   stale_data_at_origin: "Modelldaten sind veraltet.",
   model_not_released: "Modellpfad ist nicht für Entscheidungen freigegeben.",
@@ -108,7 +112,8 @@ export function formatBlockingReason(
 ): string {
   if (!reason) return fallback;
   if (reason in BLOCKING_REASON_LABELS) return BLOCKING_REASON_LABELS[reason];
-  if (/^[a-z0-9_]+$/.test(reason)) return fallback;
+  // Zwei unbekannte Codes dürfen nicht als zwei gleiche Zeilen erscheinen.
+  if (/^[a-z0-9_]+$/.test(reason)) return `Weiterer Sperrgrund (${reason}).`;
   return reason;
 }
 

@@ -41,6 +41,10 @@ describe("Übersicht: Entscheidungszustände", () => {
   });
   it("übersetzt technische Sperrcodes in verständliche Hinweise", () => {
     expect(formatBlockingReason("quality_missing")).toContain("Prognosegüte");
+    // Früher teilten sich diese Codes einen Text und erschienen doppelt.
+    const texts = ["price_missing", "station_unusable", "data_stale", "forecast_expired", "neuer_code"]
+      .map((code) => formatBlockingReason(code));
+    expect(new Set(texts).size).toBe(texts.length);
     expect(formatBlockingReason("m7_pending")).toBe("Statistische Freigabe fehlt.");
     expect(formatBlockingReason("Kalibrierungsfreigabe steht aus.")).toBe("Kalibrierungsfreigabe steht aus.");
   });

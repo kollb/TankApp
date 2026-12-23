@@ -33,6 +33,8 @@ from __future__ import annotations
 
 import json
 import math
+import shutil
+import traceback
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any, Callable
@@ -112,21 +114,97 @@ class ReplayFold:
     # Replay-Evidenz in den Store; im Report steht nur die Bewertung, nicht
     # der ganze Snapshot.
     evidence: dict[str, Any] | None = None
+    # 0.92.0: Zweiter Beweis desselben Tages aus dem kalibrierten Durchgang
+    # (``calibration_mode=pit_24h``) — eigene Kohorte, nie mit ``evidence``
+    # gemittelt.
+    evidence_calibrated: dict[str, Any] | None = None
+    calibration_note: str | None = None
     research: dict[str, Any] | None = None
     error: str | None = None
+    # Strukturierte Diagnose: Phase, Fehlertyp, letzte Traceback-Zeilen.
+    error_detail: dict[str, Any] | None = None
+    # Kein Fehler, sondern ein Tag ohne tragfähige Datenbasis.
+    skip_reason: str | None = None
+    skip_detail: str | None = None
 
     def as_dict(self) -> dict[str, Any]:
         out = {
             key: value
             for key, value in self.__dict__.items()
-            if key not in ("pit_values", "evidence")
+            if key not in ("pit_values", "evidence", "evidence_calibrated")
         }
         out["pit_values"] = list(self.pit_values)
-        if self.evidence:
-            out["evidence"] = {
-                key: value for key, value in self.evidence.items() if key != "snapshot"
-            }
+        for name in ("evidence", "evidence_calibrated"):
+            proof = getattr(self, name)
+            if proof:
+                out[name] = {
+                    key: value for key, value in proof.items() if key != "snapshot"
+                }
         return out
+
+
+# ``refresh``-Codes, die einen Tag ohne Datenbasis beschreiben — kein Defekt
+# der Kette, also übersprungen statt fehlgeschlagen.
+SKIP_REFRESH_CODES = {"insufficient_history": "insufficient_data"}
+TRACEBACK_LINES = 6
+
+
+class ReplayDaySkipped(Exception):
+    """Ein Tag ohne tragfähige Datenbasis; trägt Grund und Erklärung."""
+
+    def __init__(self, reason: str, detail: str) -> None:
+        super().__init__(detail)
+        self.reason = reason
+        self.detail = detail
+
+
+def error_detail(exc: BaseException, phase: str) -> dict[str, Any]:
+    """Fehlerbild eines Folds: Phase, Typ, Text, Ende des Tracebacks.
+
+    Pfade werden auf den Dateinamen gekürzt: Der Laufbericht steht in der
+    Oberfläche, dort haben Verzeichnisse des Hosts nichts verloren.
+    """
+    frames = traceback.extract_tb(exc.__traceback__)[-TRACEBACK_LINES:]
+    return {
+        "phase": phase,
+        "type": type(exc).__name__,
+        "message": str(exc)[:300],
+        "traceback_tail": [
+            f"{Path(frame.filename).name}:{frame.lineno} {frame.name}"
+            for frame in frames
+        ],
+    }
+
+
+def usable_history_days(before: pd.DataFrame, origin: pd.Timestamp, cfg) -> int:
+    """Beste Stationsabdeckung: Kalendertage mit Preis im Trainingsfenster."""
+    if before.empty:
+        return 0
+    recent = before.loc[
+        (before["timestamp"] >= origin - pd.Timedelta(days=cfg.train_days))
+        & before["price"].notna()
+    ]
+    if recent.empty:
+        return 0
+    days = recent["timestamp"].dt.tz_convert(cfg.timezone).dt.normalize()
+    return int(days.groupby(recent["station_id"]).nunique().max())
+
+
+def _refresh_failure_detail(settings) -> str:
+    """Ursachen je Station aus ``last-attempt.json`` — sonst leer."""
+    try:
+        payload = json.loads(
+            (settings.runtime / "engine" / "last-attempt.json").read_text(
+                encoding="utf-8"
+            )
+        )
+        details = dict.fromkeys(
+            str(row.get("detail") or row.get("reason") or "")
+            for row in payload.get("failures") or []
+        )
+    except (OSError, ValueError, AttributeError):
+        return ""
+    return " · ".join(text for text in details if text)[:300]
 
 
 def fold_origins(
@@ -646,12 +724,21 @@ def run_fold(
     research_callback: Callable[..., dict[str, Any]] | None = None,
     _prepared_dataset: bool = False,
     _backtest_cache_dir: Path | None = None,
+    calibrated_pass: bool = False,
 ) -> ReplayFold:
     """Ein Fold: echte Produktionskette ab ``origin`` + Bewertung.
 
     Dateneingänge (Historie/Live) sind strikt vor ``origin`` geschnitten; die
     Realisierung danach dient ausschließlich der Bewertung. Ein Fehler in der
-    Kette wird im Fold vermerkt (``error``), nicht verschluckt.
+    Kette wird im Fold vermerkt (``error``), nicht verschluckt. Ein Tag ohne
+    Trainingsbasis ist kein Fehler, sondern ``skip_reason``.
+
+    ``calibrated_pass`` fährt die Kette am selben Ursprung ein zweites Mal
+    (nur wenn der erste Durchgang einen abgenommenen B2-Kandidaten erzeugt
+    hat). Live stammt die Kurve aus dem *vorigen* Lauf; ein einzelner Fold hat
+    keinen Vorgänger und bliebe deshalb für immer ``raw``. Der Kandidat
+    entsteht im Backtest ausschließlich aus Daten vor dem Ursprung — der
+    zweite Durchgang sieht also nichts, was live unbekannt gewesen wäre.
     """
     from app.data import LiveData, publication
     from app.decide import evaluate_decide
@@ -688,11 +775,20 @@ def run_fold(
         ),
         regime_ref=None,
     )
+    phase = "prepare"
     try:
+        if before.empty:
+            raise ReplayDaySkipped("insufficient_data", "keine Preise vor dem Ursprung")
+        settings = settings_factory(workdir)
+        # Der Live-Refresh kennt ebenfalls nur ``model_days`` Historie. Ohne
+        # diesen Schnitt wüchse die Fold-CSV mit jedem Tag des Laufs.
+        before = before.loc[
+            before["timestamp"]
+            >= origin - pd.Timedelta(days=int(settings.model_days) + 1)
+        ]
         history_csv = workdir / "history.csv"
         hist_cols = [c for c in before.columns if c != "status"]
         before[hist_cols].to_csv(history_csv, index=False)
-        settings = settings_factory(workdir)
         # Ein Replay ist pro Kraftstoff isoliert. Die laufende App kann
         # mehrere Modell-Fuels konfiguriert haben, die Fold-CSV enthält aber
         # nur den vom Replay exportierten Fuel.
@@ -704,28 +800,41 @@ def run_fold(
                 rows_per_day=8,
                 now=origin,
             )
-        refresh_result = refresh(
-            settings,
-            now=origin,
-            offline_dataset=before,
-            offline_history_csv=history_csv,
-            offline_config=cfg,
-            **(
-                {"offline_backtest_cache_dir": _backtest_cache_dir}
-                if _backtest_cache_dir is not None
-                else {}
-            ),
-        )
-        if not isinstance(refresh_result, dict) or refresh_result.get("state") not in (
-            "success",
-            "partial",
-        ):
-            detail = (
-                refresh_result.get("error_code")
-                if isinstance(refresh_result, dict)
-                else "invalid_result"
+
+        def run_refresh() -> None:
+            refresh_result = refresh(
+                settings,
+                now=origin,
+                offline_dataset=before,
+                offline_history_csv=history_csv,
+                offline_config=cfg,
+                **(
+                    {"offline_backtest_cache_dir": _backtest_cache_dir}
+                    if _backtest_cache_dir is not None
+                    else {}
+                ),
             )
-            raise RuntimeError(f"replay_refresh_failed: {detail or 'unknown'}")
+            if not isinstance(refresh_result, dict) or refresh_result.get(
+                "state"
+            ) not in ("success", "partial"):
+                detail = (
+                    refresh_result.get("error_code")
+                    if isinstance(refresh_result, dict)
+                    else "invalid_result"
+                )
+                if detail in SKIP_REFRESH_CODES:
+                    days = usable_history_days(before, origin, cfg)
+                    raise ReplayDaySkipped(
+                        SKIP_REFRESH_CODES[detail],
+                        f"{days} Tage Historie im {cfg.train_days}-Tage-Fenster "
+                        f"(Minimum {cfg.min_train_days}): "
+                        + (_refresh_failure_detail(settings) or str(detail)),
+                    )
+                raise RuntimeError(f"replay_refresh_failed: {detail or 'unknown'}")
+
+        phase = "refresh"
+        run_refresh()
+        phase = "score"
         published = publication(settings)
         fold.regime_ref = (published or {}).get("regime_ref")
         # A21-B5.1: Der Fold weist den Vertrag aus, den der Lauf tatsächlich
@@ -806,6 +915,7 @@ def run_fold(
         # A21-B5.4: Der Ledger-Snapshot wird **in-memory** mitgenommen — die
         # 90-Tage-Retention lagert historische Tage beim Speichern aus, auf
         # der Platte wäre der Tagesbeweis nach dem Lauf nicht mehr da.
+        phase = "decide"
         captured: dict[str, Any] = {}
         decision = evaluate_decide(
             live,
@@ -883,13 +993,88 @@ def run_fold(
         # P(correct) muss zur tatsächlich abgerechneten Aktion, Station,
         # Fenster- und Schwellenregel gehören. Fehlende Evidenz darf keinen
         # künstlichen Misserfolg erzeugen; Ties zählen wie im Gate halb.
+        phase = "settle"
         fold.event_p, fold.event_outcome = _event_pair_from_evidence(fold.evidence)
         legacy = legacy_mixed_verdict(store)
         fold.gate_legacy_calibrated = legacy.get("calibrated")
         fold.gate_legacy_n = legacy.get("gate_n")
+    except ReplayDaySkipped as skipped:
+        fold.skip_reason = skipped.reason
+        fold.skip_detail = skipped.detail
+        return fold
     except Exception as exc:  # ehrlich dokumentiert statt verschluckt
         fold.error = f"{type(exc).__name__}: {exc}"
+        fold.error_detail = error_detail(exc, phase)
+        return fold
+    if calibrated_pass:
+        # Scheitert nur dieser Zusatz, bleibt der rohe Tagesbeweis gültig.
+        try:
+            fold.evidence_calibrated, fold.calibration_note = _calibrated_evidence(
+                settings=settings,
+                run_refresh=run_refresh,
+                published=published,
+                query=_query,
+                params=dict(params or DECISION_PARAMS),
+                origin=origin,
+                settlement_truth=settlement_truth,
+                observed_through=dataset["timestamp"].max(),
+                fuel=fuel,
+            )
+        except Exception as exc:
+            fold.calibration_note = f"calibrated_pass_failed: {type(exc).__name__}"
+            fold.error_detail = error_detail(exc, "calibrated_pass")
     return fold
+
+
+def _calibrated_evidence(
+    *,
+    settings,
+    run_refresh: Callable[[], None],
+    published: dict[str, Any],
+    query: Callable[..., list],
+    params: dict[str, Any],
+    origin: pd.Timestamp,
+    settlement_truth: dict[str, pd.Series],
+    observed_through: pd.Timestamp | None,
+    fuel: str,
+) -> tuple[dict[str, Any] | None, str]:
+    """Zweiter Durchgang mit der eben abgenommenen Kurve → Tagesbeweis ``pit_24h``.
+
+    Rückgabe ``(evidence, note)``. Trägt die gewählte Station danach keine
+    aktive Kurve, gibt es keinen zweiten Beweis: Er wäre ein Duplikat des
+    rohen Tages.
+    """
+    from app.data import LiveData
+    from app.decide import evaluate_decide
+    from engine.calibration import candidate_accepted
+
+    if not any(
+        candidate_accepted(row.get("calibration_candidate"))
+        for row in published.get("forecasts") or []
+        if str(row.get("fuel") or "").lower() == fuel.lower()
+    ):
+        return None, "no_accepted_candidate"
+    run_refresh()
+    # Eigenes Tagebuch: Sonst schluckte die 30-Minuten-Kollapsregel den
+    # zweiten Snapshot desselben Zeitpunkts.
+    shutil.rmtree(settings.runtime / "feedback", ignore_errors=True)
+    live = LiveData(settings, query=query, clock=lambda: origin.to_pydatetime())
+    captured: dict[str, Any] = {}
+    evaluate_decide(
+        live,
+        params,
+        on_snapshot=lambda _store, ep: captured.update(
+            snapshot=(ep or {}).get("last_snapshot") or captured.get("snapshot")
+        ),
+    )
+    snapshot = captured.get("snapshot")
+    context = (snapshot or {}).get("gate_context") or {}
+    if context.get("calibration_mode") != "pit_24h":
+        return None, "station_not_calibrated"
+    evidence = fold_evidence(
+        snapshot, origin, settlement_truth, observed_through=observed_through
+    )
+    return evidence, "pit_24h"
 
 
 def run_replay(
@@ -1020,7 +1205,7 @@ def _slice_overview(folds: list[ReplayFold]) -> dict[str, Any]:
     """Slices Fuel/Pooling/Modellvertrag/Horizont/Datenqualität + Tages-KIs."""
     buckets: dict[str, dict[str, list[ReplayFold]]] = {}
     for fold in folds:
-        if fold.error:
+        if fold.error or fold.skip_reason:
             continue
         for axis, value in (
             ("fuel", fold.fuel),
@@ -1071,7 +1256,7 @@ def _slice_overview(folds: list[ReplayFold]) -> dict[str, Any]:
 
 
 def _overall_metrics(folds: list[ReplayFold]) -> dict[str, Any]:
-    ok = [f for f in folds if not f.error]
+    ok = [f for f in folds if not f.error and not f.skip_reason]
     pits = [p for f in ok for p in f.pit_values]
     event_pairs = [
         (f.event_p, f.event_outcome)

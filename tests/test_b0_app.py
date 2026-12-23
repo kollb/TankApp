@@ -126,8 +126,8 @@ def _series_map(observations, cfg):
 def test_backtest_payload_traegt_die_messgrundlagen_und_ueberlebt_den_cache(
     observations, cfg, tmp_path
 ):
-    # Schema 8 (0.90.0, B1): Fold-Cache + scoring_end im Fingerabdruck.
-    assert backtest_cache.CACHE_SCHEMA_VERSION == 8
+    # Schema 9 (0.92.0): Niveau-Offsets der Pfade um Niveaustufen bereinigt.
+    assert backtest_cache.CACHE_SCHEMA_VERSION == 9
     assert {
         "pit",
         "regime_breaks_in_window",
@@ -137,7 +137,17 @@ def test_backtest_payload_traegt_die_messgrundlagen_und_ueberlebt_den_cache(
         "day_pair",
         "calibration_candidate",
     } <= set(backtest_cache.PAYLOAD_KEYS)
-    marked = Config(**{**cfg.to_dict(), "regimes": ("2026-07-31T00:00",)})
+    # Bestätigte Kante: Nur sie nimmt PIT-Werte aus der Kalibrierung (0.92.0);
+    # der angekündigte Termin steht in ``test_release_deadlock.py``.
+    edge = {
+        "announced_local": "2026-07-31T00:00",
+        "kind": "tax_step",
+        "fuel": None,
+        "announced_value": -17.0,
+        "status": "in_force",
+        "source": "Test-Kalender",
+    }
+    marked = Config(**{**cfg.to_dict(), "regimes": (edge,)})
     series_map = _series_map(observations, marked)
     key = next(iter(series_map))
     task = [("backtest", key, 5)]
@@ -184,7 +194,7 @@ def test_backtest_payload_traegt_die_messgrundlagen_und_ueberlebt_den_cache(
     ):
         assert hit[field] == fresh[field], field
     stored = json.loads(next(cache_dir.glob("e10-*.json")).read_text(encoding="utf-8"))
-    assert stored["cache_schema"] == 8
+    assert stored["cache_schema"] == 9
     assert "pit" in stored["payload"] and "regime_breaks_in_window" in stored["payload"]
 
 

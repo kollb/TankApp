@@ -436,8 +436,9 @@ gültiges Modell (`origin` höchstens 24 h alt, mindestens ein
 Zukunfts-Punkt), den Modellvertrag (nicht freigegebener Pfad →
 `model_not_released`, z. B. `ensemble`/`harmonic_ar2`; normative Matrix
 in `app/model_contracts.py`, nur `profile_ar2` mit `decision_release`),
-die 12-Uhr-Regime-Prüfung (≥ 10 auffällige Stationen →
-`regime_check_pending`), die Pfade (fehlende Draws/Minima →
+die 12-Uhr-Regime-Prüfung (anhaltendes Muster: Anstiege außerhalb von 12:00
+an ≥ 50 % der Tage im 14-Tage-Fenster → `regime_check_pending`; darunter nur
+der Hinweis `regime_scenario_pending` im Feld `warnings`), die Pfade (fehlende Draws/Minima →
 `paths_missing`, nicht-numerische/NaN/Inf → `paths_invalid`), die
 veröffentlichte Güte (`rolling_picp_7d` mit ≥ 3 Tagen; rotes Badge →
 `quality_gate`) und als Letztes M7 (`m7_pending`). Ohne Prognosepunkte
@@ -1867,6 +1868,21 @@ sonst bliebe der Labor-Knopf gesperrt. Fehlerfälle: `404 not_found` (Job-Betrie
 job_already_running`. Nach dem Lauf läuft die Früh-Kalibrierung automatisch,
 sobald `n ≥ 30`; das Ergebnis steht in `store["calibration"]` und im
 `gate_stage` der Statistik (`raw` / `calibrated_early` / `calibrated`).
+
+Felder seit 0.92.0:
+
+- Laufbericht: `skipped_days` (Tag und Grund, z. B. `insufficient_data`),
+  `errors[]` mit Phase, Fehlertyp und Codestelle, `evidence_by_mode`
+  (Belege je `raw`/`pit_24h`) und `calibrated_pass` (Ausgang des zweiten
+  Durchgangs).
+- Statistik je Kohorte: `gate_n_effective` (wirksame Zahl der Tage; viele
+  Snapshots an einem Abend zählen kaum mehr als einer) und
+  `gate_max_day_share` (Anteil des stärksten Tages). Beide sind Anzeige, kein
+  Kriterium. Das Gate-Intervall zieht ohnehin ganze Tage.
+- `early_calibration.accepted_by`: `isotonic` oder `published_probability`
+  ([Engine](ENGINE.md#früh-kalibrierung-seit-0810)).
+- Kalibrierungshülle der Prognose: `regime_warning` bei unbestätigtem
+  Regime-Hinweis. Die Kurve bleibt dabei aktiv.
 
 `POST /api/v1/jobs/{job}/run` — der Startknopf der Job-Karten im System-Tab.
 **Bewusst ohne Passwort**: Er wirkt nur im selben NAS-Webauftritt und nur,

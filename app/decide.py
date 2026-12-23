@@ -16,10 +16,8 @@ Grundsätze:
 from __future__ import annotations
 
 import datetime as dt
-import json
 import math
 import statistics
-from pathlib import Path
 from typing import Any, Callable
 
 from .data import haversine_km, metadata, publication
@@ -37,6 +35,7 @@ from .station_realism import (
     stability_discount_eur,
 )
 from engine.holidays import calendar_hints
+from .freshness import FRESH_PRICE_FALLBACK_MINUTES, fresh_threshold_minutes
 from .reason_codes import (
     CLOSING_SOON_FILTERED,
     DETOUR_UNFAVORABLE,
@@ -62,6 +61,7 @@ from .gate_context import (
     statistical_gate_context,
 )
 from .quantity import QUANTITY_MODES, resolve_quantity
+from .regime_monitor import REGIME_WARNING_CODE
 from .pside import (
     THETA_CT,
     expected_net_saving,
@@ -97,10 +97,7 @@ TANK_CAPACITY_MIN, TANK_CAPACITY_MAX = 20.0, 120.0
 RANGE_KM_MAX = 1500.0
 
 # B1-Fix: Frische-Schwelle nicht mehr hardcodiert 15 min, sondern aus
-# polling.json abgeleitet (2× erwartete Poll-Periode). Fallback 15 min.
-FRESH_PRICE_FALLBACK_MINUTES = 15.0
-FRESH_PRICE_POLL_MULTIPLIER = 2.0
-
+# polling.json abgeleitet (``app/freshness.py``). Fallback 15 min.
 try:
     from zoneinfo import ZoneInfo
 
@@ -110,33 +107,8 @@ except Exception:  # pragma: no cover
 
 
 def _fresh_threshold_minutes(settings) -> float:
-    """Leitet die Frische-Schwelle aus polling.json ab (B1-Fix).
-
-    Erwartete Poll-Periode = len(sets) * request_interval_seconds / 60.
-    Frisch = < multiplier * Periode. Fallback 15 min wenn Datei fehlt
-    oder unlesbar. Begrenzt auf [5, 30] min – nie 0, nie Stunde.
-    """
-    try:
-        path = Path(getattr(settings, "polling", ""))
-        if not path.is_file():
-            return FRESH_PRICE_FALLBACK_MINUTES
-        raw = json.loads(path.read_text(encoding="utf-8"))
-        sets = raw.get("sets") if isinstance(raw, dict) else None
-        if not isinstance(sets, dict) or not sets:
-            return FRESH_PRICE_FALLBACK_MINUTES
-        interval = raw.get("request_interval_seconds", 300)
-        try:
-            interval_f = float(interval)
-        except (TypeError, ValueError):
-            interval_f = 300.0
-        expected = len(sets) * interval_f / 60.0
-        if not math.isfinite(expected) or expected <= 0:
-            return FRESH_PRICE_FALLBACK_MINUTES
-        threshold = expected * FRESH_PRICE_POLL_MULTIPLIER
-        # Clamp
-        return max(5.0, min(30.0, threshold))
-    except Exception:
-        return FRESH_PRICE_FALLBACK_MINUTES
+    """Frische-Schwelle der Entscheidung (``app/freshness.py``)."""
+    return fresh_threshold_minutes(settings)
 
 
 def _is_price_fresh(station: dict[str, Any], threshold_minutes: float) -> bool:
@@ -244,8 +216,9 @@ _BLOCK_REASON_TEXT = {
         "keine Handlungsempfehlung auf dieser Basis."
     ),
     "regime_check_pending": (
-        "Gehäufte Preisanstiege außerhalb der 12-Uhr-Regel — der "
-        "Regimezustand wird geprüft, bis dahin keine Empfehlung."
+        "An den meisten der letzten 14 Tage stieg der Preis hier außerhalb "
+        "von 12 Uhr — die Prognose rechnet mit der 12-Uhr-Regel, deshalb "
+        "keine Empfehlung."
     ),
     # UI-Neugestaltung (2026-09-26): Handlung zuerst, dann der Grund,
     # dann das Nützliche — „Kalibrierung“ bleibt als Fachbegriff stehen
@@ -440,9 +413,10 @@ def _action_blocking_reasons(
                     found.add("price_cap_unknown")
             except Exception:
                 pass
-    # 9 — Regime (Priorität 6.4): Gehäufte 12-Uhr-Verletzungen an dieser
-    # Station sperren deren Empfehlung, bis der Regimezustand bestätigt
-    # ist. Die globale Häufung wertet der Betrieb über Health/Alarm aus.
+    # 9 — Regime (Priorität 6.4): Nur ein **beharrliches** Muster von
+    # 12-Uhr-Verletzungen an dieser Station (mindestens die Hälfte der Tage
+    # im 14-Tage-Fenster) sperrt deren Empfehlung. Einzelne Verstöße sind
+    # unbestätigt und erscheinen als Hinweis (``_regime_warning``).
     try:
         from .regime_monitor import station_blocked
 
@@ -451,6 +425,18 @@ def _action_blocking_reasons(
     except Exception:
         pass
     return [r for r in ACTION_BLOCKING_REASONS if r in found]
+
+
+def _regime_warning(forecast_data: dict[str, Any]) -> bool:
+    """Unbestätigter Regime-Hinweis an Station oder Kalibrierhülle."""
+    from .regime_monitor import station_blocked, station_warning
+
+    if not forecast_data or station_blocked(forecast_data):
+        return False
+    calibration = forecast_data.get("calibration")
+    return station_warning(forecast_data) or bool(
+        isinstance(calibration, dict) and calibration.get("regime_warning")
+    )
 
 
 def _action_valid_until(
@@ -881,7 +867,15 @@ def _draws_for_window(
         return None, None, "partial_without_prefix_artifact"
     if window.get("_sliding"):
         window_end = _parse_ts(window.get("end"))
-        if window_end != block_end - dt.timedelta(minutes=draws["step_minutes"]):
+        # Der Block endet regulär am letzten Punkt, für den es überhaupt eine
+        # Prognose gibt. Vor der Nachtlücke (Polling-Ende) liegt der vor dem
+        # Rasterende; die Pfade haben dort ebenfalls keine Werte, das Minimum
+        # deckt also exakt dieses Fenster ab. Vorher galt jedes 23-Uhr-Fenster
+        # als gekürzt, verlor seine Verteilungs-P und fiel aus dem M7-Gate.
+        regular_end = _parse_ts(window.get("_block_last")) or (
+            block_end - dt.timedelta(minutes=draws["step_minutes"])
+        )
+        if window_end != regular_end:
             return None, None, "partial_without_prefix_artifact"
     if window_start != block_start:
         # Das Suffix-Artefakt speichert nur Minima, keine Zeitquantile.
@@ -1235,9 +1229,11 @@ def _overlapping_windows(
         if not usable:
             continue
         first, last = usable[0][0], usable[-1][0]
+        block_last = max(t for t, _ in entries if start <= t < end)
         local_start, local_end = first.astimezone(BERLIN_TZ), last.astimezone(BERLIN_TZ)
         windows.append(
             {
+                "_block_last": block_last.isoformat(),
                 "start": first.isoformat(),
                 "end": last.isoformat(),
                 "expected_price": round(statistics.median(v for _, v in usable), 3),
@@ -2638,7 +2634,12 @@ def _evaluate_decide(
         p_better_own,
         thresholds,
         no_window_reason,
-        quality_gate,
+        # Schatten-Messung (0.92.0): Das Güte-Gate sperrt die **Anzeige** über
+        # die Freigabekette (``_action_blocking_reasons``), nicht mehr die
+        # Tabelle. Vorher schrieb ein roter Rolling-PICP „no_advice“ ins
+        # Ledger; genau die Zeit, in der das Modell sich beweisen müsste,
+        # blieb damit unbewertbar, und das M7-Gate konnte nicht reifen.
+        None,
         saving_median_eur=expected_saving_median_eur,
     )
     # P2 Hysterese: gegen die zuletzt gespeicherte Empfehlung ein Deadband
@@ -2757,7 +2758,14 @@ def _evaluate_decide(
         ]
         release_reasons = chain_reasons + quantity_blockers
         if release_reasons and action_base != "no_advice":
-            reason_short = _BLOCK_REASON_TEXT[release_reasons[0]]
+            # Ein roter Rolling-PICP führt den Text weiter an: Er beschreibt
+            # das Modell, die übrigen Gründe meist nur den Abrufzeitpunkt.
+            lead = (
+                "quality_gate"
+                if "quality_gate" in release_reasons
+                else release_reasons[0]
+            )
+            reason_short = _BLOCK_REASON_TEXT[lead]
         elif quantity_blockers:
             reason_short = _BLOCK_REASON_TEXT[quantity_blockers[0]]
         elif action_base == "no_advice":
@@ -2772,6 +2780,11 @@ def _evaluate_decide(
     # Bereitschaft ↔ Handlung: genau die freigegebene Aktion ist „ready“ —
     # nie ein Widerspruch zwischen beiden Feldern (API-/UI-/Failover-Vertrag).
     decision_ready = action != "no_advice"
+    # Hinweise sperren nichts: Unbestätigte Regime-Signale stehen hier statt
+    # in ``blocking_reasons`` (``app/regime_monitor.py``).
+    decision_warnings: list[str] = []
+    if _regime_warning(forecast_data):
+        decision_warnings.append(REGIME_WARNING_CODE)
     benefit_contract = build_benefit_contract(
         liters=liters,
         quantity=quantity,
@@ -2873,6 +2886,9 @@ def _evaluate_decide(
         # (``compute_advice_stats`` → ``no_advice_reason_counts``).
         "decline_code": reason_code if action_base == "no_advice" else None,
         "blocking_reasons": list(blocking_reasons),
+        # Schattenmessung: Die Tabelle hat gerechnet, angezeigt wurde die
+        # Handlung wegen des roten Güte-Gates nicht.
+        "shadow_quality_gate": quality_gate is not None,
         "profile_id": profile_id,
         "p_besser": p_decision,
         # B2 A/B: Der Advice-Snapshot hält die beim Emit wirklich veröffentlichte
@@ -3142,6 +3158,7 @@ def _evaluate_decide(
         # (API-/UI-Vertrag, Issue 201).
         "decision_ready": decision_ready,
         "blocking_reasons": blocking_reasons,
+        "warnings": decision_warnings,
         "valid_until": valid_until,
         # Engine-Qualität der ausgewählten Station (Konzept §3.3.3):
         # Rolling-PICP 7 d aus dem 21-Tage-Backtest. „gate“ ist gesetzt,

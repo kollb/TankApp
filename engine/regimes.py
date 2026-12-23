@@ -37,6 +37,15 @@ def regime_breaks_utc(cfg: Config, fuel: str | None = None) -> list[dict]:
     return out
 
 
+# Nur diese Zustände belegen einen Bruch; ``announced`` ist ein Termin.
+CONFIRMED_STATUSES = ("detected", "in_force")
+
+
+def confirmed_breaks(breaks: list[dict]) -> list[dict]:
+    """Bestätigte Kanten — angekündigte Termine sind nur ein Hinweis."""
+    return [item for item in breaks if item.get("status") in CONFIRMED_STATUSES]
+
+
 def breaks_within(
     breaks: list[dict], start: pd.Timestamp, end_exclusive: pd.Timestamp
 ) -> list[dict]:

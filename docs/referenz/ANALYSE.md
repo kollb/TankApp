@@ -500,7 +500,7 @@ Snapshot nicht mehr im Store):
 
 | `decline_code` | Entscheidungsschritt |
 |---|---|
-| `quality_gate` | Rolling-PICP rot (Auswertungsschritt 1) |
+| `quality_gate` | Rolling-PICP rot (Auswertungsschritt 1). Nur Altbestand bis 0.91.x: Seit 0.92.0 rechnet die Tabelle im Schatten weiter und der Snapshot trägt `shadow_quality_gate`; die Anzeige bleibt gesperrt |
 | `no_anchor` | kein aktueller Stationspreis als Anker |
 | `no_forecast` | keine Prognose für die Station |
 | `no_window` | kein Fenster mehr vor `latest_by` |

@@ -137,11 +137,15 @@ def test_already_calibrated_today_does_not_rebuild(settings, monkeypatch):
     monkeypatch.setattr(config, "engine_config", lambda _settings: FakeCfg())
     today_utc = dt.datetime.now(dt.timezone.utc).replace(second=0, microsecond=0)
     built_naive = today_utc.replace(tzinfo=None).isoformat()  # ohne Offset
-    monkeypatch.setattr(
-        calibration_job,
-        "calibrated_early",
-        lambda _settings, _now: {"built_at": built_naive},
-    )
+    # Der Stempel kommt aus dem echten Store: Ein Ersatz an dieser Stelle hat
+    # bis 0.92.0 verdeckt, dass die Prüfung mit Schlüssel ``None`` nie griff.
+    from app.feedback import locked_store
+
+    with locked_store(settings) as store:
+        store["calibration"] = {
+            "alt": {"built_at": "2026-01-01T00:00:00+00:00"},
+            "neu": {"built_at": built_naive},
+        }
 
     def must_not_run(_settings):
         raise AssertionError("Kalibrierung wurde trotz Tagesstand neu gebaut")

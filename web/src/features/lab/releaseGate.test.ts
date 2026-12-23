@@ -31,7 +31,7 @@ describe("Freigabe-Checkliste", () => {
       "Prognose nicht sicher besser als Vergleich. Δ -0,01, Unsicherheit reicht bis +0,17; erst komplett unter 0 ist frei.",
     );
     expect(checks[5].detail).toBe(
-      "≥ 10 Preissprünge außerhalb 12:00. Als Betreiber: Daten prüfen oder echte Regeländerung per A14 bestätigen.",
+      "Preissprünge außerhalb 12:00 an mindestens der Hälfte der letzten 14 Tage. Als Betreiber: Daten prüfen oder echte Regeländerung per A14 bestätigen.",
     );
     expect(checks[6].detail).toBe("Erst frei, wenn alle anderen Nachweise grün sind.");
     expect(firstUnmetReleaseCheck(checks)?.id).toBe("skill");
@@ -68,6 +68,41 @@ describe("Freigabe-Checkliste", () => {
     expect(validGateTarget(0)).toBeNull();
     expect(validGateTarget(-1)).toBeNull();
     expect(validGateTarget(Number.NaN)).toBeNull();
+  });
+
+  it("zeigt Reliability nicht grün, wenn die Steigung passt, das Niveau aber verschoben ist", () => {
+    const checks = buildReleaseChecks(
+      { gate_reliability_ok: true, gate_bias_ok: false } as LiveAdviceStats, decision, 123, 100,
+    );
+    const reliability = checks.find(({ id }) => id === "reliability");
+    expect(reliability).toMatchObject({ passed: null, partial: true });
+    expect(reliability?.detail).toBe("Steigung passt, Niveau verschoben (siehe Bias).");
+    expect(checks.find(({ id }) => id === "bias")?.passed).toBe(false);
+  });
+
+  it("trennt die vorläufige von der vollen Freigabe", () => {
+    const release = (extra: Partial<LiveAdviceStats>) =>
+      buildReleaseChecks({ release_ready: true, ...extra } as LiveAdviceStats, decision, 123, 100)
+        .find(({ id }) => id === "release");
+    expect(release({ calibrated_early: true, calibrated: false })).toMatchObject({ partial: true });
+    expect(release({ calibrated_early: true, calibrated: false })?.detail).toContain("Vorläufig freigegeben");
+    expect(release({ calibrated_early: false, calibrated: true })?.partial).toBeUndefined();
+    expect(release({ calibrated_early: false, calibrated: true })?.detail).toBe("Freigegeben.");
+  });
+
+  it("nennt die wirksame Zahl der Tage neben dem Zähler", () => {
+    const checks = buildReleaseChecks({ gate_n_effective: 17.6 } as LiveAdviceStats, decision, 123, 100);
+    expect(checks[0].passed).toBe(true);
+    expect(checks[0].detail).toContain("wirksam rund 18 Tage");
+  });
+
+  it("zeigt einen unbestätigten Regime-Hinweis ohne Sperre", () => {
+    const checks = buildReleaseChecks(
+      live, { blocking_reasons: [], warnings: ["regime_scenario_pending"] } as unknown as DecisionResponse, 100, 100,
+    );
+    const regime = checks.find(({ id }) => id === "regime");
+    expect(regime?.passed).toBe(true);
+    expect(regime?.detail).toContain("Sperrt nicht");
   });
 
   it("erkennt eine explizit leere Sperrliste als bestandene Regimeprüfung", () => {

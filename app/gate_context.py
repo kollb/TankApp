@@ -103,6 +103,10 @@ CONFIRMED_REGIME_STATUSES = ("detected", "in_force")
 #   und Conformal-Weitung sind aktiv, die Freigabe ist ausdrücklich als
 #   vorläufig gekennzeichnet. Ein historischer Replay füllt diese Stufe in
 #   einem Lauf, statt Monate Live-Betrieb abzuwarten.
+#   Über n = 100 hinaus bleibt sie nur der **rekalibrierten** Kohorte
+#   (``pit_24h``) erhalten, solange der Vollnachweis (Intervall komplett
+#   unter 0) noch fehlt. Vorher fiel die Stufe bei n = 100 auf ``raw`` zurück:
+#   mehr Evidenz nahm eine bestehende Freigabe weg.
 # * ``calibrated``     — voll kalibriert (n ≥ 100): volle Freigabe.
 GATE_EARLY_MIN_N = 30
 GATE_FULL_MIN_N = 100
@@ -156,6 +160,8 @@ def gate_stage_label(
         n = 0
     if stage == GATE_STAGE_FULL:
         return "Aktiv (voll kalibriert)"
+    if stage == GATE_STAGE_EARLY and n >= full_min:
+        return f"Aktiv (vorläufig kalibriert · n={n}, Vollnachweis offen)"
     if stage == GATE_STAGE_EARLY:
         return f"Aktiv (vorläufig kalibriert · n={n}/{full_min})"
     if n >= early_min:
@@ -220,10 +226,16 @@ def model_contract_id(forecast: Any) -> str:
     if not kind or day_pair is None or shared is None or mode not in BOOTSTRAP_MODES:
         # Teilweise bekannte Alt-Artefakte erklären keinen Vertrag.
         return UNKNOWN
-    return (
+    contract = (
         f"{kind}+day_pair={int(bool(day_pair))}+shared={int(bool(shared))}"
         f"+bootstrap={mode}+level_anchor={level_anchor}"
     )
+    # 0.92.0: Artefakte mit stufenbereinigten Tagesniveau-Offsets haben eine
+    # andere Pfadverteilung. Alt-Artefakte ohne das Feld behalten ihre ID.
+    offsets = forecast.get("level_offsets")
+    if offsets:
+        contract += f"+level_offsets={str(offsets).strip().lower()}"
+    return contract
 
 
 def forecast_calibration_mode(forecast: Any) -> str:

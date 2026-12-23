@@ -151,15 +151,25 @@ def test_regime_blackout_blocks_activation_through_the_declared_cooldown(cfg):
     """B2 Termin-Gate: 01.10.–15.11. keine Kurve der Vor-Regime-Welt aktiv."""
     import pandas as pd
 
-    from app.refresh import calibration_regime_blackout
+    from app.refresh import calibration_regime_blackout, calibration_regime_warning
     from engine.config import Config
 
-    marked = Config(
-        **{
-            **cfg.to_dict(),
-            "regimes": ({"announced_local": "2026-10-01T00:00"},),
-        }
-    )
+    def with_edge(**edge):
+        return Config(
+            **{
+                **cfg.to_dict(),
+                "regimes": ({"announced_local": "2026-10-01T00:00", **edge},),
+            }
+        )
+
+    # 0.92.0: Eine nur angekündigte Kante ist ein Hinweis, keine Sperre.
+    announced = with_edge(status="announced")
+    during = pd.Timestamp("2026-10-01T10:00:00Z")
+    assert not calibration_regime_blackout(during, announced, "e10")
+    assert calibration_regime_warning(during, announced, "e10")
+
+    marked = with_edge(status="in_force")
+    assert not calibration_regime_warning(during, marked, "e10")
     assert calibration_regime_blackout(
         pd.Timestamp("2026-10-01T10:00:00Z"), marked, "e10"
     )

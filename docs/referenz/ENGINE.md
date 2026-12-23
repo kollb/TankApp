@@ -25,6 +25,7 @@
 - [Modellstand-Identität (seit 0.90.0)](#modellstand-identität-seit-0900)
 - [Fold-Cache-Vertrag (seit 0.90.0)](#fold-cache-vertrag-seit-0900)
 - [Modell-Vertragsmatrix M1](#modell-vertragsmatrix-m1-seit-0700)
+- [Abnahme der 24-h-Kurve](#abnahme-der-24-h-kurve-seit-0920)
 - [Signierter Nutzen (Phase 3, WP1)](#signierter-nutzen-phase-3-wp1-seit-0860)
 - [Erreichbares Fenster-Quantil (Phase 3, WP2)](#erreichbares-fenster-quantil-phase-3-wp2-seit-0860)
 - [Entscheidungsfreigabe als Produkt-Blocker](#entscheidungsfreigabe-als-produkt-blocker-a5m7-seit-0700)
@@ -144,7 +145,7 @@ erhöhen; Senkungen sind jederzeit möglich (`price_law_local` in der
    nicht still gelöscht. Backtest-Cache-Schema 6 invalidiert ältere Diagnosen;
    Schema 7 (0.87.0) tut dasselbe für die neue Niveau-Drift-Unsicherheit der
    Bootstrap-Pfade, weil sich die Verteilung ohne Änderung von Kern oder
-   Config verschiebt.
+   Config verschiebt. Schema 9 (0.92.0): stufenbereinigte Tagesniveaus.
 
 <details>
 <summary>Entwicklerdiagnose und manuelle Einzelwerkzeuge — nur bei Bedarf</summary>
@@ -874,14 +875,15 @@ und gemeinsame Draw-Kopplung erhalten bleiben. Anschließend gilt die
 Rechtsregel verletzen.
 
 Der Kandidat wird **station-, sorten-, Modellkern- und Ziehungsmodusgenau**
-gespeichert (`model_kind`, `shared_draws`). Er nimmt nur 24-h-PITs ohne
-`regime_break_spanned`; frühere zwei Drittel der Backtest-Origins trainieren
+gespeichert (`model_kind`, `shared_draws`). Er nimmt nur 24-h-PITs, deren
+Fenster keine **bestätigte** Kante überspannt (`regime_confirmed_spanned`, seit
+0.92.0; vorher schloss auch ein bloß angekündigter Termin aus und verhinderte
+damit rund sieben Wochen lang jede Kurve); frühere zwei Drittel der Backtest-Origins trainieren
 die Kurve, das letzte Drittel nimmt sie ab. Die Abnahme veröffentlicht
 `raw_coverage`/`calibrated_coverage` für die Quantilniveaus 2,5 %, 10 %,
 50 %, 90 % und 97,5 %, Zielbänder, `raw_picp95`/`calibrated_picp95` und das explizite
-`picp_release_gate`. Eine Station wird nur akzeptiert, wenn alle
-Quantil-Abdeckungen im Holdout-Band liegen und PICP95 gegenüber roh höchstens
-**2 Prozentpunkte** sinkt. Fehlende Roh-PITs, zu kleine oder nicht zeitlich
+`picp_release_gate`. Die Annahmeregel steht unter
+[Abnahme der 24-h-Kurve](#abnahme-der-24-h-kurve-seit-0920). Fehlende Roh-PITs, zu kleine oder nicht zeitlich
 trennbare Stichproben sind ein benannter unkalibrierter Zustand, nie ein
 stilles Akzeptieren.
 
@@ -1079,7 +1081,7 @@ der Backtest-Pfad bleibt unberührt. Jede Veröffentlichung trägt deshalb
 `app/model_contracts.py::bootstrap_mode` gegen die Basis 14 Tage), und die
 Vertrags-Kohorte lautet
 `{kind}+day_pair=…+shared=…+bootstrap=…+level_anchor=…` (seit 0.86.0 mit
-dem Niveau-Verfahren; siehe [Rollout](../betrieb/BETRIEB.md#modellvertrag-rollout-phase-3-wp3-seit-0860)).
+dem Niveau-Verfahren, seit 0.92.0 zusätzlich `+level_offsets=step_adjusted`; siehe [Rollout](../betrieb/BETRIEB.md#modellvertrag-rollout-phase-3-wp3-seit-0860)).
 Zwei verschiedene Ziehverteilungen landen damit nicht in einer M7-Statistik.
 Altbestände ohne Feld ergeben `model_contract = unknown` und öffnen keine
 Freigabe rückwirkend.
@@ -1091,8 +1093,41 @@ Freigabe rückwirkend.
   gültiges Artefakt ohne das Feld bleibt freigabefähig, trifft aber keine
   gemessene Evidenz.
 - Die 12-Uhr-Regime-Auffälligkeit sperrt mit `regime_check_pending`
-  (Schwellen 2/5/10 Stationen → ok/warn/blocked, `app/regime_monitor.py`);
-  der Monitor steht in `/v1/health` unter `models.regime_monitor`.
+  (`app/regime_monitor.py`), seit 0.92.0 nur noch bei einem **anhaltenden
+  Muster**: Eine Station gilt als auffällig, wenn im gleitenden
+  14-Tage-Fenster an mindestens 50 % der beobachteten Tage (mindestens 7
+  Tage) ein Anstieg außerhalb von 12:00 Uhr lag. Der Markt sperrt ab 3
+  auffälligen Stationen, die zugleich mindestens 30 % ausmachen. Darunter
+  erscheint nur der Hinweis `regime_scenario_pending`; er sperrt weder die
+  Aktionsfreigabe noch die 24-h-Kurve. Vorher genügten 10 Anstiege in 42
+  Tagen, also eine Zahl, die mit Zeitraum und Stationszahl von selbst wuchs.
+  Der Monitor steht in `/v1/health` unter `models.regime_monitor`.
+
+## Abnahme der 24-h-Kurve (seit 0.92.0)
+
+`engine/calibration.py::assess_candidate` lernt auf den früheren zwei Dritteln
+der Ursprungstage und prüft auf dem letzten Drittel:
+
+- **Innere Quantile** (0,10 / 0,50 / 0,90) müssen einzeln in ihrem
+  Tagesblock-Bootstrap-Band liegen.
+- **Flanken** (0,025 / 0,975) prüft die gemeinsame Abdeckung:
+  `PICP95 ≥ PICP95_roh − 2 pp`. Liegt eine Flanke außerhalb ihres Bands,
+  braucht die Kurve zusätzlich einen im Holdout **sinkenden** integrierten
+  Brier-Score.
+- `validation` nennt `failed_quantiles`, `flank_tolerance_used` sowie den
+  Brier-Score vor und nach der Kurve.
+
+Die Regel nimmt weiterhin viele Kandidaten nicht an, und das ist beabsichtigt:
+Auf sechs synthetischen Stationen über 90 Tage wurden 52 von 126 Fenstern
+angenommen (alte Regel: 51). Auf den sieben Folgetagen halfen auch die
+angenommenen Kurven im Mittel nicht, weil die Rohverteilung dort schon passte.
+Eine weitere Lockerung ließe sich damit nicht begründen. Grenze: Sind die
+Rohintervalle zu breit (PICP nahe 100 %), lehnt die 2-pp-Regel auch eine Kurve
+ab, die auf die nominalen 95 % zurückführt.
+
+Ein **unbestätigter** Regime-Hinweis verwirft eine abgenommene Kurve nicht mehr;
+die Hülle trägt dann `regime_warning: true`. Verworfen wird erst bei `detected`
+oder `in_force`.
 
 ## Signierter Nutzen (Phase 3, WP1, seit 0.86.0)
 
@@ -1262,15 +1297,25 @@ nicht weicheres Verfahren (`engine/conformal.py`, `app/calibration_job.py`):
 - **Zeitliche Trennung:** frühere zwei Drittel der **Tage** lernen, das
   letzte Drittel prüft. Ohne diese Trennung bleibt das Artefakt abgelehnt
   (`missing_temporal_split`); eine In-Sample-Abdeckung ist kein Nachweis.
-- **Ablehnung ist ein Ergebnis:** `rejected_validation`, wenn der
-  Isotonic-Schritt den Brier auf der Prüfmenge verschlechtert oder die
-  Abdeckung unter 90 % bleibt. Die Stufe bleibt dann `raw`.
+- **Zwei Wege zur Abnahme** (seit 0.92.0, `accepted_by`):
+  `isotonic` = die Kurve verschlechtert den Brier auf der Prüfmenge nicht und
+  die Abdeckung liegt bei mindestens 90 %; `published_probability` = die
+  ausgespielte Wahrscheinlichkeit erreicht die Abdeckung selbst und schlägt
+  auf der Prüfmenge die Trefferquote der Lernmenge. Vorher zählte nur der
+  erste Weg. Eine bereits passende Wahrscheinlichkeit scheiterte daran meist,
+  weil es nichts zu verbessern gab.
+- **Zwischen zwei Knoten** wird linear interpoliert. Bis 0.91.x galt der Wert
+  des oberen Knotens, die Kurve war dadurch systematisch zu hoch.
+- **Ablehnung ist ein Ergebnis:** `rejected_validation`, wenn keiner der
+  beiden Wege trägt. Die Stufe bleibt dann `raw`.
 - **Ablage:** `store["calibration"][<context_key>]` mit Status, Kurve,
   Quantil, PICP, Brier vor/nach und Herkunft (`source: replay|live`).
 
 Die Abnahme betrifft die **Ereigniswahrscheinlichkeit** der Entscheidung,
-nicht die Quantilsverteilung der Pfade; ab `n ≥ 100` gilt weiter die volle
-PIT-Stufe.
+nicht die Quantilsverteilung der Pfade. Die Vollfreigabe verlangt weiter
+`n ≥ 100` und ein 95-%-Intervall komplett unter beiden Referenzen. In der
+Kohorte `pit_24h` bleibt die vorläufige Stufe ab n = 100 bestehen, bis dieser
+Nachweis steht; `raw` behält die Obergrenze.
 
 **Was die Kurve nicht tut:** Sie wird nicht auf die ausgespielte `p_correct`
 angewendet. Das Gate misst die Verteilungs-P; würde man sie vorher durch die

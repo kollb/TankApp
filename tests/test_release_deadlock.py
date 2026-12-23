@@ -1,0 +1,640 @@
+"""Freigabe-Deadlock (0.92.0): Replay, B2-Abnahme, Gate-Stufen und Anzeige.
+
+Jeder Test hält eine der Ursachen fest, die zusammen dafür sorgten, dass die
+Freigabe trotz ausreichender Stichprobe dauerhaft auf ``raw`` stand.
+"""
+
+from __future__ import annotations
+
+import datetime as dt
+import json
+import time
+from concurrent.futures import BrokenExecutor, Future
+from pathlib import Path
+
+import numpy as np
+import pandas as pd
+import pytest
+import test_a70_release_blocker as a70
+import test_b5_replay_calibration as b5
+
+from app import calibration_job, freshness, heatmap_cache, replay_job
+from app.collector_status import heartbeat_fresh_minutes
+from app.decide import _draws_for_window, evaluate_decide
+from app.feedback import compute_advice_stats, load_store, select_gate_cohort
+from app.gate_context import gate_context_key
+from app.replay import ReplayFold, error_detail
+from app.replay_archive import expand_events
+from engine.calibration import (
+    assess_candidate,
+    calibration_envelope,
+    candidate_accepted,
+    fit_pit_calibration,
+    holdout_brier,
+)
+from engine.config import Config
+from engine.conformal import apply_isotonic, assess_early
+from engine.models import _daily_level_offsets, _draw_weighted_median
+
+UTC = dt.timezone.utc
+settings = a70.settings  # Fixture mit einer Station samt Polling-Datei
+PIT = dict(b5.CTX, calibration_mode="pit_24h")
+
+
+# --- B2: Abnahme des Kandidaten ---------------------------------------------
+
+
+def _days(values_per_day: list[np.ndarray]) -> tuple[np.ndarray, list[str]]:
+    origins = [
+        f"2026-10-{day + 1:02d}T00:00:00+00:00"
+        for day, values in enumerate(values_per_day)
+        for _ in values
+    ]
+    return np.concatenate(values_per_day), origins
+
+
+def test_accepts_a_curve_that_really_improves_the_holdout():
+    rng = np.random.default_rng(3)
+    # Zu enge Rohintervalle: zu viele PIT-Werte an beiden Rändern.
+    pits, origins = _days([rng.beta(0.5, 0.5, 144) for _ in range(21)])
+    result = assess_candidate(pits, origins)
+    checks = result["validation"]
+    assert result["status"] == "accepted"
+    assert checks["calibrated_holdout_brier"] < checks["raw_holdout_brier"]
+    assert set(checks["failed_quantiles"]) <= {0.025, 0.975}
+
+
+def test_single_flank_miss_needs_a_better_holdout_brier(monkeypatch):
+    """Eine Flanke außerhalb des Bands kippt nur ohne Brier-Gewinn."""
+    from engine import calibration
+
+    rng = np.random.default_rng(3)
+    pits, origins = _days([rng.beta(0.5, 0.5, 144) for _ in range(21)])
+    bands = calibration._coverage_bands_by_day
+
+    def narrow_upper_flank(*args, **kwargs):
+        return {**bands(*args, **kwargs), "0.975": [0.0, 0.01]}
+
+    monkeypatch.setattr(calibration, "_coverage_bands_by_day", narrow_upper_flank)
+    better = assess_candidate(pits, origins)
+    assert better["status"] == "accepted"
+    assert better["validation"]["failed_quantiles"] == [0.975]
+    assert better["validation"]["flank_tolerance_used"] is True
+
+    monkeypatch.setattr(calibration, "holdout_brier", lambda *_a, **_k: 0.2)
+    same = assess_candidate(pits, origins)
+    assert same["status"] == "rejected_validation"
+    assert same["validation"]["flank_tolerance_used"] is False
+
+
+def test_inner_quantile_outside_its_band_still_rejects(monkeypatch):
+    from engine import calibration
+
+    rng = np.random.default_rng(3)
+    pits, origins = _days([rng.beta(0.5, 0.5, 144) for _ in range(21)])
+    bands = calibration._coverage_bands_by_day
+    monkeypatch.setattr(
+        calibration,
+        "_coverage_bands_by_day",
+        lambda *a, **k: {**bands(*a, **k), "0.5": [0.9, 1.0]},
+    )
+    result = assess_candidate(pits, origins)
+    assert result["status"] == "rejected_validation"
+    assert result["validation"]["failed_quantiles"] == [0.5]
+
+
+def test_holdout_brier_is_proper():
+    """Die passende Kurve gewinnt, eine fremde verliert gegen „keine Kurve“."""
+    rng = np.random.default_rng(5)
+    own, other = rng.beta(2, 5, 2000), rng.beta(5, 2, 2000)
+    raw = holdout_brier(own)
+    assert holdout_brier(own, fit_pit_calibration(own)) < raw
+    assert holdout_brier(own, fit_pit_calibration(other)) > raw
+    assert holdout_brier([]) is None
+
+
+def _accepted() -> dict:
+    curve = fit_pit_calibration(np.random.default_rng(1).beta(2, 5, 1000))
+    return {
+        "status": "accepted",
+        "model_kind": "profile_ar2",
+        "shared_draws": True,
+        "day_pair": True,
+        "24h": {**curve, "status": "accepted"},
+    }
+
+
+def test_only_a_confirmed_regime_break_drops_the_curve():
+    args = dict(enabled=True, model_kind="profile_ar2", shared_draws=True)
+    warned = calibration_envelope(_accepted(), regime_warning=True, **args)
+    assert warned["regime_warning"] is True
+    assert "24h" in warned["by_horizon"]
+    blocked = calibration_envelope(_accepted(), activation_blocked=True, **args)
+    assert blocked["by_horizon"] == {}
+
+
+def test_candidate_accepted_reads_envelope_and_flat_form():
+    curve = _accepted()["24h"]
+    assert candidate_accepted({"24h": curve})
+    assert candidate_accepted({"by_horizon": {"24h": curve}})
+    assert not candidate_accepted({"24h": {**curve, "status": "rejected_validation"}})
+    assert not candidate_accepted({"status": "not_available", "24h": curve})
+    assert not candidate_accepted(None)
+
+
+@pytest.mark.parametrize(("confirmed", "used"), [(False, 3024), (True, 0)])
+def test_only_confirmed_edges_remove_pits_from_the_candidate(
+    monkeypatch, confirmed, used
+):
+    """Ein angekündigter Termin darf die Kurve nicht wochenlang verhindern."""
+    from app.model_jobs import _backtest
+    from engine import backtest
+
+    rng = np.random.default_rng(3)
+    pits, origins = _days([rng.beta(0.5, 0.5, 144) for _ in range(21)])
+    rows = pd.DataFrame(
+        {
+            "pit": pits,
+            "origin": origins,
+            "horizon_hours": 0,
+            "regime_break_spanned": True,
+            "regime_confirmed_spanned": confirmed,
+        }
+    )
+    monkeypatch.setattr(
+        backtest, "last_complete_day", lambda *_a: pd.Timestamp("2026-10-22T00:00Z")
+    )
+    monkeypatch.setattr(backtest, "truncate_series", lambda item, _end: item)
+    monkeypatch.setattr(backtest, "run_backtest", lambda *_a, **_k: ({}, rows))
+    candidate = _backtest(object(), Config(), 21, None)["calibration_candidate"]["24h"]
+    assert candidate["n_pit"] + candidate.get("n_test", 0) == used
+
+
+# --- Tagesniveau nach einem Preisrutsch -------------------------------------
+
+
+def _offsets(levels: list[float]) -> np.ndarray:
+    trace = np.repeat(np.asarray(levels, dtype=float), 4)
+    codes = np.repeat(np.arange(len(levels)), 4)
+    return _daily_level_offsets(trace, codes, Config())[1]
+
+
+def test_level_step_does_not_lift_the_median():
+    """−10 ct vor vier Tagen: alte Tage dürfen das Band nicht anheben."""
+    noise = np.random.default_rng(3).normal(0, 0.006, 42)
+    levels = noise + np.where(np.arange(42) < 38, 0.10, 0.0)
+    offsets = _offsets(list(levels))
+    assert np.abs(offsets).max() < 0.04
+    assert abs(_draw_weighted_median(offsets, Config())) < 1e-6
+
+
+def test_wandering_level_keeps_its_spread():
+    """Ein wanderndes Niveau ist echte Unsicherheit, keine Stufe."""
+    levels = np.cumsum(np.random.default_rng(7).normal(0, 0.02, 42))
+    offsets = _offsets(list(levels))
+    assert offsets.std() > 0.02
+    assert abs(_draw_weighted_median(offsets, Config())) < 1e-6
+
+
+# --- Preisfrische ------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("sets", "interval", "minutes"), [(1, 300, 15), (2, 300, 25), (6, 300, 30)]
+)
+def test_freshness_covers_two_polls_plus_delivery(settings, sets, interval, minutes):
+    payload = {
+        "sets": {str(i): {} for i in range(sets)},
+        "request_interval_seconds": interval,
+    }
+    settings.polling.write_text(json.dumps(payload), encoding="utf-8")
+    assert freshness.fresh_threshold_minutes(settings) == minutes
+    # Der Collector-Herzschlag nutzt dieselbe Schwelle.
+    assert heartbeat_fresh_minutes(settings) == minutes
+
+
+def test_freshness_falls_back_on_broken_config(settings):
+    settings.polling.write_text("{", encoding="utf-8")
+    assert freshness.fresh_threshold_minutes(settings) == 15.0
+
+
+# --- Schattenmessung bei rotem Güte-Gate -------------------------------------
+
+
+def test_red_quality_gate_keeps_measuring_without_releasing(settings):
+    a70._publish(
+        settings,
+        a70._evidence_row(
+            rolling_picp_7d={
+                "current": {
+                    "badge": "red",
+                    "picp_pct": 70.0,
+                    "points": 144,
+                    "n_days": 7,
+                }
+            }
+        ),
+    )
+    seen: dict = {}
+    body = evaluate_decide(
+        a70._live(settings),
+        dict(a70.CITY_PARAMS),
+        on_snapshot=lambda _store, ep: seen.update(ep["last_snapshot"]),
+    )
+    assert body["decision_ready"] is False
+    assert body["primary"]["action"] == "no_advice"
+    # Das Tagebuch trägt trotzdem eine abrechenbare Handlung mit P.
+    assert seen["shadow_quality_gate"] is True
+    assert seen["action"] != "no_advice"
+    assert seen["p_source"] == "verteilung"
+
+
+# --- Fenster am Prognoserand -------------------------------------------------
+
+
+def _late_window(end: str) -> dict:
+    return {
+        "_sliding": True,
+        "_block_start": "2026-09-10T21:00:00+00:00",
+        "_block_last": "2026-09-10T21:55:00+00:00",
+        "start": "2026-09-10T21:00:00+00:00",
+        "end": end,
+    }
+
+
+def _late_draws() -> dict:
+    return {
+        "blocks": [
+            {
+                "start": "2026-09-10T21:00:00+00:00",
+                "end": "2026-09-10T23:00:00+00:00",
+            }
+        ],
+        "minima": [[1.6], [1.7]],
+        "step_minutes": 5,
+        "stride_minutes": 60,
+    }
+
+
+def test_window_ending_at_the_night_gap_keeps_its_probability(monkeypatch):
+    # Die Dekodierung der Minima ist hier nicht Gegenstand.
+    monkeypatch.setattr("app.decide._policy_draws", lambda draws, *_a, **_k: draws)
+    _, index, state = _draws_for_window(
+        _late_window("2026-09-10T21:55:00+00:00"), _late_draws()
+    )
+    assert (index, state) == (0, "whole_published_block")
+    _, index, state = _draws_for_window(
+        _late_window("2026-09-10T21:30:00+00:00"), _late_draws()
+    )
+    assert index is None and state.startswith("partial")
+
+
+# --- Gate-Stufen -------------------------------------------------------------
+
+
+def _entries(n: int, context: dict, skill: float = 0.85) -> list[dict]:
+    out = []
+    for index in range(n):
+        day = (dt.date(2026, 7, 1) + dt.timedelta(days=index)).isoformat()
+        up = index % 2 == 0
+        out.append(
+            b5._replay_entry(
+                day,
+                skill if up else 1 - skill,
+                "win" if up else "loss",
+                context=context,
+                station=f"s-{context['calibration_mode']}",
+            )
+        )
+    return out
+
+
+def test_every_covered_cohort_gets_its_own_artifact(tmp_path):
+    """Die kleinere ``pit_24h``-Kohorte wartet nicht auf die größere ``raw``."""
+    settings = b5._write_store(tmp_path, _entries(60, b5.CTX) + _entries(35, PIT))
+    result = calibration_job.run_calibration(settings)
+    assert {row["context_key"] for row in result["cohorts"]} == {
+        gate_context_key(b5.CTX),
+        gate_context_key(PIT),
+    }
+    assert calibration_job.calibrated_early(settings, gate_context_key(PIT))
+    assert calibration_job.latest_calibration_at(settings)
+
+
+def test_latest_calibration_without_artifact_is_none(tmp_path):
+    assert calibration_job.latest_calibration_at(b5._write_store(tmp_path, [])) is None
+
+
+@pytest.mark.parametrize(("context", "early"), [(PIT, True), (b5.CTX, False)])
+def test_more_evidence_does_not_take_the_early_stage_away(
+    tmp_path, monkeypatch, context, early
+):
+    """n ≥ 100 ohne Vollnachweis: ``pit_24h`` bleibt vorläufig, ``raw`` nicht."""
+    from app import feedback
+
+    settings = b5._write_store(tmp_path, _entries(110, context))
+    calibration_job.run_calibration(settings, context_key=gate_context_key(context))
+    # Vollnachweis künstlich offen lassen: Das Intervall schließt 0 ein.
+    monkeypatch.setattr(
+        feedback, "_block_bootstrap_skill_ci", lambda *_a, **_k: [-0.05, 0.01]
+    )
+    stats = compute_advice_stats(load_store(settings))
+    assert stats["gate_n"] == 110
+    assert stats["calibrated"] is False
+    assert stats["calibrated_early"] is early
+    assert stats["gate_stage"] == ("calibrated_early" if early else "raw")
+
+
+def test_repeated_snapshots_of_one_evening_do_not_count_as_days(tmp_path):
+    """14 Snapshots eines Abends sind ein Tag, nicht 14 Belege."""
+    entries = _entries(20, b5.CTX)
+    burst = [
+        b5._replay_entry("2026-12-20", 0.85, "win", station=f"burst-{i}")
+        for i in range(14)
+    ]
+
+    def gate(name: str, rows: list[dict]) -> dict:
+        stats = compute_advice_stats(load_store(b5._write_store(tmp_path / name, rows)))
+        return select_gate_cohort(stats, b5.CTX)
+
+    even, skew = gate("a", entries), gate("b", entries + burst)
+    assert even["gate_n_effective"] == pytest.approx(20)
+    assert skew["gate_n"] == 34
+    assert skew["gate_n_effective"] < even["gate_n_effective"]
+
+
+def test_early_check_accepts_a_probability_that_needs_no_correction():
+    """Eine passende P besteht selbst; Zufall und Schieflage bestehen nicht."""
+
+    def accepted(truth) -> float:
+        hits = 0
+        for seed in range(80):
+            rng = np.random.default_rng(seed)
+            p = rng.beta(1.0, 0.7, 60)
+            y = (rng.random(60) < truth(p)).astype(float)
+            result = assess_early(p, y, [f"{day:03d}" for day in range(60)])
+            hits += result["accepted_by"] == "published_probability"
+            assert (result["status"] == "accepted_early") == bool(result["accepted_by"])
+        return hits / 80
+
+    assert accepted(lambda p: p) > 0.4
+    assert accepted(lambda p: p * 0 + 0.6) < 0.05
+
+
+def test_isotonic_curve_does_not_jump_to_the_next_block():
+    curve = {"x": [0.2, 0.8], "y": [0.1, 0.9]}
+    values = apply_isotonic(curve, [0.0, 0.2, 0.2000001, 0.5, 0.8, 1.0])
+    assert values == pytest.approx([0.1, 0.1, 0.1, 0.5, 0.9, 0.9], abs=1e-5)
+
+
+# --- Replay: Archiv, Fehlerbild, Prozessabbruch -------------------------------
+
+
+def _events(rows: list[tuple[str, float | None]]) -> pd.DataFrame:
+    return pd.DataFrame(
+        {
+            "timestamp": pd.to_datetime([stamp for stamp, _ in rows], utc=True),
+            "price": [price for _, price in rows],
+        }
+    )
+
+
+def test_archive_events_become_point_in_time_polls():
+    polls = expand_events(
+        _events([("2026-07-01T10:02Z", 1.70), ("2026-07-01T10:31Z", 1.65)]),
+        start=pd.Timestamp("2026-07-01T10:00Z"),
+        stop=pd.Timestamp("2026-07-01T20:00Z"),
+        cadence_minutes=10,
+        cfg=Config(),
+    )
+    assert polls.index[0] == pd.Timestamp("2026-07-01T10:10Z")
+    # Ein Poll kennt nur, was vor ihm gemeldet war.
+    assert polls[pd.Timestamp("2026-07-01T10:30Z")] == 1.70
+    assert polls[pd.Timestamp("2026-07-01T10:40Z")] == 1.65
+    # Höchstens vier Stunden fortgeschrieben.
+    assert polls.index[-1] <= pd.Timestamp("2026-07-01T14:31Z")
+
+
+def test_withdrawn_price_ends_the_archive_carry():
+    polls = expand_events(
+        _events([("2026-07-01T10:00Z", 1.70), ("2026-07-01T10:30Z", None)]),
+        start=pd.Timestamp("2026-07-01T10:00Z"),
+        stop=pd.Timestamp("2026-07-01T12:00Z"),
+        cadence_minutes=10,
+        cfg=Config(),
+    )
+    assert list(polls) == [1.70, 1.70, 1.70]
+
+
+def test_live_polls_end_the_archive_part(tmp_path, monkeypatch):
+    """Archivpreise enden je Station mit dem ersten Live-Poll."""
+    from app import data, history, replay_archive
+
+    path = tmp_path / "events.csv"
+    frame = _events(
+        [(f"2026-07-0{day}T0{h}:00Z", 1.7) for day in (1, 2) for h in (6, 9)]
+    ).assign(station_id="a")
+    frame.to_csv(path, index=False)
+    monkeypatch.setattr(
+        data, "metadata", lambda _s: ({("G", "a"): {"name": "Alpha"}}, None)
+    )
+    monkeypatch.setattr(history, "prepare_archive", lambda *_a: ([path], {}))
+    first_live = pd.Timestamp("2026-07-02T08:00Z")
+    live = pd.DataFrame({"timestamp": [first_live], "station_id": ["a"], "city": ["G"]})
+    polls, info = replay_archive.archive_polls(
+        b5._settings(tmp_path),
+        fuel="e10",
+        start=dt.date(2026, 7, 1),
+        stop=dt.date(2026, 7, 4),
+        live=live,
+        cfg=Config(),
+    )
+    assert info["stations"] == 1 and len(polls) == info["polls"] > 0
+    assert polls["timestamp"].max() < first_live
+    assert set(polls["source"]) == {"history"}
+
+
+def test_error_detail_names_phase_and_hides_host_paths():
+    try:
+        raise ValueError("kaputt")
+    except ValueError as exc:
+        detail = error_detail(exc, "refresh")
+    assert (detail["phase"], detail["type"]) == ("refresh", "ValueError")
+    assert detail["traceback_tail"][-1].startswith(Path(__file__).name)
+    assert "/" not in "".join(detail["traceback_tail"])
+
+
+class _Pool:
+    """Pool-Ersatz: Ein Tag beendet den Prozess, solange ``kills`` reicht."""
+
+    def __init__(self, workers, kills):
+        self.workers, self.kills, self.broken = workers, kills, False
+
+    def submit(self, day):
+        future: Future = Future()
+        if self.broken or self.kills.get(day, 0) > 0:
+            if not self.broken:
+                self.kills[day] -= 1
+            self.broken = True
+            future.set_exception(BrokenExecutor("tot"))
+        else:
+            future.set_result(f"ok-{day}")
+        return future
+
+    def shutdown(self, **_kwargs):
+        pass
+
+
+def _run(kills: dict[int, int], days: int = 4) -> dict[int, str]:
+    results: dict[int, str] = {}
+    replay_job._run_pool(
+        [(day, day) for day in range(days)],
+        lambda workers: _Pool(workers, kills),
+        lambda pool, _index, day: pool.submit(day),
+        results.__setitem__,
+        lambda day, _exc: f"lost-{day}",
+    )
+    return results
+
+
+def test_dead_worker_costs_only_its_own_day():
+    assert _run({1: 1}) == {d: f"ok-{d}" for d in range(4)}
+    assert _run({1: 2}) == {0: "ok-0", 1: "lost-1", 2: "ok-2", 3: "ok-3"}
+
+
+def test_permanently_dying_workers_stop_the_run():
+    results = _run({day: 9 for day in range(12)}, days=12)
+    assert set(results.values()) == {f"lost-{day}" for day in range(12)}
+
+
+def _fold(origin, **extra) -> ReplayFold:
+    return ReplayFold(
+        origin=origin.isoformat(),
+        day=origin.tz_convert("Europe/Berlin").date().isoformat(),
+        origin_hour=12,
+        fuel="e10",
+        pooling="shared",
+        model_contract=b5.CTX["model_contract"],
+        horizon_hours=168,
+        data_quality="voll",
+        regime_ref=None,
+        **extra,
+    )
+
+
+def _evidence(day: str, context: dict) -> dict:
+    entry = b5._replay_entry(day, 0.9, "win", context=context)
+    return {
+        "snapshot": entry["snapshot"],
+        "status": "ok",
+        **{
+            key: entry[key] for key in ("settled_at", "p_emit", "p_realized", "outcome")
+        },
+    }
+
+
+def test_replay_report_separates_skipped_days_errors_and_cohorts(tmp_path, monkeypatch):
+    """Ein Lauf: ``raw`` **und** ``pit_24h``, Übersprungenes ohne Fehlerzählung."""
+
+    def fake_fold(*, origin, calibrated_pass, **_kwargs):
+        assert calibrated_pass is True
+        day = origin.date().isoformat()
+        if day == "2026-07-01":
+            return _fold(
+                origin, skip_reason="insufficient_data", skip_detail="3 von 28 Tagen"
+            )
+        if day == "2026-07-02":
+            return _fold(
+                origin,
+                error="ValueError: x",
+                error_detail={"phase": "refresh", "type": "ValueError"},
+            )
+        return _fold(
+            origin,
+            evidence=_evidence(day, b5.CTX),
+            evidence_calibrated=_evidence(day, PIT),
+            calibration_note="pit_24h",
+        )
+
+    monkeypatch.setenv("TANKAPP_REPLAY_WORKERS", "1")
+    monkeypatch.setattr("app.replay.run_fold", fake_fold)
+    monkeypatch.setattr(replay_job, "run_fold", fake_fold, raising=False)
+    settings = b5._settings(tmp_path)
+    data = pd.DataFrame(
+        [{"timestamp": "2026-06-01T00:00Z", "station_id": "a", "price": 1.7}]
+    )
+    result = replay_job.run_replay_job(
+        settings,
+        from_date="2026-07-01",
+        to_date="2026-07-04",
+        dataset=data,
+        settings_factory=b5._factory(data),
+        cfg=Config(),
+        calibrate=False,
+        today=dt.date(2026, 11, 29),
+    )
+    assert (result["days_ok"], result["days_error"], result["days_skipped"]) == (
+        2,
+        1,
+        1,
+    )
+    assert result["evidence_by_mode"] == {"raw": 2, "pit_24h": 2}
+    assert result["skipped_days"][0]["reason"] == "insufficient_data"
+    assert result["errors"][0]["phase"] == "refresh"
+    entries = load_store(settings)["replay"]["settlements"]
+    assert {row["gate_context"]["calibration_mode"] for row in entries} == {
+        "raw",
+        "pit_24h",
+    }
+    assert len({row["id"] for row in entries}) == 4
+
+
+# --- Heatmap ------------------------------------------------------------------
+
+
+def test_heatmap_rests_after_a_slow_computation():
+    now = time.time()
+    slow = {"computed_epoch": now - 60, "trigger_watermark": 1.0}
+    # Neuer Datenstand kurz nach einer 20-s-Rechnung: noch 200 s Ruhe.
+    assert heatmap_cache._fresh({**slow, "compute_seconds": 20.0}, 2.0)
+    assert not heatmap_cache._fresh({**slow, "compute_seconds": 3.0}, 2.0)
+    # Schnelle oder alte Einträge ohne Dauer rechnen sofort neu.
+    assert not heatmap_cache._fresh({**slow, "compute_seconds": 0.2}, 2.0)
+    assert not heatmap_cache._fresh(slow, 2.0)
+    assert heatmap_cache._fresh(slow, 1.0)
+
+
+# --- Kommandozeile ------------------------------------------------------------
+
+
+def test_backfill_command_runs_the_production_replay(tmp_path, monkeypatch, capsys):
+    import run_replay
+
+    seen = {}
+
+    def start(settings, **kwargs):
+        seen.update(kwargs, data=settings.data)
+        return {"status": "success", "result": {"days": 2}}
+
+    monkeypatch.setattr(replay_job, "start_replay", start)
+    args = ["--backfill", "--first-day", "2026-07-01", "--data-dir", str(tmp_path)]
+    assert run_replay.main(args) == 0
+    assert seen == {
+        "from_date": "2026-07-01",
+        "to_date": None,
+        "wait": True,
+        "data": tmp_path,
+    }
+    assert '"success"' in capsys.readouterr().out
+    run_replay.main([*args, "--last-day", "2026-07-03"])
+    assert seen["to_date"] == "2026-07-02"
+
+
+def test_start_replay_can_wait_for_the_result(tmp_path, monkeypatch):
+    monkeypatch.setattr(
+        replay_job, "run_replay_job", lambda *_a, **_k: {"status": "ok", "days": 1}
+    )
+    settings = b5._settings(tmp_path)
+    outcome = replay_job.start_replay(settings, from_date="2026-07-01", wait=True)
+    assert outcome["status"] == "success"
+    assert outcome["result"]["days"] == 1

@@ -19,6 +19,11 @@ Beispiele:
         --holdout data/acceptance/holdout.csv --role acceptance \\
         --first-day 2026-10-01 --last-day 2026-10-04
 
+    # Backfill im Betrieb: echte Preise (InfluxDB, davor das Preisarchiv),
+    # Evidenz ``raw`` und ``pit_24h`` ins Tagebuch, danach Früh-Kalibrierung.
+    # Entspricht dem Knopf „Historie nachrechnen“ im Labor.
+    python data-tools/run_replay.py --backfill --first-day 2026-07-01
+
 Report: ``results/replay/report.{json,md}`` (nicht versioniert).
 """
 
@@ -101,6 +106,34 @@ def _sha256_of(path: Path) -> dict[str, object]:
     return {"sha256": digest.hexdigest(), "bytes": size}
 
 
+def _backfill(args: argparse.Namespace) -> int:
+    """Produktiver Lauf mit den Einstellungen der App (Umgebungsvariablen)."""
+    import dataclasses
+    import datetime as dt
+
+    from app.replay_job import start_replay
+
+    settings = Settings.from_env()
+    if args.data_dir is not None:
+        settings = dataclasses.replace(
+            settings, data=args.data_dir, archive=args.data_dir / "raw"
+        )
+    last_included = (
+        (dt.date.fromisoformat(args.last_day) - dt.timedelta(days=1)).isoformat()
+        if args.last_day
+        else None
+    )
+    outcome = start_replay(
+        settings, from_date=args.first_day, to_date=last_included, wait=True
+    )
+    print(json.dumps(outcome, indent=2, ensure_ascii=False, default=str))
+    if outcome["status"] == "running":
+        print("Es läuft bereits ein Replay — nichts gestartet.", file=sys.stderr)
+        return 3
+    # ``partial`` heißt: gerechnet, aber einzelne Tage mit Fehler.
+    return {"success": 0, "partial": 2}.get(str(outcome["status"]), 1)
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[2])
     source = parser.add_mutually_exclusive_group(required=True)
@@ -109,6 +142,11 @@ def main(argv: list[str] | None = None) -> int:
         "--synthetic",
         action="store_true",
         help="deterministischer Ersatzbestand (Regression/CI)",
+    )
+    source.add_argument(
+        "--backfill",
+        action="store_true",
+        help="Historie aus InfluxDB und Preisarchiv nachrechnen und verbuchen",
     )
     parser.add_argument("--days", type=int, default=45, help="Tage im Ersatzbestand")
     parser.add_argument(
@@ -123,7 +161,8 @@ def main(argv: list[str] | None = None) -> int:
     )
     parser.add_argument("--first-day", required=True, help="erster Fold-Tag (lokal)")
     parser.add_argument(
-        "--last-day", required=True, help="letzter Fold-Tag exkl. (lokal)"
+        "--last-day",
+        help="letzter Fold-Tag exkl. (lokal); bei --backfill ohne Angabe: gestern",
     )
     parser.add_argument(
         "--origin-hours",
@@ -149,6 +188,11 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--out", type=Path, default=Path("results/replay"))
     parser.add_argument("--workdir", type=Path, default=Path("results/replay/work"))
     args = parser.parse_args(argv)
+
+    if args.backfill:
+        return _backfill(args)
+    if not args.last_day:
+        parser.error("--last-day fehlt.")
 
     role = args.role or ("acceptance" if args.holdout else "synthetic")
     if role == "acceptance" and not args.holdout:
