@@ -112,6 +112,35 @@ der Datenqualität:
   `models.data_quality`. Die Hampel-Ablation bleibt Messung, keine
   Modellkomplexität (Priorität 6).
 
+## Diagnose nach der Freigabe (seit 0.72)
+
+`diagnostics["missingness"]` beschrieb bisher **alle** Rasterpunkte. Über den
+ganzen Index liegt `null_fill_share_max` bei 1,0 und `effective_draws_min` bei
+0, sobald Nacht-/Schließzeiten im Raster stehen — dort gibt es keine
+Beobachtung und damit keine Aussage. Diese Zahlen sahen wie ein
+Modellversagen aus, obwohl sie nur den Index beschrieben. Jede Kennzahl steht
+deshalb in zwei Bezügen:
+
+| Schlüssel | Bezug |
+| --- | --- |
+| `null_fill_share_max`, `effective_draws_min`, `release_ok_all` | alle Rasterpunkte |
+| `released_*` | nur die **freigegebenen** Zeitpunkte |
+
+Neu sind `slots_total`, `slots_released`, `released_null_fill_share_max`,
+`released_effective_draws_min`, `released_below_threshold_n` und
+`released_without_evidence_n`. Für das Kalibrierungsurteil zählt der zweite
+Bezug.
+
+`released_without_evidence_n` zählt die **freigegebenen** Zeitpunkte, an denen
+keine einzige Ziehung einen echten Residuenwert trägt. Dort baut die
+`floor`-Policy den Punktpfad als Scheinverteilung — Schärfe 0 bei voller
+Sicherheit, sichtbar als `q10 == q50 == q90`. Die Stützmenge der Blockstütze
+(`counts >= min_slot_days`) sagt dazu nichts: Sie zählt finite Zellen der
+**Trainingsblöcke**, nicht die tatsächlich gezogenen. Der Zähler ist der
+Melder — die Freigabe-Regel selbst bleibt Sache der Policy, weil `supported`
+zugleich die Pfad-Maske des Decision Layers ist (`paths[:, ~supported] = NaN`,
+A11-Kopplung).
+
 ## Grenzen
 
 - Die Ablation nutzt eine **synthetische Einzelrealisierung**; selbst der

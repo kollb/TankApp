@@ -90,6 +90,27 @@ STRUCTURAL_MISSING = (
     "fit_config_at_decision",
     "snapshot_block_start",
 )
+#: Dateien, deren Inhalt den Rechenweg bestimmt. Ihr Hash steht in der
+#: Provenienz **je Quellbaum**: Zwei Bäume mit gleichem Hash können kein
+#: anderes Ergebnis liefern, zwei Bäume mit verschiedenem Hash müssen es
+#: nicht. Ohne diese Hashes war ein bitgleicher Vorher/Nachher-Bericht nicht
+#: von „die Änderung liegt außerhalb des gerechneten Pfads" zu unterscheiden.
+CODE_FILES = (
+    "engine/models.py",
+    "engine/probabilities.py",
+    "engine/calibration.py",
+    "engine/config.py",
+    "engine/regimes.py",
+    "engine/data.py",
+    "app/pside.py",
+    "app/decision_event.py",
+    "app/regimes.py",
+    "app/gate_context.py",
+    "app/replay.py",
+    "app/model_jobs.py",
+)
+#: Kalibrierungsmodi der Kohorte (``app/gate_context.py::CALIBRATION_MODES``).
+CALIBRATION_MODES = ("raw", "calibrated")
 
 
 # ---------------------------------------------------------------------------
@@ -115,6 +136,35 @@ def git_commit(source: Path) -> str | None:
     except (OSError, subprocess.SubprocessError):
         return None
     return value or None
+
+
+def code_hashes(source: Path) -> dict[str, str | None]:
+    """Inhalts-Hashes der rechenweg-bestimmenden Dateien eines Quellbaums.
+
+    ``None`` heißt „Datei im Baum nicht vorhanden" (Altbaum) — nicht „gleich".
+    Damit ist ein Vorher/Nachher-Lauf prüfbar: identische Hashes **erklären**
+    einen bitgleichen Bericht, verschiedene Hashes verlangen eine messbare
+    Wirkung (``--require-pair-delta``).
+    """
+    out: dict[str, str | None] = {}
+    for name in CODE_FILES:
+        path = source / name
+        out[name] = sha256(path) if path.is_file() else None
+    return out
+
+
+def plan_key(plan) -> tuple:
+    """Vollständiger Ablations-Schlüssel eines Plans (``None`` = kein Plan).
+
+    Früher wurde nur ``(level_anchor, drift_floor)`` als Schlüssel benutzt.
+    ``level_offsets``, ``block_residuals`` und ``adaptive_drift`` fielen damit
+    aus dem Cache-Schlüssel: Die drei Varianten erbten den Baseline-Fit und
+    waren **bitgleich zu ``baseline``** — der Bericht wies eine Ablation aus,
+    die nie gerechnet wurde.
+    """
+    if plan is None:
+        return (None,)
+    return tuple(sorted(plan.to_dict().items()))
 
 
 def stamp(raw) -> pd.Timestamp:
@@ -443,12 +493,23 @@ def load_tree(source: Path) -> dict:
         except (TypeError, ValueError):
             return False
 
+    try:  # A14: bestätigte Regime-Kante je Emit-Zeitpunkt (Kohortenbezug)
+        from app.gate_context import regime_ref_for
+    except ImportError:  # pragma: no cover - Altbaum ohne Gate-Kontext
+        regime_ref_for = None
+    try:  # B2: geprüfte PIT-Kurve an ein Modell hängen (nur mit --calibration)
+        from engine.models import with_calibration
+    except ImportError:  # pragma: no cover - Altbaum ohne Kalibrierung
+        with_calibration = None
+
     support = {
         "ablation": hasattr(models_module, "Ablation"),
         "fit_ablation": accepts(fit, "ablation"),
         "predict_ablation": accepts(predict, "ablation"),
         "minima_quantiles": hasattr(probabilities_module, "minima_quantiles"),
         "window_diagnostics": hasattr(event, "window_diagnostics"),
+        "regime_ref": regime_ref_for is not None,
+        "calibration": with_calibration is not None,
     }
     if support["ablation"]:
         plans = {
@@ -473,6 +534,8 @@ def load_tree(source: Path) -> dict:
         "predict": predict,
         "probabilities": probabilities_module,
         "models": models_module,
+        "with_calibration": with_calibration,
+        "regime_ref_for": regime_ref_for,
         "block_key_utc": block_key_utc,
         "support": support,
         "plans": plans,
@@ -531,6 +594,176 @@ def group_diagnostics(diagnostics: dict, plan) -> dict:
     }
 
 
+def load_calibration(path: Path | None, tree: dict) -> dict | None:
+    """Liest eine geprüfte B2-PIT-Kurve (JSON) für ``with_calibration``.
+
+    Ohne die Kurve ist der Replay-Pfad **immer** unkalibriert: ``fit`` liefert
+    eine Hülle mit ``enabled: False``, und nur ``app/model_jobs`` hängt eine im
+    Backtest abgenommene Kurve an. Ein Bericht, der die Produktions-P prüfen
+    will, ohne dieselbe Kurve anzuhängen, vergleicht zwei verschiedene Modelle
+    und meldet folgerichtig ``calibration.applied: false`` für jeden Fall.
+    """
+    if path is None:
+        return None
+    if tree.get("with_calibration") is None:
+        raise ValueError(
+            "Quellbaum kennt keine Kalibrierung (engine.models.with_calibration fehlt)."
+        )
+    try:
+        payload = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError) as exc:
+        raise ValueError(f"Kalibrierungsdatei nicht lesbar: {exc}") from None
+    if not isinstance(payload, dict):
+        raise ValueError("Kalibrierungsdatei muss ein JSON-Objekt sein.")
+    # Akzeptiert sowohl die nackte Hülle als auch ein Modell-Artefakt.
+    envelope = payload.get("calibration") if "calibration" in payload else payload
+    if not isinstance(envelope, dict):
+        raise ValueError("Kalibrierungsdatei enthält keine Kalibrierungs-Hülle.")
+    from engine.calibration import calibration_for_hours
+
+    if calibration_for_hours(envelope, 24) is None:
+        raise ValueError(
+            "Kalibrierung hat keine Kurve für 24 h — sie würde nichts ändern."
+        )
+    return envelope
+
+
+def calibration_mode_for(mode: str | None, envelope: dict | None) -> str:
+    """Kohortenmodus aus ``--calibration-mode`` und vorhandener Kurve.
+
+    ``auto`` (Default) folgt der Kurve: mit Kurve ``calibrated``, ohne ``raw``.
+    Eine explizit widersprüchliche Kombination ist ein Fehler — sonst würde
+    die Kohorte stillschweigend eine andere Aussage prüfen als der Lauf.
+    """
+    value = (mode or "auto").strip().lower()
+    if value == "auto":
+        return "calibrated" if envelope is not None else "raw"
+    if value not in CALIBRATION_MODES:
+        raise ValueError(
+            f"Unbekannter Kalibrierungsmodus {mode!r}; erlaubt: auto, "
+            + ", ".join(CALIBRATION_MODES)
+        )
+    if value == "calibrated" and envelope is None:
+        raise ValueError(
+            "Kohorte 'calibrated' ohne --calibration: der Lauf wäre unkalibriert."
+        )
+    if value == "raw" and envelope is not None:
+        raise ValueError(
+            "Kohorte 'raw' mit --calibration: die Kohorte wäre die falsche."
+        )
+    return value
+
+
+def calibration_provenance(envelope: dict | None) -> dict:
+    """Provenienz der angewandten Kurve (keine Rohdaten, nur Kennzahlen)."""
+    if envelope is None:
+        return {"attached": False, "mode": "raw"}
+    curve = (envelope.get("by_horizon") or {}).get("24h") or {}
+    return {
+        "attached": True,
+        "mode": "calibrated",
+        "status": envelope.get("status"),
+        "method": envelope.get("method"),
+        "n_pit": curve.get("n_pit"),
+        "end_local": envelope.get("end_local"),
+        "model_kind": envelope.get("model_kind"),
+        "regime_ref": envelope.get("regime_ref"),
+    }
+
+
+def _stored_ref(row: dict) -> str | None:
+    context = row.get("context") or {}
+    value = context.get("regime_ref")
+    return None if value is None else str(value)
+
+
+def resolve_regime_ref(store: dict, args, cfg, tree: dict) -> dict:
+    """Kohortenbezug ``regime_ref`` — ``auto`` folgt dem Ledger, prüft den Kalender.
+
+    Der Bezug war als Literal (``2026-07-01T00:00``) fest verdrahtet. Sobald
+    der Kalender eine jüngere bestätigte Kante kennt, prüft ein solcher Lauf
+    eine **gemischte** Kohorte: Fälle vor und nach dem Steuerschritt liegen in
+    einer Zeile, obwohl nur einer der beiden Zustände gemeint ist.
+
+    Die Fallauswahl selbst bleibt deshalb **quellbaum-unabhängig** (sie folgt
+    dem gespeicherten Vertrag — sonst wäre der Vorher/Nachher-Lauf nicht mehr
+    gepaart). ``auto`` übernimmt den Bezug des jüngsten gespeicherten Falls und
+    stellt ihm den aus dem **Kalender dieses Quellbaums** abgeleiteten Bezug
+    gegenüber. Weichen sie ab, weist der Bericht das als
+    ``regime_ref_mismatch_n`` aus — sichtbar gemachte Kontamination statt
+    stiller Annahme.
+    """
+    stored_refs: dict[str, int] = {}
+    carried: list[tuple[pd.Timestamp, str | None]] = []
+    for item in (store.get("replay") or {}).get("settlements") or []:
+        if not isinstance(item, dict):
+            continue
+        snapshot = (
+            item.get("snapshot") if isinstance(item.get("snapshot"), dict) else {}
+        )
+        context = item.get("gate_context") or snapshot.get("gate_context") or {}
+        ref = context.get("regime_ref") if isinstance(context, dict) else None
+        key = "null" if ref is None else str(ref)
+        stored_refs[key] = stored_refs.get(key, 0) + 1
+        try:
+            when = stamp(snapshot.get("emitted_at") or item.get("emitted_at"))
+        except (TypeError, ValueError):
+            continue
+        carried.append((when, ref))
+    newest = max(carried, key=lambda item: item[0]) if carried else None
+    raw = (args.regime_ref or "").strip()
+    resolver = tree.get("regime_ref_for")
+    calendar_ref = None
+    scenario_pending = None
+    if resolver is not None and newest is not None:
+        calendar_ref, scenario_pending = resolver(
+            "e10", newest[0].to_pydatetime(), cfg.regimes
+        )
+    if raw and raw.lower() != "auto":
+        ref = raw
+        source = "argument"
+    elif newest is not None:
+        ref = newest[1]
+        source = "ledger"
+    else:
+        ref = args.regime_ref
+        source = "nicht_auflösbar"
+    mismatch = 0
+    if resolver is not None:
+        for when, stored_ref in carried:
+            derived, _pending = resolver("e10", when.to_pydatetime(), cfg.regimes)
+            if derived != stored_ref:
+                mismatch += 1
+    return {
+        "ref": ref,
+        "source": source,
+        "calendar_ref": calendar_ref,
+        "scenario_pending": scenario_pending,
+        "stored_refs": stored_refs,
+        "regime_ref_mismatch_n": mismatch,
+        "newest": newest[0] if newest else None,
+    }
+
+
+def collect_cohort(
+    diagnostic: dict,
+    store: dict,
+    *,
+    calibration_mode: str,
+    regime: dict,
+) -> dict:
+    """Kohortenzeilen genau eines Vertrags (Kalibrierungsmodus + Regime-Bezug)."""
+    rows = diagnostic["collect_rows"](
+        store,
+        fuel="e10",
+        calibration_mode=calibration_mode,
+        decision_contract=DECISION_CONTRACT,
+        model_contract=MODEL,
+        regime_ref=regime["ref"],
+    )
+    return {"rows": rows}
+
+
 def score_cases(args, source: Path) -> dict:
     """Rechnet alle gewählten Fälle im Quellbaum ``source`` nach."""
     source = source.resolve()
@@ -545,19 +778,21 @@ def score_cases(args, source: Path) -> dict:
         )
     diagnostic = runpy.run_path(str(source / "data-tools/diagnose_reliability.py"))
     store = json.loads(args.store.read_text(encoding="utf-8-sig"))
-    cohort = diagnostic["collect_rows"](
-        store,
-        fuel="e10",
-        calibration_mode="raw",
-        decision_contract=DECISION_CONTRACT,
-        model_contract=MODEL,
-        regime_ref=args.regime_ref,
-    )
     entries = {
         item.get("id"): item
         for item in (store.get("replay") or {}).get("settlements", [])
         if isinstance(item, dict) and item.get("id")
     }
+    calibration_envelope = load_calibration(args.calibration, tree)
+    calibration_mode = calibration_mode_for(args.calibration_mode, calibration_envelope)
+    regime = resolve_regime_ref(store, args, cfg, tree)
+    cohort_rows = collect_cohort(
+        diagnostic,
+        store,
+        calibration_mode=calibration_mode,
+        regime=regime,
+    )
+    cohort = cohort_rows["rows"]
     selected = [
         row
         for row in cohort
@@ -565,7 +800,14 @@ def score_cases(args, source: Path) -> dict:
         and (not args.station or row["station_id"] in args.station)
     ]
     if not selected:
-        raise ValueError("Keine passenden Replay-Zeilen im gespeicherten Ledger.")
+        raise ValueError(
+            "Keine passenden Replay-Zeilen im gespeicherten Ledger."
+            + (
+                f" Kohorte: Kalibrierung={calibration_mode!r},"
+                f" Regime-Bezug={regime['ref']!r}"
+                f" ({regime['source']})."
+            )
+        )
     station_ids = {row["station_id"] for row in selected if row.get("station_id")}
     observations, quality = tree["load_observations"](
         [args.history], cfg, station_ids=station_ids
@@ -579,7 +821,15 @@ def score_cases(args, source: Path) -> dict:
         "source_path": str(source),
         "decision_contract": DECISION_CONTRACT,
         "model_contract": MODEL,
-        "regime_ref": args.regime_ref,
+        "regime_ref": regime["ref"],
+        "regime_ref_source": regime["source"],
+        "regime_ref_calendar": regime["calendar_ref"],
+        "regime_ref_mismatch_n": regime["regime_ref_mismatch_n"],
+        "regime_scenario_pending": regime["scenario_pending"],
+        "regime_ref_stored": regime["stored_refs"],
+        "calibration_mode": calibration_mode,
+        "calibration": calibration_provenance(calibration_envelope),
+        "code": code_hashes(source),
         "variants": variants,
         "support": tree["support"],
         "seed": cfg.seed,
@@ -644,6 +894,7 @@ def score_cases(args, source: Path) -> dict:
                 variants=variants,
                 tree=tree,
                 notes=notes,
+                calibration=calibration_envelope,
             )
         except ValueError as exc:
             for _, result, _snapshot in cases:
@@ -681,7 +932,17 @@ def anchor_of(snapshot: dict, row: dict) -> tuple[float | None, str]:
 
 
 def score_group(
-    cases, *, station, cutoff, cfg, frames, quality, variants, tree, notes
+    cases,
+    *,
+    station,
+    cutoff,
+    cfg,
+    frames,
+    quality,
+    variants,
+    tree,
+    notes,
+    calibration=None,
 ) -> None:
     """Ein (Station, Fit-Cutoff)-Block: Training, Parity und alle Varianten."""
     event = tree["event"]
@@ -786,10 +1047,10 @@ def score_group(
                     "error": "Ablation im Quellbaum nicht verfügbar",
                 }
             continue
-        key = (
-            getattr(plan, "level_anchor", True),
-            getattr(plan, "drift_floor", True),
-        )
+        # Jeder Schalter gehört in den Schlüssel: ``level_offsets``,
+        # ``block_residuals`` und ``adaptive_drift`` wirkten sonst nie, weil sie
+        # den Baseline-Fit aus dem Cache erbten (bitgleich zu ``baseline``).
+        key = plan_key(plan)
         if key not in fit_cache:
             diagnostics: dict = {}
             fit_kwargs = {"ablation": plan} if tree["support"]["fit_ablation"] else {}
@@ -797,6 +1058,10 @@ def score_group(
                 {"ablation": plan} if tree["support"]["predict_ablation"] else {}
             )
             model = tree["fit"](series, origin, cfg, **fit_kwargs)
+            if calibration is not None and tree.get("with_calibration") is not None:
+                # Dieselbe Kurve wie in der Produktion; sonst vergleicht der
+                # Lauf ein unkalibriertes Modell mit kalibrierten Ergebnissen.
+                model = tree["with_calibration"](model, calibration)
             forecast, paths = tree["predict"](
                 model,
                 hours=24,
@@ -811,7 +1076,7 @@ def score_group(
                 forecast.index, paths[: probabilities.DECISION_DRAWS], cfg.timezone
             )
             fit_cache[key] = (forecast, paths, starts, block_minima)
-            fit_diagnostics[key] = group_diagnostics(diagnostics, None)
+            fit_diagnostics[key] = group_diagnostics(diagnostics, plan)
         variant_notes[name] = {
             "ablation": plan.to_dict() if plan is not None else None,
             "fit_key": list(key),
@@ -1002,7 +1267,13 @@ def score_variant(
 
 def compare(before, after):
     if before["cohort_n"] != after["cohort_n"] or before["config"] != after["config"]:
-        raise ValueError("Unterschiedliche Kohorten oder Engine-Config")
+        raise ValueError(
+            "Unterschiedliche Kohorten oder Engine-Config. Der gepaarte Lauf "
+            "braucht dieselben Fälle in beiden Quellbäumen — ein geänderter "
+            "Regime-Kalender oder Kalibrierungsmodus wählt eine andere Menge. "
+            "Für einen Vergleich die Fallauswahl fest setzen "
+            "(z. B. --regime-ref 2026-07-01T00:00)."
+        )
     rows = []
     for left, right in zip(before["cases"], after["cases"], strict=True):
         fields = (
@@ -1064,6 +1335,30 @@ def compare(before, after):
                 not r["after"].get("training_points") for r in unpaired
             ),
         }
+    code_before = (before.get("provenance") or {}).get("code") or {}
+    code_after = (after.get("provenance") or {}).get("code") or {}
+    differing = sorted(
+        name
+        for name in set(code_before) | set(code_after)
+        if code_before.get(name) != code_after.get(name)
+    )
+    paired = [
+        r for r in rows if r["before"]["p"] is not None and r["after"]["p"] is not None
+    ]
+    pair = {
+        # Gleicher Code ⇒ gleiches Ergebnis ist zu erwarten. Verschiedener
+        # Code ohne P-Unterschied heißt dagegen: Die Änderung liegt außerhalb
+        # des gerechneten Pfads (oder der falsche Quellbaum wurde geladen).
+        "code_identical": bool(code_before) and code_before == code_after,
+        "code_files_differing": differing,
+        "code_hashes_present": bool(code_before) and bool(code_after),
+        "p_identical_n": sum(
+            abs(r["before"]["p"] - r["after"]["p"]) <= 1e-12 for r in paired
+        ),
+        "p_changed_n": sum(
+            abs(r["before"]["p"] - r["after"]["p"]) > 1e-12 for r in paired
+        ),
+    }
     return {
         "cohort_n": before["cohort_n"],
         "selected_n": len(rows),
@@ -1082,6 +1377,7 @@ def compare(before, after):
             "after": after.get("groups_diagnostics"),
         },
         "ablations": variants,
+        "pair": pair,
         "parity": parity_summary(rows),
         "coverage": coverage,
         "frozen": before.get("frozen"),
@@ -1276,7 +1572,41 @@ def main():
     for arg in ("history", "store", "config"):
         parser.add_argument(f"--{arg}", type=Path, required=True)
     parser.add_argument("--station", action="append", default=[])
-    parser.add_argument("--regime-ref", default="2026-07-01T00:00")
+    parser.add_argument(
+        "--regime-ref",
+        default="auto",
+        help=(
+            "Kohortenbezug der letzten bestätigten Regime-Kante. 'auto' "
+            "(Default) übernimmt den Bezug des jüngsten gespeicherten Falls "
+            "und stellt ihn dem Kalender des Quellbaums gegenüber; ein "
+            "explizites Datum pinnt die Fallauswahl (für gepaarte Läufe)."
+        ),
+    )
+    parser.add_argument(
+        "--calibration",
+        type=Path,
+        help=(
+            "JSON mit geprüfter PIT-Kurve (B2). Ohne sie ist der Lauf "
+            "unkalibriert — die Produktions-P mit angehängter Kurve wäre "
+            "dann eine andere Verteilung."
+        ),
+    )
+    parser.add_argument(
+        "--calibration-mode",
+        default="auto",
+        help=(
+            "Kohortenmodus 'raw' oder 'calibrated'; 'auto' folgt "
+            "--calibration. Der Modus muss zur gespeicherten Kohorte passen."
+        ),
+    )
+    parser.add_argument(
+        "--require-pair-delta",
+        action="store_true",
+        help=(
+            "Mit Fehlercode enden, wenn zwei verschiedene Quellbäume "
+            "bitgleiche P liefern — dann wurde die Änderung nicht gemessen."
+        ),
+    )
     parser.add_argument(
         "--variant",
         action="append",
@@ -1339,6 +1669,27 @@ def main():
             ),
             encoding="utf-8",
         )
+    if args.require_pair_delta:
+        pair = result.get("pair") or {}
+        if pair and not pair.get("code_hashes_present"):
+            raise SystemExit(
+                "Paarprüfung nicht möglich: Die Provenienz trägt keine "
+                "Code-Hashes (Altbaum?)."
+            )
+        if (
+            pair
+            and not pair.get("code_identical")
+            and pair.get("p_changed_n") == 0
+            and result.get("paired_n")
+        ):
+            raise SystemExit(
+                "Verschiedene Quellbäume ("
+                + ", ".join(pair.get("code_files_differing") or [])
+                + ") liefern für alle "
+                + f"{result['paired_n']} Fälle bitgleiche P — die Änderung liegt "
+                "außerhalb des gerechneten Pfads oder der falsche Quellbaum wurde "
+                "geladen."
+            )
     text = json.dumps(
         result, ensure_ascii=False, allow_nan=False, indent=2, default=str
     )

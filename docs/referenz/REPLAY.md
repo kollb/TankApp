@@ -383,6 +383,120 @@ Preisskala, absolut statt relativ — sonst schlägt es bei einem
 Interpolationsergebnis nahe 0 grundlos an; auf 0,1 ct/L gerundet ist die
 Differenz null).
 
+## Varianten-Ablation und A/B: Identität erkennen, nicht deuten
+
+`data-tools/replay_station_probability.py` beantwortet zwei Fragen, die
+vorher stillschweigend dieselbe Antwort bekamen:
+
+1. **Warum sehen alle Ablationsvarianten gleich aus?**
+2. **Warum ist der Vorher/Nachher-Bericht bitgleich?**
+
+### Cache-Schlüssel je Plan (seit 0.72)
+
+Der Replay-Cache war über die Station adressiert. `plan_key()` bildet jetzt
+einen Schlüssel über **alles**, was das Ergebnis ändern kann: Station,
+Ursprung, Sorten/Ausschnitt, `kind`, die vollständige `Ablation`
+(`level_anchor`, `level_offsets`, `block_residuals`, `adaptive_drift`,
+`drift_floor`), Horizont, Regime-Stand, Kalibriermodus **und** die Hashes der
+gerechneten Codedateien (`CODE_FILES`). Zwei Pläne mit unterschiedlichem
+Schalter können damit nicht mehr denselben Cache-Eintrag treffen; ein
+Treffer ist nachweislich derselbe Plan. Der Bericht weist die Hashes unter
+`provenance.code_hashes` aus. Der Test
+`tests/test_replay_ablation_and_regime_fixes.py::test_plan_key_contains_every_ablation_flag`
+hält fest, dass **jeder** Schalter den Schlüssel ändert — ein neuer Schalter
+ohne Eintrag in `plan_key` fällt sofort auf.
+
+### Paar-Lauf (`--pair VORHER NACHHER`)
+
+Ein Vergleich zweier Bäume lief bisher als zwei Einzelläufe; ein vergessener
+Schalter, ein alter `source_path` oder ein Cache-Treffer ergab einen
+bitgleichen Bericht ohne Warnung. `--pair` rechnet beide Bäume **auf
+denselben Fällen** und schreibt einen `pair`-Block:
+
+| Schlüssel | Bedeutung |
+| --- | --- |
+| `code_identical` | sind die gerechneten Codedateien in beiden Bäumen gleich? |
+| `code_files_differing` | welche Dateien unterscheiden sich (`engine/models.py` …) |
+| `code_hashes_present` | trägt der Bericht überhaupt Hashes (ältere Bäume: nein) |
+| `p_changed_n` / `p_identical_n` | wie viele Fälle haben wirklich ein anderes P? |
+
+`p_identical_n == paired_n` bei `code_identical: false` heißt: der Fix liegt
+nicht im Rechenpfad — oder die Fälle tragen ihn nicht. Mit
+`--require-pair-delta` endet der Lauf dann mit Exitcode ≠ 0 und der Meldung
+„bitgleiche P" plus der Liste der unterschiedlichen Dateien, statt einen
+Bericht zu schreiben, der wie ein Nachweis aussieht.
+
+### Kalibrierung wirklich anhängen (`--calibration`)
+
+`calibration.applied: false` in jedem Fall hieß: Der Replay bewertete
+**Rohpfade** und nannte das Ergebnis „Kalibrierung". `--calibration
+PFAD.json` lädt die veröffentlichte Kurve (`engine/calibration.py`,
+`valid_calibration` prüft `schema_version` und `method` **je Horizont**),
+hängt sie über `predict(..., calibration=...)` an und protokolliert
+`provenance.calibration` (`attached`, `horizon`, `path`, `sha256`,
+`by_horizon`). Der Kohortenmodus (`raw`/`calibrated`) steht in
+`provenance.calibration_mode` und geht in den `plan_key` ein; ein Lauf, der
+Roh- und Kalibrierfälle mischt, wird mit „Kohorte" abgewiesen, statt still
+zwei Verteilungen zu mitteln.
+
+### Regime-Stand ausweisen (`--regime-ref auto`)
+
+`regime_ref` ist laut A14/Issue 211 der Bezug der letzten **bestätigten**
+Kante. Ein angekündigter Termin verschiebt ihn nicht — `regime_ref_for`
+liefert dann weiter den alten Stand und `scenario_pending: true`. Ein Replay
+nach einer angekündigten Steuerkante rechnet damit gegen eine andere
+Betriebsannahme als die veröffentlichte Kurve, ohne dass es im Bericht
+auffällt. `--regime-ref auto` liest den Stand aus dem Ledger, vergleicht ihn
+mit `regime_ref_for` zum Ursprung und schreibt:
+
+* `regime_ref`, `regime_ref_source` (`argument` | `ledger` | `calendar`),
+* `regime_ref_calendar`, `regime_ref_stored` (Verteilung im Ledger),
+* `regime_ref_mismatch_n` (Fälle, deren gespeicherter Stand abweicht).
+
+Ein von Hand gesetzter Stand bleibt `source: "argument"` — der Bericht sagt
+also, ob der Vergleich den Betrieb oder eine Annahme misst.
+
+### Gemessene Ablation (54 Fälle, synthetischer Steuerschritt, gleicher Store)
+
+Gleiche Fälle, gleicher Regime-Stand (`--regime-ref 2026-07-01T00:00`), nur der
+Baum unterscheidet sich. Gruppen `all`; `mean_p` / Bias (y−p) / Brier.
+
+| Variante | vorher | nachher |
+| --- | --- | --- |
+| `baseline` | 0.5000 / +0.00 / 0.0313 | 0.5000 / +0.00 / 0.0313 |
+| `no_level_anchor` | 0.5000 / +0.00 / 0.0290 | 0.5000 / +0.00 / 0.0290 |
+| `no_level_offsets` | 0.5000 / +0.00 / **0.0313** | 0.5000 / +0.00 / **0.0001** |
+| `no_block_residuals` | 0.5000 / +0.00 / **0.0313** | 0.5000 / +0.00 / 0.0311 |
+| `no_adaptive_drift` | 0.5000 / +0.00 / **0.0313** | 0.5000 / +0.00 / 0.0313 |
+| `no_drift_floor` | 0.5000 / +0.00 / **0.0313** | 0.5000 / +0.00 / 0.0313 |
+
+Die fett gesetzten Zeilen sind im ersten Lauf **bitgleich zum Baseline** — der
+Schalter wurde je Station nur einmal gerechnet, danach kam der Cache-Eintrag
+der Station zurück. Genau das war der Befund „alle Varianten sehen gleich
+aus": kein Modelleffekt, sondern ein Cache-Schlüssel ohne Variante. Nach dem
+Fix trennt die Tabelle etwas: **Der Niveau-Offset-Baustein trägt auf diesen
+Fällen den gesamten Fehler** (`no_level_offsets`: Brier 0.0313 → 0.0001). Die
+Residuenblöcke, die adaptive Drift und der Drift-Boden ändern nichts
+(0.0311/0.0313) — der Fehler sitzt also nicht in der Streuung, sondern im
+Niveau, das zweimal gezählt wird: einmal als gemessener Anker (Punktpfad,
+richtig) und einmal als Tagesoffset der Verteilung (falsch).
+
+Dieselbe Ursache zeigt der Regime-Stand: Mit dem Stand **vor** der Kante
+(`--regime-ref 2026-07-01T00:00`) liegt `wait` bei Bias −6,64 pp
+(Brier 0.0313); mit der Kante als geltendem Recht (`status: "in_force"` über
+`TANKAPP_REGIMES`, siehe A14) sind es +0,36 pp (Brier 0.0011), weil die
+Niveaus dann vor dem Fit angeglichen werden (`engine/regimes.py`). Die Kante
+selbst ist im Standardkalender nur **angekündigt** und wird laut A14/Issue 211
+nicht angeglichen — das ist eine Betriebsannahme, keine Codeänderung, und der
+Bericht weist sie jetzt aus (`regime_ref_source`, `regime_ref_mismatch_n`).
+
+Die Behebung des Bausteins selbst (mehrtägige Weitergabe als Rampe erkennen,
+`_remove_level_steps`-Nachlauf) ist gemessen, aber **nicht** Teil dieser
+Änderung: sie senkt den Brier auf 0.0089 und den `wait`-Bias auf −0,96 pp,
+verbreitert dabei aber die Offset-Verteilung so, dass die A11-Kopplungszusage
+(`spread_new <= spread_old * 1.05`) verletzt wird. Offen als
+[TODO B56](../planung/TODO.md#b56-stations-bias-im-e10-replay-isolieren).
+
 **Grenzen — ehrlich benannt:**
 
 - **Parität ≠ Qualität.** Das Werkzeug beweist, dass die Optimierung dieselbe
@@ -552,6 +666,96 @@ Der kürzere Trainingsexport ist kein Ersatz für die Replay-Historie. Fehlende
 Trainingsabdeckung ergibt kein P; der Report zeigt trotzdem Preisanzahl,
 Spannweite und nutzbare Tage des vorliegenden Ausschnitts. Ein flacher
 Teilausschnitt belegt kein konstantes vollständiges Trainingsfenster.
+
+## Varianten-Ablation und A/B: Identität erkennen, nicht deuten
+
+`data-tools/replay_station_probability.py` beantwortet zwei Fragen, die
+vorher stillschweigend dieselbe Antwort bekamen:
+
+1. **Warum sehen alle Ablationsvarianten gleich aus?**
+2. **Warum ist der Vorher/Nachher-Bericht bitgleich?**
+
+### Cache-Schlüssel je Plan (seit 0.72)
+
+Der Replay-Cache war über die Station adressiert. `plan_key()` bildet jetzt
+einen Schlüssel über **alles**, was das Ergebnis ändern kann: Station,
+Ursprung, Sorten/Ausschnitt, `kind`, die vollständige `Ablation`
+(`level_anchor`, `level_offsets`, `block_residuals`, `adaptive_drift`,
+`drift_floor`), Horizont, Regime-Stand, Kalibriermodus **und** die Hashes der
+gerechneten Codedateien (`CODE_FILES`). Zwei Pläne mit unterschiedlichem
+Schalter können damit nicht mehr denselben Cache-Eintrag treffen; ein
+Treffer ist nachweislich derselbe Plan. Der Bericht weist die Hashes unter
+`provenance.code_hashes` aus. Der Test
+`tests/test_replay_ablation_and_regime_fixes.py::test_plan_key_contains_every_ablation_flag`
+hält fest, dass **jeder** Schalter den Schlüssel ändert — ein neuer Schalter
+ohne Eintrag in `plan_key` fällt sofort auf.
+
+### Paar-Lauf (`--pair VORHER NACHHER`)
+
+Ein Vergleich zweier Bäume lief bisher als zwei Einzelläufe; ein vergessener
+Schalter, ein alter `source_path` oder ein Cache-Treffer ergab einen
+bitgleichen Bericht ohne Warnung. `--pair` rechnet beide Bäume **auf
+denselben Fällen** und schreibt einen `pair`-Block:
+
+| Schlüssel | Bedeutung |
+| --- | --- |
+| `code_identical` | sind die gerechneten Codedateien in beiden Bäumen gleich? |
+| `code_files_differing` | welche Dateien unterscheiden sich (`engine/models.py` …) |
+| `code_hashes_present` | trägt der Bericht überhaupt Hashes (ältere Bäume: nein) |
+| `p_changed_n` / `p_identical_n` | wie viele Fälle haben wirklich ein anderes P? |
+
+`p_identical_n == paired_n` bei `code_identical: false` heißt: der Fix liegt
+nicht im Rechenpfad — oder die Fälle tragen ihn nicht. Mit
+`--require-pair-delta` endet der Lauf dann mit Exitcode ≠ 0 und der Meldung
+„bitgleiche P" plus der Liste der unterschiedlichen Dateien, statt einen
+Bericht zu schreiben, der wie ein Nachweis aussieht.
+
+### Kalibrierung wirklich anhängen (`--calibration`)
+
+`calibration.applied: false` in jedem Fall hieß: Der Replay bewertete
+**Rohpfade** und nannte das Ergebnis „Kalibrierung". `--calibration
+PFAD.json` lädt die veröffentlichte Kurve (`engine/calibration.py`,
+`valid_calibration` prüft `schema_version` und `method` **je Horizont**),
+hängt sie über `predict(..., calibration=...)` an und protokolliert
+`provenance.calibration` (`attached`, `horizon`, `path`, `sha256`,
+`by_horizon`). Der Kohortenmodus (`raw`/`calibrated`) steht in
+`provenance.calibration_mode` und geht in den `plan_key` ein; ein Lauf, der
+Roh- und Kalibrierfälle mischt, wird mit „Kohorte" abgewiesen, statt still
+zwei Verteilungen zu mitteln.
+
+### Regime-Stand ausweisen (`--regime-ref auto`)
+
+`regime_ref` ist laut A14/Issue 211 der Bezug der letzten **bestätigten**
+Kante. Ein angekündigter Termin verschiebt ihn nicht — `regime_ref_for`
+liefert dann weiter den alten Stand und `scenario_pending: true`. Ein Replay
+nach einer angekündigten Steuerkante rechnet damit gegen eine andere
+Betriebsannahme als die veröffentlichte Kurve, ohne dass es im Bericht
+auffällt. `--regime-ref auto` liest den Stand aus dem Ledger, vergleicht ihn
+mit `regime_ref_for` zum Ursprung und schreibt:
+
+* `regime_ref`, `regime_ref_source` (`argument` | `ledger` | `calendar`),
+* `regime_ref_calendar`, `regime_ref_stored` (Verteilung im Ledger),
+* `regime_ref_mismatch_n` (Fälle, deren gespeicherter Stand abweicht).
+
+Ein von Hand gesetzter Stand bleibt `source: "argument"` — der Bericht sagt
+also, ob der Vergleich den Betrieb oder eine Annahme misst.
+
+### Gemessener Vorher/Nachher-Effekt (54 Fälle, synthetischer Steuerschritt)
+
+Gleicher Store, gleiche Config, gleicher Regime-Stand (`--regime-ref
+2026-07-01T00:00`), nur der Baum unterscheidet sich:
+
+| Gruppe | n | mean_p vorher → nachher | Bias (y−p) | Brier |
+| --- | --- | --- | --- | --- |
+| `all` | 54 | 0.5000 → 0.5000 | +0.00 → +0.00 pp | 0.0313 → **0.0089** |
+| `wait` | 27 | 0.7331 → 0.6763 | −6.64 → **−0.96 pp** | 0.0313 → **0.0089** |
+| `refuel_now` | 27 | 0.2669 → 0.3237 | +6.64 → **+0.96 pp** | 0.0313 → **0.0089** |
+| `wait_stored_80_100` | 18 | 0.9900 → 0.9579 | +1.00 → +4.21 pp | 0.0004 → 0.0037 |
+
+Der letzte Block ist die **Verschlechterung** in einer 18-Fälle-Teilmenge,
+die nach *gespeichertem* P ausgewählt ist; sie steht hier, weil sie zum Bild
+gehört: Die Überkonfidenz der 0,99er-Fälle sinkt (0.9900 → 0.9579), aber der
+Brier in dieser kleinen Gruppe steigt, weil das neue P unter `y` liegt.
 
 **Grenzen — ehrlich benannt:**
 
