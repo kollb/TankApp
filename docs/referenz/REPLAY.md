@@ -532,7 +532,14 @@ STATION_REPLAY_VARIANTS=baseline,no_level_anchor,no_level_offsets,no_block_resid
 # Optional gegen eine eingefrorene Fallliste
 STATION_REPLAY_FROZEN="$WORK/frozen.json" \
     bash "$WORK/repo/data-tools/run_station_probability_nas.sh" "$WORK"
+# Optional andere Stationsmenge (leer = alle Stationen des Stores)
+STATION_REPLAY_STATIONS=id1,id2 \
+    bash "$WORK/repo/data-tools/run_station_probability_nas.sh" "$WORK"
 ```
+
+Das Skript prüft die Variantenliste **vor** dem teuren Export, schreibt den
+Bericht erst nach erfolgreichem Lauf an seinen Platz und räumt die temporären
+Eingaben wieder ab; ein abgebrochener Lauf hinterlässt keinen halben Bericht.
 
 Das Hilfsskript liest Ledger, Engine-Konfiguration und den separaten
 Replay-Export `runtime/replay/history_e10.csv.gz`, ergänzt wie der

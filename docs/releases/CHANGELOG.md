@@ -45,6 +45,14 @@ Version folgt [Semantic Versioning](https://semver.org/lang/de/).
   angewandter Boden 0,4 ct/L“). Die Prognose bleibt bitgleich, `sigma_eur` und
   `cap_eur` unverändert; weil `market_drift` in `MODEL_ID_FIELDS` steht,
   bildet sich `model_id` beim nächsten Lauf einmalig neu (normaler Refit).
+- **NAS-Lauf gebündelt:** `data-tools/run_station_probability_nas.sh` liest
+  Ledger, Engine-Config und den Replay-Export (`runtime/replay/history_e10.csv.gz`,
+  kein Ersatz durch den Trainings-Export), ergänzt Archivpolls vor der ersten
+  Live-Meldung, rechnet ohne Produktions-Volumes (`--network none
+  --read-only`) und validiert `STATION_REPLAY_VARIANTS` **vor** dem Export.
+  Neu: `STATION_REPLAY_STATIONS` (leer = alle Stationen), `STATION_REPLAY_FROZEN`,
+  getrennte Berichte `stations-replay.*.json`/`stations-ablation.*.json`, und
+  ein abgebrochener Lauf hinterlässt keinen halben Bericht.
 - **Nur Diagnose:** `engine.models.Ablation` ist ein reiner Diagnose-Pfad.
   `app/model_jobs` ruft `fit`/`predict` ohne Argument auf, ein Ablations-Fit
   wird nie veröffentlicht, und ohne Ablationsargument bleibt jeder Pfad
