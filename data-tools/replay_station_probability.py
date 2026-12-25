@@ -1293,21 +1293,35 @@ def main():
     mode.add_argument("--pair", nargs=2, type=Path, metavar=("BEFORE", "AFTER"))
     args = parser.parse_args()
     if args.source:
-        result = score_cases(args, args.source.resolve())
+        try:
+            result = score_cases(args, args.source.resolve())
+        except ValueError as exc:  # klare Meldung statt Traceback
+            raise SystemExit(str(exc)) from None
     else:
         argv = sys.argv[1:]
         pair = argv.index("--pair")
         common = drop_option(argv[:pair] + argv[pair + 3 :], "--freeze")
-        reports = [
-            json.loads(
-                subprocess.check_output(
-                    [sys.executable, __file__, *common, "--source", str(source)],
-                    text=True,
-                )
+        reports = []
+        for source in args.pair:
+            done = subprocess.run(
+                [sys.executable, __file__, *common, "--source", str(source)],
+                text=True,
+                capture_output=True,
             )
-            for source in args.pair
-        ]
-        result = compare(*reports)
+            if done.returncode != 0:
+                # Klartext statt Traceback: der Kindlauf nennt den Grund
+                # (unbekannte Variante, fehlende Spalte, Altbaum ohne
+                # Instrumentierung) selbst.
+                detail = (done.stderr or done.stdout or "").strip()
+                raise SystemExit(
+                    f"Lauf für {source} fehlgeschlagen "
+                    f"(Exit {done.returncode}):\n{detail}"
+                )
+            reports.append(json.loads(done.stdout))
+        try:
+            result = compare(*reports)
+        except ValueError as exc:
+            raise SystemExit(str(exc)) from None
     if args.frozen:
         expected = json.loads(args.frozen.read_text(encoding="utf-8"))
         result["frozen_check"] = verify_frozen(

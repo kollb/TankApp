@@ -511,9 +511,14 @@ Median) und der Drift hinzu.
 `case_set_sha256` und Provenienz (Quellbaum, Commit, Version, Vertrag,
 Regime-Referenz, Seed, Zahl der Decision-Draws, Hashes und Größen von Store
 und Export, Export-Qualität, Instrumentierungsstand). `--frozen PFAD` prüft
-jeden Lauf dagegen und endet bei Abweichung mit Fehlercode; `frozen_check`
-nennt fehlende/zusätzliche/geänderte Fälle und ob die eingefrorene Datei zu
-ihrem eigenen Hash passt. Rohdaten und Feedback-Store werden nie committet.
+jeden Lauf dagegen und endet bei Abweichung mit Fehlercode; `frozen_check` nennt
+`missing`/`extra` (ein geänderter Fall steht in beiden), `expected_sha256`,
+`expected_recomputed_sha256` und `frozen_self_consistent` — also ob die
+eingefrorene Datei zu ihrem eigenen Hash passt. Die Diagnoseblöcke je Fit
+stehen im Bericht unter
+`groups_diagnostics[before|after][fit_key].variants[NAME].fit`
+(`level_stages`, `level_shift`, `residual_blocks`, `level_offsets`,
+`level_drift`). Rohdaten und Feedback-Store werden nie committet.
 
 **Aufrufe (NAS, isolierter Testordner mit `vorher/`, `nachher/`, `repo/`):**
 
