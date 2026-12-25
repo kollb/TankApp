@@ -37,9 +37,12 @@ MAX_PICP_DEGRADATION = 0.02
 TARGET_PICP = 0.95
 # Absolute Untergrenze derselben Abdeckung. Der Vergleich mit roh allein ließ
 # eine Kurve mit 77 % durch, wenn roh bei 67 % lag: besser, aber weit von 95 %.
-# 90 % ist derselbe Wert, den der Früh-Nachweis verlangt. Höher ginge nicht:
-# Aus 14 Lerntagen erreicht auch ein fehlerfreies Modell nur rund 92 %.
+# 90 % ist derselbe Wert, den der Früh-Nachweis verlangt. Diese absolute
+# Untergrenze gilt für jeden Lernumfang; eine bessere Rohkurve oder eine
+# gespeicherte Schwelle aus einem Artefakt darf sie nicht senken.
 MIN_CALIBRATED_PICP = 0.90
+
+
 # Ein Kalibrierungs-Plot ist erst dann aussagekräftig, wenn die Fehlergrenze
 # die Stichprobengröße berücksichtigt. Die 2-pp-Untergrenze schützt zugleich
 # die äußeren 2,5-%-Quantile vor einer scheinpräzisen 1/1000-Aussage.
@@ -179,10 +182,11 @@ def _inverse_cdf(probabilities: np.ndarray, spec: dict[str, Any]) -> np.ndarray:
     cdf = np.asarray(spec["cdf"], dtype=float)
     # np.interp akzeptiert doppelte x nicht als echte Inverse. Je CDF-Niveau
     # gilt deshalb die letzte Stütze, also das rechte Ende einer flachen Stufe
-    # und damit der **höhere** Roh-Quantilrang. Das ist eine Festlegung, keine
-    # konservative Wahl: Oben wird das Intervall dadurch weiter, unten enger.
-    # In der Stufe lag kein PIT der Lernmenge, die Daten trennen die Enden
-    # nicht. Ob das Intervall reicht, prüft die Abnahme (``picp_ok``).
+    # und damit der **höhere** Roh-Quantilrang. Das ist eine Festlegung für die
+    # Inverse, keine pauschal konservative Wahl: Oben wird das Intervall dadurch
+    # weiter, unten enger. In der Stufe lag kein PIT der Lernmenge, die Daten
+    # trennen die Enden nicht. Ob das Intervall reicht, prüft die Abnahme
+    # (``picp_ok``) einschließlich der absoluten PICP-Untergrenze.
     unique_cdf = np.unique(cdf)
     unique_levels = np.array(
         [levels[np.flatnonzero(cdf == value)[-1]] for value in unique_cdf]
@@ -457,6 +461,8 @@ def assess_candidate(
         # Mehr als das Soll zu fordern verböte jede Korrektur eines zu breiten
         # Rohbands: Wer 100 % abdeckt, muss auf 95 % fallen dürfen.
         and calibrated_picp >= min(raw_picp, TARGET_PICP) - MAX_PICP_DEGRADATION
+        # Die absolute Untergrenze neben dem relativen Vergleich: Eine Kurve
+        # mit 77 % ist auch dann abzuweisen, wenn roh bei 70 % lag.
         and calibrated_picp >= MIN_CALIBRATED_PICP
     )
     raw_brier = holdout_brier(test)
@@ -487,6 +493,7 @@ def assess_candidate(
                 "raw_picp95": raw_picp,
                 "calibrated_picp95": calibrated_picp,
                 "max_picp_degradation_pp": int(MAX_PICP_DEGRADATION * 100),
+                "picp_abs_min": MIN_CALIBRATED_PICP,
                 "min_calibrated_picp95": MIN_CALIBRATED_PICP,
                 "quantiles_in_target_band": not failed_quantiles,
                 # Welche Quantile ihr Band verlassen haben — leer heißt „alle
@@ -522,14 +529,85 @@ def _current_acceptance(spec: Any) -> bool:
     Kandidaten von vor 0.92.0 liegen nach dem Update noch auf der Platte. Sie
     wurden mit falscher Abdeckung geprüft und auf anderen Pfaden gelernt. Der
     erste Lauf danach würde sie sonst aktivieren und seine Belege der neuen
-    Kohorte zuschreiben.
+    Kohorte zuschreiben. Zusätzlich werden die gespeicherten Zahlen gegen die
+    aktuelle Regel nachgerechnet: Ein Artefakt darf ein abgelehntes Gate nicht
+    durch ein nachträglich auf ``True`` gesetztes Flag oder einen ``accepted``-
+    Status freischalten.
     """
     checks = spec.get("validation") if isinstance(spec, dict) else None
-    if not isinstance(checks, dict) or checks.get("holdout_skill_proven") is not True:
+    if not isinstance(checks, dict):
         return False
-    # Auch Kurven, die vor der absoluten Untergrenze abgenommen wurden.
-    coverage = checks.get("calibrated_picp95")
-    return isinstance(coverage, (int, float)) and coverage >= MIN_CALIBRATED_PICP
+    if (
+        checks.get("holdout_skill_proven") is not True
+        or checks.get("picp_release_gate") is not True
+        or checks.get("inner_quantiles_in_band") is not True
+    ):
+        return False
+
+    def number(key: str) -> float | None:
+        value = checks.get(key)
+        if isinstance(value, bool) or not isinstance(value, (int, float)):
+            return None
+        return float(value) if np.isfinite(value) else None
+
+    raw_picp = number("raw_picp95")
+    calibrated_picp = number("calibrated_picp95")
+    skill_upper = number("holdout_skill_upper95")
+    if raw_picp is None or calibrated_picp is None or skill_upper is None:
+        return False
+    if not (0.0 <= raw_picp <= 1.0 and 0.0 <= calibrated_picp <= 1.0):
+        return False
+    if skill_upper >= 0.0:
+        return False
+    # Die Schwellen sind Teil der aktuellen Regel, nicht vom Artefakt
+    # kontrollierbare Werte. Gespeicherte ``picp_abs_min``-Felder dürfen die
+    # Untergrenze weder senken noch erhöhen.
+    if calibrated_picp < MIN_CALIBRATED_PICP:
+        return False
+    # Die Werte werden im Artefakt auf vier Dezimalstellen gerundet. Die kleine
+    # Toleranz verhindert nur einen Rundungsfehler an der Relativgrenze; sie
+    # ändert die fachliche 2-pp-/90-%-Regel nicht.
+    tolerance = 0.00011
+    if calibrated_picp + tolerance < min(raw_picp, TARGET_PICP) - MAX_PICP_DEGRADATION:
+        return False
+
+    # Innere Quantile müssen nicht nur als Boolean behauptet sein: Ihre
+    # kalibrierte Abdeckung liegt in den gespeicherten Tagesblock-Bändern.
+    coverage = checks.get("calibrated_coverage")
+    bands = checks.get("target_bands")
+    if not isinstance(coverage, dict) or not isinstance(bands, dict):
+        return False
+    failed = checks.get("failed_quantiles")
+    if failed is not None and (
+        not isinstance(failed, (list, tuple))
+        or any(level in INNER_QUANTILES for level in failed)
+    ):
+        return False
+    for level in INNER_QUANTILES:
+        key = f"{level:g}"
+        value = coverage.get(key)
+        band = bands.get(key)
+        if (
+            isinstance(value, bool)
+            or not isinstance(value, (int, float))
+            or not np.isfinite(value)
+            or not 0.0 <= float(value) <= 1.0
+            or not isinstance(band, (list, tuple))
+            or len(band) != 2
+            or any(isinstance(edge, bool) for edge in band)
+        ):
+            return False
+        try:
+            lo, hi = (float(band[0]), float(band[1]))
+        except (TypeError, ValueError):
+            return False
+        if (
+            not (np.isfinite(lo) and np.isfinite(hi))
+            or not (0.0 <= lo <= hi <= 1.0)
+            or not (lo - tolerance <= float(value) <= hi + tolerance)
+        ):
+            return False
+    return True
 
 
 def candidate_accepted(candidate: Any) -> bool:

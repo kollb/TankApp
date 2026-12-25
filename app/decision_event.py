@@ -39,7 +39,7 @@ import datetime as dt
 import math
 from typing import Any, Iterable
 
-from .outcomes import threshold_outcome
+from .outcomes import threshold_credit, threshold_outcome
 
 #: Raster, auf dem die Prognosepfade und ihre Fensterminima stehen
 #: (``engine/config.py::Config.step_minutes``).
@@ -47,6 +47,9 @@ GRID_MINUTES = 5
 #: So lange gilt eine Meldung weiter, wenn keine neue kommt
 #: (``engine/config.py::Config.ffill_minutes``).
 CARRY_MINUTES = 30
+#: Dieselben Plausibilitätsgrenzen wie in ``engine.data.normalize_observations``.
+PRICE_MIN_EUR = 0.40
+PRICE_MAX_EUR = 5.00
 #: Signifikanzschwelle θ in ct/L — dieselbe wie in ``pside.THETA_CT``.
 THETA_CT = 1.0
 #: Obergrenze der angenommenen Fahrzeit. Dieselben 45 Minuten, in denen ein
@@ -60,64 +63,136 @@ _UTC = dt.timezone.utc
 _EPOCH = dt.datetime(1970, 1, 1, tzinfo=_UTC)
 
 
+def _as_utc(stamp: dt.datetime) -> dt.datetime:
+    """Absoluter Zeitstempel; naive Ledger-Zeiten wie bisher als UTC lesen."""
+    if stamp.tzinfo is None:
+        stamp = stamp.replace(tzinfo=_UTC)
+    return stamp.astimezone(_UTC)
+
+
 def _grid_ceil(stamp: dt.datetime) -> dt.datetime:
     """Rasterpunkt, ab dem eine Meldung bekannt ist (``engine/data.py``)."""
     step = GRID_MINUTES * 60
-    seconds = (stamp - _EPOCH).total_seconds()
+    seconds = (_as_utc(stamp) - _EPOCH).total_seconds()
     return _EPOCH + dt.timedelta(seconds=math.ceil(seconds / step) * step)
+
+
+def _grid_floor(stamp: dt.datetime) -> dt.datetime:
+    """Letzte Verfügbarkeitsgridstelle vor oder bei ``stamp``."""
+    step = GRID_MINUTES * 60
+    seconds = (_as_utc(stamp) - _EPOCH).total_seconds()
+    return _EPOCH + dt.timedelta(seconds=math.floor(seconds / step) * step)
+
+
+def observation_price(value: Any) -> float | None:
+    """Ein endlicher, plausibler Preis oder ``None`` als Barriere.
+
+    Die Grenzen und die boolesche Ausnahmen entsprechen
+    ``engine.data.normalize_observations``. Numerische Strings und NumPy-Skalare
+    bleiben lesbar; ``True``/``False`` sind keine Fuelpreise.
+    """
+    dtype = getattr(value, "dtype", None)
+    if isinstance(value, bool) or (dtype is not None and str(dtype) == "bool"):
+        return None
+    try:
+        price = float(value)
+    except (TypeError, ValueError):
+        return None
+    if not math.isfinite(price) or not PRICE_MIN_EUR <= price <= PRICE_MAX_EUR:
+        return None
+    return price
 
 
 def _slot_states(
     observations: Iterable[Observation],
 ) -> list[tuple[dt.datetime, dt.datetime, float | None]]:
-    """Letzte Meldung je Rasterpunkt: (Rasterpunkt, Zeitstempel, Preis|None)."""
+    """Letzte Meldung je Verfügbarkeitsgridpunkt.
+
+    Wie in ``engine.data.prepare_series`` gewinnt bei mehreren Meldungen in
+    derselben Gridzelle die letzte Eingabezeile. Ein geschlossener oder
+    ungültiger Datensatz bleibt als ``None``-Zustand erhalten und sperrt den
+    Übertrag des alten Preises. Die Grid-/Statuslogik entspricht dabei dem
+    Rohzustand vor dem Hampel-Filter: Live- und Replay-Settlement lesen die
+    beobachteten Rohpreise; der Hampel-Filter ist eine Trainingsaufbereitung,
+    keine nachträgliche Settlement-Wahrheit.
+    """
     slots: dict[dt.datetime, tuple[dt.datetime, float | None]] = {}
     for stamp, price, is_open in sorted(observations, key=lambda item: item[0]):
-        slots[_grid_ceil(stamp)] = (stamp, price if is_open else None)
+        stamp = _as_utc(stamp)
+        value = observation_price(price) if is_open else None
+        slots[_grid_ceil(stamp)] = (stamp, value)
     return [(slot, stamp, price) for slot, (stamp, price) in sorted(slots.items())]
+
+
+def _price_on_grid(
+    states: list[tuple[dt.datetime, dt.datetime, float | None]], grid: dt.datetime
+) -> float | None:
+    """Frischer offener Preis in genau einem Engine-Gridpunkt."""
+    state: tuple[dt.datetime, float | None] | None = None
+    for slot, stamp, price in states:
+        if slot > grid:
+            break
+        # Auch ``None`` ist ein Zustand: Schließung/ungültiger Preis beendet
+        # den Carry, statt den vorherigen offenen Preis wiederzuactivieren.
+        state = (stamp, price)
+    if state is None:
+        return None
+    stamp, price = state
+    if grid - stamp > dt.timedelta(minutes=CARRY_MINUTES):
+        return None
+    return price
+
+
+def _window_grid(start: dt.datetime, end: dt.datetime) -> list[dt.datetime]:
+    """Gridpunkte innerhalb des inklusiven Fensters ``[start, end]``."""
+    start = _as_utc(start)
+    end = _as_utc(end)
+    if end < start:
+        return []
+    first = _grid_ceil(start)
+    last = _grid_floor(end)
+    if first > last:
+        return []
+    step = dt.timedelta(minutes=GRID_MINUTES)
+    out = []
+    current = first
+    while current <= last:
+        out.append(current)
+        current += step
+    return out
 
 
 def window_minimum(
     observations: Iterable[Observation], start: dt.datetime, end: dt.datetime
 ) -> float | None:
-    """Billigster offener Preis an den Rasterpunkten ``[start, end]``.
+    """Billigster frischer offener Preis an den Gridpunkten ``[start, end]``.
 
-    Dieselbe Abbildung wie in der Engine: Eine Meldung gilt ab dem nächsten
-    Rasterpunkt, und ohne neue Meldung gilt die letzte bis zu
-    ``CARRY_MINUTES`` weiter. Ohne diesen Übertrag fehlte ein Preis, der kurz
-    vor dem Fenster gesetzt wurde und darin noch galt. Eine Schließung beendet
-    den Übertrag. ``None``: kein offener Preis bekannt — nie ein Ersatzwert.
+    Die Gridpunkte sind Verfügbarkeitszeitpunkte, nicht Polling-Zeitpunkte.
+    Ein vor ``start`` liegender frischer Preis wird daher genau dann
+    übernommen, wenn er im Rohzustand von ``engine.data.prepare_series`` an
+    ``start`` noch gilt. Eine Schließung oder ein ungültiger Datensatz
+    unterbricht ihn. Der Fensterendpunkt ist eingeschlossen; später verfügbare
+    Preise zählen nicht. Der kausale Hampel-Filter verändert diese Rohbeobachtung
+    nicht: Er gehört zum Training, nicht zur nachträglichen Abrechnung.
     """
-    carry: tuple[dt.datetime, float | None] | None = None
+    states = _slot_states(observations)
     best: float | None = None
-    for slot, stamp, price in _slot_states(observations):
-        if slot <= start:
-            carry = (stamp, price)
-            continue
-        if slot > end:
-            break
+    for grid in _window_grid(start, end):
+        price = _price_on_grid(states, grid)
         if price is not None and (best is None or price < best):
             best = price
-    if (
-        carry is not None
-        and carry[1] is not None
-        and start - carry[0] <= dt.timedelta(minutes=CARRY_MINUTES)
-        and (best is None or carry[1] < best)
-    ):
-        best = carry[1]
     return best
 
 
 def price_at(observations: Iterable[Observation], when: dt.datetime) -> float | None:
-    """Offener Preis, der zu ``when`` galt — sonst ``None``."""
-    state: tuple[dt.datetime, float | None] | None = None
-    for stamp, price, is_open in sorted(observations, key=lambda item: item[0]):
-        if stamp > when:
-            break
-        state = (stamp, price if is_open else None)
-    if state is None or when - state[0] > dt.timedelta(minutes=CARRY_MINUTES):
-        return None
-    return state[1]
+    """Offener Preis am letzten Gridpunkt vor oder bei ``when``.
+
+    Eine Meldung um 12:03 ist erst um 12:05 verfügbar. Bei einer Ankunft um
+    12:04 wird deshalb der Zustand um 12:00 gelesen; bei 12:05 der neue
+    Zustand. Frische und Schließbarriere sind identisch zu ``window_minimum``.
+    """
+    states = _slot_states(observations)
+    return _price_on_grid(states, _grid_floor(when))
 
 
 def arrival_time(
@@ -230,6 +305,33 @@ def elsewhere_net_eur(
     return (price_now - p_realized) * liters
 
 
+def evaluate_decision_outcome(
+    action: str | None,
+    saving_ct: float,
+    theta_ct: float = THETA_CT,
+) -> float:
+    """Zählanteil des Abrechnungsergebnisses für eine Ersparnis in ct/L.
+
+    ``1.0`` = Win, ``0.5`` = exakt auf der Schwelle θ, ``0.0`` = Loss. Das
+    ist **die eine** Funktion, die sowohl die Verteilungs-P (``pside`` rechnet
+    ``P = mean_m evaluate_decision_outcome(action, saving_m)`` über die
+    Monte-Carlo-Pfade) als auch die Abrechnung (``event_outcome`` auf dem
+    realisierten Pfad) aufruft. ``wait`` und ``refuel_now`` sind exakte
+    Komplemente: ``wait`` zählt ``saving > θ``, ``refuel_now`` zählt
+    ``saving < θ``; an ``saving == θ`` teilen sie sich den halben Treffer.
+
+    Solange beide Seiten dieselbe Funktion lesen, gilt
+    ``P = E[Y | F_t]`` und der Brier-Score ist ein strictly proper scoring
+    rule. Eine eigene Grenzregel an einer der beiden Stellen kippt genau
+    diese Identität (Befund 0.92.1: ±θ als neutrale Zone in der Abrechnung).
+    """
+    if action == "wait":
+        return threshold_credit(saving_ct - theta_ct, 0.0)
+    if action == "refuel_now":
+        return threshold_credit(theta_ct - saving_ct, 0.0)
+    return 0.0
+
+
 def event_outcome(
     action: str | None,
     price_now: float,
@@ -240,25 +342,27 @@ def event_outcome(
     """``(outcome, regret_eur)`` der Aktion — ``None`` für fremde Aktionen.
 
     ``outcome`` ist ``win``/``loss`` und nur exakt auf der Schwelle ``tie``.
-    Eine neutrale Zone gibt es nicht: ``p_besser`` kennt auch keine.
+    Eine neutrale Zone gibt es nicht: ``p_besser`` kennt auch keine. Die
+    Zählregel kommt aus :func:`evaluate_decision_outcome` — derselbe Code wie
+    in der Verteilungs-P.
     """
     snapshot = snapshot or {}
-    theta = THETA_CT / 100.0
     saving = price_now - p_realized
     liters = _number(snapshot.get("liters_assumed")) or 40.0
-    if action == "wait":
-        outcome = threshold_outcome(saving, theta)
-        loss = max(0.0, -saving) * liters
-    elif action == "refuel_now":
-        outcome = threshold_outcome(saving, theta, positive_is_win=False)
-        loss = max(0.0, saving) * liters
-    elif action == "refuel_elsewhere":
+    if action in ("wait", "refuel_now"):
+        credit = evaluate_decision_outcome(action, saving * 100.0, THETA_CT)
+        outcome = "win" if credit == 1.0 else ("tie" if credit == 0.5 else "loss")
+        if action == "wait":
+            loss = max(0.0, -saving) * liters
+        else:
+            loss = max(0.0, saving) * liters
+        return outcome, round(loss, 2) if outcome == "loss" else 0.0
+    if action == "refuel_elsewhere":
         net = elsewhere_net_eur(snapshot, price_now, p_realized)
         outcome = threshold_outcome(net, 0.0)
         loss = max(0.0, -net)
-    else:
-        return None
-    return outcome, round(loss, 2) if outcome == "loss" else 0.0
+        return outcome, round(loss, 2) if outcome == "loss" else 0.0
+    return None
 
 
 def _number(value: Any) -> float | None:

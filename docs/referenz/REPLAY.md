@@ -231,13 +231,17 @@ nachrechnen“), Fortschritt unter `GET /api/v1/jobs`
    (`insufficient_history`). Jetzt werden Archivereignisse vor dem ersten
    Live-Poll je Station als Polls nachgestellt (`app/replay_archive.py`):
    höchstens vier Stunden fortgeschrieben, nur im Polling-Fenster, Live-Daten
-   werden nie ersetzt.
-2. **Zwei Durchgänge je Tag.** Der erste liefert den `raw`-Beleg und den
-   `pit_24h`-Kandidaten aus dem Point-in-Time-Backtest. Ist der Kandidat
-   abgenommen, rechnet derselbe Fold ein zweites Mal mit aktiver Kurve und
-   schreibt einen eigenen Beleg in die Kohorte `pit_24h`. Beide Kohorten
-   werden nie gemischt. `evidence_by_mode` und `calibrated_pass` im Bericht
-   zeigen, wie viele Tage das betraf.
+   werden nie ersetzt. `status` und `fuel` bleiben beim Einlesen erhalten;
+   numerische Preise auf geschlossenen/unbekannten Zeilen und andere Sorten
+   erzeugen keine Archivpreise.
+2. **Ein Fit, optional kalibrierter Zusatzbeweis.** Der erste Durchgang
+   liefert den `raw`-Beleg und den `pit_24h`-Kandidaten aus dem
+   Point-in-Time-Backtest. Ist der Kandidat abgenommen, wird ohne zweiten
+   Refresh, Fit oder Publikations-Commit aus dem vorhandenen Modellartefakt
+   eine flüchtige 24-h-Prognose mit aktiver Kurve erzeugt. Der eigene Beleg
+   landet in der Kohorte `pit_24h`; beide Kohorten werden nie gemischt.
+   `evidence_by_mode` und `calibrated_pass` im Bericht zeigen, wie viele Tage
+   das betraf.
 3. **Übersprungen ist kein Fehler.** Tage ohne tragfähige Historie stehen als
    `insufficient_data` unter `skipped_days`. Echte Fehler tragen Phase,
    Fehlertyp und Codestelle, sichtbar unter „Details und Laufmeldungen“.

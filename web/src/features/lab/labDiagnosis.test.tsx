@@ -157,7 +157,7 @@ describe("AP4 — Gate-Status & Pipeline im Labor", () => {
       <LabDiagnosis stats={stats({ gate_n: 115, release_ready: true })} />,
     ));
     await settle();
-    expect(host.textContent).toContain("Freigegeben · Stichprobe erreicht (115 / 100)");
+    expect(host.textContent).toContain("Statistik freigegeben · Stichprobe erreicht (115 / 100)");
   });
 
   it("zeigt ohne Jobs-Zugriff einen lesbaren Hinweis statt zu schweigen", async () => {

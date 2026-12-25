@@ -66,10 +66,10 @@ from .quantity import QUANTITY_MODES, resolve_quantity
 from .regime_monitor import REGIME_WARNING_CODE, station_blocked, station_warning
 from .pside import (
     THETA_CT,
+    action_p_better,
     expected_net_saving,
     expected_saving,
     expected_window_min_price,
-    p_better,
     p_lohnt,
     window_p_details,
 )
@@ -766,14 +766,17 @@ def _p_besser_value(
     draws: dict[str, Any] | None,
     window_start: str | None,
     anchor: float | None,
+    action: str = "wait",
 ) -> float | None:
-    """F1: Wahrscheinlichkeit aus der bereits auf das Fenster begrenzten Matrix."""
+    """Aktions-P aus der bereits auf das Fenster begrenzten Matrix."""
     if not draws or not window_start or anchor is None:
         return None
     minima = draws.get("minima")
     if not minima:
         return None
-    return p_better(minima, _block_for_window(draws, window_start), anchor, THETA_CT)
+    return action_p_better(
+        minima, _block_for_window(draws, window_start), anchor, action, THETA_CT
+    )
 
 
 def _window_p_value(
@@ -2010,9 +2013,22 @@ def evaluate_decide(
     params: dict[str, Any],
     read: ReadBundle | None = None,
     on_snapshot: Callable[[dict[str, Any], dict[str, Any]], None] | None = None,
+    *,
+    forecast_publication: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
-    """Produktiver Entscheidungspfad; experimentelle Policys bleiben gesperrt."""
-    return _evaluate_decide(live_data, params, read=read, on_snapshot=on_snapshot)
+    """Produktiver Entscheidungspfad; experimentelle Policys bleiben gesperrt.
+
+    ``forecast_publication`` ist ausschließlich für den Replay gedacht: Er
+    liefert eine bereits aus denselben Modellartefakten abgeleitete, flüchtige
+    Prognose. Der produktive Aufruf liest unverändert aus ``publication``.
+    """
+    return _evaluate_decide(
+        live_data,
+        params,
+        read=read,
+        on_snapshot=on_snapshot,
+        forecast_publication=forecast_publication,
+    )
 
 
 def _evaluate_decide(
@@ -2022,6 +2038,7 @@ def _evaluate_decide(
     on_snapshot: Callable[[dict[str, Any], dict[str, Any]], None] | None = None,
     *,
     research_policy: str | None = None,
+    forecast_publication: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Entscheidung rechnen.
 
@@ -2244,7 +2261,11 @@ def _evaluate_decide(
     # Prognosen laden — einmal die Veröffentlichung lesen, damit Draws und
     # Nowcasts aller Stationen für P_besser/P_lohnt/F3-P da sind, ohne je
     # Alternative erneut die Datei zu parsen.
-    bundle = publication(live_data.settings)
+    bundle = (
+        publication(live_data.settings)
+        if forecast_publication is None
+        else forecast_publication
+    )
     forecasts = [
         row
         for row in bundle.get("forecasts", [])
@@ -2660,14 +2681,14 @@ def _evaluate_decide(
     else:
         action_base = table_action
     # Die P, die zum Settlement-Ereignis passt (§5.2, ``decision_event``):
-    # wait → P(min ≤ p−θ), refuel_now → 1 − P(min ≤ p−θ). „Jetzt woanders
-    # tanken“ vergleicht zwei **bekannte** Preise; die Prognose sagt dazu
-    # nichts. Vorher stand hier die P eines Fensters Stunden später, also die
-    # Antwort auf eine Frage, die niemand gestellt hat.
-    if action_base == "wait":
-        p_decision = p_better_own
-    elif action_base == "refuel_now":
-        p_decision = None if p_better_own is None else round(1.0 - p_better_own, 4)
+    # Beide Aktionen werden direkt aus denselben Draw-Credits gezählt. „Jetzt
+    # woanders tanken“ vergleicht zwei **bekannte** Preise; die Prognose sagt
+    # dazu nichts. Vorher stand hier die P eines Fensters Stunden später, also
+    # die Antwort auf eine Frage, die niemand gestellt hat.
+    if action_base in ("wait", "refuel_now"):
+        p_decision = _p_besser_value(
+            rec_draw_view, rec_block_key, anchor, action=action_base
+        )
     else:
         p_decision = None
 

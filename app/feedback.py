@@ -46,6 +46,7 @@ from .decision_event import (
     event_outcome,
     event_station,
     event_window,
+    observation_price,
     price_at,
     shadow_view,
     window_minimum,
@@ -2506,11 +2507,23 @@ def void_fill(settings, fill_id: str, clock=None) -> dict[str, Any] | dict[str, 
 
 
 def _finite_price(value: Any) -> float | None:
+    return observation_price(value)
+
+
+def _status_missing(value: Any) -> bool:
+    """Skalare fehlende Status wie ``engine.data`` als Altbestand lesen."""
+    if value is None:
+        return True
+    if isinstance(value, float):
+        return math.isnan(value)
     try:
-        price = float(value)
-    except (TypeError, ValueError):
-        return None
-    return price if math.isfinite(price) and price >= 0 else None
+        import pandas as pd
+
+        return bool(pd.isna(value))
+    except (ImportError, TypeError, ValueError):
+        # Ein nicht-skalarer Wert ist kein fehlender Status, sondern eine
+        # ungültige Angabe und bleibt eine Barriere.
+        return False
 
 
 def _observations(
@@ -2545,7 +2558,16 @@ def _observations(
         if stamp is None:
             continue
         price = _finite_price(point.get("price"))
-        is_open = point.get("status") == "open" and price is not None
+        # ``engine.data.normalize_observations`` interpretiert fehlende/leer
+        # Status als Altbestand "open". Ein ausdrücklich unbekannter Status
+        # bleibt dagegen eine Barriere und erzeugt keinen Carry.
+        status = point.get("status")
+        # engine.data.normalize_observations fillna("open"): eine fehlende
+        # Statusspalte und NaN sind Altbestand, ein ausdrücklich unbekannter
+        # Status dagegen eine Schließbarriere.
+        status_missing = _status_missing(status)
+        status_text = "" if status_missing else str(status).strip().lower()
+        is_open = status_text in ("", "open") and price is not None
         out.append((stamp, price, is_open))
     return out
 
@@ -2559,12 +2581,12 @@ def _realized_min(
     end: dt.datetime,
     now: dt.datetime,
 ) -> float | None:
-    """Billigster *beobachteter* offener Preis im empfohlenen Fenster.
+    """Billigster frischer offener Preis im empfohlenen Fenster.
 
-    Zeitraum und Raster sind die der Verteilungs-P
-    (``app/decision_event.py::window_minimum``) — ohne Kulanz davor oder
-    danach: Ein Preis nach Fensterende gehört nicht zum versprochenen
-    Ereignis.
+    Zeitraum, Verfügbarkeits-Grid und frischer Carry sind identisch zur
+    Verteilungs-P (``app/decision_event.py::window_minimum``). Ein Preis nach
+    Fensterende gehört nicht zum versprochenen Ereignis; ein frischer Preis
+    vor Fensterbeginn gilt nur nach derselben Engine-Frischigkeitsregel.
     """
     points = _observations(live_data, station_id, city, fuel, start, now)
     return window_minimum(points, start, end) if points else None

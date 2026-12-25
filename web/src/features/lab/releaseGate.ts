@@ -173,3 +173,15 @@ export function buildReleaseChecks(
 export function firstUnmetReleaseCheck(checks: ReleaseCheck[]): ReleaseCheck | null {
   return checks.find((check) => check.passed === false) ?? null;
 }
+
+/**
+ * Nur wenn **jede** Prüfung grün ist. Eine aktive Sperre (z. B. `price_step`)
+ * oder eine nur vorläufige Freigabe (`calibrated_early`) lässt die Checkliste
+ * damit nie vollständig grün werden, auch wenn `release_ready` steht.
+ * Nicht blockierende Hinweise bei anderen Prüfungen bleiben davon unberührt.
+ */
+export function allGreen(checks: ReleaseCheck[]): boolean {
+  return checks.length > 0 && checks.every(
+    (check) => check.passed === true && !(check.id === "release" && check.partial),
+  );
+}

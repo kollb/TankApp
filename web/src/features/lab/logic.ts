@@ -306,6 +306,7 @@ export function gateCountdown(input: {
   target?: number | null;
   estimatedDaysRemaining?: number | null;
   noAdviceCount?: number | null;
+  /** Statistische Freigabe (`release_ready`), nicht die operative Empfehlung. */
   releaseReady?: boolean | null;
 }): GateCountdown {
   const target =
@@ -314,7 +315,7 @@ export function gateCountdown(input: {
       : GATE_TARGET_N;
   if (input.n == null || !Number.isFinite(input.n) || input.n < 0) {
     const text = input.releaseReady === true
-      ? "Freigegeben — Stichprobenstand nicht verfügbar."
+      ? "Statistik freigegeben — Stichprobenstand nicht verfügbar."
       : "Stichprobenstand nicht verfügbar — keine Tagesprognose.";
     return { n: null, target, daysRemaining: null, text, complete: false };
   }
@@ -330,7 +331,7 @@ export function gateCountdown(input: {
   const parts: string[] = [];
   if (complete) {
     parts.push(input.releaseReady === true
-      ? `Freigegeben · Stichprobe erreicht (${n} / ${target})`
+      ? `Statistik freigegeben · Stichprobe erreicht (${n} / ${target})`
       : input.releaseReady === false
         ? `Statistik offen — keine Tagesprognose (${n} / ${target} erreicht)`
         : `Stichprobe erreicht (${n} / ${target}) — Freigabestatus nicht verfügbar; keine Tagesprognose`);

@@ -82,8 +82,15 @@ def expand_events(
     grid = grid[scheduled(grid, cfg)]
     if not len(grid):
         return empty
+    prices = pd.to_numeric(ordered["price"], errors="coerce")
+    if "status" in ordered.columns:
+        # Ein numerischer Preis auf einer geschlossenen/unbekannten Zeile ist
+        # weiterhin eine Barriere. Fehlender oder leerer Status bleibt wie in
+        # ``engine.data`` ein Legacy-open.
+        status = ordered["status"].fillna("open").astype(str).str.strip().str.lower()
+        prices = prices.where(status.isin(("", "open")))
     known = pd.Series(
-        pd.to_numeric(ordered["price"], errors="coerce").to_numpy(dtype=float),
+        prices.to_numpy(dtype=float),
         index=pd.DatetimeIndex(ordered["timestamp"]),
     )
     position = known.index.searchsorted(grid, side="right") - 1
@@ -114,6 +121,10 @@ def archive_polls(
         return pd.DataFrame(columns=COLUMNS), {"error": error or "no_stations"}
     boundary = {}
     labels = {}
+    if not live.empty and "fuel" in live.columns:
+        live = live.loc[
+            live["fuel"].fillna("").astype(str).str.strip().str.lower() == fuel.lower()
+        ]
     if not live.empty:
         grouped = live.groupby(live["station_id"].astype(str), sort=False)
         boundary = grouped["timestamp"].min().to_dict()
@@ -137,13 +148,23 @@ def archive_polls(
     )
     quality = {**quality, "from": start.isoformat(), "to": archive_stop.isoformat()}
     parts = [
-        pd.read_csv(path, usecols=["timestamp", "station_id", "price"])
+        pd.read_csv(
+            path,
+            usecols=lambda col: (
+                col in {"timestamp", "station_id", "price", "status", "fuel"}
+            ),
+        )
         for path in paths
     ]
     parts = [part for part in parts if not part.empty]
     if not parts:
         return pd.DataFrame(columns=COLUMNS), {**quality, "polls": 0, "stations": 0}
     events = pd.concat(parts, ignore_index=True)
+    if "fuel" in events.columns:
+        events = events.loc[
+            events["fuel"].fillna("").astype(str).str.strip().str.lower()
+            == fuel.lower()
+        ].copy()
     events["timestamp"] = pd.to_datetime(
         events["timestamp"], utc=True, format="ISO8601"
     )

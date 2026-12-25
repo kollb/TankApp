@@ -26,7 +26,7 @@ import statistics
 
 # Signifikanzschwelle gegen Rauschen (§4.1: θ = 1 ct/L) — P und Abrechnung
 # lesen denselben Wert.
-from .decision_event import THETA_CT
+from .decision_event import THETA_CT, evaluate_decision_outcome
 from .outcomes import threshold_credit
 from .route import net_economics
 
@@ -61,22 +61,50 @@ def _window_neighbors(
     ]
 
 
-def p_better(minima, block_idx: int, anchor: float, theta_ct: float = THETA_CT):
-    """F1: ``P( min_{t∈Fenster} p(t) ≤ p_jetzt − θ )`` (§4.1).
+def action_p_better(
+    minima,
+    block_idx: int,
+    anchor: float,
+    action: str,
+    theta_ct: float = THETA_CT,
+):
+    """Wahrscheinlichkeit der tatsächlich gewählten Aktion aus denselben Draws.
 
-    Ein Draw auf dem exakten θ-Rand erhält einen halben Treffer (O7), genau
-    wie Settlement, Trefferquote und Brier-Ziel. ``None``, wenn kein
-    gestützter Draw im Fenster liegt.
+    ``wait`` und ``refuel_now`` werden jeweils mit
+    :func:`decision_event.evaluate_decision_outcome` gezählt. Gerade ``now``
+    wird nicht aus einer gerundeten Komplementärzahl abgeleitet: An der θ-Grenze
+    und bei endlichen Draw-Anzahlen bleibt P und Settlement auf derselben
+    Zählregel.
     """
-    if not minima or block_idx is None or anchor is None:
+    if (
+        action not in ("wait", "refuel_now")
+        or not minima
+        or block_idx is None
+        or anchor is None
+    ):
         return None
     column = [row[block_idx] for row in minima if block_idx < len(row)]
     finite = _finite(column)
     if not finite:
         return None
-    theta = theta_ct / 100.0
-    credits = [threshold_credit(anchor - value, theta) for value in finite]
+    credits = [
+        evaluate_decision_outcome(action, (anchor - value) * 100.0, theta_ct)
+        for value in finite
+    ]
     return round(sum(credits) / len(credits), 4)
+
+
+def p_better(minima, block_idx: int, anchor: float, theta_ct: float = THETA_CT):
+    """F1: ``P( min_{t∈Fenster} p(t) ≤ p_jetzt − θ )`` (§4.1).
+
+    Die Wahrscheinlichkeit ist der Mittelwert desselben Zählanteils, den die
+    Abrechnung auf dem realisierten Pfad benutzt
+    (:func:`decision_event.evaluate_decision_outcome`). Ein Draw auf dem
+    exakten θ-Rand erhält einen halben Treffer (O7) — auch dort teilen P und
+    Abrechnung denselben Code. ``None``, wenn kein gestützter Draw im Fenster
+    liegt.
+    """
+    return action_p_better(minima, block_idx, anchor, "wait", theta_ct)
 
 
 def expected_window_min_price(minima, block_idx: int) -> float | None:

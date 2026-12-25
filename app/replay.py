@@ -379,34 +379,47 @@ def decision_scores(
     window_end: Any,
     anchor: float | None,
     truth: pd.Series,
+    *,
+    policy_truth: pd.Series | None = None,
 ) -> dict[str, float | None]:
-    """Ex-post-Fensterminimum und Orakelabstand (ct), keine ausführbare Policy.
+    """Ex-post-Fensterpreis und Orakelabstand (ct), keine Policy-Abnahme.
 
-    Für ``warten`` wird rückblickend das spätere Fensterminimum ausgewählt;
-    dafür braucht man Wissen über die Zukunft. ``jetzt`` erhält den Anker.
-    Auch der Vergleich mit dem Minimum der übergebenen Wahrheit ist ein
-    Orakel. Diese historischen Kennzahlen belegen keinen real erzielbaren
-    Kaufpreis und dürfen nicht als WP2-Policy-Abnahme verwendet werden.
+    Der realisierte Preis wird über ``decision_event.realized_price`` gelesen:
+    Verfügbarkeits-Grid, frischer Carry, Schließbarrieren und das inklusive
+    Fenster sind damit identisch zur Live-Abrechnung. ``policy_truth`` kann
+    zusätzliche Beobachtungen vor dem Ursprung liefern, ohne den Orakelvergleich
+    nach hinten zu erweitern. ``jetzt`` erhält weiterhin den Anker; die
+    historischen Orakelwerte bleiben ausdrücklich keine ausführbare Policy.
     """
+    from .decision_event import realized_price
+
     if anchor is None or truth is None or not len(truth):
         return {"net_benefit_ct": None, "regret_ct": None}
     day = truth.dropna()
     if day.empty:
         return {"net_benefit_ct": None, "regret_ct": None}
     oracle_ct = (float(anchor) - float(day.min())) * 100.0
-    if (
-        action in ("wait", "warten")
-        and window_start is not None
-        and window_end is not None
+    policy_ct = 0.0
+    if action in ("wait", "warten", "refuel_elsewhere") and (
+        window_start is not None and window_end is not None
     ):
         start = utc_time(window_start, BERLIN)
         end = utc_time(window_end, BERLIN)
-        sel = day.loc[(day.index > start) & (day.index <= end)]
-        if sel.empty:
+        source = truth if policy_truth is None else policy_truth
+        if source is None or not len(source):
             return {"net_benefit_ct": None, "regret_ct": None}
-        policy_ct = (float(anchor) - float(sel.min())) * 100.0
-    else:
-        policy_ct = 0.0
+        observations = [
+            (
+                stamp.to_pydatetime(),
+                None if pd.isna(value) else float(value),
+                pd.notna(value),
+            )
+            for stamp, value in source.items()
+        ]
+        realized = realized_price(action, observations, start, end)
+        if realized is None:
+            return {"net_benefit_ct": None, "regret_ct": None}
+        policy_ct = (float(anchor) - realized) * 100.0
     regret = max(oracle_ct - policy_ct, 0.0)
     return {
         "net_benefit_ct": round(policy_ct, 3),
@@ -637,16 +650,137 @@ def _reported_open(status: pd.Series) -> pd.Series:
     return text.isin(("open", ""))
 
 
-def _settlement_truth(dataset: pd.DataFrame, station: str) -> pd.Series:
-    """Beobachtungen einer Station für die nachträgliche Abrechnung.
+def _station_observations(
+    dataset: pd.DataFrame, station: str, *, fuel: str | None = None
+) -> pd.DataFrame:
+    """Rohbestand einer Station, optional auf eine Sorte geschnitten."""
+    selected = dataset.loc[dataset["station_id"] == station].copy()
+    if fuel is not None and "fuel" in selected.columns:
+        selected = selected.loc[
+            selected["fuel"].fillna("").astype(str).str.strip().str.lower()
+            == fuel.lower()
+        ]
+    return selected.sort_values("timestamp", kind="stable")
+
+
+def _settlement_truth(
+    dataset: pd.DataFrame, station: str, *, fuel: str | None = None
+) -> pd.Series:
+    """Rohbeobachtungen einer Station für die nachträgliche Abrechnung.
 
     Nicht offene Meldungen bleiben als ``NaN`` stehen: Sie sind kein Preis,
-    beenden aber die Gültigkeit des vorherigen (``decision_event``).
+    beenden aber die Gültigkeit des vorherigen (``decision_event``). Diese
+    Rohzeitstempel sind bewusst *nicht* auf das Prognose-Raster übertragen;
+    settlement und Forecast-Güte brauchen unterschiedliche Repräsentationen.
     """
-    if "status" not in dataset.columns:
+    selected = _station_observations(dataset, station, fuel=fuel).set_index("timestamp")
+    # engine.data.normalize_observations liest einen fehlenden Status und einen
+    # leeren Status als legacy "open". Nur ein ausdrücklich unbekannter Status
+    # bleibt eine Barriere; ohne die Spalte darf keine ganze Historie verloren
+    # gehen (Live und Replay müssen hier dieselbe Normalisierung lesen).
+    status = (
+        selected["status"]
+        if "status" in selected.columns
+        else pd.Series("open", index=selected.index, dtype="string")
+    )
+    from .decision_event import observation_price
+
+    prices = selected["price"].map(observation_price)
+    return prices.where(_reported_open(status))
+
+
+def _engine_grid_truth(
+    observed: pd.DataFrame,
+    station: str,
+    origin: pd.Timestamp,
+    cfg: Config,
+    *,
+    fuel: str | None = None,
+) -> pd.Series:
+    """Tatsächlich beobachtete Preise auf dem Engine-Verfügbarkeitsgrid.
+
+    ``prepare_series`` bildet einen rohen Poll um ``ceil(Zeitstempel)`` auf sein
+    Grid ab. Wie im Engine-Backtest wird nur ``response_observed`` bewertet:
+    Engine-FFill ist keine neue reale Beobachtung und darf die Quantilgüte nicht
+    künstlich mit zusätzlichem Gewicht versorgen. ``price.where(observed)``
+    behält geschlossene, ungültige und vom Hampel-Filter entfernte Zeilen als
+    NaN-Barrieren; sie werden von ``quantile_scores`` nicht als Truth gezählt.
+    """
+    from engine.data import normalize_observations, prepare_series
+
+    selected = _station_observations(observed, station, fuel=fuel)
+    if selected.empty:
         return pd.Series(dtype=float, index=pd.DatetimeIndex([], tz="UTC"))
-    selected = dataset.loc[dataset["station_id"] == station].set_index("timestamp")
-    return selected["price"].where(_reported_open(selected["status"]))
+    selected = selected.copy()
+    # Ein Replay-Export muss nicht zwingend alle Engine-Metadaten enthalten.
+    # Fehlende Werte werden eindeutig ergänzt, nicht geraten.
+    selected["city"] = (
+        selected["city"].fillna(selected["station_id"])
+        if "city" in selected.columns
+        else selected["station_id"]
+    )
+    selected["station_name"] = (
+        selected["station_name"].fillna(selected["station_id"])
+        if "station_name" in selected.columns
+        else selected["station_id"]
+    )
+    selected["fuel"] = (
+        selected["fuel"].fillna(fuel or "E10")
+        if "fuel" in selected.columns
+        else fuel or "E10"
+    )
+    selected["source"] = (
+        selected["source"].fillna("history")
+        if "source" in selected.columns
+        else "history"
+    )
+    normalized, _ = normalize_observations(selected, cfg)
+    parts: list[pd.Series] = []
+    for series in prepare_series(normalized, cfg):
+        if str(series.station_id) != str(station):
+            continue
+        frame = series.frame
+        # response_observed markiert die Gridzelle einer echten Meldung,
+        # observed zusätzlich einen gültigen offenen Preis nach Hampel.
+        values = frame["price"].where(frame["observed"])
+        # Die Gridzelle allein ist kein Cutoff: Eine Meldung um 09:59 wäre
+        # zwar erst um 10:00 sichtbar, gehört bei einem 10:00-Origin aber
+        # noch zur strikt vergangenen Trainingsinput-Seite. ``observed_at``
+        # behält den rohen Poll-Zeitstempel und verhindert diesen Cutoff-Leak.
+        response = frame["response_observed"] & (frame["observed_at"] >= origin)
+        parts.append(values.loc[response])
+    if not parts:
+        return pd.Series(dtype=float, index=pd.DatetimeIndex([], tz="UTC"))
+    truth = pd.concat(parts).sort_index(kind="stable")
+    truth = truth.loc[~truth.index.duplicated(keep="last")]
+    return truth.loc[truth.index >= origin]
+
+
+def _replay_truth(
+    observed: pd.DataFrame,
+    stations: list[str],
+    origin: pd.Timestamp,
+    *,
+    cfg: Config | None = None,
+    fuel: str | None = None,
+) -> tuple[dict[str, pd.Series], dict[str, pd.Series]]:
+    """Getrennte Truth-Repräsentationen für Prognosegüte und Settlement.
+
+    ``truth_by_station`` enthält ab dem Ursprung nur reale Beobachtungen auf dem
+    Engine-Grid (mit NaN-Barrieren). ``settlement_truth`` behält den vollständigen
+    Rohbestand, damit ein frischer Preis vor dem Ursprung Carry und Schließbarrieren
+    korrekt liefern kann. Keine der beiden Mapping verwendet später verfügbare
+    Preise als Trainingsinput.
+    """
+    cfg = cfg or Config()
+    truth_by_station: dict[str, pd.Series] = {}
+    settlement_truth: dict[str, pd.Series] = {}
+    for station in stations:
+        settlement_truth[station] = _settlement_truth(observed, station, fuel=fuel)
+        truth_by_station[station] = _engine_grid_truth(
+            observed, station, origin, cfg, fuel=fuel
+        )
+    return truth_by_station, settlement_truth
 
 
 def fold_evidence(
@@ -654,7 +788,7 @@ def fold_evidence(
     origin: pd.Timestamp,
     truth_by_station: dict[str, pd.Series],
     *,
-    observed_through: pd.Timestamp | None,
+    observed_through: pd.Timestamp | dict[str, pd.Timestamp] | None,
 ) -> dict[str, Any]:
     """Tagesbeweis aus dem Ledger-Snapshot + historischer Realisierung.
 
@@ -708,7 +842,7 @@ def fold_evidence(
 def _settle_observed(
     snapshot: dict[str, Any],
     truth_by_station: dict[str, pd.Series],
-    observed_through: pd.Timestamp | None,
+    observed_through: pd.Timestamp | dict[str, pd.Timestamp] | None,
 ) -> dict[str, Any]:
     """Abrechnung eines Snapshots gegen die Historie — oder ``{"reason": …}``."""
     from .decision_event import (
@@ -736,7 +870,14 @@ def _settle_observed(
     # sonst kann ein späterer Preis fehlen und die Gate-Evidenz verzerrt sein.
     # Der letzte Zeitstempel ist nur eine konservative Untergrenze der
     # Datenreichweite, kein Beweis für Lückenfreiheit einzelner Stationen.
-    if observed_through is None or pd.isna(observed_through) or observed_through < end:
+    # Im produktiven Replay kommt ein Mapping je Station; ein späterer Export
+    # einer anderen Station darf das eigene Fenster nicht verlängern.
+    covered_through = (
+        observed_through.get(station_id)
+        if isinstance(observed_through, dict)
+        else observed_through
+    )
+    if covered_through is None or pd.isna(covered_through) or covered_through < end:
         return {"reason": "incomplete_settlement_window"}
     near = truth.loc[
         (truth.index >= start - pd.Timedelta(hours=1)) & (truth.index <= end)
@@ -797,12 +938,13 @@ def run_fold(
     Kette wird im Fold vermerkt (``error``), nicht verschluckt. Ein Tag ohne
     Trainingsbasis ist kein Fehler, sondern ``skip_reason``.
 
-    ``calibrated_pass`` fährt die Kette am selben Ursprung ein zweites Mal
-    (nur wenn der erste Durchgang einen abgenommenen B2-Kandidaten erzeugt
-    hat). Live stammt die Kurve aus dem *vorigen* Lauf; ein einzelner Fold hat
-    keinen Vorgänger und bliebe deshalb für immer ``raw``. Der Kandidat
-    entsteht im Backtest ausschließlich aus Daten vor dem Ursprung — der
-    zweite Durchgang sieht also nichts, was live unbekannt gewesen wäre.
+    ``calibrated_pass`` wertet zusätzlich den im Backtest vor dem Ursprung
+    abgenommenen B2-Kandidaten aus. Dabei wird derselbe erste Refresh und
+    dieselbe Veröffentlichung wiederverwendet: Die 24-h-Prognose wird aus dem
+    vorhandenen Modellartefakt mit der neuen Kurve neu projiziert, aber es
+    gibt keinen zweiten Fit und keinen zweiten Publikations-Commit. Live
+    stammt die Kurve aus dem *vorigen* Lauf; der Replay-Beweis simuliert genau
+    diese Kurvenüberlagerung ohne neue Daten oder einen neuen Modellstand.
 
     ``later_decisions`` sind weitere Entscheidungszeitpunkte desselben Tages.
     Sie nutzen die Veröffentlichung vom ``origin`` und den Preis, der zu ihrer
@@ -819,13 +961,22 @@ def run_fold(
         dataset["timestamp"] = pd.to_datetime(dataset["timestamp"], utc=True)
         dataset = dataset.sort_values("timestamp", kind="stable")
     dataset, _ = dedupe_dataset(dataset)
-    # Meldungen ohne Preis (Station geschlossen) beenden die Gültigkeit des
-    # letzten Preises: in der Abrechnung und beim Preis „jetzt“. Das Training
-    # kennt sie nicht.
+    # NaN-/Statusmeldungen sind Beobachtungen und barrieren den Carry. Sie
+    # dürfen weder im Refresh noch in der History-CSV verloren gehen: Ein
+    # numerischer Preis auf einer geschlossenen Zeile ist in der Engine ebenso
+    # wie ein NaN kein Preis, aber eben eine ausdrückliche Schließbarriere.
+    # Für Stationsauswahl und die grobe Qualitätsanzeige verwenden wir weiterhin
+    # nur numerische Preise; das Training erhält den vollständigen Bestand der
+    # angeforderten Sorte. Ohne Fuel-Spalte bleibt der Legacy-Bestand lesbar.
     observed = dataset
-    dataset = dataset.loc[dataset["price"].notna()]
+    if "fuel" in observed.columns:
+        observed = observed.loc[
+            observed["fuel"].fillna("").astype(str).str.strip().str.lower()
+            == fuel.lower()
+        ].copy()
+    dataset = observed.loc[observed["price"].notna()]
     before = dataset.loc[dataset["timestamp"] < origin]
-    after = dataset.loc[dataset["timestamp"] >= origin]
+    training_before = observed.loc[observed["timestamp"] < origin]
     stations = sorted(before["station_id"].unique())
     origin_str = origin.isoformat()
     local_origin = origin.tz_convert(cfg.timezone)
@@ -852,18 +1003,22 @@ def run_fold(
     )
     phase = "prepare"
     try:
-        if before.empty:
+        if before.empty or training_before.empty:
             raise ReplayDaySkipped("insufficient_data", "keine Preise vor dem Ursprung")
         settings = settings_factory(workdir)
         # Der Live-Refresh kennt ebenfalls nur ``model_days`` Historie. Ohne
-        # diesen Schnitt wüchse die Fold-CSV mit jedem Tag des Laufs.
-        before = before.loc[
-            before["timestamp"]
+        # diesen Schnitt wüchse die Fold-CSV mit jedem Tag des Laufs. Der
+        # Schnitt geschieht auf dem vollständigen Beobachtungsbestand; ein
+        # numerischer Schnitt würde NaN- und Statusbarrieren wieder entfernen.
+        training_before = training_before.loc[
+            training_before["timestamp"]
             >= origin - pd.Timedelta(days=int(settings.model_days) + 1)
         ]
         history_csv = workdir / "history.csv"
-        hist_cols = [c for c in before.columns if c != "status"]
-        before[hist_cols].to_csv(history_csv, index=False)
+        # ``status`` ist Teil des Observations-Schemas. Ohne diese Spalte würde
+        # normalize_observations einen numerischen closed-Preis als Legacy-open
+        # lesen und die Schließbarriere still in einen Trainingspreis verwandeln.
+        training_before.to_csv(history_csv, index=False)
         # Ein Replay ist pro Kraftstoff isoliert. Die laufende App kann
         # mehrere Modell-Fuels konfiguriert haben, die Fold-CSV enthält aber
         # nur den vom Replay exportierten Fuel.
@@ -880,7 +1035,7 @@ def run_fold(
             refresh_result = refresh(
                 settings,
                 now=origin,
-                offline_dataset=before,
+                offline_dataset=training_before,
                 offline_history_csv=history_csv,
                 offline_config=cfg,
                 **(
@@ -898,7 +1053,7 @@ def run_fold(
                     else "invalid_result"
                 )
                 if detail in SKIP_REFRESH_CODES:
-                    days = usable_history_days(before, origin, cfg)
+                    days = usable_history_days(training_before, origin, cfg)
                     raise ReplayDaySkipped(
                         SKIP_REFRESH_CODES[detail],
                         f"{days} Tage Historie im {cfg.train_days}-Tage-Fenster "
@@ -926,16 +1081,9 @@ def run_fold(
             if str(row.get("fuel") or "").lower() == fuel.lower()
         ]
 
-        truth_by_station: dict[str, pd.Series] = {}
-        settlement_truth: dict[str, pd.Series] = {}
-        for station in stations:
-            part = after.loc[after["station_id"] == station].set_index("timestamp")
-            truth_by_station[station] = part["price"].astype(float)
-            # Settlement benutzt wie live nur offene Beobachtungen. Ein Preis
-            # von kurz vor dem Fenster gilt darin weiter, deshalb reicht der
-            # Bestand hinter den Ursprung zurück. Diese Werte fließen
-            # ausschließlich in die nachträgliche Abrechnung.
-            settlement_truth[station] = _settlement_truth(observed, station)
+        truth_by_station, settlement_truth = _replay_truth(
+            observed, stations, origin, cfg=cfg, fuel=fuel
+        )
         per_station_scores: list[tuple[str, dict[str, Any]]] = []
         for row in published.get("forecasts", []):
             if str(row.get("fuel") or "").lower() != fuel:
@@ -967,7 +1115,9 @@ def run_fold(
                 publication=published,
                 params=dict(params or DECISION_PARAMS),
                 origin=origin,
-                dataset=dataset,
+                # Auch hier bleiben NaN-/Statusmeldungen als Barrieren erhalten;
+                # nur so erkennt die kausale Ausführung einen veralteten Anker.
+                dataset=observed,
                 fuel=fuel,
             )
             return fold
@@ -1013,16 +1163,55 @@ def run_fold(
                 [s["sharpness95_ct"] for s in per_station_scores]
             )
 
-        truth = truth_by_station.get(best_id)
+        # Die Regret-/Nutzenscore ist eine historische Orakelmetrik, aber auch
+        # sie muss dieselbe Station und denselben Ereigniszeitpunkt lesen wie
+        # das Settlement. Bei „woanders“ ist das die Alternative und die
+        # berechnete Ankunft, nicht das empfohlene Wartefenster der Ausgangs-
+        # station. Die Prognosegüte bleibt bewusst bei `best_id`.
+        from .decision_event import event_station, event_window, shadow_view
+        from app.feedback import _finite_price, _parse_ts
+
+        score_snapshot = snapshot if isinstance(snapshot, dict) else {}
+        # Auch eine Grauzone ist im Ledger noch ``no_advice``. Für den
+        # Schatten-Score ist aber ``shadow_view`` die scorebare ``wait``-Frage;
+        # ohne diese Umwandlung würde decision_scores fälschlich 0 ct liefern.
+        score_event = shadow_view(score_snapshot) or score_snapshot
+        score_station = event_station(score_event) or best_id
+        # Die numerische Score muss exakt dasselbe Ereignis lesen wie das
+        # Settlement. Bei gesperrter Anzeige ist `primary.action` no_advice,
+        # während der Snapshot bewusst die Tabellenaktion im Shadow misst.
+        # Deshalb dürfen weder Aktion noch Anker/Fenster aus der Anzeige
+        # stammen, wenn ein Snapshot vorhanden ist.
+        score_action = score_event.get("action") or fold.action
+        score_window = (
+            {
+                "start": score_event.get("window_start"),
+                "end": score_event.get("window_end"),
+            }
+            if score_event
+            else window
+        )
+        if score_action == "refuel_elsewhere":
+            arrival = event_window(score_event, _parse_ts)
+            score_window = (
+                {"start": arrival[0].isoformat(), "end": arrival[1].isoformat()}
+                if arrival is not None
+                else {}
+            )
+        score_anchor = (
+            _finite_price(score_event.get("price_now")) if score_event else anchor
+        )
+        truth = truth_by_station.get(score_station)
         anchor_ts = origin
-        if truth is not None and anchor is not None:
-            realized = truth.loc[truth.index > anchor_ts].dropna()
+        if truth is not None and score_anchor is not None:
+            oracle = truth.loc[truth.index > anchor_ts].dropna()
             decision_result = decision_scores(
-                fold.action,
-                window.get("start"),
-                window.get("end"),
-                float(anchor),
-                realized,
+                score_action,
+                score_window.get("start"),
+                score_window.get("end"),
+                float(score_anchor),
+                oracle,
+                policy_truth=settlement_truth.get(score_station),
             )
             fold.net_benefit_ct = decision_result["net_benefit_ct"]
             fold.regret_ct = decision_result["regret_ct"]
@@ -1035,7 +1224,14 @@ def run_fold(
         store = load_store(settings)
         # A21-B5.4: Der Tagesbeweis wird **vor** der Bewertung des Gates
         # abgeleitet — er beschreibt den Snapshot, nicht das Verdict.
-        observed_through = dataset["timestamp"].max()
+        # Auch die letzte Schließ-/Fehlpreis-Meldung gehört zur Datenreichweite:
+        # Sie ist eine Barrier, kein Preis, und darf das Fenster nicht künstlich
+        # als unvollständig erscheinen lassen.
+        observed_through = (
+            observed.groupby("station_id")["timestamp"].max().to_dict()
+            if not observed.empty
+            else {}
+        )
         fold.evidence = fold_evidence(
             snapshot, origin, settlement_truth, observed_through=observed_through
         )
@@ -1048,13 +1244,19 @@ def run_fold(
         fold.gate_legacy_calibrated = legacy.get("calibrated")
         fold.gate_legacy_n = legacy.get("gate_n")
 
-        def evidence_at(when: pd.Timestamp) -> dict[str, Any]:
+        def evidence_at(
+            when: pd.Timestamp, *, forecast_publication: dict[str, Any] | None = None
+        ) -> dict[str, Any]:
             # Eigenes Tagebuch je Zeitpunkt: Sonst schluckte die Kollapsregel
             # eine wiederholte Ablehnung, und die Hysterese koppelte
             # Entscheidungen, die Stunden auseinanderliegen.
             shutil.rmtree(settings.runtime / "feedback", ignore_errors=True)
             _, taken = _decide_at(
-                settings, query_at(when), when, dict(params or DECISION_PARAMS)
+                settings,
+                query_at(when),
+                when,
+                dict(params or DECISION_PARAMS),
+                forecast_publication=forecast_publication,
             )
             return fold_evidence(
                 taken, when, settlement_truth, observed_through=observed_through
@@ -1073,11 +1275,13 @@ def run_fold(
         # Scheitert nur dieser Zusatz, bleibt der rohe Tagesbeweis gültig.
         try:
             fold.calibration_note, calibrated = _calibrated_evidence(
-                run_refresh=run_refresh,
                 published=published,
                 evidence_at=evidence_at,
                 times=(origin, *later_decisions),
                 fuel=fuel,
+                settings=settings,
+                origin=origin,
+                cfg=cfg,
             )
             if calibrated:
                 fold.evidence_calibrated, *fold.later_evidence_calibrated = calibrated
@@ -1102,6 +1306,10 @@ def _last_prices(
     keine Empfehlung für sie.
     """
     known = dataset.loc[dataset["timestamp"] < when]
+    if "fuel" in known.columns:
+        known = known.loc[
+            known["fuel"].fillna("").astype(str).str.strip().str.lower() == fuel.lower()
+        ]
     newest = known.drop_duplicates("station_id", keep="last").set_index("station_id")
     rows = []
     for station in stations:
@@ -1123,9 +1331,18 @@ def _last_prices(
 
 
 def _decide_at(
-    settings, query: Callable[..., list], when: pd.Timestamp, params: dict[str, Any]
+    settings,
+    query: Callable[..., list],
+    when: pd.Timestamp,
+    params: dict[str, Any],
+    *,
+    forecast_publication: dict[str, Any] | None = None,
 ) -> tuple[dict[str, Any], dict[str, Any] | None]:
-    """Produktionsentscheidung zum Zeitpunkt ``when`` samt Ledger-Snapshot."""
+    """Produktionsentscheidung zum Zeitpunkt ``when`` samt Ledger-Snapshot.
+
+    Ein optionales ``forecast_publication`` ist ein flüchtiger Replay-Stand.
+    Es ändert weder die Produktions-API noch eine Datei auf dem Laufzeitmedium.
+    """
     from app.data import LiveData
     from app.decide import evaluate_decide
 
@@ -1139,6 +1356,7 @@ def _decide_at(
         on_snapshot=lambda _store, ep: captured.update(
             snapshot=(ep or {}).get("last_snapshot") or captured.get("snapshot")
         ),
+        forecast_publication=forecast_publication,
     )
     return decision, captured.get("snapshot")
 
@@ -1157,17 +1375,192 @@ def _guarded(
         }
 
 
+def _calibrated_publication(
+    *,
+    settings,
+    published: dict[str, Any],
+    origin: pd.Timestamp,
+    cfg: Config,
+    fuel: str,
+) -> dict[str, Any] | None:
+    """Leitet ``pit_24h`` aus dem *ersten* Refresh ab, ohne ihn zu wiederholen.
+
+    Der erste Lauf schreibt genau ein Modellartefakt und eine Veröffentlichung.
+    Für den kalibrierten Replay-Beweis lesen wir dieses Artefakt und ersetzen
+    nur die 24-h-Prognose durch ``predict`` mit der eben abgenommenen Kurve.
+    Es gibt weder einen neuen Fit noch einen neuen Publikations-Commit. Die
+    flüchtige Bundle ist bewusst kein Ersatz für die productive Veröffentlichung:
+    Sie wird nur an die Entscheidung des Replays übergeben.
+
+    Die Provenienz wird vor jeder kurvenüberlagerten Prognose geprüft. Ein
+    fremdes Modell, ein anderer Origin oder ein anderer Fit wird nicht still
+    durch die Kurve „korrigiert“; stattdessen scheitert der Zusatzdurchgang und
+    der rohe Tagesbeweis bleibt gültig.
+    """
+    from app.data import read_json
+    from app.model_jobs import _draws, _records
+    from app.refresh import (
+        active_regime_monitor,
+        calibration_fingerprint,
+        calibration_regime_blackout,
+        calibration_regime_warning,
+        publication_regime_warning,
+    )
+    from app.regime_monitor import station_blocked
+    from engine.calibration import (
+        calibration_active,
+        calibration_envelope,
+        candidate_accepted,
+    )
+    from engine.models import predict, with_calibration
+
+    model_name = published.get("model_file")
+    if not isinstance(model_name, str) or not model_name:
+        return None
+    artifact = read_json(Path(settings.runtime) / "engine" / model_name)
+    if not isinstance(artifact, dict) or not isinstance(artifact.get("models"), list):
+        return None
+    models_by_identity: dict[tuple[str, str, str], dict[str, Any]] = {}
+    for model in artifact["models"]:
+        if not isinstance(model, dict):
+            continue
+        key = (
+            str(model.get("city") or ""),
+            str(model.get("station_id") or ""),
+            str(model.get("fuel") or "").lower(),
+        )
+        if all(key):
+            models_by_identity[key] = model
+
+    rows = list(published.get("forecasts") or [])
+    calibrated_rows = list(rows)
+    changed = False
+    model_kind = str(getattr(settings, "model_kind", "profile_ar2"))
+    shared = bool(getattr(settings, "shared_draws", True))
+    day_pair = bool(getattr(settings, "day_pair", True))
+    regime_warning = calibration_regime_warning(
+        origin, cfg, fuel
+    ) or publication_regime_warning(published)
+    activation_blocked = calibration_regime_blackout(origin, cfg, fuel)
+    monitor_blocked = active_regime_monitor(published, origin)
+
+    for index, row in enumerate(rows):
+        if not isinstance(row, dict) or row.get("retained_previous"):
+            continue
+        if str(row.get("fuel") or "").lower() != fuel.lower():
+            continue
+        candidate = row.get("calibration_candidate")
+        if not candidate_accepted(candidate):
+            continue
+        # Der Kandidat darf nur Daten vor dem aktuellen Fit-Ursprung enthalten.
+        # `end_local` ist sonst nur Provenienz-Deko und ein späterer Kandidat
+        # könnte still einen Look-ahead in die flüchtige Prognose bringen.
+        try:
+            candidate_end = pd.Timestamp(candidate.get("end_local"))
+            if pd.isna(candidate_end) or candidate_end.tzinfo is None:
+                raise ValueError("missing candidate cutoff")
+            if candidate_end.tz_convert("UTC") > origin.tz_convert("UTC"):
+                raise ValueError("future candidate cutoff")
+        except (TypeError, ValueError):
+            raise ValueError("calibrated_candidate_cutoff_mismatch") from None
+        key = (
+            str(row.get("city") or ""),
+            str(row.get("station_id") or ""),
+            str(row.get("fuel") or "").lower(),
+        )
+        model = models_by_identity.get(key)
+        if model is None:
+            continue
+        # Genau dasselbe Modell und derselbe Datencutoff wie in der ersten
+        # Veröffentlichung. ``model_id`` ist zusätzlich als Fit-Fingerprint
+        # vorhanden; Origin und Training-End sind die starke Cutoff-Prüfung.
+        try:
+            same_origin = pd.Timestamp(model.get("origin")) == pd.Timestamp(origin)
+            same_training_end = pd.Timestamp(
+                model.get("training_end_exclusive")
+            ) == pd.Timestamp(origin)
+            same_row_origin = pd.Timestamp(row.get("origin")) == pd.Timestamp(origin)
+        except (TypeError, ValueError):
+            same_origin = same_training_end = same_row_origin = False
+        if not (same_origin and same_training_end and same_row_origin):
+            raise ValueError("calibrated_model_cutoff_mismatch")
+        if row.get("model_id") and row.get("model_id") != model.get("model_id"):
+            raise ValueError("calibrated_model_identity_mismatch")
+        # Ein bestätigter Regimebruch darf weder einen alten Fit mit neuer
+        # Kurve noch eine un-alignierte Kurve freigeben. Das entspricht der
+        # Sperre in ``ModelTaskPool._run`` und verhindert eine Schein-Provenienz.
+        if (
+            monitor_blocked
+            or station_blocked(model)
+            or any(
+                entry.get("confirmed") and not entry.get("aligned")
+                for entry in model.get("regime_alignment") or []
+            )
+        ):
+            continue
+        envelope = calibration_envelope(
+            candidate,
+            enabled=bool(getattr(settings, "calibration", True)),
+            model_kind=model_kind,
+            shared_draws=shared,
+            day_pair=day_pair,
+            activation_blocked=activation_blocked,
+            regime_warning=regime_warning,
+        )
+        if not calibration_active(envelope):
+            continue
+        calibrated_model = with_calibration(model, envelope)
+        diagnostics: dict[str, Any] = {}
+        frame, paths = predict(
+            calibrated_model,
+            hours=24,
+            return_paths=True,
+            shared_draws=shared,
+            day_pair=day_pair,
+            kind=model_kind,
+            diagnostics=diagnostics,
+        )
+        calibrated_row = dict(row)
+        calibrated_row.update(
+            {
+                "points": _records(frame),
+                "draws_24h": _draws(
+                    frame.index,
+                    paths,
+                    cfg,
+                    shared=shared,
+                    sliding=True,
+                ),
+                "pava_pool_stats": diagnostics.get("pava_pool_stats"),
+                "calibration": envelope,
+                "calibrated": True,
+                "calibration_status": envelope.get("status"),
+                "calibration_fingerprint": calibration_fingerprint(envelope),
+            }
+        )
+        calibrated_rows[index] = calibrated_row
+        changed = True
+
+    if not changed:
+        return None
+    return {**published, "forecasts": calibrated_rows}
+
+
 def _calibrated_evidence(
     *,
-    run_refresh: Callable[[], None],
     published: dict[str, Any],
-    evidence_at: Callable[[pd.Timestamp], dict[str, Any]],
+    evidence_at: Callable[..., dict[str, Any]],
     times: tuple[pd.Timestamp, ...],
     fuel: str,
+    settings,
+    origin: pd.Timestamp,
+    cfg: Config,
 ) -> tuple[str, list[dict[str, Any]]]:
-    """Zweiter Durchgang mit der eben abgenommenen Kurve → Kohorte ``pit_24h``.
+    """Kalibrierter Zusatzbeweis aus dem einmaligen Refresh des Folds.
 
-    Rückgabe ``(note, evidence)``. Trägt die gewählte Station zu einem
+    Der Kandidat kommt aus dem Backtest vor dem Ursprung. Er wird auf denselben
+    Modellartefakt und denselben Cutoff angewendet; es gibt keinen zweiten Refresh
+    und keine zweite Veröffentlichung. Trägt die gewählte Station zu einem
     Zeitpunkt keine aktive Kurve, gibt es dort keinen zweiten Beweis: Er wäre
     ein Duplikat des rohen.
     """
@@ -1179,9 +1572,21 @@ def _calibrated_evidence(
         if str(row.get("fuel") or "").lower() == fuel.lower()
     ):
         return "no_accepted_candidate", []
-    run_refresh()
-    rows = [evidence_at(times[0])]
-    rows += [_guarded(evidence_at, when) for when in times[1:]]
+    calibrated_publication = _calibrated_publication(
+        settings=settings,
+        published=published,
+        origin=origin,
+        cfg=cfg,
+        fuel=fuel,
+    )
+    if calibrated_publication is None:
+        return "station_not_calibrated", []
+
+    def calibrated_at(when: pd.Timestamp) -> dict[str, Any]:
+        return evidence_at(when, forecast_publication=calibrated_publication)
+
+    rows = [calibrated_at(times[0])]
+    rows += [_guarded(calibrated_at, when) for when in times[1:]]
     kept = [row for row in rows if row.get("calibration_mode") == "pit_24h"]
     # Gescheiterte Zeitpunkte tragen keinen Beleg, stehen aber im Laufbericht.
     failed = [row for row in rows if row.get("reason") == "decision_error"]

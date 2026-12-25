@@ -634,6 +634,8 @@ export interface SelectionStation {
   brand?: string;
   coverage?: number | null;
   delta_ct: number | null;
+  /** Separater EW-Punktschätzer für Regime/Ranking; kein EW-KI. */
+  delta_ew_ct?: number | null;
   ci_lo: number | null;
   ci_hi: number | null;
   p_value?: number | null;

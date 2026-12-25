@@ -2057,6 +2057,141 @@ def model_identity(model: dict) -> dict:
     }
 
 
+def _law_rise_mask(
+    frame: pd.DataFrame,
+    index: pd.DatetimeIndex,
+    cfg: Config,
+    *,
+    diag_price=None,
+) -> tuple[
+    np.ndarray,
+    pd.DatetimeIndex,
+    np.ndarray,
+    np.ndarray,
+    pd.DatetimeIndex,
+    pd.DatetimeIndex,
+]:
+    """Gemeinsame 12-Uhr-Maske für Fit und Offline-Diagnose.
+
+    Die Rückgabe enthält die unregelmäßigen Intervalle sowie die Endpunkte und
+    Rohwerte, damit die Diagnose dieselben Ereignisse auch als Tabelle ausgeben
+    kann. ``index`` ist das Verfügbarkeitsraster; ``observed_at`` bleibt der
+    tatsächliche Poll-Zeitpunkt.
+    """
+    index = pd.DatetimeIndex(index)
+    if index.tz is None:
+        index = index.tz_localize(cfg.timezone)
+    local_index = index.tz_convert(cfg.timezone)
+    local_norm = local_index.normalize()
+    if diag_price is None:
+        diag_price = (
+            frame["price_raw"] if "price_raw" in frame.columns else frame["price"]
+        )
+    price_values = np.asarray(diag_price, dtype=float)
+    finite = np.isfinite(price_values)
+    if "observed_at" in frame.columns:
+        observed_at = pd.DatetimeIndex(
+            pd.to_datetime(frame["observed_at"], utc=True, errors="coerce")
+        )
+    else:
+        observed_at = pd.DatetimeIndex([pd.NaT] * len(index))
+    if len(index) <= 1:
+        empty = np.asarray([], dtype=bool)
+        return (
+            empty,
+            local_norm[:0],
+            empty,
+            price_values,
+            index[:0],
+            observed_at[:0],
+        )
+    both_finite = finite[1:] & finite[:-1]
+    risen = price_values[1:] > price_values[:-1] + 0.01
+    # Verfügbarkeit ist ceil, nicht der Poll-Zeitpunkt. Ein Intervall darf nur
+    # dann als 12-Uhr-Sprung gelten, wenn beide tatsächlichen Poll-Zeiten
+    # plausibel und geordnet sind.
+    candidate = both_finite & risen
+    valid_times = (
+        observed_at[:-1].notna()
+        & observed_at[1:].notna()
+        & (observed_at[:-1] <= index[:-1])
+        & (observed_at[1:] <= index[1:])
+        & (observed_at[:-1] <= observed_at[1:])
+    )
+    if (candidate & ~valid_times).any():
+        raise ValueError("12-Uhr-Diagnose: ungültige Beobachtungszeit")
+    # Wanduhr-Mittag statt normalize()+12h: Auch an 23-/25-Stunden-Tagen liegt
+    # die erlaubte Grenze wirklich bei lokaler 12:00 Uhr.
+    noon = wall_clock_hour(local_index[1:]).tz_convert(index.tz)
+    law = law_since_utc(cfg).tz_convert(index.tz)
+    after_law = noon >= law
+    spans_noon = (observed_at[:-1] < noon) & (noon <= observed_at[1:])
+    irregular = np.asarray(candidate & after_law & ~spans_noon)
+    return (
+        irregular,
+        local_norm[1:],
+        both_finite,
+        price_values,
+        index[1:],
+        observed_at[1:],
+    )
+
+
+def law_rise_diagnostic(
+    frame: pd.DataFrame,
+    index: pd.DatetimeIndex,
+    cfg: Config,
+    *,
+    diag_price=None,
+) -> dict:
+    """Zähler und 14-Tage-Profil mit exakt der Fit-Definition."""
+    irregular, local_days, observed, *_ = _law_rise_mask(
+        frame, index, cfg, diag_price=diag_price
+    )
+    return {
+        "law_rise_outside_noon": int(irregular.sum()),
+        "law_rise_profile": law_rise_profile(local_days, irregular, observed),
+    }
+
+
+def law_rise_events(
+    frame: pd.DataFrame,
+    index: pd.DatetimeIndex,
+    cfg: Config,
+    *,
+    diag_price=None,
+) -> list[dict]:
+    """Einzelne unregelmäßige Anstiege für die read-only History-Diagnose."""
+    (
+        irregular,
+        _local_days,
+        _observed,
+        price_values,
+        end_index,
+        observed_at,
+    ) = _law_rise_mask(frame, index, cfg, diag_price=diag_price)
+    events = []
+    for position in np.flatnonzero(irregular):
+        end = end_index[position]
+        local = end.tz_convert(cfg.timezone)
+        actual = observed_at[position]
+        events.append(
+            {
+                "day": local.date().isoformat(),
+                "time": local.strftime("%H:%M"),
+                "delta_ct": round(
+                    float(
+                        (price_values[position + 1] - price_values[position]) * 100.0
+                    ),
+                    2,
+                ),
+                "grid_time": end.isoformat(),
+                "observed_at": actual.isoformat() if pd.notna(actual) else None,
+            }
+        )
+    return events
+
+
 def fit(series: PriceSeries, origin, cfg: Config) -> dict:
     # A1: Einmal pro Fit, ausschließlich zur Anzeige — nie Teil der
     # ``model_id`` (die wäre sonst bei jedem Lauf anders) und nie Teil
@@ -2291,54 +2426,14 @@ def fit(series: PriceSeries, origin, cfg: Config) -> dict:
     last_day = calendar_before(origin, 1, cfg)
     recent = price.loc[price.index >= last_day]
     naive = _naive_profile(recent, cfg)
-    # 12-Uhr-Regel als Datenqualitäts-Signal: beobachtete Anstiege von
-    # mehr als 1 ct, deren Beobachtungsintervall keinen erlaubten
-    # Erhöhungspunkt (12:00 Uhr, ab Gesetzesbeginn) enthält. Das sind
-    # mögliche Datenartefakte oder Regelverstöße; sie bleiben im Modell,
-    # werden nur sichtbar gezählt.
-    # M2: Der Zähler liest die vor-Hampel-Beobachtungen (``price_raw``) —
-    # die retrospektive Datenqualitäts-Diagnostik bleibt damit von der
-    # kausalen Trainingsaufbereitung getrennt und wird durch die
-    # Artefakt-Filterung nicht blind (sonst verschwindet die Anstiegsflanke
-    # eines echten Sprungs und der Zähler zählt 0). Fällt auf ``price``
-    # zurück, wenn die Diagnose-Spalte fehlt (z. B. schlanke Alt-Rahmen).
+    # 12-Uhr-Regel als Datenqualitäts-Signal: derselbe Code wie in der
+    # read-only History-Diagnose. Der Zähler liest weiterhin die
+    # vor-Hampel-Beobachtungen (``price_raw``), damit Artefakt-Filterung die
+    # Anstiegsflanke nicht unsichtbar macht.
     diag_price = frame["price_raw"] if "price_raw" in frame.columns else price
-    price_values = diag_price.to_numpy()
-    finite = np.isfinite(price_values)
-    law = law_since_utc(cfg).tz_convert(index.tz)
-    # B16(e): Zähler vektorisiert — dieselbe Bedingung wie die frühere
-    # Positionsschleife, nur als Masken-Operation (bitgleich).
-    if len(index) > 1:
-        both_finite = finite[1:] & finite[:-1]
-        risen = price_values[1:] > price_values[:-1] + 0.01
-        # Rasterpunkte zeigen Verfügbarkeit (ceil), nicht den Zeitpunkt der
-        # Polls. Beispielsweise wird 12:00:02 erst um 12:05 verfügbar; das
-        # Intervall zwischen den tatsächlichen Polls kann 12:00 enthalten,
-        # auch wenn das Rasterintervall dies nicht tut. Nie eine Verletzung
-        # behaupten, wenn die erforderliche Herkunft fehlt oder unplausibel ist.
-        observed_at = pd.DatetimeIndex(
-            pd.to_datetime(frame["observed_at"], utc=True, errors="coerce")
-        )
-        candidate = both_finite & risen
-        valid_times = (
-            observed_at[:-1].notna()
-            & observed_at[1:].notna()
-            & (observed_at[:-1] <= index[:-1])
-            & (observed_at[1:] <= index[1:])
-            & (observed_at[:-1] <= observed_at[1:])
-        )
-        if (candidate & ~valid_times).any():
-            raise ValueError("12-Uhr-Diagnose: ungültige Beobachtungszeit")
-        # M3: echter lokaler Mittag (Wanduhr), auch am DST-Übergang.
-        noon = wall_clock_hour(local_index[1:]).tz_convert(index.tz)
-        after_law = noon >= law
-        spans_noon = (observed_at[:-1] < noon) & (noon <= observed_at[1:])
-        irregular = np.asarray(candidate & after_law & ~spans_noon)
-        irregular_rises = int(irregular.sum())
-        rise_profile = law_rise_profile(local_norm[1:], irregular, both_finite)
-    else:
-        irregular_rises = 0
-        rise_profile = law_rise_profile(local_norm[:0], [], [])
+    rise = law_rise_diagnostic(frame, index, cfg, diag_price=diag_price)
+    irregular_rises = rise["law_rise_outside_noon"]
+    rise_profile = rise["law_rise_profile"]
     last_observation = frame.observed_at.dropna()
     ew_half_life = getattr(cfg, "bootstrap_ew_half_life_days", None)
     interval_method = (

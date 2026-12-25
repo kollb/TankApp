@@ -50,8 +50,8 @@ Pipeline: `analysis/station_selection.py` — Schema siehe [DATENWERKZEUGE.md](D
 
 | # | Komponente | Verfahren | Funktion |
 |---|---|---|---|
-| 1 | Relative Preislage δ̂ᵢ | Medianᵢ(t) von pᵢ(t) − Medianⱼ≠ᵢ pⱼ(t) (Leave-One-Out-Baseline) + EW-Median über Tages-δ̂ (HWZ 7d, F5) + CUSUM-Bruchflag | Gewicht 0.40 (auf EW-Median) |
-| 2 | Inferenz | Exponentiell gewichteter Tages-Block-Bootstrap B=2000 (HWZ 14d, neuere Tage höheres Ziehgewicht) → 95%-KI; p-Wert H0: δᵢ≥0; Benjamini-Hochberg FDR q<0.05 | Signifikanz-Gate |
+| 1 | Relative Preislage δ̂ᵢ | Klassischer Medianᵢ(t) von pᵢ(t) − Medianⱼ≠ᵢ pⱼ(t) (Leave-One-Out-Baseline) als `delta_ct`; zusätzlich EW-Median über Tages-δ̂ (HWZ 7d, F5) als `delta_ew_ct` + CUSUM-Bruchflag | Gewicht 0.40 (auf EW-Median) |
+| 2 | Inferenz für `delta_ct` | Ungewichteter Tages-Block-Bootstrap B=2000 → 95%-KI `ci_lo`/`ci_hi`; p-Wert H0: δᵢ≥0; Benjamini-Hochberg FDR q<0.05. Der separate EW-Punktschätzer `delta_ew_ct` hat kein eigenes EW-KI | Signifikanz-Gate für `delta_ct` |
 | 3 | Verfügbarkeit AVᵢ | Σₕ wₕ·P(Top-3\|h); w = Tankzeitprofil werktags 06–09/16–20 | Gewicht 0.25 |
 | 4 | Tagesform | robuste harmonische Regression (Huber-IRLS, 1.+2. Harmonische) → Amplitude, billigste Stunde, R² | Gewicht 0.15 |
 | 5 | Risiko | σᵢ = 1.4826·MAD(Δᵢ); Streuung Tages-Mittelränge | Gewicht 0.10+0.10 |
@@ -123,17 +123,27 @@ Der Preis-Abstand δ̂ᵢ = Median über Zeit von (pᵢ(t) − Median_{j≠i} p�
   Wechsel die Skala nicht maskiert). Der klassische
   Median über 42 Tage wäre bei Betreiber-/Strategiewechsel ~21 Tage blind (Mischung
   zweier Verteilungen); Ranking/Score nutzen deshalb den EW-Median (Fallback klassisch).
+  **AP6-Trennung:** `delta_ew_ct` ist ein separater Punktschätzer für das aktuelle
+  Regime. Das veröffentlichte `ci_lo`/`ci_hi` und die p/q-Werte gehören ausschließlich
+  zum klassischen `delta_ct`; für den EW-Median wird kein EW-Konfidenzintervall
+  behauptet.
 
 Beispiel: „langfristig 3,80 ct/L günstiger als Umgebung“ erscheint nur im Stations-Detail des Labors.
 
 ### Bootstrap-KI & FDR
 
-- Exponentiell gewichteter Tages-Block-Bootstrap B=2000 (Issue 46): ziehe Tage mit Zurücklegen,
-  neuere Tage mit höherer Wahrscheinlichkeit (Halbwertszeit 14 Tage), berechne je Ziehung Median Δ
-- 95%-KI = 2,5% und 97,5% Quantile
-- p-Wert = (1 + Anzahl(Bootstrap ≥0)) / (B+1), einseitig H0: δ≥0
-- Benjamini-Hochberg über alle Stationen → q-Wert, signifikant bei q<0.05 (FDR kontrolliert)
-- Der q-Wert ist der falscher-Alarm-korrigierte p-Wert: Unter allen als signifikant markierten Stationen sind höchstens q Fehlalarme erwartet
+- **Für `delta_ct`:** ungewichteter Tages-Block-Bootstrap B=2000. Ziehe Tage mit Zurücklegen und
+  bilde je Ziehung den Median des gepoolten Blocks; das ist dieselbe Statistik wie der
+  Median über alle Zeitpunkte in `delta_ct`.
+- 95%-KI `ci_lo`/`ci_hi` = 2,5% und 97,5% Quantile dieser Ziehungen. Ein Perzentil-Intervall
+  muss den Punktschätzer nicht strikt einschließen; die Übereinstimmung der Statistik wird
+  durch denselben Bootstrap-Pfad belegt, nicht durch eine künstliche Enthaltensein-Regel.
+- p-Wert = (1 + Anzahl(Bootstrap ≥0)) / (B+1), einseitig H0: δ≥0; Benjamini-Hochberg über
+  alle Stationen → q-Wert, signifikant bei q<0.05 (FDR kontrolliert).
+- `delta_ew_ct` bleibt der separate EW-Punktschätzer für das aktuelle Regime und das
+  Ranking. Es gibt **kein** publiziertes EW-KI und keine EW-p/q-Werte; die obige Inferenz
+  bezieht sich ausschließlich auf `delta_ct`.
+- Der q-Wert ist der falscher-Alarm-korrigierte p-Wert: Unter allen als signifikant markierten Stationen sind höchstens q Fehlalarme erwartet.
 
 NAS-Job (B3.10): B=2000 fest (nicht sequenziell erhöhen). B=200 wäre ein Signifikanzblocker: p_min=1/(B+1) ergibt mit BH und m=11 Stationen q≥0,0547>0,05. Artefakt `runtime/selection/current.json`.
 

@@ -3,8 +3,10 @@
 Berechnet je Stadt:
   δ̂ (Median relativ zum LOO-Stadtmedian) plus EW-Median über Tages-δ̂
   (Issue 48/F5: Halbwertszeit 7 Tage, CUSUM-Strukturbruch-Flag),
-  Bootstrap-KI (exponentiell gewichteter Tages-Block-Bootstrap B=2000,
-  95 %; Issue 46: neuere Tage höheres Ziehgewicht),
+  Bootstrap-KI für ``delta_ct`` (ungewichteter Tages-Block-Bootstrap B=2000,
+  95 %): Punktschätzer, Intervall und p/q-Werte gehören zu derselben Statistik.
+  Der separate EW-Median ``delta_ew_ct`` steuert das Regime-Ranking, hat aber
+  kein eigenes EW-Intervall.
   q-Wert (Benjamini-Hochberg),
   AV-Score (P(Top-3 | Stunde) gewichtet),
   billigste Stunde (robuste harmonische Regression),
@@ -58,8 +60,10 @@ class SelectionConfig:
     ffill_minutes: float | None = None
     tank_volume: float = 40.0
     seed: int = 42
-    # Issue 46: Tagesblock-Bootstrap exponentiell gewichtet (neuere Tage
-    # höhere Ziehwahrscheinlichkeit). Halbwertszeit in Tagen, None = uniform.
+    # Legacy-Konfigurationsfeld: Das klassische ``delta_ct``-KI ist seit AP6
+    # bewusst ungewichtet. Das Feld bleibt für alte Aufrufer lesbar, steuert
+    # aber kein EW-Intervall mehr; ``delta_ew_half_life_days`` betrifft nur den
+    # separaten EW-Punktschätzer.
     boot_ew_half_life_days: float | None = 14.0
     # Issue 48 (F5): Effektgröße δ̂ als EW-Median — die letzten ~5 Tage
     # wiegen deutlich stärker als 5 Wochen alte Beobachtungen, damit ein
@@ -105,7 +109,8 @@ class SelectionConfig:
         Fehlermeldung.
 
         Übernommen werden ``bootstrap_samples`` → ``n_boot``,
-        ``bootstrap_ew_half_life_days``, ``seed``, ``step_minutes`` →
+        ``bootstrap_ew_half_life_days`` (nur als Legacy-Feld; das
+        ``delta_ct``-KI bleibt ungewichtet), ``seed``, ``step_minutes`` →
         ``step_min``, ``ffill_minutes``, ``poll_start``/``poll_end`` und
         ``timezone``. Nur die Selektion betreffende Felder (``fuel``,
         ``min_coverage``, ``tank_volume``, ``delta_ew_half_life_days``,
@@ -1056,9 +1061,13 @@ def analyse_city_light(
         if not np.isfinite(d_hat):
             no_delta.append(sid)
             continue
-        boots, _ = _day_block_bootstrap(
-            d, dnum, cfg.n_boot, rng, cfg.boot_ew_half_life_days
-        )
+        # Punktschätzer und Intervall müssen aus derselben Statistik stammen.
+        # ``delta_ct`` ist der Median über **alle** Zeitpunkte; sein KI und die
+        # p/q-Werte kommen deshalb aus der ungewichteten Tagesblock-Ziehung.
+        # ``delta_ew_ct`` ist ein separater Punktschätzer für das aktuelle
+        # Regime und das Ranking; dafür wird kein EW-KI behauptet. Ein
+        # Perzentil-Bootstrap muss den Punktschätzer nicht strikt einschließen.
+        boots, _ = _day_block_bootstrap(d, dnum, cfg.n_boot, rng, None)
         lo, hi = (
             np.nanpercentile(boots, [2.5, 97.5])
             if np.isfinite(boots).any()
