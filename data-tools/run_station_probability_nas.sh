@@ -2,9 +2,9 @@
 # Run from the isolated PR A/B directory, never from the production checkout.
 set -euo pipefail
 umask 077
+SCRIPT=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)/replay_station_probability.py
 cd -- "${1:?Aufruf: bash run_station_probability_nas.sh /pfad/zum/pr344-testordner}"
 WORK=$PWD
-SCRIPT=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)/replay_station_probability.py
 for path in "$WORK/e10.csv.gz" "$WORK/vorher/engine/models.py" "$WORK/nachher/engine/models.py" "$SCRIPT"; do
     if [[ ! -r $path ]]; then
         echo "Fehlt oder nicht lesbar: $path" >&2
