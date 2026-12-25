@@ -402,3 +402,30 @@ Differenz null).
 - Der historische Einzelvergleich (Referenz / Methode 1 / 2 / 3, 1,577× für
   Methode 2+3 bei 0,0 maximaler Abweichung) ist archiviert und wird nicht neu
   geschrieben: [REPLAY-OPTIMIERUNG-2026-11-30.md](../archiv/REPLAY-OPTIMIERUNG-2026-11-30.md).
+
+### Gespeicherte Stations-Ereignisse paarweise nachrechnen
+
+`data-tools/replay_station_probability.py` misst getrennt von Backfill und Gate:
+Ändert ein Fit-Patch das P für **dieselbe** gespeicherte Aktion, denselben
+Anker und dasselbe Fenster? `--pair VORHER NACHHER` lädt beide Quellbäume in
+separaten Python-Prozessen. Verwendet werden der gespeicherte `replay_origin`,
+nur Beobachtungen davor, eine gemeinsame Engine-Konfiguration und die rohen
+24-h-Draws des `profile_ar2`-Vertrags mit Day-Pair und Shared Draws. Die
+Abrechnung `y` bleibt fix. Live-Fälle werden nicht nachgerechnet; fehlende
+Cutoffs, Preise oder Prognose-Unterstützung stehen als Fehler je Fall im Report.
+
+Das NAS-Hilfsskript `data-tools/run_station_probability_nas.sh TESTORDNER`
+verwendet die kopierte `e10.csv.gz` und die Quellbäume `vorher/`, `nachher/`
+im Testordner. Es liest Ledger und Engine-Konfiguration aus dem laufenden
+Container, rechnet mit den Kopien ohne Produktions-Volumes und entfernt die
+temporäre Ledger-Kopie nach dem Lauf. Die verwendete Konfiguration ist die
+**aktuelle**, sofern sie nicht aus einem zeitgenössischen Export separat über
+`--config` bereitgestellt wird.
+
+`wait_stored_80_100` ist nach **gespeichertem** P ausgewählt; dadurch wandert
+kein Fall aus dem Vergleich, nur weil das neue P sinkt. Vergleiche `paired_n`,
+`flat_n` und `baseline_matches_stored_n`, bevor du Bias oder Brier deutest.
+Wenn die Baseline das gespeicherte P nicht reproduziert, ist der A/B-Lauf eine
+Diagnose im rekonstruierten Fenster, kein Nachweis für die ursprünglich
+publizierte Empfehlung. Die Policy, Fensterwahl, Gate-Freigabe und ein neuer
+Vollkohorten-Replay sind nicht Teil dieses Tools.

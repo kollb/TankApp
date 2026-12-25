@@ -88,3 +88,98 @@ def test_noon_alarm_uses_local_poll_time(day, previous, poll, irregular):
     assert diagnostic["law_rise_outside_noon"] == int(irregular)
     assert diagnostic["law_rise_profile"]["days_with_rise"] == int(irregular)
     assert len(law_rise_events(frame, index, cfg)) == int(irregular)
+
+
+def test_read_only_station_replay_pairs_saved_events(tmp_path):
+    from dataclasses import asdict
+    import json
+    from pathlib import Path
+    import subprocess
+    import sys
+
+    root = Path(__file__).resolve().parents[1]
+    script = root / "data-tools/replay_station_probability.py"
+    cfg = Config(train_days=14, min_train_days=7, bootstrap_samples=100)
+    origin = pd.Timestamp("2026-09-05T06:00:00Z")
+    index = pd.date_range(origin - pd.Timedelta(days=15), periods=16 * 288, freq="5min")
+    history = tmp_path / "prices.csv.gz"
+    pd.DataFrame(
+        {
+            "timestamp": index,
+            "station_id": "flat",
+            "fuel": "E10",
+            "city": "Testmarkt",
+            "status": "open",
+            "price": np.where(index < origin, 1.729, 1.50),
+        }
+    ).to_csv(history, index=False)
+    config = tmp_path / "config.json"
+    config.write_text(json.dumps(asdict(cfg)))
+    context = {
+        "fuel": "e10",
+        "calibration_mode": "raw",
+        "decision_contract": "decision-v2-sliding-60m",
+        "model_contract": "profile_ar2+day_pair=1+shared=1+bootstrap=default+level_anchor=adaptive+level_offsets=step_adjusted",
+        "regime_ref": "2026-07-01T00:00",
+    }
+    start = origin + pd.Timedelta(hours=1)
+    event = {
+        "id": "replay-1",
+        "source": "replay",
+        "replay_origin": origin.isoformat(),
+        "settlement_contract": "decision-event-v4",
+        "outcome": "loss",
+        "p_emit": 1.729,
+        "p_realized": 1.729,
+        "gate_context": context,
+        "snapshot": {
+            "id": "snapshot-1",
+            "source": "replay",
+            "station_id": "flat",
+            "fuel": "e10",
+            "action": "wait",
+            "p_correct": 0.95,
+            "p_source": "verteilung",
+            "emitted_at": start.isoformat(),
+            "window_start": start.isoformat(),
+            "window_end": (start + pd.Timedelta(minutes=115)).isoformat(),
+            "gate_context": context,
+        },
+    }
+    missing = {
+        **event,
+        "id": "replay-2",
+        "replay_origin": None,
+        "snapshot": {**event["snapshot"], "id": "snapshot-2"},
+    }
+    store = tmp_path / "store.json"
+    original = json.dumps({"replay": {"settlements": [event, missing]}})
+    store.write_text(original)
+    result = json.loads(
+        subprocess.check_output(
+            [
+                sys.executable,
+                str(script),
+                "--history",
+                str(history),
+                "--store",
+                str(store),
+                "--config",
+                str(config),
+                "--pair",
+                str(root),
+                str(root),
+                "--station",
+                "flat",
+            ],
+            text=True,
+        )
+    )
+    assert result["cohort_n"] == result["selected_n"] == 2
+    assert result["paired_n"] == 1
+    group = result["groups"]["wait_stored_80_100"]
+    assert group["flat_n"] == 1  # Der Preissturz ab dem Cutoff bleibt draußen.
+    assert group["baseline_matches_stored_n"] == 0
+    assert group["after"] == {"mean_p": 0.0, "bias_y_minus_p": 0.0, "brier": 0.0}
+    assert "Fit-Cutoff fehlt" in result["cases"][1]["after"]["error"]
+    assert store.read_text() == original
