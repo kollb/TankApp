@@ -111,6 +111,66 @@ def test_selection_reports_ew_delta_and_break_flag():
     assert by_id["b"]["break_flag"] is False
 
 
+def test_point_estimate_and_interval_use_the_same_unweighted_bootstrap(monkeypatch):
+    """AP 6: ``delta_ct`` und sein KI lesen denselben ungewichteten Bootstrap.
+
+    Ein Perzentil-Bootstrap muss den Punktschätzer nicht strikt einschließen.
+    Deshalb vergleicht der Test die veröffentlichten Grenzen mit den Quantilen
+    der tatsächlich verwendeten Ziehungen, statt eine unzulässige
+    Enthaltensein-Regel zu behaupten. ``delta_ew_ct`` bleibt ausdrücklich ein
+    separater Punktschätzer ohne behauptetes EW-KI.
+    """
+    import engine.selection as selection_module
+
+    real_bootstrap = selection_module._day_block_bootstrap
+    expected = {}
+
+    def spy_bootstrap(delta, days, n_boot, rng, half_life_days=None):
+        # Auch eine konfigurierte EW-Halbwertszeit darf das klassische KI
+        # nicht umstellen; der Aufruf muss None erhalten.
+        assert half_life_days is None
+        boots, day_med = real_bootstrap(delta, days, n_boot, rng, None)
+        point = round(float(np.nanmedian(delta)), 12)
+        expected[point] = (
+            tuple(float(value) for value in np.nanpercentile(boots, [2.5, 97.5])),
+            float((1 + np.sum(boots >= 0)) / (n_boot + 1)),
+        )
+        return boots, day_med
+
+    monkeypatch.setattr(selection_module, "_day_block_bootstrap", spy_bootstrap)
+    index = pd.date_range("2026-06-01", periods=42 * 24, freq="h", tz="UTC")
+    rng = np.random.default_rng(5)
+    frames = []
+    for position, sid in enumerate(["a", "b", "c", "d"]):
+        price = 1.70 + rng.normal(0, 0.002, len(index))
+        if sid == "a":
+            price[21 * 24 :] -= 0.05
+        frames.append(
+            pd.DataFrame(
+                {
+                    "timestamp": index,
+                    "station_id": sid,
+                    "city": "Teststadt",
+                    "fuel": "E10",
+                    "price": price,
+                    "status": "open",
+                    "source": "influxdb",
+                }
+            )
+        )
+    df = pd.concat(frames, ignore_index=True)
+    cfg = SelectionConfig(n_boot=400, step_min=60, boot_ew_half_life_days=1.0)
+    result = analyse_city_light(df, "Teststadt", cfg, np.random.default_rng(42), {})
+    assert result is not None and expected
+    for row in result["stations"]:
+        interval, p_value = expected[round(row["delta_ct"], 12)]
+        assert (row["ci_lo"], row["ci_hi"]) == pytest.approx(interval)
+        assert row["p_value"] == pytest.approx(p_value)
+        assert row["ci_lo"] <= row["ci_hi"]
+    shifted = {row["station_id"]: row for row in result["stations"]}["a"]
+    assert shifted["delta_ew_ct"] < shifted["delta_ct"]
+
+
 def test_analysis_module_mirrors_ew_helpers(monkeypatch):
     try:
         import analysis.station_selection as analysis

@@ -246,7 +246,7 @@ describe("Paket 1–5 M3 UI & Payload-Verträge", () => {
       }
       if (path.startsWith("selection")) {
         return {
-          stations: [{ station_id: "s-1", delta_ct: -3.2, ci_lo: -4.1, ci_hi: -2.4 }],
+          stations: [{ station_id: "s-1", delta_ct: -3.2, delta_ew_ct: -2.7, ci_lo: -4.1, ci_hi: -2.4 }],
         } as T;
       }
       if (path.startsWith("stations")) {
@@ -298,6 +298,8 @@ describe("Paket 1–5 M3 UI & Payload-Verträge", () => {
     expect(host.textContent).toContain("richtig");
     expect(host.textContent).toContain("ar2_quantile_v2");
     expect(host.textContent).toContain("-3,2 ct/L");
+    expect(host.textContent).toContain("-2,7 ct/L");
+    expect(host.textContent).toContain("Punktschätzer, kein EW-KI");
     // AP4 — Gate-Status & Pipeline: Laufzeit, Resttage, PICP-Einordnung, Voids.
     expect(host.textContent).toContain("Gate-Status & Pipeline");
     expect(host.textContent).toContain("Letzter erfolgreicher Lauf: vor 12 min");

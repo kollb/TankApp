@@ -1,18 +1,18 @@
 import type { DecisionResponse, LiveAdviceStats } from "../../api/types";
 import { M3Chip } from "../../components/ui/index";
 import { countLabel, deNumber } from "../../utils/format";
-import { buildReleaseChecks } from "./releaseGate";
+import { buildReleaseChecks, type ReleaseCheck } from "./releaseGate";
 
 const finite = (value: unknown): value is number =>
   typeof value === "number" && Number.isFinite(value);
 
 function evidenceText(
-  id: string,
-  passed: boolean | null,
+  check: ReleaseCheck,
   live: LiveAdviceStats | null | undefined,
   gateN: number | null,
   target: number | null,
 ): string {
+  const { id, passed, partial } = check;
   if (id === "sample") {
     return !finite(gateN) || !finite(target) ? "—" : `${countLabel(gateN)} / ${countLabel(target)}`;
   }
@@ -34,8 +34,10 @@ function evidenceText(
   if (id === "provenance") return passed === true ? "vollständig" : passed === false ? "nicht vollständig" : "—";
   if (id === "regime") return passed === true ? "keine Sperre" : passed === false ? "anhaltende Preissprünge außerhalb 12:00" : "—";
   if (id === "price_step") return passed === true ? "keine Sperre" : passed === false ? "Preisniveau noch nicht stabil" : "—";
-  if (id === "release" && passed === true && live?.calibrated_early === true && live.calibrated !== true) {
-    return "vorläufig freigegeben";
+  if (id === "release" && passed === true && partial) {
+    return check.detail.startsWith("Statistisch freigegeben")
+      ? "statistisch freigegeben"
+      : "vorläufig freigegeben";
   }
   if (id === "release") return passed === true ? "freigegeben" : passed === false ? "gesperrt" : "—";
   return "—";
@@ -67,7 +69,7 @@ export function ReleaseChecklist({
           </thead>
           <tbody>
             {checks.map((check) => {
-              const evidence = evidenceText(check.id, check.passed, live, gateN, target);
+              const evidence = evidenceText(check, live, gateN, target);
               return (
                 <tr key={check.id}>
                   <th scope="row">{check.label}</th>
@@ -79,7 +81,17 @@ export function ReleaseChecklist({
                     <M3Chip
                       tone={check.partial ? "wait" : check.passed === true ? "go" : check.passed === false ? "risk" : "neutral"}
                     >
-                      {check.partial ? (check.id === "release" ? "Vorläufig" : "Teilweise") : check.passed === true ? "Ja" : check.passed === false ? "Nein" : "—"}
+                      {check.partial
+                        ? check.id === "release"
+                          ? check.detail.includes("pausieren")
+                            ? "Pausiert"
+                            : "Vorläufig"
+                          : "Teilweise"
+                        : check.passed === true
+                          ? "Ja"
+                          : check.passed === false
+                            ? "Nein"
+                            : "—"}
                     </M3Chip>
                   </td>
                 </tr>

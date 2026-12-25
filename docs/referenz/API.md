@@ -1690,6 +1690,7 @@ Antwort:
       "brand": "ARAL",
       "coverage": 0.97,
       "delta_ct": -3.8,
+      "delta_ew_ct": -3.1,
       "ci_lo": -4.5,
       "ci_hi": -3.1,
       "p_value": 0.001,
@@ -1738,9 +1739,12 @@ Felder:
   Betreiber-/Strategiewechsel schneller als der 42-Tage-Median; Ranking-Grundlage),
   `delta_recent5_ct`: Median der letzten 5 Tage, `delta_days`: Anzahl Tages-δ̂,
   `break_flag`/`break_stat`: retrospektiver CUSUM-Changepoint (Schwelle h=2,0)
-- `ci_lo`, `ci_hi`: 95% KI aus exponentiell gewichtetem Tages-Block-Bootstrap B=2000
-  (Seed 42, neuere Tage höheres Ziehgewicht, Halbwertszeit 14 Tage)
-- `p_value`: einseitig H0: δ≥0 (small = signifikant günstiger), `q_value`: Benjamini-Hochberg FDR, `significant`: q<0.05
+- `ci_lo`, `ci_hi`: 95% KI zum klassischen `delta_ct` aus dem ungewichteten
+  Tages-Block-Bootstrap B=2000 (Seed 42). Der separate EW-Punktschätzer
+  `delta_ew_ct` hat kein eigenes EW-KI.
+- `p_value`: einseitig H0: δ≥0 für `delta_ct` (small = signifikant günstiger),
+  `q_value`: Benjamini-Hochberg FDR, `significant`: q<0.05; ebenfalls für
+  `delta_ct`, nicht für den separaten EW-Median
 - `avail`: AV-Score = Σ w_h·P(Top-3|h); w = Pendlerprofil Mo–Fr 06–09/16–20 (Gewicht 5/7, Wochenende gleichmäßig 2/7)
 - `best_hour`: günstigste Stunde aus robuster harmonischer Regression auf δ (2. Ordnung, Huber-IRLS), z. B. 19.5 = 19:30
 - `vol_ct`: 1.4826·MAD(Δ) Volatilität

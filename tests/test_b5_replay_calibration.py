@@ -1328,3 +1328,79 @@ def test_spawn_worker_passes_shared_backtest_cache(tmp_path, monkeypatch):
     )
     assert captured["_backtest_cache_dir"] == cache
     assert captured["settings_factory"](tmp_path / "other").model_workers == 1
+
+
+@pytest.mark.parametrize("gray_zone", [False, True])
+def test_shadow_score_uses_snapshot_action_when_display_is_blocked(
+    tmp_path, monkeypatch, gray_zone
+):
+    """Gesperrte Anzeige und Shadow-Settlement dürfen nicht auseinanderlaufen."""
+    from engine.config import Config
+
+    data = synthetic_holdout(days=40, stations=1, seed=4, start="2026-06-01")
+    data["timestamp"] = pd.to_datetime(data["timestamp"], utc=True)
+    cfg = Config(train_days=35, min_train_days=28, bootstrap_samples=100, seed=5)
+    origin = fold_origins("2026-07-06", "2026-07-07", cfg, origin_hours=(12.0,))[0]
+    station = str(data["station_id"].iloc[0])
+    start = origin + pd.Timedelta(hours=1)
+    end = origin + pd.Timedelta(hours=2)
+    snapshot = {
+        "id": "shadow-probe",
+        "emitted_at": origin.isoformat(),
+        "action": "no_advice" if gray_zone else "wait",
+        "station_id": station,
+        "city": "Replay-Stadt",
+        "price_now": 1.70,
+        "liters_assumed": 40.0,
+        "window_start": start.isoformat(),
+        "window_end": end.isoformat(),
+        "p_source": "verteilung",
+        "p_correct": 0.8,
+        "blocking_reasons": ["m7_pending"],
+        "gate_context": {},
+    }
+    if gray_zone:
+        snapshot.update(
+            {
+                "decline_code": "gray_zone",
+                "decline_reason": "gray zone",
+                "shadow_p_wait": 0.8,
+            }
+        )
+    primary = {
+        "action": "no_advice",
+        "station": {"id": station, "price_now": 1.70},
+        "recommended_window": {
+            "start": start.isoformat(),
+            "end": end.isoformat(),
+        },
+    }
+    monkeypatch.setattr(
+        "app.replay._decide_at",
+        lambda *_args, **_kwargs: ({"primary": primary}, snapshot),
+    )
+    fold = run_fold(
+        dataset=data,
+        settings_factory=_factory(data),
+        origin=origin,
+        cfg=cfg,
+        workdir=tmp_path / "shadow-fold",
+        horizons=(24,),
+    )
+
+    assert fold.error is None
+    assert fold.action == "no_advice"
+    if gray_zone:
+        # Auch ein Ledger-no_advice mit Grauzone wird als wait-Frage bewertet.
+        assert fold.evidence["reason"] == "gray_zone"
+        shadow = fold.evidence["shadow"]
+        assert shadow["outcome"] in ("win", "loss", "tie")
+        assert fold.net_benefit_ct == pytest.approx(shadow["saving_ct"], abs=0.02)
+    else:
+        assert fold.evidence["action"] == "wait"
+        assert fold.evidence["outcome"] in ("win", "loss", "tie")
+        # Der Shadow-Score muss denselben realisierten Preis und Anker wie das
+        # Settlement verwenden, nicht 0 ct wegen der gesperrten Anzeige-Aktion.
+        assert fold.net_benefit_ct == pytest.approx(
+            fold.evidence["saving_ct"], abs=0.02
+        )

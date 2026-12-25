@@ -183,7 +183,10 @@ describe("Labor: Gate-Countdown und Void-Diagnose (AP4)", () => {
       text: "Statistik offen — keine Tagesprognose (100 / 100 erreicht)",
       complete: true,
     });
-    expect(gateCountdown({ n: 115, releaseReady: true }).text).toContain("Freigegeben");
+    expect(gateCountdown({ n: 115, releaseReady: true }).text).toContain("Statistik freigegeben");
+    expect(gateCountdown({ n: null, releaseReady: true }).text).toBe(
+      "Statistik freigegeben — Stichprobenstand nicht verfügbar.",
+    );
     expect(gateCountdown({ n: 100 }).text).toContain("Freigabestatus nicht verfügbar");
   });
 

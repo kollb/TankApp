@@ -20,7 +20,7 @@ import { CalibrationChart } from "./CalibrationChart";
 import { DecisionLogTable } from "./DecisionLogTable";
 import { LabDiagnosis } from "./LabDiagnosis";
 import { ReleaseChecklist } from "./ReleaseChecklist";
-import { buildReleaseChecks, firstUnmetReleaseCheck, validGateTarget } from "./releaseGate";
+import { allGreen, buildReleaseChecks, firstUnmetReleaseCheck, validGateTarget } from "./releaseGate";
 import { ModelHistoryCard } from "./ModelHistoryCard";
 import { useLabResource } from "./useLabResource";
 import {
@@ -232,8 +232,19 @@ export function LabPage({
   const rawGateTarget = num(live.min_recommendations ?? live.gate_min_n ?? live.gate_target_n);
   const gateTarget = validGateTarget(rawGateTarget);
   const releaseReady = typeof live.release_ready === "boolean" ? live.release_ready : null;
+  const releaseEarly =
+    releaseReady === true && live.calibrated_early === true && live.calibrated !== true;
   const releaseChecks = buildReleaseChecks(liveStats, gateDecision, gateN, gateTarget);
+  const priceStepCheck = releaseChecks.find((check) => check.id === "price_step");
+  const priceStepBlocked = priceStepCheck?.passed === false;
   const firstOpenCheck = firstUnmetReleaseCheck(releaseChecks);
+  const releaseFullyGreen = allGreen(releaseChecks);
+  const releaseBlocked = releaseReady === true && firstOpenCheck !== null;
+  const releaseStatisticalOnly =
+    releaseReady === true && !releaseFullyGreen && !releaseBlocked;
+  const releaseNonGreenLabel = releaseEarly
+    ? "Vorläufig freigegeben"
+    : "Statistisch freigegeben";
   const skillPendingReason = brierIntervalReason(live);
   const skillPendingDetail = `Stichprobe erreicht. Brier-Skill noch nicht nachgewiesen (${skillPendingReason}).`;
   const gateStatusSummary = gateN === null
@@ -245,11 +256,13 @@ export function LabPage({
       : firstOpenCheck?.id === "skill"
         ? skillPendingDetail
         : firstOpenCheck?.detail
-          ?? (releaseReady === true
+          ?? (releaseFullyGreen
             ? "Freigegeben."
-            : releaseReady === false
-              ? "Prüfung offen."
-              : "Freigabestatus nicht verfügbar.");
+            : releaseStatisticalOnly
+              ? `${releaseNonGreenLabel}; operative Nachweise sind noch nicht vollständig grün.`
+              : releaseReady === false
+                ? "Prüfung offen."
+                : "Freigabestatus nicht verfügbar.");
   const estimatedDaysRemaining = num(
     live.estimated_days_remaining ??
       gateContext.estimated_days_remaining ??
@@ -279,6 +292,12 @@ export function LabPage({
       : backtest.delta_hat != null
         ? centsPerLiter(num(backtest.delta_hat))
         : null;
+  // Der EW-Median steuert Regime/Ranking, ist aber kein zweiter Intervall-
+  // Schätzer. Deshalb separat und ausdrücklich ohne das delta_ct-KI anzeigen.
+  const deltaEwSummary =
+    selectedStationStats?.delta_ew_ct != null
+      ? `${centsPerLiter(selectedStationStats.delta_ew_ct)} · Punktschätzer, kein EW-KI`
+      : null;
   const rawLawFloor =
     (typeof backtest.law_floor === "string" && backtest.law_floor) ||
     forecast?.law_floor ||
@@ -307,6 +326,45 @@ export function LabPage({
             : ""
         })`
       : null;
+  const releaseTileDelta = priceStepBlocked
+    ? "Empfehlung pausiert"
+    : releaseBlocked
+      ? "Prüfung offen"
+      : releaseStatisticalOnly
+      ? releaseNonGreenLabel
+      : releaseFullyGreen
+        ? "Freigegeben"
+        : sampleN === null || gateTarget === null
+          ? "Status unbekannt"
+          : sampleN >= gateTarget
+            ? releaseReady === false
+              ? "Prüfung offen"
+              : "Status unbekannt"
+            : "Sammelt Daten";
+  const releaseTileDetail = priceStepBlocked
+    ? priceStepCheck?.detail ?? "Empfehlung pausiert."
+    : releaseBlocked
+      ? firstOpenCheck?.detail ?? "Prüfung offen."
+      : releaseStatisticalOnly
+      ? `${releaseNonGreenLabel}; operative Nachweise sind noch nicht vollständig grün.`
+      : releaseFullyGreen
+        ? "Freigegeben."
+        : sampleN === null || gateTarget === null
+          ? "Stichprobenstand oder Ziel nicht verfügbar."
+          : sampleN >= gateTarget
+            ? releaseReady === false
+              ? firstOpenCheck?.id === "skill"
+                ? skillPendingDetail
+                : firstOpenCheck?.detail ?? "Prüfung offen."
+              : "Freigabestatus nicht verfügbar."
+            : remainingDays != null
+              ? `Hochrechnung: ~${countLabel(remainingDays)} Tage`
+              : "Keine belastbare Tagesprognose";
+  const releaseTileTone = releaseFullyGreen
+    ? "go"
+    : releaseBlocked || releaseStatisticalOnly || priceStepBlocked
+      ? "wait"
+      : "neutral";
 
   return (
     <div className="feature-stack">
@@ -348,31 +406,9 @@ export function LabPage({
         <StatTile
           label="Lernfortschritt"
           value={`${countLabel(sampleN)} / ${countLabel(gateTarget)}`}
-          delta={
-            releaseReady === true
-              ? "Freigegeben"
-              : sampleN === null || gateTarget === null
-                ? "Status unbekannt"
-                : sampleN >= gateTarget
-                  ? releaseReady === false ? "Prüfung offen" : "Status unbekannt"
-                  : "Sammelt Daten"
-          }
-          deltaTone={releaseReady === true ? "go" : "neutral"}
-          detail={
-            releaseReady === true
-              ? "Freigegeben."
-              : sampleN === null || gateTarget === null
-                ? "Stichprobenstand oder Ziel nicht verfügbar."
-                : sampleN >= gateTarget
-                  ? releaseReady === false
-                    ? firstOpenCheck?.id === "skill"
-                      ? skillPendingDetail
-                      : firstOpenCheck?.detail ?? "Prüfung offen."
-                    : "Freigabestatus nicht verfügbar."
-                  : remainingDays != null
-                    ? `Hochrechnung: ~${countLabel(remainingDays)} Tage`
-                    : "Keine belastbare Tagesprognose"
-          }
+          delta={releaseTileDelta}
+          deltaTone={releaseTileTone}
+          detail={releaseTileDetail}
           progress={{
             value: sampleN ?? 0,
             max: gateTarget ?? 100,
@@ -481,7 +517,8 @@ export function LabPage({
             {Object.entries({
               TANKAPP_DECISION_HOUR: backtest.decisionHour != null ? `${label(backtest.decisionHour)}:00 Uhr` : null,
               "12-Uhr-Bodenkante": rawLawFloor ? dateLabel(rawLawFloor) : null,
-              "Preis-Abstand (δ̂)": deltaSummary,
+              "Preis-Abstand δ̂ (Inferenz)": deltaSummary,
+              "EW-Preis-Abstand (Ranking)": deltaEwSummary,
               Modell: forecast?.model_kind ?? backtest.model ?? gateContext.model_contract,
               "95-%-Band-Treffer (PICP)": picpDisplay,
               Regime: stats?.regime ?? gateContext.regime_ref,

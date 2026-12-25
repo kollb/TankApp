@@ -97,4 +97,28 @@ describe("Freigabe-Checkliste UI", () => {
     expect(host.querySelectorAll("tbody tr")[0].querySelector("td:last-child")?.textContent).toBe("—");
     expect(host.querySelectorAll("tbody tr")[5].querySelector("td:last-child")?.textContent).toBe("—");
   });
+
+  it("unterscheidet statistische Freigabe von einer aktiven Steuerkante-Pause", async () => {
+    const live: LiveAdviceStats = {
+      gate_skill_ok: true,
+      gate_reliability_ok: true,
+      gate_bias_ok: true,
+      provenance_complete: true,
+      release_ready: true,
+      calibrated: true,
+    };
+    const decision = { blocking_reasons: ["price_step"] } as DecisionResponse;
+    host = document.createElement("div");
+    document.body.append(host);
+    root = createRoot(host);
+    await act(async () => root?.render(
+      <ReleaseChecklist live={live} decision={decision} gateN={100} target={100} />,
+    ));
+
+    const rows = host.querySelectorAll("tbody tr");
+    expect(rows[6].querySelector("td:last-child")?.textContent).toBe("Nein");
+    expect(rows[7].querySelector("strong")?.textContent).toBe("statistisch freigegeben");
+    expect(rows[7].querySelector("td:last-child")?.textContent).toBe("Pausiert");
+    expect(host.textContent).toContain("Empfehlungen pausieren wegen der Steueränderung");
+  });
 });

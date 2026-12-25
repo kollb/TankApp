@@ -125,7 +125,21 @@ def _accepted() -> dict:
         "24h": {
             **curve,
             "status": "accepted",
-            "validation": {"holdout_skill_proven": True, "calibrated_picp95": 0.93},
+            "validation": {
+                "holdout_skill_proven": True,
+                "holdout_skill_upper95": -0.01,
+                "calibrated_picp95": 0.93,
+                "raw_picp95": 0.90,
+                "picp_release_gate": True,
+                "inner_quantiles_in_band": True,
+                "failed_quantiles": [],
+                "calibrated_coverage": {"0.1": 0.90, "0.5": 0.50, "0.9": 0.90},
+                "target_bands": {
+                    "0.1": [0.80, 1.00],
+                    "0.5": [0.40, 0.60],
+                    "0.9": [0.80, 1.00],
+                },
+            },
         },
     }
 
@@ -146,6 +160,114 @@ def test_candidate_accepted_reads_envelope_and_flat_form():
     assert not candidate_accepted({"24h": {**curve, "status": "rejected_validation"}})
     assert not candidate_accepted({"status": "not_available", "24h": curve})
     assert not candidate_accepted(None)
+
+
+@pytest.mark.parametrize(
+    ("field", "value"),
+    [
+        ("picp_release_gate", False),
+        ("inner_quantiles_in_band", False),
+        ("holdout_skill_proven", False),
+        ("holdout_skill_upper95", 0.0),
+        ("calibrated_picp95", 0.89),
+        ("raw_picp95", None),
+        ("calibrated_coverage", None),
+        ("target_bands", None),
+    ],
+)
+def test_activation_rejects_inconsistent_stored_gate_fields(field, value):
+    candidate = _accepted()
+    spec = candidate["24h"]
+    validation = {**spec["validation"], field: value}
+    candidate["24h"] = {**spec, "validation": validation}
+    assert not candidate_accepted(candidate)
+
+
+@pytest.mark.parametrize(
+    "field",
+    [
+        "picp_release_gate",
+        "inner_quantiles_in_band",
+        "holdout_skill_proven",
+        "raw_picp95",
+        "calibrated_picp95",
+        "holdout_skill_upper95",
+        "calibrated_coverage",
+        "target_bands",
+    ],
+)
+def test_activation_requires_current_validation_evidence(field):
+    candidate = _accepted()
+    spec = candidate["24h"]
+    validation = dict(spec["validation"])
+    validation.pop(field)
+    candidate["24h"] = {**spec, "validation": validation}
+    assert not candidate_accepted(candidate)
+
+
+def test_activation_rechecks_inner_coverage_and_relative_picp():
+    candidate = _accepted()
+    spec = candidate["24h"]
+    validation = {
+        **spec["validation"],
+        "calibrated_coverage": {
+            **spec["validation"]["calibrated_coverage"],
+            "0.5": 0.90,
+        },
+    }
+    candidate["24h"] = {**spec, "validation": validation}
+    assert not candidate_accepted(candidate)
+
+    validation = {
+        **spec["validation"],
+        "raw_picp95": 1.0,
+        "calibrated_picp95": 0.90,
+    }
+    candidate["24h"] = {**spec, "validation": validation}
+    assert not candidate_accepted(candidate)
+
+
+@pytest.mark.parametrize(
+    ("field", "value"),
+    [("raw_picp95", 1.01), ("calibrated_picp95", -0.01)],
+)
+def test_activation_rejects_non_probability_picp(field, value):
+    candidate = _accepted()
+    spec = candidate["24h"]
+    candidate["24h"] = {
+        **spec,
+        "validation": {**spec["validation"], field: value},
+    }
+    assert not candidate_accepted(candidate)
+
+
+def test_activation_rejects_invalid_coverage_bands():
+    candidate = _accepted()
+    spec = candidate["24h"]
+    validation = spec["validation"]
+    for coverage, bands in (
+        (
+            {**validation["calibrated_coverage"], "0.5": 1.01},
+            validation["target_bands"],
+        ),
+        (
+            validation["calibrated_coverage"],
+            {**validation["target_bands"], "0.5": [0.60, 0.40]},
+        ),
+        (
+            validation["calibrated_coverage"],
+            {**validation["target_bands"], "0.5": [True, 0.60]},
+        ),
+    ):
+        candidate["24h"] = {
+            **spec,
+            "validation": {
+                **validation,
+                "calibrated_coverage": coverage,
+                "target_bands": bands,
+            },
+        }
+        assert not candidate_accepted(candidate)
 
 
 @pytest.mark.parametrize(("confirmed", "used"), [(False, 3024), (True, 0)])
@@ -446,6 +568,49 @@ def test_withdrawn_price_ends_the_archive_carry():
         cfg=Config(),
     )
     assert list(polls) == [1.70, 1.70, 1.70]
+
+
+def test_archive_polls_preserve_status_and_fuel_barriers(tmp_path, monkeypatch):
+    """Auch numerische geschlossene und fremde Sorten bleiben Barrieren."""
+    from app import data, history, replay_archive
+
+    path = tmp_path / "events.csv"
+    pd.DataFrame(
+        {
+            "timestamp": [
+                "2026-07-01T10:00:00Z",
+                "2026-07-01T10:10:00Z",
+                "2026-07-01T10:20:00Z",
+            ],
+            "station_id": ["a", "a", "a"],
+            "price": [1.70, 1.90, 1.60],
+            "status": ["open", "closed", "open"],
+            "fuel": ["E10", "E10", "DIESEL"],
+        }
+    ).to_csv(path, index=False)
+    monkeypatch.setattr(
+        data, "metadata", lambda _s: ({("G", "a"): {"name": "Alpha"}}, None)
+    )
+    monkeypatch.setattr(history, "prepare_archive", lambda *_a: ([path], {}))
+    live = pd.DataFrame(
+        {
+            "timestamp": [pd.Timestamp("2026-07-02T08:00:00Z")],
+            "station_id": ["a"],
+            "city": ["G"],
+            "fuel": ["E10"],
+        }
+    )
+    polls, info = replay_archive.archive_polls(
+        b5._settings(tmp_path),
+        fuel="e10",
+        start=dt.date(2026, 7, 1),
+        stop=dt.date(2026, 7, 3),
+        live=live,
+        cfg=Config(),
+    )
+    assert info["stations"] == 1
+    assert set(polls["price"]) == {1.70}
+    assert polls["timestamp"].max() < pd.Timestamp("2026-07-01T10:10:00Z")
 
 
 def test_live_polls_end_the_archive_part(tmp_path, monkeypatch):
@@ -1426,6 +1591,29 @@ def test_backfill_before_the_first_live_price_uses_the_archive(tmp_path, monkeyp
     assert outcome["status"] == "waiting"
     assert outcome["error_code"] == "influx_unavailable"
     assert "401" in outcome["error_detail"]
+
+
+def test_seventeen_cent_ramp_blocks_day_four_until_the_level_is_aligned():
+    """+17 ct über sieben Tage: am 04.01. sperrt die Kante, danach nicht.
+
+    Die Weitergabe braucht Tage. Solange die Messung den Schritt nicht als
+    stabil meldet, bleibt die Sperre — nicht einen siebten Tag lang, sondern
+    bis zur Angleichung (spätestens 15 Tage nach der Kante).
+    """
+    running = [{"announced_local": NEW_YEAR, "aligned": True, "stable": False}]
+    settled = [{"announced_local": NEW_YEAR, "aligned": True, "stable": True}]
+    # Modell vom 04.01. 08:55 Ortszeit: drei volle Tage nach der Kante gesehen.
+    model = "2027-01-04T08:55"
+    assert _price_step("2027-01-04T09:00", model=model, alignment=running) == "blocked"
+    # Dieselbe Uhrzeit, aber das Preisniveau steht: die Sperre ist weg.
+    assert _price_step("2027-01-04T09:00", model=model, alignment=settled) is None
+    # Ein Tag später ohne neuen Fit bleibt die Sperre bestehen.
+    assert _price_step("2027-01-05T09:00", model=model, alignment=running) == "blocked"
+    # Der harte Riemen ist 15 Tage, nicht 7: danach nur noch der Hinweis.
+    assert (
+        _price_step("2027-01-16T00:00", model="2027-01-16T00:00", alignment=running)
+        == "unsettled"
+    )
 
 
 def test_price_step_ignores_entries_that_are_not_tax_steps():

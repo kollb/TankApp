@@ -12,12 +12,12 @@ Methodik ist bewusst "hart" gerechnet:
      plus EW-Median über Tages-δ̂ (Halbwertszeit 7 Tage, Issue 48/F5) und
      CUSUM-Strukturbruch-Flag — das Ranking nutzt das aktuelle Regime,
      nicht die Mischung zweier Verteilungen nach einem Betreiberwechsel.
-  2. Inferenz: exponentiell gewichteter Tages-Block-Bootstrap (B=2000,
-     neuere Tage höheres Ziehgewicht, Halbwertszeit 14 Tage, Issue 46)
-     -> 95 %-KI für δ_i sowie einseitiger p-Wert H0: δ_i ≥ 0,
-     Benjamini-Hochberg-FDR-Korrektur über alle getesteten Stationen
-     (q-Wert). Damit ist "signifikant billiger" multiplizitätsbereinigt
-     nachgewiesen.
+  2. Inferenz für den klassischen ``delta_ct``: ungewichteter
+     Tages-Block-Bootstrap (B=2000) -> 95 %-KI sowie einseitiger p-Wert
+     H0: δ_i ≥ 0, Benjamini-Hochberg-FDR-Korrektur über alle getesteten
+     Stationen (q-Wert). Punktschätzer, Intervall und p/q-Werte gehören zu
+     derselben Statistik. Der separate EW-Median ``delta_ew_ct`` steuert das
+     aktuelle Regime im Ranking, ohne ein eigenes EW-Intervall zu behaupten.
   3. Intraday-Struktur: robuste harmonische Regression (Huber-IRLS) der
      Halbstunden-Medianprofile
          Δ_i(h) = a1 cos(ωh) + b1 sin(ωh) + a2 cos(2ωh) + b2 sin(2ωh),  ω = 2π/24
@@ -116,8 +116,10 @@ class Config:
     n_boot: int = 2000
     step_min: int = 5  # Analyse-Raster in Minuten (Historie aus Änderungsdaten: 30/60)
     ffill_minutes: float | None = None  # Horizont "Preis gilt noch" (s. to_matrix)
-    # Issue 46: Tagesblock-Bootstrap exponentiell gewichtet (neuere Tage
-    # höhere Ziehwahrscheinlichkeit). Halbwertszeit in Tagen, None = uniform.
+    # Legacy-Konfigurationsfeld: Das klassische ``delta_ct``-KI ist seit AP6
+    # ungewichtet. Das Feld bleibt für alte CLI-/Config-Aufrufe lesbar, ohne
+    # ein EW-Intervall zu behaupten; ``delta_ew_half_life_days`` steuert nur
+    # den separaten EW-Punktschätzer.
     boot_ew_half_life_days: float | None = 14.0
     # Issue 48 (F5): δ̂ als EW-Median über Tages-δ̂ (schnellere Reaktion
     # auf Betreiber-/Strategiewechsel). Halbwertszeit in Tagen.
@@ -762,9 +764,10 @@ def analyse_city(
     for j, sid in enumerate(sids):
         d = delta[sid].to_numpy()
         d_hat = np.nanmedian(d)
-        boots, _ = day_block_bootstrap(
-            d, dnum, cfg.n_boot, rng, cfg.boot_ew_half_life_days
-        )
+        # Ungewichtete Ziehung: Punktschätzer und KI derselben Statistik
+        # (siehe engine/selection.py). ``delta_ew_ct`` bleibt ein separater
+        # Punktschätzer für das aktuelle Regime und hat kein EW-KI.
+        boots, _ = day_block_bootstrap(d, dnum, cfg.n_boot, rng, None)
         lo, hi = np.nanpercentile(boots, [2.5, 97.5])
         p_raw = (1 + np.sum(boots >= 0)) / (cfg.n_boot + 1)
         # Issue 48 (F5): EW-Median über Tages-δ̂ + CUSUM-Strukturbruch.
@@ -1082,8 +1085,9 @@ def build_report(
     A(
         f"**Parameter:** Top-N = {cfg.top}, Tankvolumen = {cfg.tank_volume:.0f} L, "
         f"Füllungen/Woche = {cfg.fills_per_week}, Bootstrap B = {cfg.n_boot} "
-        f"(EW-Halbwertszeit {cfg.boot_ew_half_life_days} Tage, uniform falls None), "
-        f"δ̂-EW-Halbwertszeit {cfg.delta_ew_half_life_days} Tage, "
+        f"(ungewichtet für delta_ct), "
+        f"δ̂-EW-Halbwertszeit {cfg.delta_ew_half_life_days} Tage "
+        f"(separater Punktschätzer), "
         f"Coverage-Gate ≥ {cfg.min_coverage:.0%}, FDR-Schwelle q < 0.05, "
         f"Ranking nach **{cfg.rank_by}**.\n"
     )
@@ -1349,8 +1353,8 @@ def main() -> None:
         "--boot-ew-half-life",
         type=float,
         default=14.0,
-        help="Halbwertszeit (Tage) für den exponentiell gewichteten "
-        "Tagesblock-Bootstrap (Issue 46); <=0 = uniform.",
+        help="Legacy-Feld für alte Configs; das delta_ct-KI ist seit AP6 "
+        "ungewichtet. <=0 = uniform (ohne EW-Intervall).",
     )
     ap.add_argument(
         "--law-date",

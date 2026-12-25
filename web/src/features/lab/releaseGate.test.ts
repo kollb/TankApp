@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { DecisionResponse, LiveAdviceStats } from "../../api/types";
-import { buildReleaseChecks, firstUnmetReleaseCheck, validGateTarget } from "./releaseGate";
+import { allGreen, buildReleaseChecks, firstUnmetReleaseCheck, validGateTarget } from "./releaseGate";
 
 const live: LiveAdviceStats = {
   gate_skill_ok: false,
@@ -129,6 +129,50 @@ describe("Freigabe-Checkliste", () => {
     expect(step).toMatchObject({ passed: true, partial: true });
     expect(step?.detail).toContain("Sperrt nicht");
     expect(firstUnmetReleaseCheck(checks)?.id).not.toBe("price_step");
+  });
+
+  it("ist nicht allgrün, solange eine Steuerkante sperrt — auch mit Freigabe", () => {
+    const checks = buildReleaseChecks(
+      { gate_skill_ok: true, gate_reliability_ok: true, gate_bias_ok: true, provenance_complete: true, release_ready: true, calibrated: true },
+      { blocking_reasons: ["price_step"], warnings: [] } as unknown as DecisionResponse,
+      100,
+      100,
+    );
+    expect(checks.find(({ id }) => id === "price_step")).toMatchObject({ passed: false });
+    expect(firstUnmetReleaseCheck(checks)?.id).toBe("price_step");
+    expect(allGreen(checks)).toBe(false);
+  });
+
+  it("ist allgrün, wenn jede Prüfung erfüllt ist", () => {
+    const checks = buildReleaseChecks(
+      { gate_skill_ok: true, gate_reliability_ok: true, gate_bias_ok: true, provenance_complete: true, release_ready: true, calibrated: true },
+      { blocking_reasons: [] } as DecisionResponse,
+      100,
+      100,
+    );
+    expect(allGreen(checks)).toBe(true);
+    expect(buildReleaseChecks({}, null, null, null).every(({ passed }) => passed === null)).toBe(true);
+    expect(allGreen(buildReleaseChecks({}, null, null, null))).toBe(false);
+    expect(allGreen([])).toBe(false);
+  });
+
+  it("macht eine vorläufige Freigabe nicht zur vollen Freigabe", () => {
+    const checks = buildReleaseChecks(
+      {
+        gate_skill_ok: true,
+        gate_reliability_ok: true,
+        gate_bias_ok: true,
+        provenance_complete: true,
+        release_ready: true,
+        calibrated_early: true,
+        calibrated: false,
+      },
+      { blocking_reasons: [] } as DecisionResponse,
+      100,
+      100,
+    );
+    expect(checks.find(({ id }) => id === "release")?.partial).toBe(true);
+    expect(allGreen(checks)).toBe(false);
   });
 
   it("erkennt eine explizit leere Sperrliste als bestandene Regimeprüfung", () => {
