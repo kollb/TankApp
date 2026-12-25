@@ -21,6 +21,7 @@ tests/test_data.py
 tests/test_decision_event.py
 tests/test_diagnose_level_gap.py
 tests/test_flat_station_noon_poll.py
+tests/test_station_replay_ablation.py
 tests/test_engine_optimization_parity.py
 tests/test_fast_quantile.py
 tests/test_gapfill.py

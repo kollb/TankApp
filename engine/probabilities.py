@@ -148,6 +148,37 @@ def block_quantile(
     return out
 
 
+def minima_quantiles(
+    values, quantiles: tuple[float, ...] = (0.025, 0.1, 0.25, 0.5, 0.75, 0.9, 0.975)
+) -> dict[str, float] | None:
+    """Quantile einer Fenster-Minima-Spalte über die Draws — nur Diagnose.
+
+    ``values`` sind die Fensterminima **eines** Fensters je Draw (also eine
+    Spalte aus ``sliding_block_minima``). ``NaN`` heißt „Draw ohne Aussage“
+    und zählt nicht mit. Rückgabe sind die Quantile plus ``n``/``mean``/
+    ``min``/``max``; ohne einen einzigen endlichen Draw ``None`` — dieselbe
+    Trennung wie bei den Pfaden („keine Aussage“ ≠ 0).
+
+    Die Funktion rechnet **nichts** in die Prognose: Sie beschreibt die
+    Verteilung, aus der ``app/pside.py`` die Ereigniswahrscheinlichkeit zählt.
+    """
+    array = np.asarray(values, dtype=float).reshape(-1)
+    finite = array[np.isfinite(array)]
+    if not finite.size:
+        return None
+    out = {
+        "q" + f"{float(q) * 100:g}".replace(".", "_"): round(
+            float(np.quantile(finite, q)), 4
+        )
+        for q in quantiles
+    }
+    out["mean"] = round(float(np.mean(finite)), 4)
+    out["min"] = round(float(np.min(finite)), 4)
+    out["max"] = round(float(np.max(finite)), 4)
+    out["n"] = int(finite.size)
+    return out
+
+
 def nowcast_draws(paths: np.ndarray) -> np.ndarray:
     """``paths[:, 0]`` — Verteilung des aktuellen Preisniveaus (Nowcast, §4.2)."""
     if paths.shape[1] == 0:

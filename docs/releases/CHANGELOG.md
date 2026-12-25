@@ -4,6 +4,62 @@ Alle nennenswerten Änderungen ab jetzt. Format lose an
 [Keep a Changelog](https://keepachangelog.com/de/1.1.0/) angelehnt;
 Version folgt [Semantic Versioning](https://semver.org/lang/de/).
 
+## [0.92.3] – 2026-12-25
+
+**Replay: Parität und Ursache je Fall statt einer Sammelzahl**
+
+- **Werkzeug ausgebaut:** `data-tools/replay_station_probability.py` trennt
+  jetzt drei Fragen auf denselben gespeicherten Ereignissen — reproduziert die
+  Rekonstruktion P und `y` (Parität), welche Komponente verschiebt die
+  simulierten Fenster-Minima (Diagnose), und was ändert genau ein Schalter
+  (gepaarte Ablation). Bisher stand dort nur ein P-Vergleich je Fall.
+- **Parität doppelt geprüft:** Dieselbe `app.decision_event`-Regel läuft auf
+  Rohbestand und Engine-Raster; Abweichungen werden nach Ursache gezählt
+  (`parity.reasons`), Anker-Herkunft, letztes Poll vor dem Cutoff,
+  Trainingsabdeckung und nicht rekonstruierbare Metadaten stehen je Fall im
+  Bericht (`missing_metadata`). Fehlende Historie ist damit als solche
+  erkennbar und nicht als „keine Abweichung“.
+- **Blockzuordnung wie in der Produktion:** Das Fenster wird nicht
+  geometrisch irgendeinem 2-h-Fenster zugeordnet, sondern über seinen
+  Kalenderblock (`block_key_utc`, `app/decide.py`). Daraus folgen
+  `whole_block`, `origin_suffix` (nur der Ursprungsblock hat ein
+  Suffix-Artefakt), `cut_block` (dort gibt es bewusst **keine**
+  Verteilungs-P) und `no_block`. Die ersten beiden Fälle sind mit der
+  Produktion vergleichbar, die letzten beiden werden als solche gezählt, statt
+  eine Abweichung zu behaupten. `parity` nennt zusätzlich `production_kinds`.
+- **Gepaarte Ablationen:** Sieben Varianten (`baseline`, `point_only`,
+  `no_level_anchor`, `no_level_offsets`, `no_block_residuals`,
+  `no_adaptive_drift`, `no_drift_floor`) mit gleichem Seed und identischer
+  Ziehung. Je Gruppe stehen `delta_vs_baseline`, Bias und Brier für
+  gespeichertes P und beide Quellbäume, `share_wait_changed_n` und
+  `drift_floor_active_n`; `groups_diagnostics` zerlegt den Punktpfad vor/nach
+  Niveau und Drift und zeigt Quantile von Residuenblöcken, Offsets und Drift.
+  `delta_p` allein verglich nur die beiden Quellbäume und ist bei zwei
+  identischen Bäumen 0 — der Ablationsbefund steht in `delta_vs_baseline`.
+- **Fallliste einfrierbar:** `--freeze`/`--frozen` halten Fall-IDs, Bin-
+  Verteilung und Provenienz (Commit, Version, Vertrag, Regime, Seed, Draws,
+  Datei-Hashes) fest und brechen bei Abweichung ab; der eingefrorene Hash wird
+  gegen die Datei selbst nachgerechnet.
+- **Fit-Artefakt:** `market_drift.level_drift_sigma` trägt zusätzlich
+  `floor_eur` und `floor_active` (der Prüfhinweis „gemessene Streuung 0,
+  angewandter Boden 0,4 ct/L“). Die Prognose bleibt bitgleich, `sigma_eur` und
+  `cap_eur` unverändert; weil `market_drift` in `MODEL_ID_FIELDS` steht,
+  bildet sich `model_id` beim nächsten Lauf einmalig neu (normaler Refit).
+- **NAS-Lauf gebündelt:** `data-tools/run_station_probability_nas.sh` liest
+  Ledger, Engine-Config und den Replay-Export (`runtime/replay/history_e10.csv.gz`,
+  kein Ersatz durch den Trainings-Export), ergänzt Archivpolls vor der ersten
+  Live-Meldung, rechnet ohne Produktions-Volumes (`--network none
+  --read-only`) und validiert `STATION_REPLAY_VARIANTS` **vor** dem Export.
+  Neu: `STATION_REPLAY_STATIONS` (leer = alle Stationen), `STATION_REPLAY_FROZEN`,
+  getrennte Berichte `stations-replay.*.json`/`stations-ablation.*.json`, und
+  ein abgebrochener Lauf hinterlässt keinen halben Bericht.
+- **Nur Diagnose:** `engine.models.Ablation` ist ein reiner Diagnose-Pfad.
+  `app/model_jobs` ruft `fit`/`predict` ohne Argument auf, ein Ablations-Fit
+  wird nie veröffentlicht, und ohne Ablationsargument bleibt jeder Pfad
+  bitgleich (`tests/test_station_replay_ablation.py`). Am Stations-Bias ist
+  damit nichts behoben — der Holdout steht aus
+  ([TODO](../planung/TODO.md#b56-stations-bias-im-e10-replay-isolieren)).
+
 ## [0.92.2] – 2026-12-23
 
 **Replay: doppelte Zeitstempel brechen keinen Tag mehr ab**

@@ -403,34 +403,177 @@ Differenz null).
   Methode 2+3 bei 0,0 maximaler Abweichung) ist archiviert und wird nicht neu
   geschrieben: [REPLAY-OPTIMIERUNG-2026-11-30.md](../archiv/REPLAY-OPTIMIERUNG-2026-11-30.md).
 
-### Gespeicherte Stations-Ereignisse paarweise nachrechnen
+### Gespeicherte Stations-Ereignisse: Punkt-in-Zeit-Parität und gepaarte Ablationen
 
-`data-tools/replay_station_probability.py` misst getrennt von Backfill und Gate:
-Ändert ein Fit-Patch das P für **dieselbe** gespeicherte Aktion, denselben
-Anker und dasselbe Fenster? `--pair VORHER NACHHER` lädt beide Quellbäume in
-separaten Python-Prozessen. Verwendet werden der gespeicherte `replay_origin`,
-nur Beobachtungen davor, eine gemeinsame Engine-Konfiguration und die rohen
-24-h-Draws des `profile_ar2`-Vertrags mit Day-Pair und Shared Draws. Die
-Abrechnung `y` bleibt fix. Live-Fälle werden nicht nachgerechnet; fehlende
-Cutoffs, Preise oder Prognose-Unterstützung stehen als Fehler je Fall im Report.
+`data-tools/replay_station_probability.py` beantwortet **drei getrennte**
+Fragen auf denselben gespeicherten Fällen und hält sie im Bericht auseinander:
 
-Das NAS-Hilfsskript `data-tools/run_station_probability_nas.sh TESTORDNER`
-verwendet die Quellbäume `vorher/`, `nachher/` im Testordner. Es liest Ledger,
-Engine-Konfiguration und den separaten Replay-Export `runtime/replay/history_e10.csv.gz`,
-ergänzt wie der Produktions-Replay Archivpolls vor der ersten Live-Meldung je
-Station (Cache in einem temporären Verzeichnis) und rechnet mit Kopien ohne
-Produktions-Volumes. Die temporären Eingaben werden nach dem Lauf entfernt.
-Der kürzere Trainingsexport ist kein Ersatz für die Replay-Historie.
-Fehlende Trainingsabdeckung ergibt kein P; der Report zeigt trotzdem Preisanzahl,
+1. **Parität** — reproduziert die Rekonstruktion das gespeicherte P aus
+   Anker, Fenster und Draws, und folgt das gespeicherte `y` aus denselben
+   Beobachtungen, die `app/decision_event.py` abrechnet?
+2. **Diagnose** — welche Komponente verschiebt die simulierten
+   Fenster-Minima: Punktpfad (Niveau-Anker, Drift, Lücke), gezogene
+   Tagesniveau-Offsets oder Residuen-Tagesblöcke?
+3. **Ablation** — dieselben Fälle mit gleichem Seed und gleicher Ziehung, aber
+   genau einer abgeschalteten Komponente (`engine.models.Ablation`).
+
+`--pair VORHER NACHHER` lädt beide Quellbäume in separaten Python-Prozessen.
+Verwendet werden der gespeicherte `replay_origin`, nur Beobachtungen davor,
+eine gemeinsame Engine-Konfiguration und die rohen 24-h-Draws des
+`profile_ar2`-Vertrags mit Day-Pair und Shared Draws. Live-Fälle werden nicht
+nachgerechnet.
+
+**Je Fall im Bericht** (`cases[]`): `entry_id`, `snapshot_id`, Aktion,
+`emitted_at`, Fenstergrenzen, gespeichertes P mit fester Bin-Zuordnung
+(`stored_bin`), `y`, gespeicherter Anker (`stored_p_emit`) und der für die
+Parität benutzte Anker (`anchor`, `anchor_source`: voller
+`snapshot.price_now` oder gerundeter Settlement-Wert), Fit-Cutoff, Beginn des
+Trainingsfensters, benötigte/nutzbare Tage und Punkte, Anzahl Preisstufen,
+Spannweite, **letztes verfügbares Poll vor dem Cutoff**, Fit-/Draw-Parameter
+(Seed, `bootstrap_samples`, `DECISION_DRAWS`, Kern, Day-Pair, Shared Draws,
+Zeitzone, Preiseinheit EUR/L, Dedup-Zähler des Loaders) sowie
+`missing_metadata`: historische Angaben, die das Ledger **nicht** führt
+(Point-in-Time-Export, damals verfügbare Zeilen, damalige Fit-Konfiguration,
+Blockbeginn des Fensters, ggf. voller Snapshot-Anker). Fehlende Metadaten
+stehen als solche da und sind kein Beweis für Abwesenheit einer Abweichung.
+
+**Parität** (`parity`, je Fall zusätzlich `parity.raw` / `parity.grid`):
+Dieselbe `app.decision_event`-Regel läuft auf zwei Wahrheiten — Rohbestand
+(wie Live, `app.replay._settlement_truth`) und Engine-Raster (wie das
+Replay-Settlement, `app.replay._engine_grid_truth`). Gemeldet werden
+realisierter Preis, Ersparnis in ct/L, Outcome, Kredit (Gleichstand 0,5),
+Schwelle, `tie`, Abdeckung des Fensters (Rasterpunkte, belegte und fehlende
+Punkte, erstes/letztes belegtes Poll) und `matches_stored`.
+
+Auf der P-Seite ordnet das Werkzeug das Fenster **so zu, wie die Produktion
+liest** — nicht geometrisch: `app/decide.py::_today_windows` setzt
+`_block_start = block_key_utc(start, TZ, 120)`, und
+`_draws_for_window`/`_block_for_window` suchen genau diesen Start unter den
+veröffentlichten Blöcken. `production.kind` sagt, was daraus folgt:
+
+| `production.kind` | Bedeutung | Produktions-P |
+|---|---|---|
+| `whole_block` | Fensterbeginn ist Blockstart, Fenster endet am letzten Rasterpunkt | Blockminima-Spalte, reproduzierbar |
+| `origin_suffix` | Fenster liegt im **Ursprungsblock** und endet an dessen Ende | Suffix-Artefakt, inhaltlich dieselbe Fensterscheibe (keine unabhängige Prüfung, `minima_match = null`) |
+| `cut_block` | angeschnittenes Fenster (`latest_by`) oder Suffix außerhalb des Ursprungsblocks | **keine** Verteilungs-P (`partial_without_*_artifact`) |
+| `no_block` | Kalenderblock nie veröffentlicht oder Quellbaum ohne Blockidentität | keine |
+
+`action_p_better` zählt die Spalte so, wie `app/decide._p_besser_value` sie
+zählt; die Fensterscheibe über `[window_start, window_end]` ist die
+Gegenprobe. `parity` meldet `production_kinds`, `slice_matches_production_n`
+(davon `slice_suffix_source_n` ohne unabhängige Prüfung) und
+`p_matches_stored_1e4_n`; `parity.reasons` zählt jede Abweichung nach Ursache
+(fehlende Punkte, Block nicht veröffentlicht, keine Verteilungs-P,
+Fensterscheibe ≠ Block, `y` ≠ gespeichert).
+
+Wer den Block für eine **andere** Regel hält (etwa „jedes 2-h-Fenster, das das
+gespeicherte Fenster enthält“), findet hier den Unterschied: Die Produktion
+liest den Kalenderblock und veröffentlicht Suffixe nur für den
+Ursprungsblock. Genau diese Zuordnung entscheidet, ob eine P-Abweichung aus
+dem Modell oder aus einem anderen Gelesenen stammt.
+
+**Selbstkonsistenz, nicht Herkunftsnachweis:** Setzt man die rekonstruierte P
+als gespeicherte P ein und lässt das Werkzeug erneut laufen, muss sie innerhalb
+1e-4 wieder herauskommen (`tests/test_station_replay_ablation.py`). Das prüft
+Anker, Fenster, Aktion, Ziehung und Abrechnung — es beweist **nicht**, dass das
+historische P aus denselben Eingaben entstand.
+
+**Ablationen** (`--variant NAME`, mehrfach; Standard `baseline`). Die
+Schalter ändern **nur** den Diagnoselauf; `app/model_jobs` ruft `fit`/`predict`
+ohne Argument auf, und ein Ablations-Fit wird nie veröffentlicht:
+
+| Variante | Wirkung |
+|---|---|
+| `baseline` | Produktivpfad (kein Schalter) |
+| `no_level_anchor` | kein adaptiver Niveau-Anker; bitgleich zu `Config(level_anchor="legacy")` |
+| `no_level_offsets` | keine gezogenen Tagesniveau-Offsets (Median 0, wirken nie auf den Punktpfad) |
+| `no_block_residuals` | gezogene Residuen-Tagesblöcke = 0 (Support-Zähler bleiben gemessen) |
+| `no_adaptive_drift` | keine horizontabhängige Niveau-Drift-Störung der Pfade |
+| `no_drift_floor` | Drift-Streuung ohne Untergrenze: eine MAD von 0 bleibt 0 statt 0,4 ct/L |
+| `point_only` | ohne Residuen, Offsets und Drift — alle Draws tragen den Punktpfad |
+
+Je Variante und Gruppe (`all`, `wait`, `refuel_now`, `wait_stored_80_100`)
+stehen `mean_p`, signierter Bias und Brier für gespeichertes P, VORHER und
+NACHHER, `delta_p` zwischen den Quellbäumen (bei zwei identischen Bäumen 0)
+sowie `delta_vs_baseline` **innerhalb** von NACHHER — das ist der eigentliche
+Ablationsbefund —, `share_wait_changed_n` und `drift_floor_active_n`.
+Per Fall liefert `variants[NAME]` P, Quantile der simulierten Minima,
+`share_wait`/`share_refuel_now` (derselbe Zählcode wie P und Abrechnung, ohne
+Rundung), Anker und Schwelle, die Produktionszuordnung und den Driftzustand
+(`sigma_eur`, `raw_eur`, `floor_eur`, `floor_active`, `clipped`, `applied`).
+Gruppenweit (`groups_diagnostics`) kommen Punktpfad vor/nach Niveau und Drift
+(`level_stages.point_projected`/`point_raw`/`point`), der Niveau-Versatz
+getrennt nach Trend und Anker (`level_shift_drift`/`level_shift_anchor`),
+Quantile der Residuenblöcke, der Offsets (inkl. Zaun und ziehungsgewichtetem
+Median) und der Drift hinzu.
+
+**Fallliste einfrieren.** `--freeze PFAD` schreibt Fallliste, Bin-Verteilung,
+`case_set_sha256` und Provenienz (Quellbaum, Commit, Version, Vertrag,
+Regime-Referenz, Seed, Zahl der Decision-Draws, Hashes und Größen von Store
+und Export, Export-Qualität, Instrumentierungsstand). `--frozen PFAD` prüft
+jeden Lauf dagegen und endet bei Abweichung mit Fehlercode; `frozen_check` nennt
+`missing`/`extra` (ein geänderter Fall steht in beiden), `expected_sha256`,
+`expected_recomputed_sha256` und `frozen_self_consistent` — also ob die
+eingefrorene Datei zu ihrem eigenen Hash passt. Die Diagnoseblöcke je Fit
+stehen im Bericht unter
+`groups_diagnostics[before|after][fit_key].variants[NAME].fit`
+(`level_stages`, `level_shift`, `residual_blocks`, `level_offsets`,
+`level_drift`). Rohdaten und Feedback-Store werden nie committet.
+
+**Aufrufe (NAS, isolierter Testordner mit `vorher/`, `nachher/`, `repo/`):**
+
+```bash
+WORK=/mnt/user/appdata/tankapp-pr344.kMxT0u
+# Referenzlauf (Produktivpfad beider Quellbäume)
+bash "$WORK/repo/data-tools/run_station_probability_nas.sh" "$WORK"
+# Instrumentierter Lauf mit allen Ablationen, dieselbe Ziehung
+STATION_REPLAY_VARIANTS=baseline,no_level_anchor,no_level_offsets,no_block_residuals,no_adaptive_drift,no_drift_floor,point_only \
+    bash "$WORK/repo/data-tools/run_station_probability_nas.sh" "$WORK"
+# Optional gegen eine eingefrorene Fallliste
+STATION_REPLAY_FROZEN="$WORK/frozen.json" \
+    bash "$WORK/repo/data-tools/run_station_probability_nas.sh" "$WORK"
+# Optional andere Stationsmenge (leer = alle Stationen des Stores)
+STATION_REPLAY_STATIONS=id1,id2 \
+    bash "$WORK/repo/data-tools/run_station_probability_nas.sh" "$WORK"
+```
+
+Das Skript prüft die Variantenliste **vor** dem teuren Export, schreibt den
+Bericht erst nach erfolgreichem Lauf an seinen Platz und räumt die temporären
+Eingaben wieder ab; ein abgebrochener Lauf hinterlässt keinen halben Bericht.
+
+Das Hilfsskript liest Ledger, Engine-Konfiguration und den separaten
+Replay-Export `runtime/replay/history_e10.csv.gz`, ergänzt wie der
+Produktions-Replay Archivpolls vor der ersten Live-Meldung je Station (Cache
+in einem temporären Verzeichnis) und rechnet mit Kopien ohne
+Produktions-Volumes. Die temporären Eingaben werden nach dem Lauf entfernt;
+der Bericht heißt `stations-replay.*.json` (nur `baseline`) bzw.
+`stations-ablation.*.json` (mehrere Varianten) und liegt im Testordner.
+Der kürzere Trainingsexport ist kein Ersatz für die Replay-Historie. Fehlende
+Trainingsabdeckung ergibt kein P; der Report zeigt trotzdem Preisanzahl,
 Spannweite und nutzbare Tage des vorliegenden Ausschnitts. Ein flacher
-Teilausschnitt belegt kein konstantes vollständiges Trainingsfenster. Die verwendete Konfiguration ist die
-**aktuelle**, sofern sie nicht aus einem zeitgenössischen Export separat über
-`--config` bereitgestellt wird.
+Teilausschnitt belegt kein konstantes vollständiges Trainingsfenster.
 
-`wait_stored_80_100` ist nach **gespeichertem** P ausgewählt; dadurch wandert
-kein Fall aus dem Vergleich, nur weil das neue P sinkt. Vergleiche `paired_n`,
-`flat_n` und `baseline_matches_stored_n`, bevor du Bias oder Brier deutest.
-Wenn die Baseline das gespeicherte P nicht reproduziert, ist der A/B-Lauf eine
-Diagnose im rekonstruierten Fenster, kein Nachweis für die ursprünglich
-publizierte Empfehlung. Die Policy, Fensterwahl, Gate-Freigabe und ein neuer
-Vollkohorten-Replay sind nicht Teil dieses Tools.
+**Grenzen — ehrlich benannt:**
+
+- **Produktionsparität ist nicht garantiert.** Der Export ist eine heutige
+  Rekonstruktion, nicht der Byte-Stand zum Entscheidungszeitpunkt. Fehlende
+  historische Eingaben stehen in `missing_metadata`; ohne sie ist ein
+  A/B- oder Ablationslauf ein Vergleich **innerhalb des rekonstruierten
+  Modells**, kein Nachweis einer Produktionsverbesserung.
+- **Ablation ≠ Ursachenbeweis.** Ein Schalter, der Bias oder Brier verbessert,
+  zeigt einen Zusammenhang auf diesen Fällen. Wenige wiederholte
+  Station-/Fenster-Episoden können das Ergebnis tragen; Fälle sind nicht
+  unabhängig, Soft-Labels (`y = 0,5`) bleiben stehen.
+- **Kein Holdout.** Ein Fix braucht eine zeitlich spätere, vorab festgelegte
+  Prüfmenge; die bekannten Fälle dienen der Diagnose
+  ([TODO](../planung/TODO.md#b56-stations-bias-im-e10-replay-isolieren)).
+- **Ältere Quellbäume.** Fehlt im `vorher`-Baum `Ablation`,
+  `minima_quantiles` oder `window_diagnostics`, meldet das
+  `provenance.support`; dann läuft nur `baseline`, und die Parität bleibt
+  verfügbar.
+- `wait_stored_80_100` ist nach **gespeichertem** P ausgewählt; dadurch wandert
+  kein Fall aus dem Vergleich, nur weil das neue P sinkt. Vergleiche
+  `paired_n`, `flat_n` und `baseline_matches_stored_n`, bevor du Bias oder
+  Brier deutest.
+- Die Policy, Fensterwahl, Gate-Freigabe und ein neuer Vollkohorten-Replay
+  sind nicht Teil dieses Tools.
