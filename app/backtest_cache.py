@@ -75,7 +75,9 @@ from typing import Any
 # Abnahme verlangt einen belegten Holdout-Gewinn.
 # Schema 11 (0.92.1): Die Angleichung wartet, bis der Schritt steht, und die
 # Abnahme verlangt mindestens 90 % Abdeckung.
-CACHE_SCHEMA_VERSION = 11
+# Schema 12: Konstante Trainingspreise ohne künstliche Streuung und
+# Mittagsdiagnose mit Polling-Toleranz.
+CACHE_SCHEMA_VERSION = 12
 
 # Dieselben Spalten gehen als schlanke initargs in den Modell-Pool. Sie sind
 # vollständig für fit() + run_backtest(); die übrigen PriceSeries-Spalten sind

@@ -629,7 +629,9 @@ def print_regime(
 ) -> None:
     print("=== Tabelle 4: Regime-Alarm (12-Uhr-Regel) ===")
     if publication:
-        print("-- Veröffentlichung: Stationen mit Anstiegen außerhalb 12:00 --")
+        print(
+            "-- Veröffentlichung: Stationen mit Anstiegen außerhalb des Mittagsfensters (11:55–12:30 Ortszeit) --"
+        )
         print(
             f"{'station':<38}{'Tage mit Sprung':>15}{'beobachtet':>11}"
             f"{'Rate':>8}{'Sprünge':>9}  Status"

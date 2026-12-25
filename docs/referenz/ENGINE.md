@@ -131,12 +131,12 @@ erhöhen; Senkungen sind jederzeit möglich (`price_law_local` in der
    begannen (z. B. in alten Backtests), werden nicht projiziert. NaN bleibt
    NaN — über Lücken hinweg wird nicht gekoppelt.
 3. **Datenqualität statt stiller Korrektur:** Beobachtete Anstiege von
-   mehr als 1 ct, deren Intervall zwischen den tatsächlichen Poll-Zeitpunkten
-   keinen erlaubten 12:00-Uhr-Punkt enthält, werden im Fit als
+   mehr als 1 ct, deren neuer Preis außerhalb von **11:55–12:30 Uhr
+   Ortszeit** (inklusive) gepollt wurde, werden im Fit als
    `law_rise_outside_noon` gezählt und im Backtest-Report ausgewiesen.
    Die aufgerundeten Verfügbarkeits-Rasterpunkte sind nicht die Poll-Zeitpunkte:
-   Ein Poll um 12:00:02 ist erst um 12:05 verfügbar, darf aber einen Anstieg
-   im tatsächlichen Intervall um 12:00 nicht als Regelverstoß markieren.
+   Das Diagnosefenster toleriert verspätete Polls und verschiebt nicht die
+   Segmentgrenze der Prognose-Projektion.
    Fehlende oder ungültige Zeit-Herkunft bei einem zu prüfenden Preisanstieg
    bricht den Fit ab. Der Vergleich überbrückt keine ungültigen/geschlossenen
    Preiszustände; der wahre Änderungszeitpunkt zwischen zwei Polls bleibt
@@ -146,7 +146,8 @@ erhöhen; Senkungen sind jederzeit möglich (`price_law_local` in der
    Schema 7 (0.87.0) tut dasselbe für die neue Niveau-Drift-Unsicherheit der
    Bootstrap-Pfade, weil sich die Verteilung ohne Änderung von Kern oder
    Config verschiebt. Schema 10 (0.92.0): stufenbereinigte Tagesniveaus und
-   Niveau-Angleichung an Steuerkanten.
+   Niveau-Angleichung an Steuerkanten. Schema 12: Polling-Toleranz und
+   konstante Trainingspreise ohne künstliche Feiertags- oder Drift-Amplitude.
 
 <details>
 <summary>Entwicklerdiagnose und manuelle Einzelwerkzeuge — nur bei Bedarf</summary>
