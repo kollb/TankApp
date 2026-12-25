@@ -845,14 +845,19 @@ def test_level_stages_absent_without_diagnostics_request(series, cfg):
     assert set(diag["level_stages"]) == {
         "kind",
         "profile",
+        # Punkt nach AR(2) und Projektion, vor Niveau/Drift (Ablationsbefund).
+        "point_projected",
         "point_raw",
         "point",
         "level_shift",
+        "level_shift_drift",
+        "level_shift_anchor",
         "steps",
         "drift_eur_per_day",
         "level_gap_eur",
         "level_anchor",
         "adaptive_level_eur",
+        "ablation_level_anchor",
         "q50_raw",
         "q50_final",
     }

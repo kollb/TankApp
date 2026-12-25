@@ -4,6 +4,7 @@ Residual day blocks provide explicitly *uncalibrated* bootstrap intervals.
 These are not ACI, not live probabilities, and never an automatic release gate.
 """
 
+import dataclasses
 import datetime as dt
 import hashlib
 import json
@@ -310,6 +311,61 @@ LEVEL_DRIFT_MIN_PAIRS = 12
 LEVEL_DRIFT_SALT = 0x5D71
 LEVEL_ANCHOR_MODES = ("adaptive", "legacy")
 LEVEL_ANCHOR_DEFAULT = "adaptive"
+
+
+@dataclasses.dataclass(frozen=True)
+class Ablation:
+    """Benannte Schalter für **gepaarte Diagnosen** — kein Produktivverhalten.
+
+    Ein ``Ablation()``-Standard schaltet nichts ab: ``fit`` und ``predict``
+    rechnen dann bitgleich zum Stand ohne diese Klasse. Die Schalter existieren
+    ausschließlich für den Stations-Replay
+    (``data-tools/replay_station_probability.py``), der damit denselben Fall,
+    denselben Seed und dieselbe Ziehung mit genau einer geänderten Komponente
+    vergleicht. Ein Ablations-Fit wird **nie** veröffentlicht: ``app/model_jobs``
+    ruft ``fit``/``predict`` ohne Argument auf.
+
+    * ``level_anchor`` — adaptiver Niveau-Anker (``True``). ``False`` entspricht
+      exakt ``Config(level_anchor="legacy")``: ``fit`` berechnet den Zustand
+      nicht, AR(2) und Tagesblöcke laufen auf den unbereinigten Residuen, und
+      ``predict`` addiert die frühere Tages-Lücke statt des Niveaus.
+    * ``level_offsets`` — gezogene Tagesniveau-Offsets der Bootstrap-Pfade
+      (Median 0, wirken nie auf den Punktpfad).
+    * ``block_residuals`` — gezogene Residuen-Tagesblöcke. ``False`` setzt die
+      gezogene Abweichung je Zeitpunkt auf 0; Pfade tragen dann nur den
+      Punktpfad (plus ggf. Offsets/Drift, falls diese aktiv sind).
+    * ``adaptive_drift`` — horizontabhängige Niveau-Drift-Störung der Pfade.
+    * ``drift_floor`` — Untergrenze der Drift-Streuung
+      (``LEVEL_DRIFT_SIGMA_MIN_EUR``). ``False`` lässt eine gemessene MAD von 0
+      als 0 stehen, statt sie auf den Boden von 0,4 ct/L zu heben.
+    """
+
+    level_anchor: bool = True
+    level_offsets: bool = True
+    block_residuals: bool = True
+    adaptive_drift: bool = True
+    drift_floor: bool = True
+
+    def is_default(self) -> bool:
+        """Sind alle Komponenten wie im Produktivpfad?"""
+        return self == Ablation()
+
+    def to_dict(self) -> dict:
+        """JSON-fähige Beschreibung (Reihenfolge = Feldreihenfolge)."""
+        return {
+            field.name: getattr(self, field.name) for field in dataclasses.fields(self)
+        }
+
+    @classmethod
+    def from_dict(cls, values: dict | None) -> "Ablation":
+        """Aus ``to_dict()`` zurücklesen; unbekannte Felder sind ein Fehler."""
+        if not values:
+            return cls()
+        known = {field.name for field in dataclasses.fields(cls)}
+        unknown = set(values) - known
+        if unknown:
+            raise ValueError(f"Unbekannte Ablationsfelder: {sorted(unknown)}")
+        return cls(**{key: bool(value) for key, value in values.items()})
 
 
 def _minutes_between(later, earlier) -> np.ndarray:
@@ -646,6 +702,7 @@ def level_drift_sigma(
     local_index: pd.DatetimeIndex | None = None,
     horizon_hours: float = LEVEL_DRIFT_HORIZON_HOURS,
     flat_price: bool = False,
+    floor_eur: float = LEVEL_DRIFT_SIGMA_MIN_EUR,
 ) -> dict:
     """Robuste Sechs-Stunden-Streuung des Niveau-Zustands ΔL_τ (in €/L).
 
@@ -665,22 +722,33 @@ def level_drift_sigma(
 
     Ergebnis (JSON-fähig, ohne Vektoren): ``sigma_eur`` (gekappt),
     ``raw_eur`` (ungekappt), ``n_pairs``, ``clipped``, ``horizon_hours``,
-    ``cap_eur`` und ``reason`` (``None``, ``"too_few_pairs"`` oder
-    ``"no_level"`` bzw. ``"flat_price"``). Ein ``legacy``-Fit ruft die Funktion nicht auf: dort
-    fehlt ``market_drift.level_drift_sigma_eur`` ganz, und ``predict``
+    ``floor_eur``, ``floor_active``, ``cap_eur`` und ``reason`` (``None``,
+    ``"too_few_pairs"`` oder ``"no_level"`` bzw. ``"flat_price"``). Ein
+    ``legacy``-Fit ruft die Funktion nicht auf: dort fehlt
+    ``market_drift.level_drift_sigma_eur`` ganz, und ``predict``
     prognostiziert unverändert (kein stilles Niveau, keine stille Streuung).
+
+    ``floor_eur`` ist der untere Zaun der Schätzung. Er ist ein Parameter und
+    keine Konstante, weil die Diagnose „ohne Drift-Boden“ genau diese
+    Untergrenze abschalten muss (``Ablation(drift_floor=False)``): Eine MAD
+    von 0 heißt dann 0 und nicht 0,4 ct/L. ``floor_active`` weist aus, ob der
+    Boden den gemessenen Wert tatsächlich angehoben hat — der Prüfhinweis
+    „``raw_eur = 0`` bei angewandtem Boden“ ist damit direkt ablesbar.
     """
     values = np.asarray(trace, dtype=float).reshape(-1)
     horizon = float(horizon_hours)
     step_minutes = float(getattr(cfg, "step_minutes", 5) or 5)
     lag = int(round(horizon * 60.0 / step_minutes))
+    floor = max(0.0, float(floor_eur if floor_eur is not None else 0.0))
     detail = {
         "sigma_eur": LEVEL_DRIFT_SIGMA_DEFAULT_EUR,
         "raw_eur": None,
         "n_pairs": 0,
         "clipped": False,
         "horizon_hours": horizon,
-        "cap_eur": [LEVEL_DRIFT_SIGMA_MIN_EUR, LEVEL_DRIFT_SIGMA_MAX_EUR],
+        "floor_eur": round(floor, 6),
+        "floor_active": False,
+        "cap_eur": [round(floor, 6), LEVEL_DRIFT_SIGMA_MAX_EUR],
         "method": "robust_mad_level_change",
         # Ohne belastbare Schätzung wird **nichts** modelliert: Der Rückfallwert
         # dokumentiert nur, was gegolten hätte. Dieselbe Regel wie beim
@@ -717,19 +785,45 @@ def level_drift_sigma(
     center = float(np.median(changes))
     mad = float(np.median(np.abs(changes - center)))
     raw = 1.4826 * mad
-    capped = float(np.clip(raw, LEVEL_DRIFT_SIGMA_MIN_EUR, LEVEL_DRIFT_SIGMA_MAX_EUR))
+    capped = float(np.clip(raw, floor, LEVEL_DRIFT_SIGMA_MAX_EUR))
     detail.update(
         {
             "sigma_eur": round(capped, 6),
             "raw_eur": round(raw, 6),
-            "clipped": bool(
-                raw < LEVEL_DRIFT_SIGMA_MIN_EUR or raw > LEVEL_DRIFT_SIGMA_MAX_EUR
-            ),
+            "clipped": bool(raw < floor or raw > LEVEL_DRIFT_SIGMA_MAX_EUR),
+            # Der Boden hat den gemessenen Wert angehoben (nicht nur formal
+            # gekappt): genau der Fall „raw_eur ≈ 0, angewandt 0,4 ct/L“.
+            "floor_active": bool(raw < floor),
             "applied": True,
             "reason": None,
         }
     )
     return detail
+
+
+def quantile_key(level: float) -> str:
+    """Stabiler Berichtsschlüssel eines Quantils: ``0,025 -> q2_5``."""
+    return "q" + f"{float(level) * 100:g}".replace(".", "_")
+
+
+def _value_quantiles(
+    values, quantiles: tuple[float, ...] = (0.1, 0.5, 0.9)
+) -> dict[str, float] | None:
+    """Robuste Kennzahlen eines Messvektors für den Diagnosebericht.
+
+    Nur Anzeige: ``NaN`` (unbelegte Zelle) zählt nicht mit. Leer → ``None``,
+    damit „keine Messung“ nicht als 0 erscheint.
+    """
+    array = np.asarray(values, dtype=float).reshape(-1)
+    finite = array[np.isfinite(array)]
+    if not finite.size:
+        return None
+    out = {quantile_key(q): round(float(np.quantile(finite, q)), 6) for q in quantiles}
+    out["mean"] = round(float(np.mean(finite)), 6)
+    out["min"] = round(float(np.min(finite)), 6)
+    out["max"] = round(float(np.max(finite)), 6)
+    out["n"] = int(finite.size)
+    return out
 
 
 def _path_median(paths: np.ndarray, *, overwrite_input: bool = False) -> np.ndarray:
@@ -2203,7 +2297,19 @@ def law_rise_events(
     return events
 
 
-def fit(series: PriceSeries, origin, cfg: Config) -> dict:
+def fit(
+    series: PriceSeries,
+    origin,
+    cfg: Config,
+    *,
+    ablation: Ablation | None = None,
+) -> dict:
+    """Fit am Cutoff. ``ablation`` ist ausschließlich Diagnose (siehe :class:`Ablation`).
+
+    Ohne ``ablation`` (bzw. mit ``Ablation()``) ist das Ergebnis bitgleich zum
+    Produktivpfad. Ein Ablations-Fit wird nie veröffentlicht.
+    """
+    plan = ablation or Ablation()
     # A1: Einmal pro Fit, ausschließlich zur Anzeige — nie Teil der
     # ``model_id`` (die wäre sonst bei jedem Lauf anders) und nie Teil
     # des Gate-Kontextes.
@@ -2330,7 +2436,13 @@ def fit(series: PriceSeries, origin, cfg: Config) -> dict:
     # historischer Niveau-Drift auf dem bereits niveau-korrigierten Pfad ein
     # zweites Mal an. ``legacy`` fit das frühere, unbereinigte Modell
     # (A/B-Backtest und Regressionsanker).
+    # Ein Ablations-Fit ohne Niveau-Anker muss **denselben** Fit rechnen wie
+    # ``Config(level_anchor="legacy")`` — inklusive unbereinigter Residuen,
+    # unbereinigter Tagesblöcke und ohne Offsets. Nur den Punktpfad in
+    # ``predict`` umzuschalten wäre ein anderer Vergleich.
     anchor_mode = level_anchor_mode(cfg)
+    if anchor_mode == "adaptive" and not plan.level_anchor:
+        anchor_mode = "legacy"
     if anchor_mode == "adaptive":
         level_h = adaptive_level_detail(
             residual, index, origin, cfg, local_index=local_index
@@ -2400,6 +2512,10 @@ def fit(series: PriceSeries, origin, cfg: Config) -> dict:
     # q50 bleibt unverändert. Im Legacy-Modus wird nichts geschätzt — dort
     # trägt der unbereinigte Tagesblock die Niveau-Unsicherheit wie bisher.
     if anchor_mode == "adaptive":
+        # Der Drift-Boden ist ein eigener Ablationsschalter: ``drift_floor=False``
+        # lässt eine gemessene MAD von 0 als 0 stehen, statt sie auf
+        # 0,4 ct/L zu heben. Produktiv bleibt es beim Boden.
+        drift_floor = LEVEL_DRIFT_SIGMA_MIN_EUR if plan.drift_floor else 0.0
         drift["level_drift_sigma_eur"] = {
             "harmonic_ar2": level_drift_sigma(
                 level_h["trace"],
@@ -2407,6 +2523,7 @@ def fit(series: PriceSeries, origin, cfg: Config) -> dict:
                 cfg,
                 local_index=local_index,
                 flat_price=flat_price,
+                floor_eur=drift_floor,
             ),
             "profile_ar2": level_drift_sigma(
                 level_p["trace"],
@@ -2414,6 +2531,7 @@ def fit(series: PriceSeries, origin, cfg: Config) -> dict:
                 cfg,
                 local_index=local_index,
                 flat_price=flat_price,
+                floor_eur=drift_floor,
             ),
             "method": "robust_mad_six_hour_level_change",
         }
@@ -2561,6 +2679,11 @@ def fit(series: PriceSeries, origin, cfg: Config) -> dict:
         "model_version": MODEL_VERSION,
         "trained_at": trained_at,
     }
+    if not plan.is_default():
+        # Reine Provenienz des Diagnose-Fits: bewusst **nicht** in
+        # ``MODEL_ID_FIELDS``, weil ``model_id`` die veröffentlichte
+        # Fit-Identität ist und Ablations-Fits nie publiziert werden.
+        model["ablation"] = plan.to_dict()
     model["model_id"] = compute_model_id(model)
     return model
 
@@ -3314,6 +3437,7 @@ def predict(
     missingness_policy: str = MISSINGNESS_POLICY_DEFAULT,
     min_effective_draws: int | None = None,
     antithetic: bool = False,
+    ablation: Ablation | None = None,
 ) -> pd.DataFrame | tuple[pd.DataFrame, np.ndarray]:
     """Prognose ab Cutoff. Das Raster muss eindeutig, sortiert und auf dem
     5-Minuten-Raster liegen. Die 12-Uhr-Regel-Projektion verwendet das
@@ -3359,7 +3483,13 @@ def predict(
     bisher, siehe ``fill_residual_draws``) und die Freigabe bei zu wenig
     Support; jede Prognose misst zusätzlich ``effective_draws`` und
     ``null_fill_share`` je Zeitpunkt.
+
+    ``ablation`` (``Ablation``) schaltet **nur für eine gepaarte Diagnose**
+    einzelne Verteilungskomponenten ab (Niveau-Anker, Tagesniveau-Offsets,
+    Residuenblöcke, adj. Drift). Ohne das Argument ist die Prognose bitgleich
+    zum Produktivpfad; die Ablationsvariante wird nie veröffentlicht.
     """
+    plan = ablation or Ablation()
     cfg = validate_model(model)
     origin = utc_time(model["origin"], cfg.timezone)
     if not 1 <= hours <= 168:
@@ -3531,6 +3661,7 @@ def predict(
         level_anchor_mode(cfg) == "adaptive"
         and bool(level_spec)
         and bool(level_spec.get("applied", True))
+        and plan.level_anchor
     )
     level = float(level_spec.get("eur") or 0.0) if adaptive_active else 0.0
     if not adaptive_active:
@@ -3542,11 +3673,20 @@ def predict(
     if not np.isfinite(level):
         level = 0.0
     steps = drift_steps(index, origin, cfg)
-    level_shift = drift_rate * steps
+    # Diagnosezerlegung (keine andere Rechnung): Der Versatz besteht aus dem
+    # Trendanteil je Segment und dem Niveauanteil. ``drift_part + level`` ist
+    # bitgleich zur bisherigen Klammerung ``(drift_rate * steps) + level``.
+    drift_part = drift_rate * steps
     if adaptive_active:
-        level_shift = level_shift + level
+        anchor_part = np.full(steps.shape, level, dtype=float)
     else:
-        level_shift = level_shift + gap * (steps > 0)
+        anchor_part = gap * (steps > 0)
+    level_shift = drift_part + anchor_part
+    # Der projizierte Punkt **vor** Niveau/Drift: die Stufe, die den Anteil
+    # des Ankers sichtbar macht, ohne eine zweite Projektion zu rechnen.
+    point_projected = None
+    if diagnostics is not None:
+        point_projected = np.array(point, dtype=float, copy=True)
     if np.any(level_shift):
         point = point + level_shift
     if diagnostics is not None:
@@ -3576,14 +3716,20 @@ def predict(
         diagnostics["level_stages"] = {
             "kind": kind,
             "profile": np.array(stage_profile, dtype=float, copy=True),
+            # Stufe 2a: Punkt nach AR(2) und 12-Uhr-Projektion, **vor** Niveau
+            # und Drift. Stufe 2b (``point_raw``) trägt den Versatz bereits.
+            "point_projected": point_projected,
             "point_raw": np.asarray(stage_raw, dtype=float) + level_shift,
             "point": np.array(point, dtype=float, copy=True),
             "level_shift": np.asarray(level_shift, dtype=float),
+            "level_shift_drift": np.asarray(drift_part, dtype=float),
+            "level_shift_anchor": np.asarray(anchor_part, dtype=float),
             "steps": steps_diag,
             "drift_eur_per_day": drift_rate,
             "level_gap_eur": gap,
             "level_anchor": "adaptive" if adaptive_active else "legacy",
             "adaptive_level_eur": level,
+            "ablation_level_anchor": bool(plan.level_anchor),
         }
     supported = (counts[slot] >= cfg.min_slot_days) & ~rare_outlier[slot]
     policy_norm = (missingness_policy or MISSINGNESS_POLICY_DEFAULT).strip().lower()
@@ -3642,12 +3788,15 @@ def predict(
     # dieselbe Verteilungsbreite wie der frühere, unbereinigte Tagesblock —
     # nur ohne den Niveau-Versatz doppelt zu zählen.
     level_extra = np.zeros((cfg.bootstrap_samples, len(index)), dtype=float)
-    if adaptive_active:
-        offset_values = np.asarray(
-            (drift_model.get("level_offsets_eur") or {}).get(gap_key) or [],
-            dtype=float,
-        )
-        if offset_values.size == len(block) and np.isfinite(offset_values).all():
+    offset_values = np.asarray(
+        (drift_model.get("level_offsets_eur") or {}).get(gap_key) or [],
+        dtype=float,
+    )
+    offsets_usable = bool(
+        offset_values.size == len(block) and np.isfinite(offset_values).all()
+    )
+    if adaptive_active and plan.level_offsets:
+        if offsets_usable:
             level_extra = offset_values[day_draws][:, day_codes]
     if policy_norm != "coherent_block":
         # ``zero_fill`` und ``no_release`` füllen beide je Zelle mit 0 auf und
@@ -3676,6 +3825,10 @@ def predict(
         # kommutativ, die Klammerung (linksassoziiert) bleibt erhalten.
         drawn_all[missing_all] = 0.0
         del missing_all
+        if not plan.block_residuals:
+            # Diagnose „ohne Residuen“: Support/Fehlzellen bleiben gemessen
+            # (dieselben Zähler), die gezogene Abweichung ist 0.
+            drawn_all[...] = 0.0
         drawn_all += point[None, :]
         drawn_all += level_extra
         paths = drawn_all
@@ -3695,6 +3848,8 @@ def predict(
             effective_draws[positions] = miss_info["effective_draws"]
             null_fill_share[positions] = miss_info["null_fill_share"]
             release_ok[positions] = miss_info["release_ok"]
+            if not plan.block_residuals:
+                drawn = np.zeros_like(drawn)
             paths[:, positions] = point[positions] + drawn + level_extra[:, positions]
     # B3: ``level_extra`` (bootstrap_samples × index) wird in keinem Zweig
     # mehr gebraucht — vor Projektion/Quantilen freigeben, damit der Puffer
@@ -3711,7 +3866,7 @@ def predict(
     drift_spec: dict = {}
     if adaptive_active:
         drift_spec = (drift_model.get("level_drift_sigma_eur") or {}).get(gap_key) or {}
-        if bool(drift_spec.get("applied", True)):
+        if bool(drift_spec.get("applied", True)) and plan.adaptive_drift:
             drift_sigma_eur = float(drift_spec.get("sigma_eur") or 0.0)
         if not np.isfinite(drift_sigma_eur) or drift_sigma_eur < 0.0:
             drift_sigma_eur = 0.0
@@ -3720,15 +3875,48 @@ def predict(
         # weit trägt der Horizont sie (0 bei +1 h, σ̂ bei +6 h)?
         diagnostics["level_drift"] = {
             "applied": bool(drift_sigma_eur > 0.0),
+            "enabled": bool(plan.adaptive_drift and adaptive_active),
             "median_centered": True,
             "sigma_eur": drift_sigma_eur,
             "horizon_hours": LEVEL_DRIFT_HORIZON_HOURS,
             "method": drift_spec.get("method"),
             "raw_eur": drift_spec.get("raw_eur"),
+            "floor_eur": drift_spec.get("floor_eur"),
+            "floor_active": drift_spec.get("floor_active"),
             "clipped": drift_spec.get("clipped"),
             "max_scale": float(
                 _level_drift_scale(index, origin).max() if len(index) else 0.0
             ),
+        }
+        # Die beiden gezogenen Bausteine als Messwerte: Was wäre je Pfad
+        # hinzugekommen, und was ist tatsächlich angekommen? ``applied`` sagt,
+        # ob der Schalter im Produktivpfad an ist; ``used``, ob diese Prognose
+        # den Baustein gerechnet hat.
+        diagnostics["draw_components"] = {
+            "ablation": plan.to_dict(),
+            "block_residuals": {
+                "applied": bool(plan.block_residuals),
+                "n_blocks": int(len(block)),
+                "n_slots": int(block.shape[1]) if block.ndim == 2 else 0,
+                "finite_n": int(np.isfinite(block).sum()),
+                "share_missing": (
+                    float(1.0 - np.isfinite(block).mean()) if block.size else 1.0
+                ),
+                "quantiles_eur": _value_quantiles(block),
+            },
+            "level_offsets": {
+                "applied": bool(plan.level_offsets and adaptive_active),
+                "usable": offsets_usable,
+                "n_days": int(offset_values.size),
+                "n_nonzero": int(np.count_nonzero(offset_values)),
+                "quantiles_eur": _value_quantiles(offset_values),
+                "fence_eur": ADAPTIVE_LEVEL_OFFSET_FENCE_EUR,
+                "draw_weighted_median_eur": (
+                    _draw_weighted_median(offset_values, cfg)
+                    if offsets_usable
+                    else None
+                ),
+            },
         }
     # Feinschliff Phase 2: horizontabhängige Niveau-Drift-Unsicherheit auf den
     # **Pfaden** (nie auf dem Punktpfad ``q50``), **vor** Pfad-Projektion,
@@ -3825,7 +4013,15 @@ def predict(
         # Alle Stufen auf dieselbe Stützmenge wie die Veröffentlichung legen;
         # Stufe 4 (``q50_final``) folgt unten nach Projektion und Ordnung.
         stages = diagnostics["level_stages"]
-        for key in ("profile", "point_raw", "point", "q50_raw"):
+        for key in (
+            "profile",
+            "point_projected",
+            "point_raw",
+            "point",
+            "q50_raw",
+            "level_shift_drift",
+            "level_shift_anchor",
+        ):
             values = np.array(stages[key], dtype=float, copy=True)
             values[~supported] = np.nan
             stages[key] = values

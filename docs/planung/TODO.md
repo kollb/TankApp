@@ -1,6 +1,6 @@
 # Notwendige nächste Schritte
 
-> Stand: 23.12.2026 · App-Version 0.92.2
+> Stand: 25.12.2026 · App-Version 0.92.3
 
 ## Inhaltsverzeichnis
 
@@ -8,6 +8,7 @@
 - [N1: NAS/Pi-Integrationsfehler beheben](#n1-naspi-integrationsfehler-beheben)
 - [B54: Replay-Evidenz im Betrieb erzeugen](#b54-replay-evidenz-im-betrieb-erzeugen)
 - [B55: Modellalter am Abend](#b55-modellalter-am-abend)
+- [B56: Stations-Bias im E10-Replay isolieren](#b56-stations-bias-im-e10-replay-isolieren)
 - [D2: GUI von der als veraltet markierten Stationsroute trennen](#d2-gui-von-der-als-veraltet-markierten-stationsroute-trennen)
 
 **Statusmodell:** Drei Zustände, keine vierte Liste. **Offen** sind A14 und
@@ -139,6 +140,47 @@ erwarteten Verlauf ab, ist P abends zu sicher (synthetisch 29 Punkte um
 
 **Abnahme:** Entscheidung mit Messwerten dokumentiert; erst danach startet der
 lange Lauf aus B54.
+
+### B56: Stations-Bias im E10-Replay isolieren
+
+**P1 · Diagnose vor Fix.** Der NAS-Referenzlauf (PR #344) zeigte P(wait) = 0,95
+im oberen gespeicherten Wait-Bin gegen y = 0,50 (44 von 264 Fällen). Seit
+0.92.3 liegen Parität und gepaarte Ablationen je Fall vor
+([REPLAY](../referenz/REPLAY.md#gespeicherte-stations-ereignisse-punkt-in-zeit-parität-und-gepaarte-ablationen)).
+Die drei untersuchten Stationen sind Diagnose, kein Sonderfall.
+
+- [ ] Referenz- und Ablationslauf auf demselben Export fahren
+  (`STATION_REPLAY_VARIANTS=baseline,no_level_anchor,no_level_offsets,no_block_residuals,no_adaptive_drift,no_drift_floor,point_only`).
+  Abnahmekriterium: `paired_n ≥ 40`, je Variante `delta_vs_baseline` und
+  `drift_floor_active_n` im Bericht; `baseline_matches_stored_n` und
+  `parity.reasons` sind vor jeder Deutung gelesen.
+- [ ] Parität ausweisen: Anteil Fälle, in denen P innerhalb 1e-4 liegt und `y`
+  in Rohbestand **und** Engine-Raster übereinstimmt; jede Abweichung über
+  `parity.reasons` einer Ursache zuordnen. Abnahmekriterium: Quote je Ursache
+  genannt, keine unbenannte Restabweichung.
+- [ ] Ursache benennen: welche Komponente die Fenster-Minima verschiebt
+  (Niveau-Anker/Punktpfad, Offsets, Residuenblöcke, adaptive Drift,
+  Drift-Untergrenze) und ob Bias/Brier für `wait` und `refuel_now` getrennt in
+  dieselbe Richtung zeigen. `raw_eur = 0` bei aktivem Floor 0,004 EUR ist ein
+  Prüfhinweis, kein Beweis.
+- [ ] Holdout **vor** der Parameterwahl festlegen: spätere Fenster, mehr
+  Stationen, keine überlappenden Fenster auf beiden Seiten des Schnitts;
+  Kriterien und tolerierte Verschlechterung je Aktion vorher notieren.
+  Abnahmekriterium: Holdout-Definition steht im PR, bevor ein Fix läuft.
+- [ ] Fix nur bei belegter Ursache und als kleinste Änderung: kein pauschales
+  Abschalten der Drift, keine globale Absenkung von P(wait), kein
+  Stations-Sonderfall. Abnahmekriterium: auf dem Holdout kleinerer
+  |wait-Bias| **und** besserer Brier ohne relevante Verschlechterung von
+  `refuel_now` und der übrigen Stationen; trägt die Stichprobe das nicht, gilt
+  der Punkt als unentschieden dokumentiert.
+- [ ] Regressionstests mit **variabler** Trainingshistorie (flaches Profil,
+  echte Sprünge, beide Aktionen, Gleichstand, Mittags- und Abendregel) in der
+  Python-Suite und der 3.11-Teilmenge.
+
+**Abnahme:** Ursache und Größe je Komponente stehen im Bericht, der Holdout ist
+vor dem Fix festgelegt, und der PR nennt, ob nur der Replay-Fix oder zusätzlich
+ein holdout-validierter Stations-Fix ausgeliefert wird. Bis zur technischen
+Abnahme gilt der Stations-Bias als **nicht** behoben.
 
 ### D2: GUI von der als veraltet markierten Stationsroute trennen
 

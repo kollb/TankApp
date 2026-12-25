@@ -184,6 +184,39 @@ def window_minimum(
     return best
 
 
+def window_diagnostics(
+    observations: Iterable[Observation], start: dt.datetime, end: dt.datetime
+) -> dict[str, Any]:
+    """Abdeckung und Minimum eines Ereignisfensters — **nur Messung**.
+
+    Dieselben Gridpunkte, dieselbe Frische und dieselben Barrieren wie
+    :func:`window_minimum`; zurück kommen zusätzlich die Zahl der nicht
+    belegten Punkte, der erste/letzte belegte Zeitpunkt sowie die Zeitspanne
+    zwischen Meldung und Fensterbeginn. Damit lässt sich im Replay trennen,
+    ob eine Abweichung aus fehlenden Polls, aus der Schließbarriere oder aus
+    der Preiseinheit kommt. Die Funktion verändert keine Abrechnung.
+    """
+    states = _slot_states(observations)
+    grid = _window_grid(start, end)
+    covered: list[tuple[dt.datetime, float]] = []
+    for point in grid:
+        price = _price_on_grid(states, point)
+        if price is not None:
+            covered.append((point, price))
+    used = [state for state in states if state[0] <= _grid_floor(end)]
+    return {
+        "grid_points": len(grid),
+        "covered_points": len(covered),
+        "missing_points": len(grid) - len(covered),
+        "minimum": min((price for _, price in covered), default=None),
+        "first_covered": covered[0][0].isoformat() if covered else None,
+        "last_covered": covered[-1][0].isoformat() if covered else None,
+        "observations_before_end": len(used),
+        "last_observation": used[-1][1].isoformat() if used else None,
+        "last_observation_price": used[-1][2] if used else None,
+    }
+
+
 def price_at(observations: Iterable[Observation], when: dt.datetime) -> float | None:
     """Offener Preis am letzten Gridpunkt vor oder bei ``when``.
 

@@ -1,25 +1,434 @@
 #!/usr/bin/env python3
-"""Read-only paired Fit/Draw diagnostic on saved replay events (not a backfill)."""
+"""Point-in-time diagnosis of saved replay events: parity and paired ablations.
+
+The tool keeps three questions apart in one report on **the same saved cases**:
+
+1. **Parity** — does the reconstruction reproduce the stored probability from
+   the stored anchor, window and draws, and does the stored ``y`` follow from
+   the observations :mod:`app.decision_event` would settle?
+2. **Diagnosis** — which component moves the simulated window minima: the
+   point path (level anchor, drift, gap), the drawn level offsets, the residual
+   day blocks or the adaptive level drift (raw, floor, applied)?
+3. **Ablation** — the same cases with the same seed and the same draw key, but
+   exactly one component switched off (:class:`engine.models.Ablation`).
+
+Nothing here is a backfill, a policy replay or a gate update. The tool reads
+the feedback store, the engine configuration and a replay export and writes
+only to stdout (plus optional ``--freeze``/``--json`` paths outside
+``runtime/``). Raw prices are never copied into the report.
+
+Call (NAS, from the isolated PR test folder)::
+
+    bash data-tools/run_station_probability_nas.sh /pfad/zum/testordner
+
+``--pair VORHER NACHHER`` runs both source trees in separate Python processes
+and compares the paired cases field by field. ``--variant`` selects the
+ablations (default ``baseline``); ``--freeze`` writes the frozen case list with
+its provenance, ``--frozen`` verifies that the cases did not change.
+
+**Older source trees.** The tool also runs against a pre-instrumentation tree
+(``/vorher``): missing ``Ablation``, ``minima_quantiles`` or
+``window_diagnostics`` are detected and reported in
+``provenance["support"]``; only ``baseline`` is then available, and the parity
+section still works.
+"""
 
 import argparse
 from dataclasses import asdict
+import datetime as dt
+import hashlib
+import inspect
 import json
 from pathlib import Path
 import runpy
 import subprocess
 import sys
 
+import numpy as np
+import pandas as pd
+
 MODEL = (
     "profile_ar2+day_pair=1+shared=1+bootstrap=default+"
     "level_anchor=adaptive+level_offsets=step_adjusted"
 )
+DECISION_CONTRACT = "decision-v2-sliding-60m"
+#: Bin-Zuordnung der Diagnose: fest anhand des **gespeicherten** P, damit kein
+#: Fall durch ein neues P die Gruppe wechselt.
+P_BIN_EDGES = (0.0, 0.2, 0.4, 0.6, 0.8, 1.0000001)
+P_BIN_LABELS = ("0-20", "20-40", "40-60", "60-80", "80-100")
+FROZEN_FIELDS = (
+    "entry_id",
+    "snapshot_id",
+    "station",
+    "action",
+    "emitted_at",
+    "window_start",
+    "window_end",
+    "stored_p",
+    "y",
+    "stored_bin",
+)
+#: Varianten der gepaarten Ablation. Leere Schalterliste = Produktivpfad.
+VARIANTS = {
+    "baseline": {},
+    "point_only": {
+        "block_residuals": False,
+        "level_offsets": False,
+        "adaptive_drift": False,
+    },
+    "no_level_anchor": {"level_anchor": False},
+    "no_level_offsets": {"level_offsets": False},
+    "no_block_residuals": {"block_residuals": False},
+    "no_adaptive_drift": {"adaptive_drift": False},
+    "no_drift_floor": {"drift_floor": False},
+}
+#: Zeitliche Metadaten, die das Ledger nicht führt. Sie stehen an jedem Fall,
+#: damit „nicht rekonstruierbar“ nicht als Abwesenheit von Abweichung gilt.
+STRUCTURAL_MISSING = (
+    "point_in_time_export",
+    "available_rows_at_decision",
+    "fit_config_at_decision",
+    "snapshot_block_start",
+)
 
 
-def score_cases(args, source):
+# ---------------------------------------------------------------------------
+# Kleine Helfer
+# ---------------------------------------------------------------------------
+
+
+def sha256(path: Path) -> str:
+    """Datei-Hash für die Provenienz — Inhalt, keine Preise im Bericht."""
+    digest = hashlib.sha256()
+    with path.open("rb") as handle:
+        for chunk in iter(lambda: handle.read(1 << 20), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def git_commit(source: Path) -> str | None:
+    """Commit des Quellbaums, falls ``.git`` vorhanden ist (NAS-Kopie: None)."""
+    try:
+        value = subprocess.check_output(
+            ["git", "-C", str(source), "rev-parse", "HEAD"], text=True, timeout=5
+        ).strip()
+    except (OSError, subprocess.SubprocessError):
+        return None
+    return value or None
+
+
+def stamp(raw) -> pd.Timestamp:
+    """Zeitzonenbewusster UTC-Zeitstempel; fehlender Offset ist ein Fehler."""
+    value = pd.Timestamp(raw)
+    if pd.isna(value) or value.tzinfo is None:
+        raise ValueError("Zeitstempel fehlt oder hat keinen UTC-Offset")
+    return value.tz_convert("UTC")
+
+
+def state(value) -> float | None:
+    """JSON-sichere Kennzahl: ``NaN``/``Inf``/``None`` → ``None`` (keine Aussage)."""
+    try:
+        number = float(value)
+    except (TypeError, ValueError):
+        return None
+    return number if np.isfinite(number) else None
+
+
+def stored_bin(value) -> str:
+    """Feste Bin-Zuordnung anhand des gespeicherten P."""
+    try:
+        p = float(value)
+    except (TypeError, ValueError):
+        return "unknown"
+    for lo, hi, label in zip(P_BIN_EDGES[:-1], P_BIN_EDGES[1:], P_BIN_LABELS):
+        if lo <= p < hi:
+            return label
+    return "unknown"
+
+
+def quantile_key(level: float) -> str:
+    """Stabiler Berichtsschlüssel eines Quantils: ``0,025 -> q2_5``."""
+    return "q" + f"{float(level) * 100:g}".replace(".", "_")
+
+
+def quantile_summary(values, levels=(0.1, 0.5, 0.9)) -> dict | None:
+    """Quantile eines Messvektors; ``NaN`` zählt nicht, leer → ``None``."""
+    array = np.asarray(values, dtype=float).reshape(-1)
+    finite = array[np.isfinite(array)]
+    if not finite.size:
+        return None
+    out = {quantile_key(level): state(np.quantile(finite, level)) for level in levels}
+    out.update(
+        mean=state(np.mean(finite)),
+        min=state(np.min(finite)),
+        max=state(np.max(finite)),
+        n=int(finite.size),
+    )
+    return out
+
+
+def scalar_fields(mapping) -> dict:
+    """Nur JSON-fähige Skalare eines Diagnose-Wörterbuchs (keine Vektoren)."""
+    if not isinstance(mapping, dict):
+        return {}
+    out = {}
+    for key, value in mapping.items():
+        if isinstance(value, (bool, int, float, str)) or value is None:
+            out[key] = (
+                None if isinstance(value, float) and not np.isfinite(value) else value
+            )
+        elif isinstance(value, (list, tuple)) and all(
+            isinstance(item, (bool, int, float, str)) or item is None for item in value
+        ):
+            out[key] = list(value)
+    return out
+
+
+# ---------------------------------------------------------------------------
+# Eingefrorene Fallliste
+# ---------------------------------------------------------------------------
+
+
+def frozen_payload(provenance: dict, cases: list[dict]) -> dict:
+    """Einfrierbare Fallliste mit Provenienz (JSON, keine Rohpreise)."""
+    frozen = [{field: case.get(field) for field in FROZEN_FIELDS} for case in cases]
+    canonical = json.dumps(frozen, sort_keys=True, ensure_ascii=True, default=str)
+    return {
+        "schema_version": 1,
+        "created_at": dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds"),
+        "case_set_sha256": hashlib.sha256(canonical.encode("utf-8")).hexdigest(),
+        "provenance": provenance,
+        "n": len(frozen),
+        "bins": {
+            label: sum(1 for case in frozen if case["stored_bin"] == label)
+            for label in P_BIN_LABELS
+        },
+        "cases": frozen,
+    }
+
+
+def verify_frozen(current: dict, expected: dict) -> dict:
+    """Vergleicht die aktuelle Fallliste mit dem eingefrorenen Stand."""
+    if not isinstance(expected, dict) or "cases" not in expected:
+        return {"ok": False, "reason": "Eingefrorene Fallliste unlesbar"}
+    want = {json.dumps(case, sort_keys=True, default=str) for case in expected["cases"]}
+    have = {json.dumps(case, sort_keys=True, default=str) for case in current["cases"]}
+    missing = sorted(want - have)
+    extra = sorted(have - want)
+    # Die eingefrorene Datei muss zu ihrem eigenen Hash passen: Sonst wäre eine
+    # nachträglich geänderte Fallliste „eingefroren“ und die Prüfung blind.
+    recomputed = hashlib.sha256(
+        json.dumps(
+            expected["cases"], sort_keys=True, ensure_ascii=True, default=str
+        ).encode("utf-8")
+    ).hexdigest()
+    self_consistent = recomputed == expected.get("case_set_sha256")
+    ok = (
+        not missing
+        and not extra
+        and self_consistent
+        and expected.get("case_set_sha256") == current.get("case_set_sha256")
+    )
+    return {
+        "ok": bool(ok),
+        "n_expected": len(want),
+        "n_current": len(have),
+        "missing": [json.loads(item) for item in missing],
+        "extra": [json.loads(item) for item in extra],
+        "expected_sha256": expected.get("case_set_sha256"),
+        "expected_recomputed_sha256": recomputed,
+        "frozen_self_consistent": bool(self_consistent),
+        "current_sha256": current.get("case_set_sha256"),
+    }
+
+
+# ---------------------------------------------------------------------------
+# Fenster, Produktionsblock und Abrechnung
+# ---------------------------------------------------------------------------
+
+
+def window_slice(paths, index, start, end, draws):
+    """Fensterminima je Draw auf dem gespeicherten ``[start, end]``-Raster.
+
+    Gleiche Quantisierung wie die Veröffentlichung (0,0001 EUR/L). ``NaN``
+    bleibt „kein gestützter Draw“, nicht 0.
+    """
+    columns = (index >= start) & (index <= end)
+    if not columns.any():
+        return None, 0
+    segment = paths[:draws, columns]
+    finite = np.isfinite(segment)
+    minima = np.where(finite, segment, np.inf).min(axis=1)
+    minima = np.where(finite.any(axis=1), np.rint(minima * 10000) / 10000, np.nan)
+    return minima, int(columns.sum())
+
+
+def production_selection(
+    starts,
+    index,
+    start,
+    end,
+    step_minutes,
+    *,
+    block_minutes=120,
+    block_key=None,
+    timezone="Europe/Berlin",
+):
+    """Ordnet ein gespeichertes Fenster dem **produktiv gelesenen** Block zu.
+
+    Die Produktion ordnet ein Fenster nicht geometrisch, sondern über seinen
+    Kalenderblock zu (``app/decide.py::_today_windows`` setzt
+    ``_block_start = block_key_utc(start, TZ, 120)``, ``_draws_for_window``
+    sucht genau diesen Start unter den veröffentlichten Blöcken). Daraus folgen
+    vier Fälle, die dieses Werkzeug getrennt ausweist:
+
+    * ``whole_block`` — ``window_start`` ist selbst Blockstart und das Fenster
+      reicht bis zum letzten Rasterpunkt des Blocks (``start + 2 h − Raster``):
+      die Produktion liest die veröffentlichte Blockminima-Spalte.
+    * ``origin_suffix`` — ``window_start`` liegt **im** Block, das Fenster
+      endet am Blockende und der Block ist der Ursprungsblock: die Produktion
+      liest das Suffix-Artefakt, inhaltlich das Minimum über
+      ``[window_start, Blockende]``. Nur der Ursprungsblock hat eines
+      (``app/model_jobs.py::_draws``, Budget A21-B4.2).
+    * ``cut_block`` — ein angeschnittenes Fenster (``latest_by`` kürzt es) oder
+      ein Suffix außerhalb des Ursprungsblocks: Die Produktion hat dafür
+      **keine** Verteilungs-P (``partial_without_prefix_artifact`` bzw.
+      ``partial_without_suffix_artifact``).
+    * ``no_block`` — der Kalenderblock wurde nie veröffentlicht oder der
+      Quellbaum kennt die Blockidentität nicht.
+    """
+    span = pd.Timedelta(minutes=block_minutes - step_minutes)
+    if not len(starts) or block_key is None:
+        return None, "no_block", None, None
+    key = pd.Timestamp(block_key(start.to_pydatetime(), timezone, block_minutes))
+    key = key.tz_convert("UTC") if key.tzinfo is not None else key.tz_localize("UTC")
+    position = next((slot for slot, value in enumerate(starts) if value == key), None)
+    if position is None:
+        return None, "no_block", None, None
+    block_start = starts[position]
+    last = min(
+        block_start + span, index[-1] if index is not None else block_start + span
+    )
+    if start == block_start:
+        kind = "whole_block" if end == last else "cut_block"
+    elif position == 0 and end == last:
+        kind = "origin_suffix"
+    else:
+        kind = "cut_block"
+    return position, kind, block_start, last
+
+
+def observations_from_truth(truth, since=None):
+    """``(Zeitstempel, Preis oder None, offen?)`` aus einer Truth-Reihe.
+
+    ``NaN`` ist eine Barriere (geschlossen/ungültig), kein fehlender Punkt —
+    genau die Semantik von ``app.replay._settle_observed``.
+    """
+    if truth is None or not len(truth):
+        return []
+    values = truth.loc[truth.index >= since] if since is not None else truth
+    return [
+        (
+            when.to_pydatetime(),
+            None if pd.isna(price) else float(price),
+            bool(pd.notna(price)),
+        )
+        for when, price in values.items()
+    ]
+
+
+def window_coverage(event, observations, start, end) -> dict:
+    """Abdeckung eines Ereignisfensters — nutzt den neuen Messhelfer, wenn da."""
+    if hasattr(event, "window_diagnostics"):
+        return event.window_diagnostics(observations, start, end)
+    minimum = event.window_minimum(observations, start, end)
+    return {
+        "grid_points": None,
+        "covered_points": None,
+        "missing_points": None,
+        "minimum": minimum,
+        "note": "window_diagnostics im Quellbaum nicht verfügbar",
+    }
+
+
+def settlement_parity(event, row, snapshot, raw_truth, grid_truth, origin) -> dict:
+    """Soll/Ist der Abrechnung getrennt nach Roh- und Rasterwahrheit.
+
+    Beide Wahrheiten laufen durch dieselbe ``app.decision_event``-Regel (Grid,
+    frischer Carry, Schließbarriere, θ = 1 ct/L, Gleichstand = halber Treffer).
+    Die Rohwahrheit entspricht der Live-Abrechnung, die Rasterwahrheit dem
+    Replay-Settlement (``app/replay._engine_grid_truth``).
+    """
+    out = {"error": None, "raw": None, "grid": None}
+    try:
+        anchor = row.get("anchor")
+        start = stamp(row["window_start"])
+        end = stamp(row["window_end"])
+    except (TypeError, ValueError) as exc:
+        out["error"] = f"Fenster oder Anker unlesbar: {exc}"
+        return out
+    if anchor is None:
+        out["error"] = "Kein gültiger gespeicherter Ankerpreis"
+        return out
+    if row["action"] not in ("wait", "refuel_now"):
+        out["error"] = f"Aktion {row['action']!r} wird hier nicht abgerechnet"
+        return out
+    for key, truth, since in (
+        ("raw", raw_truth, start - pd.Timedelta(hours=1)),
+        ("grid", grid_truth, origin),
+    ):
+        observations = observations_from_truth(truth, since=since)
+        detail = window_coverage(event, observations, start, end)
+        realized = event.realized_price(row["action"], observations, start, end)
+        scored = (
+            event.event_outcome(row["action"], anchor, realized, snapshot=snapshot)
+            if realized is not None
+            else None
+        )
+        if scored is None:
+            out[key] = {
+                "realized_price": None,
+                "window": detail,
+                "matches_stored": False,
+                "note": "kein realisierter Preis",
+            }
+            continue
+        outcome, _regret = scored
+        credit = {"win": 1.0, "tie": 0.5, "loss": 0.0}[outcome]
+        out[key] = {
+            "realized_price": round(realized, 4),
+            "saving_ct": round((anchor - realized) * 100.0, 4),
+            "outcome": outcome,
+            "credit": credit,
+            "tie": outcome == "tie",
+            "threshold_ct": event.THETA_CT,
+            "window": detail,
+            "matches_stored": abs(credit - float(row["y"])) <= 0.0001,
+        }
+    return out
+
+
+# ---------------------------------------------------------------------------
+# Ein Quellbaum
+# ---------------------------------------------------------------------------
+
+
+def load_tree(source: Path) -> dict:
+    """Importiert den Quellbaum und meldet, welche Instrumentierung er hat."""
     sys.path.insert(0, str(source))
+    from app import decision_event as event
+    from app import replay as replay_module
     from app.pside import action_p_better
+    from app.version import VERSION
+    from engine import models as models_module
+    from engine import probabilities as probabilities_module
     from engine.config import Config
     from engine.data import load_observations, prepare_series
+
+    try:  # 2-h-Kalenderblock wie ``app/decide.py`` (DST-sichere UTC-Identität)
+        from engine.timeblocks import block_key_utc
+    except ImportError:  # pragma: no cover - Altbaum ohne Zeitblock-Modul
+        block_key_utc = None
     from engine.models import (
         align_training,
         calendar_before,
@@ -27,17 +436,120 @@ def score_cases(args, source):
         law_since_utc,
         predict,
     )
-    from engine.probabilities import DECISION_DRAWS
-    import numpy as np
-    import pandas as pd
 
+    def accepts(function, keyword: str) -> bool:
+        try:
+            return keyword in inspect.signature(function).parameters
+        except (TypeError, ValueError):
+            return False
+
+    support = {
+        "ablation": hasattr(models_module, "Ablation"),
+        "fit_ablation": accepts(fit, "ablation"),
+        "predict_ablation": accepts(predict, "ablation"),
+        "minima_quantiles": hasattr(probabilities_module, "minima_quantiles"),
+        "window_diagnostics": hasattr(event, "window_diagnostics"),
+    }
+    if support["ablation"]:
+        plans = {
+            name: models_module.Ablation.from_dict(values)
+            for name, values in VARIANTS.items()
+        }
+    else:
+        plans = {"baseline": None}
+    return {
+        "source": source,
+        "version": VERSION,
+        "event": event,
+        "replay": replay_module,
+        "action_p_better": action_p_better,
+        "Config": Config,
+        "load_observations": load_observations,
+        "prepare_series": prepare_series,
+        "align_training": align_training,
+        "calendar_before": calendar_before,
+        "fit": fit,
+        "law_since_utc": law_since_utc,
+        "predict": predict,
+        "probabilities": probabilities_module,
+        "models": models_module,
+        "block_key_utc": block_key_utc,
+        "support": support,
+        "plans": plans,
+    }
+
+
+def group_diagnostics(diagnostics: dict, plan) -> dict:
+    """JSON-fähige Zusammenfassung der Engine-Instrumentierung einer Gruppe."""
+    stages = diagnostics.get("level_stages") or {}
+    draw = diagnostics.get("draw_components") or {}
+    blocks = draw.get("block_residuals") or {}
+    offsets = draw.get("level_offsets") or {}
+    return {
+        "ablation": plan.to_dict() if plan is not None else None,
+        "level_stages": {
+            key: quantile_summary(stages[key])
+            for key in (
+                "profile",
+                "point_projected",
+                "point_raw",
+                "point",
+                "q50_raw",
+                "q50_final",
+            )
+            if key in stages
+        },
+        "level_shift": {
+            "total": quantile_summary(stages.get("level_shift")),
+            "drift": quantile_summary(stages.get("level_shift_drift")),
+            "anchor": quantile_summary(stages.get("level_shift_anchor")),
+            "drift_eur_per_day": state(stages.get("drift_eur_per_day")),
+            "level_gap_eur": state(stages.get("level_gap_eur")),
+            "adaptive_level_eur": state(stages.get("adaptive_level_eur")),
+            "level_anchor": stages.get("level_anchor"),
+        },
+        "residual_blocks": {
+            "applied": blocks.get("applied"),
+            "n_blocks": blocks.get("n_blocks"),
+            "n_slots": blocks.get("n_slots"),
+            "share_missing": blocks.get("share_missing"),
+            "quantiles_eur": blocks.get("quantiles_eur"),
+        },
+        "level_offsets": {
+            "applied": offsets.get("applied"),
+            "usable": offsets.get("usable"),
+            "n_days": offsets.get("n_days"),
+            "n_nonzero": offsets.get("n_nonzero"),
+            "quantiles_eur": offsets.get("quantiles_eur"),
+            "fence_eur": offsets.get("fence_eur"),
+            "draw_weighted_median_eur": offsets.get("draw_weighted_median_eur"),
+        },
+        "level_drift": scalar_fields(diagnostics.get("level_drift")),
+        "missingness": scalar_fields(diagnostics.get("missingness")),
+        "calibration": scalar_fields(diagnostics.get("calibration")),
+        "pipeline_check": scalar_fields(diagnostics.get("pipeline_check")),
+    }
+
+
+def score_cases(args, source: Path) -> dict:
+    """Rechnet alle gewählten Fälle im Quellbaum ``source`` nach."""
+    source = source.resolve()
+    tree = load_tree(source)
+    probabilities = tree["probabilities"]
+    cfg = tree["Config"](**json.loads(args.config.read_text()))
+    variants = list(dict.fromkeys(args.variant or ["baseline"]))
+    unknown = [name for name in variants if name not in tree["plans"]]
+    if unknown:
+        raise ValueError(
+            f"Unbekannte Variante(n) {unknown}; erlaubt: {', '.join(tree['plans'])}"
+        )
     diagnostic = runpy.run_path(str(source / "data-tools/diagnose_reliability.py"))
     store = json.loads(args.store.read_text(encoding="utf-8-sig"))
     cohort = diagnostic["collect_rows"](
         store,
         fuel="e10",
         calibration_mode="raw",
-        decision_contract="decision-v2-sliding-60m",
+        decision_contract=DECISION_CONTRACT,
         model_contract=MODEL,
         regime_ref=args.regime_ref,
     )
@@ -54,158 +566,444 @@ def score_cases(args, source):
     ]
     if not selected:
         raise ValueError("Keine passenden Replay-Zeilen im gespeicherten Ledger.")
-    cfg = Config(**json.loads(args.config.read_text()))
     station_ids = {row["station_id"] for row in selected if row.get("station_id")}
-    observations, _ = load_observations([args.history], cfg, station_ids=station_ids)
-    observations = {sid: group for sid, group in observations.groupby("station_id")}
-    groups = {}
-    results = []
+    observations, quality = tree["load_observations"](
+        [args.history], cfg, station_ids=station_ids
+    )
+    frames = {sid: group for sid, group in observations.groupby("station_id")}
+    provenance = {
+        "tool": "replay_station_probability",
+        "version": tree["version"],
+        "commit": git_commit(source),
+        "generated_at": dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds"),
+        "source_path": str(source),
+        "decision_contract": DECISION_CONTRACT,
+        "model_contract": MODEL,
+        "regime_ref": args.regime_ref,
+        "variants": variants,
+        "support": tree["support"],
+        "seed": cfg.seed,
+        "decision_draws": probabilities.DECISION_DRAWS,
+        "history": {
+            "file": args.history.name,
+            "sha256": sha256(args.history),
+            "size_bytes": args.history.stat().st_size,
+        },
+        "store": {
+            "file": args.store.name,
+            "sha256": sha256(args.store),
+            "size_bytes": args.store.stat().st_size,
+            "replay_settlements": len(entries),
+        },
+        "export_quality": quality,
+        "missing_metadata": list(STRUCTURAL_MISSING),
+    }
+    results: list[dict] = []
+    groups: dict[tuple[str, str], list[tuple[dict, dict, dict]]] = {}
     for row in selected:
-        entry_id = row.get("entry_id")
+        entry = entries.get(row.get("entry_id")) or {}
+        snapshot = entry.get("snapshot") or {}
+        anchor, anchor_source = anchor_of(snapshot, row)
         result = {
-            "entry_id": entry_id,
+            "entry_id": row.get("entry_id"),
+            "snapshot_id": row.get("snapshot_id") or snapshot.get("id"),
             "station": row["station_id"],
             "action": row["action"],
             "emitted_at": row["emitted_at"],
             "window_start": row["window_start"],
             "window_end": row["window_end"],
             "stored_p": row["p"],
+            "stored_bin": stored_bin(row["p"]),
             "y": row["outcome"],
+            "stored_p_realized": row.get("p_realized"),
+            "stored_p_emit": row.get("p_emit"),
+            "stored_settlement_contract": entry.get("settlement_contract"),
+            "anchor": anchor,
+            "anchor_source": anchor_source,
             "p": None,
+            "variants": {},
         }
         results.append(result)
-        origin = entries.get(entry_id, {}).get("replay_origin")
-        if not origin or not entry_id:
+        origin = entry.get("replay_origin")
+        if not origin or not row.get("entry_id"):
             result["error"] = "Gespeicherte Replay-ID oder Fit-Cutoff fehlt"
             continue
-        groups.setdefault((row["station_id"], origin), []).append((row, result))
-
+        groups.setdefault((row["station_id"], origin), []).append(
+            (row, result, snapshot)
+        )
+    notes: dict[str, dict] = {}
     for (station, cutoff), cases in groups.items():
         try:
-            origin = stamp(cutoff)
-            step = pd.Timedelta(minutes=cfg.step_minutes)
-            nominal = calendar_before(origin, cfg.train_days, cfg)
-            lower = max(nominal, law_since_utc(cfg).floor(step))
-            history = observations.get(station)
-            for _, result in cases:
-                result.update(
-                    cutoff=cutoff,
-                    training_start=lower.isoformat(),
-                    train_days_required=cfg.min_train_days,
-                    training_points_required=cfg.min_train_days * 24,
-                    export_first_station_timestamp=(
-                        history.timestamp.min().isoformat()
-                        if history is not None
-                        else None
-                    ),
-                    export_last_station_timestamp=(
-                        history.timestamp.max().isoformat()
-                        if history is not None
-                        else None
-                    ),
-                    training_days=0,
-                    training_points=0,
-                    training_unique_prices=0,
-                    training_range_ct=None,
-                )
-            if history is None:
-                raise ValueError("Station fehlt vollständig im Export")
-            before = history.loc[history.timestamp < origin]
-            if before.empty:
-                raise ValueError("Export hat keine Stationsmeldung vor dem Fit-Cutoff")
-            series_list = prepare_series(before, cfg)
-            if len(series_list) != 1:
-                raise ValueError(
-                    f"Stationsreihe nicht eindeutig: {len(series_list)} Stadt-/Stationsgruppen"
-                )
-            series = series_list[0]
-            training = pd.date_range(lower, origin, freq=step, inclusive="left")
-            aligned, _ = align_training(
-                series.frame.price, training, origin, cfg, series.fuel
+            score_group(
+                cases,
+                station=station,
+                cutoff=cutoff,
+                cfg=cfg,
+                frames=frames,
+                quality=quality,
+                variants=variants,
+                tree=tree,
+                notes=notes,
             )
-            values = aligned.dropna()
-            days = values.index.tz_convert(cfg.timezone).normalize().nunique()
-            for _, result in cases:
-                result.update(
-                    training_days=int(days),
-                    training_points=len(values),
-                    training_unique_prices=int(values.nunique()),
-                    training_range_ct=(
-                        round(float(values.max() - values.min()) * 100, 6)
-                        if not values.empty
-                        else None
-                    ),
-                )
-            if days < cfg.min_train_days or len(values) < cfg.min_train_days * 24:
-                raise ValueError("Unzureichende Trainingsabdeckung")
-            model = fit(series, origin, cfg)
-            forecast, paths = predict(
+        except ValueError as exc:
+            for _, result, _snapshot in cases:
+                result.update(cutoff=cutoff, error=str(exc))
+    return {
+        "cohort_n": len(cohort),
+        "config": asdict(cfg),
+        "selected_n": len(results),
+        "variants": variants,
+        "provenance": provenance,
+        "groups_diagnostics": notes,
+        "frozen": frozen_payload(provenance, results),
+        "cases": results,
+        "scope": (
+            "Fixed saved replay events; reconstructed Fit/Draw, not a policy "
+            "replay or gate update"
+        ),
+    }
+
+
+def anchor_of(snapshot: dict, row: dict) -> tuple[float | None, str]:
+    """Bevorzugt den vollen Ankerpreis des Snapshots, sonst den Ledger-Wert.
+
+    Die Produktion rechnet P gegen ``snapshot['price_now']`` (voller Preis);
+    das Settlement rundet ``p_emit`` auf drei Stellen. Für die Parität zählt
+    der Wert, den die Entscheidung tatsächlich benutzt hat.
+    """
+    value = state(snapshot.get("price_now"))
+    if value is not None:
+        return value, "snapshot_price_now"
+    value = state(row.get("p_emit"))
+    if value is not None:
+        return value, "settlement_p_emit_round3"
+    return None, "missing"
+
+
+def score_group(
+    cases, *, station, cutoff, cfg, frames, quality, variants, tree, notes
+) -> None:
+    """Ein (Station, Fit-Cutoff)-Block: Training, Parity und alle Varianten."""
+    event = tree["event"]
+    probabilities = tree["probabilities"]
+    origin = stamp(cutoff)
+    step = pd.Timedelta(minutes=cfg.step_minutes)
+    nominal = tree["calendar_before"](origin, cfg.train_days, cfg)
+    lower = max(nominal, tree["law_since_utc"](cfg).floor(step))
+    history = frames.get(station)
+    for _, result, _snapshot in cases:
+        result.update(
+            cutoff=cutoff,
+            training_start=lower.isoformat(),
+            train_days_required=cfg.min_train_days,
+            training_points_required=cfg.min_train_days * 24,
+            export_first_station_timestamp=(
+                history.timestamp.min().isoformat() if history is not None else None
+            ),
+            export_last_station_timestamp=(
+                history.timestamp.max().isoformat() if history is not None else None
+            ),
+            training_days=0,
+            training_points=0,
+            training_unique_prices=0,
+            training_range_ct=None,
+            last_available_poll=None,
+            params={
+                "seed": cfg.seed,
+                "bootstrap_samples": cfg.bootstrap_samples,
+                "decision_draws": probabilities.DECISION_DRAWS,
+                "kind": "profile_ar2",
+                "day_pair": True,
+                "shared_draws": True,
+                "timezone": cfg.timezone,
+                "price_unit": "EUR/L",
+                "price_source": "replay export (Tankerkönig, Archiv + Live)",
+                "fit_config": asdict(cfg),
+                "dedup": {
+                    "scope": "gewählte Stationen und Sorte des Exports",
+                    "duplicates_removed": quality.get("duplicates_removed"),
+                    "rows": quality.get("rows"),
+                    "input_rows": quality.get("input_rows"),
+                },
+            },
+            missing_metadata=list(STRUCTURAL_MISSING),
+        )
+    if history is None:
+        raise ValueError("Station fehlt vollständig im Export")
+    before = history.loc[history.timestamp < origin]
+    if before.empty:
+        raise ValueError("Export hat keine Stationsmeldung vor dem Fit-Cutoff")
+    series_list = tree["prepare_series"](before, cfg)
+    if len(series_list) != 1:
+        raise ValueError(
+            f"Stationsreihe nicht eindeutig: {len(series_list)} Stadt-/Stationsgruppen"
+        )
+    series = series_list[0]
+    training = pd.date_range(lower, origin, freq=step, inclusive="left")
+    aligned, _ = tree["align_training"](
+        series.frame.price, training, origin, cfg, series.fuel
+    )
+    values = aligned.dropna()
+    days = values.index.tz_convert(cfg.timezone).normalize().nunique()
+    last_poll = before.timestamp.max()
+    for _, result, _snapshot in cases:
+        result.update(
+            training_days=int(days),
+            training_points=len(values),
+            training_unique_prices=int(values.nunique()),
+            training_range_ct=(
+                round(float(values.max() - values.min()) * 100, 6)
+                if not values.empty
+                else None
+            ),
+            last_available_poll=last_poll.isoformat(),
+        )
+        if result["anchor_source"] == "settlement_p_emit_round3":
+            result["missing_metadata"].append("snapshot_price_now")
+    if days < cfg.min_train_days or len(values) < cfg.min_train_days * 24:
+        raise ValueError("Unzureichende Trainingsabdeckung")
+
+    # Abrechnung: Roh- und Rasterwahrheit aus demselben Export.
+    raw_frame = frames[station]
+    raw_truth = tree["replay"]._settlement_truth(raw_frame, station, fuel="e10")
+    grid_truth = tree["replay"]._engine_grid_truth(
+        raw_frame, station, origin, cfg, fuel="e10"
+    )
+    for _, result, snapshot in cases:
+        result["parity"] = settlement_parity(
+            event, result, snapshot, raw_truth, grid_truth, origin
+        )
+
+    fit_cache: dict[tuple, tuple] = {}
+    fit_diagnostics: dict[tuple, dict] = {}
+    variant_notes: dict[str, dict] = {}
+    for name in variants:
+        plan = tree["plans"][name]
+        if name != "baseline" and plan is None:
+            for _, result, _snapshot in cases:
+                result["variants"][name] = {
+                    "p": None,
+                    "error": "Ablation im Quellbaum nicht verfügbar",
+                }
+            continue
+        key = (
+            getattr(plan, "level_anchor", True),
+            getattr(plan, "drift_floor", True),
+        )
+        if key not in fit_cache:
+            diagnostics: dict = {}
+            fit_kwargs = {"ablation": plan} if tree["support"]["fit_ablation"] else {}
+            predict_kwargs = (
+                {"ablation": plan} if tree["support"]["predict_ablation"] else {}
+            )
+            model = tree["fit"](series, origin, cfg, **fit_kwargs)
+            forecast, paths = tree["predict"](
                 model,
                 hours=24,
                 kind="profile_ar2",
                 day_pair=True,
                 shared_draws=True,
                 return_paths=True,
+                diagnostics=diagnostics,
+                **predict_kwargs,
             )
-        except ValueError as exc:
-            for _, result in cases:
-                result.update(cutoff=cutoff, error=str(exc))
-            continue
-        for row, result in cases:
-            result.update(
-                drift=model["market_drift"]
-                .get("level_drift_sigma_eur", {})
-                .get("profile_ar2"),
+            starts, block_minima = probabilities.sliding_block_minima(
+                forecast.index, paths[: probabilities.DECISION_DRAWS], cfg.timezone
             )
-            try:
-                emitted = stamp(row["emitted_at"])
-                start, end = stamp(row["window_start"]), stamp(row["window_end"])
-                anchor = float(row["p_emit"])
-                if not np.isfinite(anchor) or anchor <= 0:
-                    raise ValueError("Kein gültiger gespeicherter Ankerpreis")
-                if (
-                    not origin <= emitted <= start <= end
-                    or start != start.ceil(step)
-                    or end != end.floor(step)
-                ):
-                    raise ValueError(
-                        "Zeitfolge oder Fenstergrenze nicht auf dem Prognoseraster"
-                    )
-                if end > forecast.index[-1]:
-                    raise ValueError(
-                        "Gespeichertes Fenster außerhalb der 24-h-Prognose"
-                    )
-                columns = (forecast.index >= start) & (forecast.index <= end)
-                segment = paths[:DECISION_DRAWS, columns]
-                finite = np.isfinite(segment)
-                minima = np.where(finite, segment, np.inf).min(axis=1)
-                minima = np.where(
-                    finite.any(axis=1), np.rint(minima * 10000) / 10000, np.nan
+            fit_cache[key] = (forecast, paths, starts, block_minima)
+            fit_diagnostics[key] = group_diagnostics(diagnostics, None)
+        variant_notes[name] = {
+            "ablation": plan.to_dict() if plan is not None else None,
+            "fit_key": list(key),
+            "fit": fit_diagnostics[key],
+        }
+        forecast, paths, starts, block_minima = fit_cache[key]
+        for row, result, _snapshot in cases:
+            result["variants"][name] = score_variant(
+                row,
+                forecast=forecast,
+                paths=paths,
+                starts=starts,
+                block_minima=block_minima,
+                anchor=result["anchor"],
+                cutoff=stamp(cutoff),
+                cfg=cfg,
+                event=event,
+                action_p_better=tree["action_p_better"],
+                minima_quantiles=(
+                    probabilities.minima_quantiles
+                    if tree["support"]["minima_quantiles"]
+                    else None
+                ),
+                draws=probabilities.DECISION_DRAWS,
+                plan=plan,
+                drift=fit_diagnostics[key].get("level_drift") or {},
+                block_key=tree.get("block_key_utc"),
+            )
+            if name == "baseline":
+                result["p"] = result["variants"][name]["p"]
+                result["drift"] = result["variants"][name].get("drift")
+                if result["variants"][name].get("error"):
+                    result["error"] = result["variants"][name]["error"]
+    notes[f"{station}|{cutoff}"] = {
+        "station": station,
+        "origin": origin.isoformat(),
+        "training_start": lower.isoformat(),
+        "training_days": int(days),
+        "training_points": int(len(values)),
+        "training_unique_prices": int(values.nunique()),
+        "training_range_ct": state(
+            (values.max() - values.min()) * 100 if not values.empty else None
+        ),
+        "last_available_poll": last_poll.isoformat(),
+        "fits": len(fit_cache),
+        "variants": variant_notes,
+    }
+
+
+def score_variant(
+    row,
+    *,
+    forecast,
+    paths,
+    starts,
+    block_minima,
+    anchor,
+    cutoff,
+    cfg,
+    event,
+    action_p_better,
+    minima_quantiles,
+    draws,
+    plan,
+    drift,
+    block_key=None,
+) -> dict:
+    """P, Minima-Verteilung und Anteil über der Schwelle für eine Variante."""
+    out = {"p": None, "error": None, "minima": None, "shares": None, "drift": None}
+    anchor_active = getattr(plan, "level_anchor", True)
+    drift_enabled = getattr(plan, "adaptive_drift", True)
+    sigma = state(drift.get("sigma_eur")) or 0.0
+    out["drift"] = {
+        "sigma_eur": sigma,
+        "raw_eur": drift.get("raw_eur"),
+        "floor_eur": drift.get("floor_eur"),
+        "floor_active": drift.get("floor_active"),
+        "clipped": drift.get("clipped"),
+        "method": drift.get("method"),
+        "enabled": bool(anchor_active and drift_enabled),
+        "applied": bool(anchor_active and drift_enabled and sigma > 0.0),
+    }
+    try:
+        if anchor is None:
+            raise ValueError("Kein gültiger gespeicherter Ankerpreis")
+        emitted = stamp(row["emitted_at"])
+        start, end = stamp(row["window_start"]), stamp(row["window_end"])
+        grid = f"{cfg.step_minutes}min"
+        if not cutoff <= emitted <= start <= end:
+            raise ValueError("Zeitfolge nicht auf dem Prognoseraster")
+        if start != start.ceil(grid) or end != end.floor(grid):
+            raise ValueError("Fenstergrenze nicht auf dem Prognoseraster")
+        if end > forecast.index[-1]:
+            raise ValueError("Gespeichertes Fenster außerhalb der 24-h-Prognose")
+        minima, columns = window_slice(paths, forecast.index, start, end, draws)
+        if minima is None or not np.isfinite(minima).any():
+            raise ValueError("Keine gestützten Fenster-Minima")
+        out["window"] = {
+            "columns": columns,
+            "minutes": (end - start).total_seconds() / 60.0,
+        }
+        out["p"] = action_p_better(minima[:, None].tolist(), 0, anchor, row["action"])
+        out["minima"] = (
+            minima_quantiles(minima)
+            if minima_quantiles is not None
+            else quantile_summary(
+                minima, levels=(0.025, 0.1, 0.25, 0.5, 0.75, 0.9, 0.975)
+            )
+        )
+        finite = minima[np.isfinite(minima)]
+        shares = {
+            action: float(
+                np.mean(
+                    [
+                        event.evaluate_decision_outcome(
+                            action, (anchor - value) * 100.0, event.THETA_CT
+                        )
+                        for value in finite
+                    ]
                 )
-                result["p"] = action_p_better(
-                    minima[:, None].tolist(), 0, anchor, row["action"]
-                )
-                if result["p"] is None:
-                    result["error"] = "Keine gestützten Fenster-Minima"
-            except (TypeError, ValueError) as exc:
-                result["error"] = str(exc)
-    return {"cohort_n": len(cohort), "config": asdict(cfg), "cases": results}
+            )
+            for action in ("wait", "refuel_now")
+        }
+        out["shares"] = {
+            "share_wait": round(shares["wait"], 6),
+            "share_refuel_now": round(shares["refuel_now"], 6),
+            "anchor_eur": anchor,
+            "threshold_ct": event.THETA_CT,
+            "median_min_eur": state(np.median(finite)),
+        }
+        # Produktionspfad: derselbe Sliding-Block, den ``app/decide.py``
+        # adressiert. Die Fensterscheibe oben ist die Gegenprobe dazu.
+        position, kind, block_start, block_end = production_selection(
+            starts,
+            forecast.index,
+            start,
+            end,
+            cfg.step_minutes,
+            block_key=block_key,
+            timezone=cfg.timezone,
+        )
+        production = {"kind": kind, "block": position}
+        if position is None:
+            production["note"] = (
+                "Kalenderblock nie veröffentlicht (oder Blockidentität fehlt)"
+            )
+        elif kind == "cut_block":
+            # Die Produktion liefert für angeschnittene Fenster bewusst keine
+            # Verteilungs-P; die Fensterscheibe ist dann nur eine Gegenprobe.
+            production["note"] = "Produktion hat hier keine Verteilungs-P"
+        elif kind == "whole_block":
+            # Ganzes Blockfenster: Die Produktion liest genau diese Spalte.
+            column = np.rint(block_minima[:, position] * 10000) / 10000
+            production.update(
+                block_start=block_start.isoformat(),
+                block_end=block_end.isoformat(),
+                p=action_p_better(column[:, None].tolist(), 0, anchor, row["action"]),
+                minima_match=bool(
+                    np.allclose(
+                        np.sort(column[np.isfinite(column)]),
+                        np.sort(finite),
+                        rtol=0,
+                        atol=1e-9,
+                    )
+                ),
+            )
+        else:
+            # Ursprungs-Suffix: Die Produktion liest das Suffix-Artefakt,
+            # inhaltlich also dieselbe Fensterscheibe. ``minima_match`` ist
+            # deshalb keine Prüfung, sondern die Aussage „gleiche Quelle“.
+            production.update(
+                block_start=block_start.isoformat(),
+                block_end=block_end.isoformat(),
+                p=out["p"],
+                minima_match=None,
+                note="Ursprungs-Suffix = Fensterscheibe ab window_start",
+            )
+        out["production"] = production
+    except (TypeError, ValueError, KeyError) as exc:
+        out["error"] = str(exc)
+    return out
 
 
-def stamp(raw):
-    import pandas as pd
-
-    value = pd.Timestamp(raw)
-    if pd.isna(value) or value.tzinfo is None:
-        raise ValueError("Zeitstempel fehlt oder hat keinen UTC-Offset")
-    return value.tz_convert("UTC")
+# ---------------------------------------------------------------------------
+# Vergleich zweier Quellbäume
+# ---------------------------------------------------------------------------
 
 
 def compare(before, after):
     if before["cohort_n"] != after["cohort_n"] or before["config"] != after["config"]:
         raise ValueError("Unterschiedliche Kohorten oder Engine-Config")
     rows = []
-    groups = {}
     for left, right in zip(before["cases"], after["cases"], strict=True):
         fields = (
             "entry_id",
@@ -222,29 +1020,30 @@ def compare(before, after):
         row = {key: left[key] for key in fields}
         row.update(before=left, after=right)
         rows.append(row)
-        if left["p"] is None or right["p"] is None:
+    groups: dict[str, list[dict]] = {}
+    for row in rows:
+        if row["before"]["p"] is None or row["after"]["p"] is None:
             continue
-        keys = [row["action"]]
-        if row["action"] == "wait" and row["stored_p"] >= 0.8:
-            keys.append("wait_stored_80_100")
-        for key in keys:
+        for key in case_groups(row):
             groups.setdefault(key, []).append(row)
-    summaries = {}
-    for key, group in groups.items():
-        summaries[key] = {
-            "n": len(group),
-            "flat_n": sum(r["after"]["training_unique_prices"] == 1 for r in group),
-            "baseline_matches_stored_n": sum(
-                abs(r["before"]["p"] - r["stored_p"]) <= 0.0001 for r in group
-            ),
-        }
-        for mode in ("stored", "before", "after"):
-            p = [r["stored_p"] if mode == "stored" else r[mode]["p"] for r in group]
-            errors = [value - r["y"] for value, r in zip(p, group, strict=True)]
-            summaries[key][mode] = {
-                "mean_p": sum(p) / len(p),
-                "bias_y_minus_p": -sum(errors) / len(p),
-                "brier": sum(e * e for e in errors) / len(p),
+    variants = {}
+    for name in before.get("variants") or []:
+        if name not in (after.get("variants") or []):
+            continue
+        variant_groups: dict[str, list[dict]] = {}
+        for row in rows:
+            left = (row["before"].get("variants", {}).get(name) or {}).get("p")
+            right = (row["after"].get("variants", {}).get(name) or {}).get("p")
+            if left is None or right is None:
+                continue
+            for key in case_groups(row):
+                variant_groups.setdefault(key, []).append(row)
+        if variant_groups:
+            variants[name] = {
+                "groups": {
+                    key: variant_summary(group, name)
+                    for key, group in variant_groups.items()
+                }
             }
     coverage = {}
     high_wait = [r for r in rows if r["action"] == "wait" and r["stored_p"] >= 0.8]
@@ -272,11 +1071,204 @@ def compare(before, after):
             r["before"]["p"] is not None and r["after"]["p"] is not None for r in rows
         ),
         "config": before["config"],
-        "groups": summaries,
+        "variants": before.get("variants") or [],
+        "provenance": {
+            "before": before.get("provenance"),
+            "after": after.get("provenance"),
+        },
+        "groups": {key: group_summary(group) for key, group in groups.items()},
+        "groups_diagnostics": {
+            "before": before.get("groups_diagnostics"),
+            "after": after.get("groups_diagnostics"),
+        },
+        "ablations": variants,
+        "parity": parity_summary(rows),
         "coverage": coverage,
+        "frozen": before.get("frozen"),
         "cases": rows,
-        "scope": "Fixed saved replay events; reconstructed Fit/Draw, not a policy replay or gate update",
+        "scope": (
+            "Fixed saved replay events; reconstructed Fit/Draw, not a policy "
+            "replay or gate update"
+        ),
     }
+
+
+def case_groups(row) -> list[str]:
+    keys = ["all", row["action"]]
+    if row["action"] == "wait" and row["stored_p"] >= 0.8:
+        keys.append("wait_stored_80_100")
+    return keys
+
+
+def _scores(pairs: list[tuple[float, float]]) -> dict:
+    errors = [value - outcome for value, outcome in pairs]
+    return {
+        "mean_p": sum(p for p, _ in pairs) / len(pairs),
+        "bias_y_minus_p": -sum(errors) / len(pairs),
+        "brier": sum(error * error for error in errors) / len(pairs),
+    }
+
+
+def group_summary(group: list[dict]) -> dict:
+    summary = {
+        "n": len(group),
+        "flat_n": sum(r["after"]["training_unique_prices"] == 1 for r in group),
+        "baseline_matches_stored_n": sum(
+            abs(r["before"]["p"] - r["stored_p"]) <= 0.0001 for r in group
+        ),
+        "stored": _scores([(r["stored_p"], r["y"]) for r in group]),
+        "before": _scores([(r["before"]["p"], r["y"]) for r in group]),
+        "after": _scores([(r["after"]["p"], r["y"]) for r in group]),
+    }
+    return summary
+
+
+def _delta_summary(deltas: list[float]) -> dict:
+    """Lage und Trefferzahl der P-Differenzen; leer bleibt ehrlich leer."""
+    if not deltas:
+        return {"n": 0}
+    ordered = sorted(deltas)
+    return {
+        "n": len(deltas),
+        "mean": sum(deltas) / len(deltas),
+        "median": ordered[len(ordered) // 2],
+        "min": min(deltas),
+        "max": max(deltas),
+        "n_nonzero": sum(abs(value) > 1e-9 for value in deltas),
+    }
+
+
+def variant_summary(group: list[dict], name: str) -> dict:
+    deltas = [
+        r["after"]["variants"][name]["p"] - r["before"]["variants"][name]["p"]
+        for r in group
+    ]
+    return {
+        "n": len(group),
+        "stored": _scores([(r["stored_p"], r["y"]) for r in group]),
+        "before": _scores(
+            [(r["before"]["variants"][name]["p"], r["y"]) for r in group]
+        ),
+        "after": _scores([(r["after"]["variants"][name]["p"], r["y"]) for r in group]),
+        "delta_p": _delta_summary(deltas),
+        # Der eigentliche Ablationsbefund: dieselbe Quelle (``after``), nur
+        # eine Komponente aus. ``delta_p`` oben vergleicht dagegen die beiden
+        # Quellbäume (vorher/nachher) und ist bei zwei identischen Bäumen 0.
+        "delta_vs_baseline": {
+            mode: _delta_summary(
+                [
+                    r[mode]["variants"][name]["p"] - r[mode]["p"]
+                    for r in group
+                    if r[mode]["variants"][name]["p"] is not None
+                    and r[mode]["p"] is not None
+                ]
+            )
+            for mode in ("before", "after")
+        },
+        "drift_floor_active_n": sum(
+            bool((r["after"]["variants"][name].get("drift") or {}).get("floor_active"))
+            for r in group
+        ),
+        "share_wait_changed_n": sum(
+            abs(
+                (
+                    (r["after"]["variants"][name].get("shares") or {}).get("share_wait")
+                    or 0.0
+                )
+                - (
+                    (r["before"]["variants"][name].get("shares") or {}).get(
+                        "share_wait"
+                    )
+                    or 0.0
+                )
+            )
+            > 1e-9
+            for r in group
+        ),
+    }
+
+
+def parity_summary(rows: list[dict]) -> dict:
+    """Wie oft Anker, Fenster, P und ``y`` übereinstimmen — mit Gründen."""
+    counts = {
+        "p_matches_stored_1e4_n": 0,
+        "slice_matches_production_n": 0,
+        "slice_suffix_source_n": 0,
+        "y_matches_raw_n": 0,
+        "y_matches_grid_n": 0,
+    }
+    anchor_sources: dict[str, int] = {}
+    kinds: dict[str, int] = {}
+    reasons: dict[str, int] = {}
+
+    def bump(mapping: dict[str, int], key: str) -> None:
+        mapping[key] = mapping.get(key, 0) + 1
+
+    for row in rows:
+        after = row["after"]
+        bump(anchor_sources, str(after.get("anchor_source")))
+        if after.get("p") is not None and abs(after["p"] - row["stored_p"]) <= 0.0001:
+            counts["p_matches_stored_1e4_n"] += 1
+        elif after.get("error"):
+            bump(reasons, f"kein P: {after['error']}")
+        production = ((after.get("variants") or {}).get("baseline") or {}).get(
+            "production"
+        ) or {}
+        bump(kinds, str(production.get("kind")))
+        if production.get("kind") == "no_block":
+            bump(reasons, "Kalenderblock nicht veröffentlicht")
+        elif production.get("kind") == "cut_block":
+            bump(reasons, "Produktion hat hier keine Verteilungs-P")
+        elif production.get("minima_match") is None:
+            # Ursprungs-Suffix: gleiche Quelle, keine unabhängige Prüfung.
+            counts["slice_matches_production_n"] += 1
+            counts["slice_suffix_source_n"] += 1
+        elif production.get("minima_match"):
+            counts["slice_matches_production_n"] += 1
+        else:
+            bump(reasons, "Fensterscheibe ≠ veröffentlichter Block")
+        parity = after.get("parity") or {}
+        for key, counter in (("raw", "y_matches_raw_n"), ("grid", "y_matches_grid_n")):
+            detail = parity.get(key) or {}
+            if detail.get("matches_stored"):
+                counts[counter] += 1
+                continue
+            window = detail.get("window") or {}
+            bump(
+                reasons,
+                f"y ≠ gespeichert ({key}): "
+                f"fehlende Punkte={window.get('missing_points')}, "
+                f"outcome={detail.get('outcome')}",
+            )
+    return {
+        "n": len(rows),
+        "anchor_sources": anchor_sources,
+        "production_kinds": kinds,
+        **counts,
+        "reasons": dict(
+            sorted(reasons.items(), key=lambda item: (-item[1], item[0]))[:20]
+        ),
+    }
+
+
+# ---------------------------------------------------------------------------
+# CLI
+# ---------------------------------------------------------------------------
+
+
+def drop_option(argv: list[str], name: str) -> list[str]:
+    """Entfernt ``--name WERT`` aus einer Argumentliste (für den Kindaufruf)."""
+    out = []
+    skip = False
+    for item in argv:
+        if skip:
+            skip = False
+            continue
+        if item == name:
+            skip = True
+            continue
+        out.append(item)
+    return out
 
 
 def main():
@@ -285,6 +1277,17 @@ def main():
         parser.add_argument(f"--{arg}", type=Path, required=True)
     parser.add_argument("--station", action="append", default=[])
     parser.add_argument("--regime-ref", default="2026-07-01T00:00")
+    parser.add_argument(
+        "--variant",
+        action="append",
+        default=[],
+        help=f"Ablationen ({', '.join(VARIANTS)}); mehrfach erlaubt.",
+    )
+    parser.add_argument(
+        "--freeze", type=Path, help="Fallliste mit Provenienz schreiben"
+    )
+    parser.add_argument("--frozen", type=Path, help="Fallliste gegen Stand prüfen")
+    parser.add_argument("--json", type=Path, help="Bericht zusätzlich hier ablegen")
     mode = parser.add_mutually_exclusive_group(required=True)
     mode.add_argument("--source", type=Path)
     mode.add_argument("--pair", nargs=2, type=Path, metavar=("BEFORE", "AFTER"))
@@ -294,7 +1297,7 @@ def main():
     else:
         argv = sys.argv[1:]
         pair = argv.index("--pair")
-        common = argv[:pair] + argv[pair + 3 :]
+        common = drop_option(argv[:pair] + argv[pair + 3 :], "--freeze")
         reports = [
             json.loads(
                 subprocess.check_output(
@@ -305,9 +1308,32 @@ def main():
             for source in args.pair
         ]
         result = compare(*reports)
-    print(
-        json.dumps(result, ensure_ascii=False, allow_nan=False, indent=2, default=str)
+    if args.frozen:
+        expected = json.loads(args.frozen.read_text(encoding="utf-8"))
+        result["frozen_check"] = verify_frozen(
+            result.get("frozen") or frozen_payload({}, []), expected
+        )
+    if args.freeze:
+        args.freeze.parent.mkdir(parents=True, exist_ok=True)
+        args.freeze.write_text(
+            json.dumps(
+                result.get("frozen") or frozen_payload({}, []),
+                ensure_ascii=False,
+                allow_nan=False,
+                indent=2,
+                default=str,
+            ),
+            encoding="utf-8",
+        )
+    text = json.dumps(
+        result, ensure_ascii=False, allow_nan=False, indent=2, default=str
     )
+    print(text)
+    if args.json:
+        args.json.parent.mkdir(parents=True, exist_ok=True)
+        args.json.write_text(text, encoding="utf-8")
+    if args.frozen and not (result.get("frozen_check") or {}).get("ok"):
+        raise SystemExit("Eingefrorene Fallliste weicht ab; siehe frozen_check.")
 
 
 if __name__ == "__main__":

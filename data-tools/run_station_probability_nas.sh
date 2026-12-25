@@ -1,5 +1,10 @@
 #!/usr/bin/env bash
 # Run from the isolated PR A/B directory, never from the production checkout.
+#   bash run_station_probability_nas.sh /pfad/zum/pr344-testordner
+# Variants (same run, same seed):
+#   STATION_REPLAY_VARIANTS=baseline,no_level_anchor,no_level_offsets,... \
+#       bash run_station_probability_nas.sh /pfad/zum/testordner
+# Optional frozen case list: STATION_REPLAY_FROZEN=/pfad/frozen.json
 set -euo pipefail
 umask 077
 SCRIPT=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)/replay_station_probability.py
@@ -11,6 +16,7 @@ for path in "$WORK/vorher/engine/models.py" "$WORK/nachher/engine/models.py" "$S
         exit 1
     fi
 done
+VARIANTS=${STATION_REPLAY_VARIANTS:-baseline}
 mapfile -t containers < <(docker ps -q \
     -f label=com.docker.compose.project=tankapp-web \
     -f label=com.docker.compose.service=app)
@@ -93,7 +99,32 @@ if ! gzip -t "$INPUT/replay-e10.csv.gz"; then
     exit 1
 fi
 
-REPORT=$(mktemp "$WORK/stations-replay.XXXXXX.json")
+# Variantenliste validieren und in Argumente übersetzen. Die Auswahl ist fest:
+# ein unbekannter Name bricht ab, statt still nur den Produktivpfad zu rechnen.
+VARIANT_ARGS=()
+IFS=',' read -r -a variant_names <<< "$VARIANTS"
+for name in "${variant_names[@]}"; do
+    case "$name" in
+        baseline|point_only|no_level_anchor|no_level_offsets|no_block_residuals|no_adaptive_drift|no_drift_floor)
+            VARIANT_ARGS+=(--variant "$name") ;;
+        *)
+            echo "Unbekannte Variante: $name" >&2
+            exit 1 ;;
+    esac
+done
+if (( ${#variant_names[@]} > 1 )); then
+    REPORT=$(mktemp "$WORK/stations-ablation.XXXXXX.json")
+else
+    REPORT=$(mktemp "$WORK/stations-replay.XXXXXX.json")
+fi
+FROZEN_ARGS=()
+if [[ -n ${STATION_REPLAY_FROZEN:-} ]]; then
+    if [[ ! -r $STATION_REPLAY_FROZEN ]]; then
+        echo "Eingefrorene Fallliste nicht lesbar: $STATION_REPLAY_FROZEN" >&2
+        exit 1
+    fi
+    FROZEN_ARGS+=(--frozen "$STATION_REPLAY_FROZEN")
+fi
 # Kein Produktions-Volume: nur Kopien, Quellcode und Preisexport, alle read-only.
 docker run --rm --network none --read-only --user "$(id -u):$(id -g)" \
     --env OPENBLAS_NUM_THREADS=1 --env PYTHONDONTWRITEBYTECODE=1 \
@@ -105,6 +136,7 @@ docker run --rm --network none --read-only --user "$(id -u):$(id -g)" \
     --entrypoint python3 "$IMAGE" /replay_station_probability.py \
     --store /inputs/store.json --config /inputs/config.json --history /e10.csv.gz \
     --pair /vorher /nachher \
+    "${VARIANT_ARGS[@]}" ${FROZEN_ARGS[@]+"${FROZEN_ARGS[@]}"} \
     --station 10bd27c9-f134-40d9-8fa0-137b46e30cc9 \
     --station eed1f8be-6ec6-7eb6-1cf7-688b969574e1 \
     --station 5d73b461-5646-4b7b-a98d-aa866b87fdd3 > "$REPORT"
@@ -121,6 +153,12 @@ for key in ("cohort_n", "selected_n", "paired_n"):
     print(f"{key}: {report[key]}")
 print(json.dumps(report["coverage"], indent=2))
 print(json.dumps(report["groups"], indent=2))
+print(json.dumps(report.get("parity"), indent=2))
+for name, payload in (report.get("ablations") or {}).items():
+    print(f"Ablation {name}:")
+    print(json.dumps(payload.get("groups", {}), indent=2))
+if "frozen_check" in report:
+    print(json.dumps({"frozen_check": report["frozen_check"]}, indent=2))
 for mode in ("before", "after"):
     errors = Counter(r[mode]["error"] for r in report["cases"] if "error" in r[mode])
     for error, n in errors.items():
