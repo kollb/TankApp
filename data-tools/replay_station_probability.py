@@ -664,14 +664,19 @@ def calibration_provenance(envelope: dict | None) -> dict:
     if envelope is None:
         return {"attached": False, "mode": "raw"}
     curve = (envelope.get("by_horizon") or {}).get(f"{REPLAY_HORIZON_HOURS}h") or {}
+    declared = str(envelope.get("model_kind") or "").strip()
     return {
         "attached": True,
         "mode": "calibrated",
+        # Die Kurve gehört zu einem Modellstand. Weicht er ab, hängt sie an
+        # einem fremden Modell und ``calibration.applied`` bleibt je Fall
+        # False — der Bericht muss das sagen, statt „kalibriert" zu wirken.
+        "model_kind": declared or None,
+        "model_kind_matches": None if not declared else declared == MODEL,
         "status": envelope.get("status"),
         "method": envelope.get("method"),
         "n_pit": curve.get("n_pit"),
         "end_local": envelope.get("end_local"),
-        "model_kind": envelope.get("model_kind"),
         "regime_ref": envelope.get("regime_ref"),
     }
 
