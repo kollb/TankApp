@@ -111,6 +111,10 @@ CODE_FILES = (
 )
 #: Kalibrierungsmodi der Kohorte (``app/gate_context.py::CALIBRATION_MODES``).
 CALIBRATION_MODES = ("raw", "calibrated")
+#: Horizont des Entscheidungsvertrags (``DECISION_CONTRACT``). Er bestimmt die
+#: geforderte Kalibrierungskurve und den ``predict``-Aufruf — beides aus einer
+#: Quelle, damit ein anderer Horizont nicht still die falsche Kurve prüft.
+REPLAY_HORIZON_HOURS = 24
 
 
 # ---------------------------------------------------------------------------
@@ -621,9 +625,10 @@ def load_calibration(path: Path | None, tree: dict) -> dict | None:
         raise ValueError("Kalibrierungsdatei enthält keine Kalibrierungs-Hülle.")
     from engine.calibration import calibration_for_hours
 
-    if calibration_for_hours(envelope, 24) is None:
+    if calibration_for_hours(envelope, REPLAY_HORIZON_HOURS) is None:
         raise ValueError(
-            "Kalibrierung hat keine Kurve für 24 h — sie würde nichts ändern."
+            f"Kalibrierung hat keine Kurve für {REPLAY_HORIZON_HOURS} h — "
+            "sie würde nichts ändern."
         )
     return envelope
 
@@ -658,7 +663,7 @@ def calibration_provenance(envelope: dict | None) -> dict:
     """Provenienz der angewandten Kurve (keine Rohdaten, nur Kennzahlen)."""
     if envelope is None:
         return {"attached": False, "mode": "raw"}
-    curve = (envelope.get("by_horizon") or {}).get("24h") or {}
+    curve = (envelope.get("by_horizon") or {}).get(f"{REPLAY_HORIZON_HOURS}h") or {}
     return {
         "attached": True,
         "mode": "calibrated",
@@ -669,12 +674,6 @@ def calibration_provenance(envelope: dict | None) -> dict:
         "model_kind": envelope.get("model_kind"),
         "regime_ref": envelope.get("regime_ref"),
     }
-
-
-def _stored_ref(row: dict) -> str | None:
-    context = row.get("context") or {}
-    value = context.get("regime_ref")
-    return None if value is None else str(value)
 
 
 def resolve_regime_ref(store: dict, args, cfg, tree: dict) -> dict:
@@ -726,8 +725,10 @@ def resolve_regime_ref(store: dict, args, cfg, tree: dict) -> dict:
         ref = newest[1]
         source = "ledger"
     else:
-        ref = args.regime_ref
-        source = "nicht_auflösbar"
+        # Kein Fall im Ledger: ohne ``auto`` bleibt die Handeingabe, sonst
+        # bleibt der Bezug offen (nie das Literal "auto" als Kohorte).
+        ref = None if not raw or raw.lower() == "auto" else raw
+        source = "unresolved"
     mismatch = 0
     if resolver is not None:
         for when, stored_ref in carried:
@@ -1064,7 +1065,7 @@ def score_group(
                 model = tree["with_calibration"](model, calibration)
             forecast, paths = tree["predict"](
                 model,
-                hours=24,
+                hours=REPLAY_HORIZON_HOURS,
                 kind="profile_ar2",
                 day_pair=True,
                 shared_draws=True,
