@@ -212,3 +212,49 @@ def test_read_only_station_replay_pairs_saved_events(tmp_path):
         "unpaired_without_training_prices_n": 2,
     }
     assert store.read_text() == original
+
+
+def test_nas_archive_logs_do_not_corrupt_gzip(tmp_path):
+    import gzip
+    from pathlib import Path
+    import subprocess
+    import sys
+
+    script = (
+        Path(__file__).resolve().parents[1]
+        / "data-tools/run_station_probability_nas.sh"
+    ).read_text()
+    payload = script.split("<<'PYTHON'\n", 1)[1].split("\nPYTHON\n", 1)[0]
+    setup = f"""
+import sys
+from dataclasses import dataclass
+from pathlib import Path
+from types import ModuleType, SimpleNamespace
+import pandas as pd
+root = Path({str(tmp_path)!r})
+(root / "replay").mkdir()
+(root / "replay/history_e10.csv.gz").touch()
+(root / "feedback").mkdir()
+(root / "feedback/store.json").write_text('{{"replay":{{"settlements":[{{"fuel":"e10","replay_origin":"2026-09-01T06:00:00Z"}}]}}}}')
+@dataclass
+class Settings:
+    runtime: Path = root
+    data: Path = root
+    khpv_path: Path | None = None
+    from_env = staticmethod(lambda: Settings())
+def archive(settings, live, **kwargs):
+    print("model archive progress", flush=True)
+    return live, {{}}
+for name, members in {{
+    "app.config": dict(Settings=Settings, engine_config=lambda _: SimpleNamespace(train_days=42)),
+    "app.replay": dict(load_holdout=lambda *a, **k: pd.DataFrame({{"timestamp": pd.to_datetime(["2026-09-01T06:00:00Z"])}})),
+    "app.replay_job": dict(_with_archive=archive),
+}}.items():
+    sys.modules[name] = ModuleType(name)
+    vars(sys.modules[name]).update(members)
+"""
+    result = subprocess.run(
+        [sys.executable, "-c", setup + payload], check=True, capture_output=True
+    )
+    assert b"model archive progress" in result.stderr
+    assert gzip.decompress(result.stdout).decode().startswith("timestamp\n2026-09-01")

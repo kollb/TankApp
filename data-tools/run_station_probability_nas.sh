@@ -44,12 +44,18 @@ print(json.dumps(asdict(engine_config(Settings.from_env()))))
 # Archiv davor. training/e10.csv.gz ist dafür kein gleichwertiger Ersatz.
 # Archive-Cache und Zwischenstände liegen ausschließlich in /tmp.
 echo 'Bereite Replay-Export und Archiv-Vorgeschichte vor …' >&2
-docker exec -i -e PYTHONDONTWRITEBYTECODE=1 -w /app "$APP" python3 -     > "$INPUT/replay-e10.csv.gz" <<'PYTHON'
+docker exec -i -e PYTHONDONTWRITEBYTECODE=1 -w /app "$APP" python3 - \
+    > "$INPUT/replay-e10.csv.gz" <<'PYTHON'
+import sys
+
+# Archiv-/Modul-Logs benutzen print(). stdout ist exklusiv der Gzip-Stream.
+gzip_stream = sys.stdout.buffer
+sys.stdout = sys.stderr
+
 from dataclasses import replace
 import gzip
 import json
 from pathlib import Path
-import sys
 from tempfile import TemporaryDirectory
 
 import pandas as pd
@@ -79,9 +85,13 @@ with TemporaryDirectory(prefix="tankapp-station-replay-") as scratch:
     print(f"Replay-Export: {len(live)} Live-Zeilen; Archiv: {len(history) - len(live)} zusätzliche Zeilen", file=sys.stderr)
     if quality.get("error"):
         print(f"Archiv nicht vollständig verfügbar: {quality['error']}", file=sys.stderr)
-    with gzip.open(sys.stdout.buffer, "wt", encoding="utf-8") as output:
+    with gzip.open(gzip_stream, "wt", encoding="utf-8") as output:
         history.to_csv(output, index=False)
 PYTHON
+if ! gzip -t "$INPUT/replay-e10.csv.gz"; then
+    echo "Rekonstruierter Replay-Export ist kein gültiger Gzip-Stream." >&2
+    exit 1
+fi
 
 REPORT=$(mktemp "$WORK/stations-replay.XXXXXX.json")
 # Kein Produktions-Volume: nur Kopien, Quellcode und Preisexport, alle read-only.
