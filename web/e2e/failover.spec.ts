@@ -398,24 +398,27 @@ test("React-Leseausgabe lädt lokale Assets, bleibt lesend und zeigt echte Puffe
   const lastLabel = labelBoxes[labelBoxes.length - 1]!;
   expect(Math.abs(firstLabel.anchorX - plot!.x)).toBeLessThanOrEqual(2);
   expect(Math.abs(lastLabel.anchorX - (plot!.x + plot!.width))).toBeLessThanOrEqual(2);
-  await page.mouse.move(
-    hourCenterX(plot!, history, 22),
-    plot!.y + plot!.height / 2,
-  );
-  const tooltip = page.getByRole("tooltip");
-  await expect(tooltip).toBeVisible();
-  await expect(page.locator(".apexcharts-tooltip")).toBeHidden();
-  await expect(tooltip).toHaveText(
-    /^\d{2}:00 Uhr · \d{2}\.\d{2}\.\d{4}(?: · UTC[+-]\d{2}:\d{2})?Keine Meldung$/,
-  );
-  await page.mouse.move(
-    hourCenterX(plot!, history, 21),
-    plot!.y + plot!.height / 2,
-  );
-  await expect(tooltip).toBeVisible();
-  await expect(tooltip).toHaveText(
-    /^\d{2}:00 Uhr · \d{2}\.\d{2}\.\d{4}(?: · UTC[+-]\d{2}:\d{2})?\d+,\d{3} €\/L$/,
-  );
+  // Nach einem asynchronen Chart-Redraw kann der erste Move den alten
+  // Plot treffen. Je Versuch frisch messen und den Pointer neu betreten
+  // lassen. Apex' Tastatur-Fallback trägt ebenfalls role=tooltip, ist
+  // aber nicht der Pointer-Tooltip, den wir hier prüfen.
+  const tooltip = page.getByRole("tooltip").and(page.locator(":not(.apexcharts-tooltip)"));
+  const hoverHour = async (index: number, text: RegExp) => {
+    await expect(async () => {
+      const currentPlot = await gridRect(chart);
+      expect(currentPlot).not.toBeNull();
+      await page.mouse.move(0, 0);
+      await page.mouse.move(
+        hourCenterX(currentPlot!, history, index),
+        currentPlot!.y + currentPlot!.height / 2,
+      );
+      await expect(tooltip).toBeVisible({ timeout: 500 });
+      await expect(tooltip).toHaveText(text, { timeout: 500 });
+      await expect(page.locator(".apexcharts-tooltip")).toBeHidden({ timeout: 500 });
+    }).toPass({ timeout: 20_000 });
+  };
+  await hoverHour(22, /^\d{2}:00 Uhr · \d{2}\.\d{2}\.\d{4}(?: · UTC[+-]\d{2}:\d{2})?Keine Meldung$/);
+  await hoverHour(21, /^\d{2}:00 Uhr · \d{2}\.\d{2}\.\d{4}(?: · UTC[+-]\d{2}:\d{2})?\d+,\d{3} €\/L$/);
 
   const navigation = page.getByRole("navigation", { name: "Lesemodus" });
   await expect(navigation.getByRole("button")).toHaveText([

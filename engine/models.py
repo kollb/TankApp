@@ -645,6 +645,7 @@ def level_drift_sigma(
     *,
     local_index: pd.DatetimeIndex | None = None,
     horizon_hours: float = LEVEL_DRIFT_HORIZON_HOURS,
+    flat_price: bool = False,
 ) -> dict:
     """Robuste Sechs-Stunden-Streuung des Niveau-Zustands ΔL_τ (in €/L).
 
@@ -665,7 +666,7 @@ def level_drift_sigma(
     Ergebnis (JSON-fähig, ohne Vektoren): ``sigma_eur`` (gekappt),
     ``raw_eur`` (ungekappt), ``n_pairs``, ``clipped``, ``horizon_hours``,
     ``cap_eur`` und ``reason`` (``None``, ``"too_few_pairs"`` oder
-    ``"no_level"``). Ein ``legacy``-Fit ruft die Funktion nicht auf: dort
+    ``"no_level"`` bzw. ``"flat_price"``). Ein ``legacy``-Fit ruft die Funktion nicht auf: dort
     fehlt ``market_drift.level_drift_sigma_eur`` ganz, und ``predict``
     prognostiziert unverändert (kein stilles Niveau, keine stille Streuung).
     """
@@ -687,6 +688,11 @@ def level_drift_sigma(
         "applied": False,
         "reason": "too_few_pairs",
     }
+    if flat_price:
+        # Eine flache *Preisreihe* ist stärker als MAD=0: Bei bewegten
+        # Preisen kann der robuste MAD auch nur wegen vieler Nullen null sein.
+        detail.update(sigma_eur=0.0, reason="flat_price")
+        return detail
     if not np.isfinite(values).any():
         detail["reason"] = "no_level"
         return detail
@@ -2125,8 +2131,13 @@ def _law_rise_mask(
     noon = wall_clock_hour(local_index[1:]).tz_convert(index.tz)
     law = law_since_utc(cfg).tz_convert(index.tz)
     after_law = noon >= law
-    spans_noon = (observed_at[:-1] < noon) & (noon <= observed_at[1:])
-    irregular = np.asarray(candidate & after_law & ~spans_noon)
+    # Nutze den tatsächlichen Poll, nicht das aufgerundete Raster:
+    # Die Erhöhung muss bis 12:30 gesehen worden sein; ein langes
+    # Intervall, das Mittag überspannt und erst abends endet, genügt nicht.
+    in_noon_window = (observed_at[1:] >= noon - pd.Timedelta(minutes=5)) & (
+        observed_at[1:] <= noon + pd.Timedelta(minutes=30)
+    )
+    irregular = np.asarray(candidate & after_law & ~in_noon_window)
     return (
         irregular,
         local_norm[1:],
@@ -2251,6 +2262,8 @@ def fit(series: PriceSeries, origin, cfg: Config) -> dict:
     jump_train = jump_age_hours(price)
     x = np.column_stack([base, jump_train])
     price_values = price.to_numpy()
+    observed_prices = price_values[valid]
+    flat_price = bool(np.all(observed_prices == observed_prices[0]))
     # Gepoolter Feiertags-Dummy (Konzept §3.2): Der Koeffizient kommt aus
     # einem bis zu einem Jahr breiten Fenster, nicht aus dem 42-Tage-Fit —
     # 0–1 Feiertage je 6 Wochen wären dort unidentifizierbar. Ohne Subdiv,
@@ -2260,6 +2273,10 @@ def fit(series: PriceSeries, origin, cfg: Config) -> dict:
     holiday_source = "none"
     holiday_pool_days = 0
     hol_train, holiday_source = holiday_flags(index, subdiv, cfg.timezone)
+    if flat_price:
+        # Ein älterer Feiertagspool darf einem konstanten Trainingsfenster
+        # keine künstlichen Niveauwechsel und Bootstrap-Residuen aufprägen.
+        holiday_source = "none"
     if holiday_source != "none":
         pool_start = max(
             calendar_before(origin, cfg.holiday_pool_days, cfg),
@@ -2290,7 +2307,13 @@ def fit(series: PriceSeries, origin, cfg: Config) -> dict:
         else:
             holiday_source = "none"
     adjusted = price_values - holiday_beta * hol_train
-    beta = huber_fit(x[valid], adjusted[valid])
+    if flat_price:
+        # Reines Stationsniveau, keine numerischen Kurven aus einem
+        # rangdefizienten Fit (insbesondere Intercept vs. Sprung-Alter).
+        beta = np.zeros(x.shape[1], dtype=float)
+        beta[0] = observed_prices[0]
+    else:
+        beta = huber_fit(x[valid], adjusted[valid])
     residual = adjusted - x @ beta
     # A10: Zweitmodell „profile_ar2“ — Tagesprofil je Slot (Median) statt
     # Harmonischer, sonst dieselbe Kette (Holiday-Bereinigung, AR(2),
@@ -2379,10 +2402,18 @@ def fit(series: PriceSeries, origin, cfg: Config) -> dict:
     if anchor_mode == "adaptive":
         drift["level_drift_sigma_eur"] = {
             "harmonic_ar2": level_drift_sigma(
-                level_h["trace"], index, cfg, local_index=local_index
+                level_h["trace"],
+                index,
+                cfg,
+                local_index=local_index,
+                flat_price=flat_price,
             ),
             "profile_ar2": level_drift_sigma(
-                level_p["trace"], index, cfg, local_index=local_index
+                level_p["trace"],
+                index,
+                cfg,
+                local_index=local_index,
+                flat_price=flat_price,
             ),
             "method": "robust_mad_six_hour_level_change",
         }
