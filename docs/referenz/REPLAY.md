@@ -415,10 +415,15 @@ Abrechnung `y` bleibt fix. Live-Fälle werden nicht nachgerechnet; fehlende
 Cutoffs, Preise oder Prognose-Unterstützung stehen als Fehler je Fall im Report.
 
 Das NAS-Hilfsskript `data-tools/run_station_probability_nas.sh TESTORDNER`
-verwendet die kopierte `e10.csv.gz` und die Quellbäume `vorher/`, `nachher/`
-im Testordner. Es liest Ledger und Engine-Konfiguration aus dem laufenden
-Container, rechnet mit den Kopien ohne Produktions-Volumes und entfernt die
-temporäre Ledger-Kopie nach dem Lauf. Die verwendete Konfiguration ist die
+verwendet die Quellbäume `vorher/`, `nachher/` im Testordner. Es liest Ledger,
+Engine-Konfiguration und den separaten Replay-Export `runtime/replay/history_e10.csv.gz`,
+ergänzt wie der Produktions-Replay Archivpolls vor der ersten Live-Meldung je
+Station (Cache in einem temporären Verzeichnis) und rechnet mit Kopien ohne
+Produktions-Volumes. Die temporären Eingaben werden nach dem Lauf entfernt.
+Der kürzere Trainingsexport ist kein Ersatz für die Replay-Historie.
+Fehlende Trainingsabdeckung ergibt kein P; der Report zeigt trotzdem Preisanzahl,
+Spannweite und nutzbare Tage des vorliegenden Ausschnitts. Ein flacher
+Teilausschnitt belegt kein konstantes vollständiges Trainingsfenster. Die verwendete Konfiguration ist die
 **aktuelle**, sofern sie nicht aus einem zeitgenössischen Export separat über
 `--config` bereitgestellt wird.
 

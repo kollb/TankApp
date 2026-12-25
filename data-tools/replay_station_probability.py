@@ -83,21 +83,61 @@ def score_cases(args, source):
     for (station, cutoff), cases in groups.items():
         try:
             origin = stamp(cutoff)
-            history = observations.get(station)
-            if history is None:
-                raise ValueError("Keine Beobachtungen im Export")
-            before = history.loc[history.timestamp < origin]
-            (series,) = prepare_series(before, cfg)
             step = pd.Timedelta(minutes=cfg.step_minutes)
-            lower = max(
-                calendar_before(origin, cfg.train_days, cfg),
-                law_since_utc(cfg).floor(step),
-            )
+            nominal = calendar_before(origin, cfg.train_days, cfg)
+            lower = max(nominal, law_since_utc(cfg).floor(step))
+            history = observations.get(station)
+            for _, result in cases:
+                result.update(
+                    cutoff=cutoff,
+                    training_start=lower.isoformat(),
+                    train_days_required=cfg.min_train_days,
+                    training_points_required=cfg.min_train_days * 24,
+                    export_first_station_timestamp=(
+                        history.timestamp.min().isoformat()
+                        if history is not None
+                        else None
+                    ),
+                    export_last_station_timestamp=(
+                        history.timestamp.max().isoformat()
+                        if history is not None
+                        else None
+                    ),
+                    training_days=0,
+                    training_points=0,
+                    training_unique_prices=0,
+                    training_range_ct=None,
+                )
+            if history is None:
+                raise ValueError("Station fehlt vollständig im Export")
+            before = history.loc[history.timestamp < origin]
+            if before.empty:
+                raise ValueError("Export hat keine Stationsmeldung vor dem Fit-Cutoff")
+            series_list = prepare_series(before, cfg)
+            if len(series_list) != 1:
+                raise ValueError(
+                    f"Stationsreihe nicht eindeutig: {len(series_list)} Stadt-/Stationsgruppen"
+                )
+            series = series_list[0]
             training = pd.date_range(lower, origin, freq=step, inclusive="left")
             aligned, _ = align_training(
                 series.frame.price, training, origin, cfg, series.fuel
             )
             values = aligned.dropna()
+            days = values.index.tz_convert(cfg.timezone).normalize().nunique()
+            for _, result in cases:
+                result.update(
+                    training_days=int(days),
+                    training_points=len(values),
+                    training_unique_prices=int(values.nunique()),
+                    training_range_ct=(
+                        round(float(values.max() - values.min()) * 100, 6)
+                        if not values.empty
+                        else None
+                    ),
+                )
+            if days < cfg.min_train_days or len(values) < cfg.min_train_days * 24:
+                raise ValueError("Unzureichende Trainingsabdeckung")
             model = fit(series, origin, cfg)
             forecast, paths = predict(
                 model,
@@ -113,10 +153,6 @@ def score_cases(args, source):
             continue
         for row, result in cases:
             result.update(
-                cutoff=cutoff,
-                training_points=len(values),
-                training_unique_prices=int(values.nunique()),
-                training_range_ct=round(float(values.max() - values.min()) * 100, 6),
                 drift=model["market_drift"]
                 .get("level_drift_sigma_eur", {})
                 .get("profile_ar2"),
@@ -210,6 +246,25 @@ def compare(before, after):
                 "bias_y_minus_p": -sum(errors) / len(p),
                 "brier": sum(e * e for e in errors) / len(p),
             }
+    coverage = {}
+    high_wait = [r for r in rows if r["action"] == "wait" and r["stored_p"] >= 0.8]
+    for key, subset in (("all", rows), ("wait_stored_80_100", high_wait)):
+        unpaired = [
+            r for r in subset if r["before"]["p"] is None or r["after"]["p"] is None
+        ]
+        coverage[key] = {
+            "selected_n": len(subset),
+            "unpaired_n": len(unpaired),
+            "unpaired_flat_observed_n": sum(
+                r["after"].get("training_unique_prices") == 1 for r in unpaired
+            ),
+            "unpaired_variable_observed_n": sum(
+                r["after"].get("training_unique_prices", 0) > 1 for r in unpaired
+            ),
+            "unpaired_without_training_prices_n": sum(
+                not r["after"].get("training_points") for r in unpaired
+            ),
+        }
     return {
         "cohort_n": before["cohort_n"],
         "selected_n": len(rows),
@@ -218,6 +273,7 @@ def compare(before, after):
         ),
         "config": before["config"],
         "groups": summaries,
+        "coverage": coverage,
         "cases": rows,
         "scope": "Fixed saved replay events; reconstructed Fit/Draw, not a policy replay or gate update",
     }

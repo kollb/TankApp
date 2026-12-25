@@ -152,8 +152,22 @@ def test_read_only_station_replay_pairs_saved_events(tmp_path):
         "replay_origin": None,
         "snapshot": {**event["snapshot"], "id": "snapshot-2"},
     }
+    short = {
+        **event,
+        "id": "replay-3",
+        "replay_origin": (index[0] + pd.Timedelta(days=2)).isoformat(),
+        "snapshot": {**event["snapshot"], "id": "snapshot-3"},
+    }
+    no_history = {
+        **event,
+        "id": "replay-4",
+        "replay_origin": index[0].isoformat(),
+        "snapshot": {**event["snapshot"], "id": "snapshot-4"},
+    }
     store = tmp_path / "store.json"
-    original = json.dumps({"replay": {"settlements": [event, missing]}})
+    original = json.dumps(
+        {"replay": {"settlements": [event, missing, short, no_history]}}
+    )
     store.write_text(original)
     result = json.loads(
         subprocess.check_output(
@@ -175,11 +189,26 @@ def test_read_only_station_replay_pairs_saved_events(tmp_path):
             text=True,
         )
     )
-    assert result["cohort_n"] == result["selected_n"] == 2
+    assert result["cohort_n"] == result["selected_n"] == 4
     assert result["paired_n"] == 1
     group = result["groups"]["wait_stored_80_100"]
     assert group["flat_n"] == 1  # Der Preissturz ab dem Cutoff bleibt draußen.
     assert group["baseline_matches_stored_n"] == 0
     assert group["after"] == {"mean_p": 0.0, "bias_y_minus_p": 0.0, "brier": 0.0}
     assert "Fit-Cutoff fehlt" in result["cases"][1]["after"]["error"]
+    skipped = result["cases"][2]["after"]
+    assert skipped["error"] == "Unzureichende Trainingsabdeckung"
+    assert skipped["training_unique_prices"] == 1
+    assert skipped["training_days"] < skipped["train_days_required"]
+    assert (
+        result["cases"][3]["after"]["error"]
+        == "Export hat keine Stationsmeldung vor dem Fit-Cutoff"
+    )
+    assert result["coverage"]["wait_stored_80_100"] == {
+        "selected_n": 4,
+        "unpaired_n": 3,
+        "unpaired_flat_observed_n": 1,
+        "unpaired_variable_observed_n": 0,
+        "unpaired_without_training_prices_n": 2,
+    }
     assert store.read_text() == original
