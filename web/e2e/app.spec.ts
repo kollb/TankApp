@@ -127,7 +127,7 @@ test("the reached sample stays open until skill and regime checks pass", async (
 });
 
 test("a released demo case shows release and an active action", async ({ page }) => {
-  await mockApi(page);
+  await mockApi(page, { gateReached: true });
   await page.goto("/?tab=labor");
   const progress = page.locator(".m3-stat-tile").filter({ hasText: "Lernfortschritt" });
   await expect(progress).toContainText("Freigegeben");
