@@ -219,6 +219,10 @@ Schritt…“ — der laufende Tag wird zu Ende gerechnet. Danach steht dort
 das Fortsetzen nimmt den gespeicherten Stand. Nach einem Neuladen der Seite
 steht derselbe Zustand wieder da, weil er im Job-Zustand liegt; das
 Replay-Protokoll zeigt den angehaltenen Lauf mit Balken und „Pausiert“.
+Wer sofort nach dem Start pausiert, hat noch keinen Tag gerechnet: Dann steht
+dort „Pausiert vor dem ersten Tag“ (nie „Pausiert bei —“), und Fortsetzen
+beginnt beim ersten Tag. Im System-Tab trägt der angehaltene Lauf dieselbe
+„wartet“-Farbe wie ein laufender, nicht die neutrale eines ruhenden Jobs.
 
 ### Labor: das Angebot bleibt freiwillig
 

@@ -190,6 +190,7 @@ bei offener Statistik steht „Statistik offen — keine Tagesprognose“.
 | Pause-Knopf bei `running` | `Pause` |
 | Pause angefordert (`pausing`) | Knopf: `Pausiert nach aktuellem Schritt…` · Zeile: `Pause angefordert — der aktuelle Tag wird noch zu Ende gerechnet.` |
 | Pausiert (`paused`) | Knopf: `Fortsetzen` · Zeile: `Pausiert bei 14.08.2026 · Tag 45/150 — der Stand bleibt nach dem Neuladen erhalten.` |
+| Pausiert vor dem ersten Tag (`paused`, kein `cursor`) | Knopf: `Fortsetzen` · Zeile: `Pausiert vor dem ersten Tag · Tag 0/150` — nie `Pausiert bei —` |
 | Fortsetzen bestätigt | `Replay wird ab dem gespeicherten Stand fortgesetzt.` |
 | Nichts zu pausieren | `Es läuft gerade kein Replay — nichts zu pausieren.` |
 | Nichts fortzusetzen | `Kein gespeicherter Stand vorhanden — bitte neu starten.` |

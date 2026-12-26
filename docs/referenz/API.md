@@ -1940,6 +1940,15 @@ Zustände (`runtime/jobs/replay.json → state`, sichtbar in
   doppelt gerechnete Zeile wird nicht zweimal geschrieben.
 - **Status überlebt einen Frontend-Reload:** Er steht in
   `runtime/jobs/replay.json` und `replay.progress.json`, nicht im Browser.
+- **`resumable`** ist `true`, sobald ein Checkpoint existiert und gerade kein
+  Lauf aktiv ist (`running`/`pausing`) — also auch nach `interrupted` oder
+  einem Absturz. Ein Checkpoint ohne gerechneten Tag (Pause direkt nach dem
+  Start) zählt mit: `done: 0`, `cursor: null`, „Fortsetzen“ rechnet das ganze
+  Fenster. `409 nothing_to_resume` heißt: es gibt **keinen** Checkpoint.
+- **Pause wirkt auf den Lauf dieses Prozesses.** Ein per CLI in einem anderen
+  Prozess gestarteter Backfill lässt sich nicht pausieren — die Antwort ist
+  dann `409 not_running`, der Backfill läuft zu Ende (siehe
+  [REPLAY](REPLAY.md#pause-und-fortsetzen-a21-b55-seit-0930)).
 - **Idempotente Antworten:** Pause auf einem pausierten Lauf → `200` mit
   `{"status": "paused", "already": true}`; Pause ohne Lauf → `409 not_running`;
   Fortsetzen ohne Checkpoint → `409 nothing_to_resume`; Fortsetzen während

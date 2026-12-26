@@ -48,7 +48,11 @@ function jobTone(state: string | undefined): "go" | "wait" | "risk" | "neutral" 
   if (!state) return "neutral";
   const s = state.toLowerCase();
   if (["ok", "idle", "success", "succeeded", "ready"].includes(s)) return "go";
-  if (["running", "queued", "pending", "interrupted"].includes(s)) return "wait";
+  // ``paused``/``pausing`` sind kein Fehler und kein Leerlauf: Der Lauf wartet
+  // auf den Menschen — dieselbe „bitte warten“-Farbe wie ``running``.
+  if (["running", "pausing", "paused", "queued", "pending", "interrupted"].includes(s)) {
+    return "wait";
+  }
   if (["error", "failed", "aborted", "stale", "partial"].includes(s)) return "risk";
   return "neutral";
 }
@@ -230,9 +234,14 @@ export function SystemPage({
                 <div className="job-list">
                   {Object.entries(effectiveJobs).map(([name, job]) => {
                     const stateStr = String(job?.last_status ?? job?.state ?? "—");
-                    const isRunning = ["running", "queued", "pending"].includes(
-                      stateStr.toLowerCase(),
-                    );
+                    // ``pausing`` rechnet noch am laufenden Tag — der Knopf
+                    // bleibt gesperrt, bis der Halt wirklich steht.
+                    const isRunning = [
+                      "running",
+                      "pausing",
+                      "queued",
+                      "pending",
+                    ].includes(stateStr.toLowerCase());
                     const pct =
                       typeof job?.progress_pct === "number"
                         ? job.progress_pct

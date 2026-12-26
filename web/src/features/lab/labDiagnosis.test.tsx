@@ -922,6 +922,35 @@ describe("A21-B5.5 — Replay pausieren und fortsetzen", () => {
     expect(host.textContent).toContain("Kein gespeicherter Stand vorhanden");
   });
 
+  it("benennt einen Halt vor dem ersten Tag ehrlich beim Namen", async () => {
+    // Wer sofort nach dem Start pausiert, hat noch keinen Tag gerechnet:
+    // ``cursor`` ist dann leer. „Pausiert bei —“ wäre eine Auskunft, die
+    // nichts sagt; „vor dem ersten Tag“ sagt, wo der Lauf steht.
+    jobs({
+      replay: { state: "paused", cursor: null, done: 0, total: 150 },
+    });
+    const post = vi.spyOn(api, "post").mockResolvedValue({ status: "resumed" });
+    host = document.createElement("div");
+    document.body.append(host);
+    root = createRoot(host);
+    await act(async () => root?.render(<LabDiagnosis stats={pauseStats()} />));
+    await settle();
+
+    const text = host.textContent ?? "";
+    expect(text).toContain("Pausiert vor dem ersten Tag · Tag 0/150");
+    expect(text).not.toContain("Pausiert bei —");
+    expect(buttonWith("Historie nachrechnen")).toBeUndefined();
+
+    const resume = buttonWith("Fortsetzen");
+    expect(resume?.disabled).toBe(false);
+    await act(async () => {
+      resume?.dispatchEvent(new MouseEvent("click", { bubbles: true }));
+      await Promise.resolve();
+    });
+    await settle();
+    expect(post).toHaveBeenCalledWith("lab/replay/resume", {}, expect.any(AbortSignal));
+  });
+
   it("lässt nach einem abgeschlossenen Lauf wieder den Start zu", async () => {
     jobs({ replay: { state: "success", from_date: "2026-07-01", cursor: "2026-11-28" } });
     host = document.createElement("div");

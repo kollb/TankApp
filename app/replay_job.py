@@ -703,7 +703,9 @@ def _run_pool(
     if not remaining:
         return paused
     remaining.sort(key=lambda item: item[0])
-    if note:
+    if note and not paused:
+        # Bei angefordertem Halt ist die Einzelrunde keine Rettungsaktion —
+        # die restlichen Tage rechnet der nächste Aufruf ab dem Cursor.
         note(
             f"Rechenprozess abgebrochen (vermutlich Speicher) — {len(remaining)} "
             "Tage laufen einzeln weiter"
@@ -1590,14 +1592,28 @@ def checkpoint_path(settings):
 
 
 def read_checkpoint(settings) -> dict[str, Any] | None:
-    """Gespeicherter Pause-Stand — ``None``, wenn es keinen (lesbaren) gibt."""
+    """Gespeicherter Pause-Stand — ``None``, wenn es keinen (lesbaren) gibt.
+
+    Erkannt wird der Stand an seiner Struktur (``from_date`` +
+    ``processed_days``-Liste), **nicht** an gefüllten Tagen: Wer sofort nach
+    dem Start pausiert, hat noch keinen Tag gerechnet. Ein Checkpoint mit
+    leerer Tagesliste ist trotzdem ein gültiger Stand — ohne diese Regel
+    stünde der Lauf auf ``paused``, „Fortsetzen“ meldete „nichts
+    fortzusetzen“ und ein neuer Start wäre gesperrt: eine Sackgasse.
+    """
     try:
         import json
 
         value = json.loads(checkpoint_path(settings).read_text(encoding="utf-8"))
     except Exception:
         return None
-    return value if isinstance(value, dict) and value.get("processed_days") else None
+    if not isinstance(value, dict):
+        return None
+    if not isinstance(value.get("from_date"), str) or not value.get("from_date"):
+        return None
+    if not isinstance(value.get("processed_days"), list):
+        return None
+    return value
 
 
 def write_checkpoint(settings, payload: dict[str, Any]) -> dict[str, Any]:
@@ -1879,7 +1895,10 @@ def resume_replay(settings, *, wait: bool = False) -> dict[str, Any]:
     """
     checkpoint = read_checkpoint(settings)
     with _REPLAY_LOCK:
-        state = _read_job_state(settings)
+        # Ein verwaister ``running``/``pausing``-Stand (Prozess tot) wäre sonst
+        # ein zweiter Schreiber im Job-Zustand; derselbe Aufräumweg wie beim
+        # Lesen des Status.
+        state = reclaim_orphaned_replay(settings)
         if _REPLAY_ACTIVE.is_set():
             return {
                 "status": "running",
@@ -2048,6 +2067,21 @@ def _run_replay_thread(
             pass
 
     try:
+        # Ein fortgesetzter Lauf behält die Bedingungen seines ersten
+        # Abschnitts: gleiche Entscheidungszeiten, gleicher Kraftstoff. Sonst
+        # entstünden in einem Lauf zwei Kohorten (z. B. nach einem Update der
+        # ``REPLAY_DECISION_HOURS``), und der Bericht vergliche Äpfel mit
+        # Birnen.
+        resumed_options: dict[str, Any] = {}
+        if checkpoint:
+            hours = checkpoint.get("decision_hours")
+            if isinstance(hours, list) and hours:
+                resumed_options["decision_hours"] = tuple(
+                    float(hour) for hour in hours if isinstance(hour, (int, float))
+                )
+            fuel = checkpoint.get("fuel")
+            if isinstance(fuel, str) and fuel:
+                resumed_options["fuel"] = fuel
         result = run_replay_job(
             settings,
             from_date=from_date,
@@ -2056,6 +2090,7 @@ def _run_replay_thread(
             pause_check=pause_check,
             checkpoint=checkpoint,
             on_checkpoint=note_checkpoint,
+            **resumed_options,
         )
         if result.get("status") == "paused":
             # Checkpoint liegt bereits (run_replay_job schreibt ihn vor dem
@@ -2093,7 +2128,10 @@ def _run_replay_thread(
                     "total": result.get("total"),
                 },
             )
-            if progress:
+            if progress and progress.state != "paused":
+                # ``run_replay_job`` hat den Fortschritt schon auf ``paused``
+                # gesetzt (auch für den CLI-Weg ohne Thread). Kein zweiter
+                # Eintrag im Job-Log für denselben Halt.
                 try:
                     progress.suspend(
                         "paused",

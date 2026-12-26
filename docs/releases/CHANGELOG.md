@@ -20,8 +20,15 @@ Version folgt [Semantic Versioning](https://semver.org/lang/de/).
 - **Fortsetzen ab dem Cursor.** `runtime/jobs/replay.checkpoint.json` hält
   Fenster (`from_date`/`to_date`), `processed_days` und die Laufzähler.
   Bereits gerechnete Tage werden übersprungen, nicht neu berechnet; der
-  Abschlussbericht zählt den ganzen Lauf. Evidenz bleibt idempotent — ein
+  Abschlussbericht zählt den ganzen Lauf. Der fortgesetzte Abschnitt behält
+  die Bedingungen des ersten (Entscheidungszeiten, Kraftstoff) — sonst
+  entstünden zwei Kohorten in einem Bericht. Evidenz bleibt idempotent — ein
   doppelt gerechneter Tag schreibt keine zweite Ledger-Zeile.
+- **Kein toter Winkel am Anfang.** Ein Checkpoint gilt als vorhanden, sobald
+  Fenster und Tagesliste da sind — auch mit leerer Liste. Wer direkt nach dem
+  Start pausiert, sieht „Pausiert vor dem ersten Tag“ und kann fortsetzen;
+  vorher galt so ein Stand als „nicht vorhanden“: pausiert, aber weder
+  fortsetzbar noch neu startbar.
 - **Status überlebt den Reload.** `GET /api/v1/lab/replay/status` und
   `GET /api/v1/jobs` liefern `status`, `progress`, `cursor`, `done`/`total`,
   `paused_at` und `resumable` aus den Job-Dateien; im Labor steht nach dem
@@ -38,10 +45,13 @@ Version folgt [Semantic Versioning](https://semver.org/lang/de/).
   mit erreichtem Stand. Doppelklick ist gesperrt (ein Auftrag, ein
   Sperrzustand); nach `idle`/`completed`/`failed` gibt es keinen toten
   Pause-Knopf.
-- **Tests.** `tests/test_replay_pause_resume.py` (16 Fälle) hält Pause am
-  Checkpoint, Resume ab Cursor, Fenster-Stabilität, idempotente Pause/Resume-API
-  und den Reload-Fall fest; `labDiagnosis.test.tsx` prüft Knopfzustände,
-  Doppelklick-Sperre und die Texte. Bestehende Tests unverändert grün.
+- **Tests.** `tests/test_replay_pause_resume.py` (19 Fälle) hält Pause am
+  Checkpoint, Resume ab Cursor, Fenster-Stabilität, idempotente Pause/Resume-API,
+  den Reload-Fall, den Halt **vor dem ersten Tag** (inklusive echtem
+  Hintergrund-Faden und `resume_replay`) und die übernommenen
+  Entscheidungszeiten fest; `labDiagnosis.test.tsx` prüft Knopfzustände,
+  Doppelklick-Sperre und die Texte, `paket5-ui.test.tsx` die System-Tab-Farbe
+  für `paused`. Bestehende Tests unverändert grün.
 
 ## [0.92.5] – 2026-12-26
 

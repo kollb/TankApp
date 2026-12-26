@@ -464,8 +464,11 @@ export function LabDiagnosis({
   const replayDone = num(replayJob?.done);
   const replayTotal = num(replayJob?.total);
   const replayCursorLabel = replayCursor ? dateLabel(`${replayCursor}T12:00:00Z`) : "—";
-  const replayPausedText =
-    replayDone != null && replayTotal != null
+  const replayPausedText = !replayCursor
+    ? replayDone != null && replayTotal != null
+      ? `Pausiert vor dem ersten Tag · Tag ${replayDone}/${replayTotal}`
+      : "Pausiert vor dem ersten Tag"
+    : replayDone != null && replayTotal != null
       ? `Pausiert bei ${replayCursorLabel} · Tag ${replayDone}/${replayTotal}`
       : `Pausiert bei ${replayCursorLabel}`;
 

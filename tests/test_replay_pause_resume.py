@@ -916,3 +916,166 @@ def test_status_endpoint_reports_a_paused_run(tmp_path, monkeypatch):
         server.shutdown()
         server.server_close()
         thread.join(timeout=2)
+
+
+# --- 6. Der Halt vor dem ersten Tag -----------------------------------------
+
+
+def test_pause_before_the_first_day_keeps_a_resumable_checkpoint(tmp_path, monkeypatch):
+    """Wer sofort pausiert, hat keinen Tag gerechnet — aber einen Stand.
+
+    Der Checkpoint wird an seiner Struktur erkannt, nicht an gefüllten Tagen.
+    Vorher galt ein Stand ohne ``processed_days`` als „nicht vorhanden“: Der
+    Job stand auf ``paused``, jeder neue Start wurde mit ``job_paused``
+    abgewiesen und „Fortsetzen“ antwortete ``nothing_to_resume`` — eine
+    Sackgasse, aus der nur ein Neustart mit Datenverlust führte.
+    """
+    settings = b5._settings(tmp_path)
+    calls: list[str] = []
+    result, calls = _run(
+        settings,
+        monkeypatch,
+        calls,
+        from_date="2026-07-01",
+        to_date="2026-07-05",
+        pause_check=lambda: True,
+    )
+
+    assert result["status"] == "paused"
+    assert result["done"] == 0
+    assert calls == []
+    stored = replay_job.read_checkpoint(settings)
+    assert stored is not None
+    assert stored["processed_days"] == []
+    assert stored["total"] == 5
+    assert stored["from_date"] == "2026-07-01"
+
+    # Derselbe Job-Zustand, den ``_run_replay_thread`` nach einem Halt
+    # schreibt (``done=0``, ``cursor=None``): Der Faden selbst wird im
+    # Folgetest geprüft.
+    replay_job.write_job_state(
+        settings,
+        state="paused",
+        paused_at=stored["paused_at"],
+        cursor=None,
+        done=0,
+        total=5,
+        from_date="2026-07-01",
+        pid=0,
+    )
+
+    status = replay_job.replay_status(settings)
+    assert status["status"] == "paused"
+    assert status["resumable"] is True
+    assert status["done"] == 0
+
+
+def test_resume_after_a_pause_before_the_first_day_runs_the_whole_window(
+    tmp_path, monkeypatch
+):
+    """Fortsetzen ohne gerechneten Tag rechnet das Fenster — jeden Tag einmal.
+
+    Der Lauf geht durch den echten Hintergrund-Faden und den echten
+    ``run_replay_job`` (Datensatz und Fold-Settings gefälscht): Pause vor dem
+    ersten Tag, dann ``resume_replay`` — am Ende stehen alle fünf Tage genau
+    einmal im Ledger, der Zustand ist ``success`` und der Checkpoint ist weg.
+    """
+    settings = b5._settings(tmp_path)
+    calls: list[str] = []
+    first, calls = _run(
+        settings,
+        monkeypatch,
+        calls,
+        from_date="2026-07-01",
+        to_date="2026-07-05",
+        pause_check=lambda: True,
+    )
+    assert first["status"] == "paused" and calls == []
+    assert replay_job.replay_status(settings)["resumable"] is True
+
+    data = pd.DataFrame(
+        [{"timestamp": "2026-06-01T00:00Z", "station_id": "a", "price": 1.7}]
+    )
+
+    def fake_fold(*, origin, calibrated_pass, **_kwargs):
+        assert calibrated_pass is True
+        day = origin.tz_convert("Europe/Berlin").date().isoformat()
+        calls.append(day)
+        return _fold(origin, evidence=_evidence(day, b5.CTX), calibration_note="raw")
+
+    monkeypatch.setattr(replay_job, "run_fold", fake_fold, raising=False)
+    # Der Faden ruft ``run_replay_job`` ohne Datensatz auf: Export und
+    # Fold-Settings kommen hier aus der Attrappe statt aus Influx/Config.
+    monkeypatch.setattr(replay_job, "load_dataset", lambda *a, **k: (data, {}))
+    monkeypatch.setattr(
+        replay_job,
+        "_scratch_settings",
+        lambda _settings, workdir: b5._factory(data)(workdir),
+        raising=False,
+    )
+
+    resumed = replay_job.resume_replay(settings, wait=True)
+    assert resumed["status"] == "success"
+    assert calls == [f"2026-07-0{day}" for day in range(1, 6)]
+
+    state = json.loads((settings.runtime / "jobs" / "replay.json").read_text())
+    assert state["state"] == "success"
+    assert state.get("paused_at") is None
+    assert state["done"] == 5
+    assert replay_job.read_checkpoint(settings) is None
+    assert replay_job.replay_status(settings)["resumable"] is False
+
+
+def test_resumed_thread_keeps_the_decision_hours_of_the_first_segment(
+    tmp_path, monkeypatch
+):
+    """Ein fortgesetzter Lauf behält die Bedingungen seines ersten Abschnitts.
+
+    Sonst entstünden nach einem Update der Entscheidungszeiten zwei Kohorten in
+    einem Bericht — die Tage vor der Pause mit 8/13/17/20 Uhr, die danach mit
+    anderen Stunden.
+    """
+    settings = b5._settings(tmp_path)
+    settings.runtime.mkdir(parents=True, exist_ok=True)
+    checkpoint = {
+        "schema_version": 1,
+        "from_date": "2026-07-01",
+        "to_date": "2026-07-05",
+        "fuel": "super",
+        "decision_hours": [9.0, 18.0],
+        "run_id": "run-hours",
+        "total": 5,
+        "done": 2,
+        "cursor": "2026-07-02",
+        "processed_days": ["2026-07-01", "2026-07-02"],
+        "paused_at": dt.datetime.now(UTC).isoformat(),
+    }
+    replay_job.write_checkpoint(settings, checkpoint)
+    replay_job.write_job_state(
+        settings,
+        state="paused",
+        cursor="2026-07-02",
+        done=2,
+        total=5,
+        from_date="2026-07-01",
+        paused_at=checkpoint["paused_at"],
+        pid=0,
+    )
+    captured: dict[str, object] = {}
+
+    def spy_job(settings, **kwargs):
+        captured.update(kwargs)
+        if kwargs.get("progress"):
+            kwargs["progress"].finish("success", "fertig")
+        return {
+            "status": "ok",
+            "from_date": kwargs["from_date"],
+            "to_date": kwargs["to_date"],
+            "days": 3,
+        }
+
+    monkeypatch.setattr(replay_job, "run_replay_job", spy_job)
+
+    replay_job.resume_replay(settings, wait=True)
+    assert captured["decision_hours"] == (9.0, 18.0)
+    assert captured["fuel"] == "super"

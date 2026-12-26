@@ -364,16 +364,27 @@ kooperativ und wirkt am Tages-Checkpoint:
 
 Fortsetzen liest den Checkpoint, verwendet dasselbe Fenster und überspringt
 jeden Tag aus `processed_days` — inklusive der als `pre_regime` übersprungenen.
-Der Lauf behält `run_id` und Zähler, sodass der Bericht den ganzen Lauf
-beschreibt; die Evidenz bleibt idempotent (Schlüssel = Emit-Zeitpunkt +
-Station + Kraftstoff + Kohorte + Settlement-Vertrag). Nach dem Ende wird der
-Checkpoint gelöscht.
+Der Lauf behält `run_id`, Zähler **und Bedingungen** (Entscheidungszeiten,
+Kraftstoff) seines ersten Abschnitts, sodass der Bericht den ganzen Lauf mit
+einer Kohorte beschreibt; die Evidenz bleibt idempotent (Schlüssel =
+Emit-Zeitpunkt + Station + Kraftstoff + Kohorte + Settlement-Vertrag). Nach
+dem Ende wird der Checkpoint gelöscht.
+
+Ein Checkpoint gilt als vorhanden, sobald er ein Fenster (`from_date`) und
+eine Tagesliste trägt — **auch wenn die Liste leer ist**. Wer sofort nach dem
+Start pausiert, hat noch keinen Tag gerechnet; der Stand bleibt trotzdem
+fortsetzbar („Pausiert vor dem ersten Tag“). Ohne diese Regel wäre genau der
+Fall eine Sackgasse: pausiert, aber nicht fortsetzbar und nicht neu startbar.
 
 Grenzen: Pausiert wird zwischen Tagen, nicht innerhalb eines Folds — ein
 einzelner Fold bleibt unteilbar (eine Entscheidung je Station braucht den
 vollständigen Datensatz). Ein harter Prozess-Tod bleibt ein `interrupted`
 mit Verlust des laufenden Tages; der Live-Cursor (`cursor`, `done`, `total`)
-steht dann bereits im Job-Zustand.
+steht dann bereits im Job-Zustand — ein vorhandener Checkpoint macht den Lauf
+über „Fortsetzen“ weiterführbar. Pause und Fortsetzen wirken auf den Lauf
+**dieses** Web-Prozesses; ein per CLI (`run_replay.py`) in einem anderen
+Prozess gestarteter Backfill sieht den Pause-Wunsch nicht (die API antwortet
+`409 not_running`) und läuft zu Ende.
 
 ## Verifikation der numerischen Pfade
 
