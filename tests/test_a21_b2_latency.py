@@ -326,6 +326,10 @@ def test_unbekannte_spans_werden_verworfen():
         ("/api/v1/recommendations/abc123/outcome", "/api/v1/recommendations/*/*"),
         ("/api/v1/jobs/models/log", "/api/v1/jobs/*/*"),
         ("/api/v1/raten/geheim", "/api/v1/*"),
+        # A21-B5.5: Pause/Fortsetzen/Status tragen auch ohne ``v1`` ihren
+        # eigenen Namen — sonst fiele die halbe Oberfläche in ``/api/v1/*``.
+        ("/api/lab/replay/pause", "/api/lab/replay/pause"),
+        ("/api/lab/replay/status", "/api/lab/replay/status"),
         ("/assets/index-9f8c1.js", "static"),
     ],
 )

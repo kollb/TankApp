@@ -1,6 +1,6 @@
 # Notwendige nächste Schritte
 
-> Stand: 26.12.2026 · App-Version 0.92.5
+> Stand: 26.12.2026 · App-Version 0.93.0
 
 ## Inhaltsverzeichnis
 
@@ -108,6 +108,11 @@ abgelehnt.**
   `GET /api/v1/jobs` → `jobs.replay.state` endet in `success`, und
   `stats/summary` meldet `gate_n_replay > 0` sowie `gate_n_live +
   gate_n_replay = gate_n`.
+- [ ] Braucht der lange Lauf den NAS tagsüber: mit „Pause“ (0.93.0) am
+  Tages-Checkpoint anhalten und später „Fortsetzen“
+  ([API](../referenz/API.md#pause-und-fortsetzen-a21-b55-seit-0930)).
+  Abnahmekriterium: `cursor` vor und nach der Pause nachvollziehbar, keine
+  doppelte Ledger-Zeile (`evidence_skipped` zählt nur echte Duplikate).
 - [ ] Laufbericht festhalten: `skip_reasons` (Tage ohne Tabellenaktion mit
   `decline_reason`) und `actions` (wait/refuel_now/refuel_elsewhere).
   Abnahmekriterium: Für jeden übersprungenen Tag steht ein Grund; kein Tag

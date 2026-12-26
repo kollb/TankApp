@@ -732,6 +732,13 @@ export interface JobStatus {
   logs?: string[];
   runs?: ReplayRunRecord[];
   last_result?: Record<string, unknown> | null;
+  /** A21-B5.5: Pause-Stand des Replay-Laufs (`running|pausing|paused|…`). */
+  cursor?: string | null;
+  done?: number | null;
+  total?: number | null;
+  paused_at?: string | null;
+  pause_requested_at?: string | null;
+  resumed_at?: string | null;
   progress?: {
     state?: string;
     phase?: string;
@@ -742,6 +749,9 @@ export interface JobStatus {
     pct?: number;
     elapsed_s?: number;
     eta_s?: number;
+    /** Ein pausierter Lauf ist angehalten, aber nicht beendet. */
+    done?: boolean;
+    message?: string;
   } | null;
   [key: string]: unknown;
 }

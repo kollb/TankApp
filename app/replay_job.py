@@ -37,6 +37,16 @@ Grenze: Der Job schreibt ausschließlich in den Replay-Bereich; er erzeugt
 keine Belege, keine Episoden und keine Wallet-Zahlen. Ein Lauf mit
 vorhandenen Daten überschreibt keine bestehende Zeile (Schlüssel ist der
 Emit-Zeitpunkt je Station) — Wiederholungen sind idempotent.
+
+**Pause und Fortsetzen (A21-B5.5, seit 0.93.0):** Ein Lauf über 150–240 Tage
+dauert Stunden. ``request_pause`` setzt den Zustand ``pausing``; der Worker
+prüft das an jedem Tages-Checkpoint (``pause_check``), rechnet den laufenden
+Fold zu Ende, schreibt die Evidenz und hält an. ``run_replay_job`` legt dabei
+einen **Checkpoint** an (``runtime/jobs/replay.checkpoint.json``: Fenster,
+``cursor``, ``done``/``total``, ``processed_days``, Laufzähler);
+``resume_replay`` setzt genau dort wieder auf — gerechnete Tage werden
+übersprungen, nicht doppelt geschrieben. Der Zustand überlebt einen
+Frontend-Reload, weil er in ``runtime/jobs/replay.json`` steht.
 """
 
 from __future__ import annotations
@@ -47,7 +57,12 @@ import shutil
 import hashlib
 import multiprocessing as mp
 import os
-from concurrent.futures import BrokenExecutor, ProcessPoolExecutor, as_completed
+from concurrent.futures import (
+    FIRST_COMPLETED,
+    BrokenExecutor,
+    ProcessPoolExecutor,
+    wait,
+)
 from functools import partial
 import threading
 import time
@@ -619,41 +634,78 @@ def _lost_fold(origin, exc: BaseException, *, cfg, decision_hour: float, fuel: s
 REPLAY_MAX_WORKER_LOSSES = 5
 
 
-def _run_pool(pending, make_pool, submit, collect, lost, *, note=None) -> None:
+def _run_pool(
+    pending,
+    make_pool,
+    submit,
+    collect,
+    lost,
+    *,
+    note=None,
+    pause_check=None,
+    window=None,
+) -> bool:
     """Folds im Pool rechnen; ein gestorbener Prozess kostet nur seinen Tag.
 
     ``ProcessPoolExecutor`` ist nach einem Prozess-Tod (OOM-Killer) als Ganzes
     unbrauchbar und meldet **alle** offenen Tage als Fehler. Offene Tage laufen
     deshalb einzeln in einem frischen Pool weiter; erst wer dort noch einmal
     stirbt, gilt als verloren.
+
+    ``pause_check`` macht den Lauf **kooperativ pausierbar**: Es werden nur so
+    viele Tage gleichzeitig abgegeben, wie ``window`` erlaubt; nach jedem
+    fertigen Tag wird geprüft, ob angehalten werden soll. Dann geht kein
+    neuer Tag mehr in den Pool, die **laufenden** Folds rechnen ihren Tag
+    zu Ende und werden wie immer gespeichert (``collect``) — kein Abschuss
+    mitten in einem Schreibvorgang. Rückgabe ``True`` heißt: am Checkpoint
+    angehalten; die nicht gestarteten Tage rechnet der nächste Aufruf ab dem
+    gespeicherten Cursor.
     """
+    items = list(pending)
+    if not items:
+        return False
+    paused = False
     remaining: list = []
     pool = make_pool(None)
+    size = max(1, int(window or len(items)))
     try:
-        futures = {}
-        for index, origin in pending:
-            try:
-                futures[submit(pool, index, origin)] = (index, origin)
-            except BrokenExecutor:
-                # Stirbt schon der erste Prozess, lehnt der Pool jede weitere
-                # Aufgabe ab. Auch diese Tage laufen einzeln weiter.
-                remaining.append((index, origin))
-        for future in as_completed(futures):
-            index, origin = futures[future]
-            try:
-                fold = future.result()
-            except BrokenExecutor:
-                remaining.append((index, origin))
-                continue
-            except Exception as exc:
-                fold = lost(origin, exc)
-            collect(index, fold)
+        queue = list(items)
+        in_flight: dict[Any, tuple] = {}
+        while queue or in_flight:
+            # Erst auffüllen, dann prüfen: Ein angefordertes Anhalten wirkt
+            # am nächsten Tages-Checkpoint, nie mitten in einem Fold.
+            while queue and len(in_flight) < size and not paused:
+                if pause_check is not None and pause_check():
+                    paused = True
+                    break
+                index, origin = queue.pop(0)
+                try:
+                    in_flight[submit(pool, index, origin)] = (index, origin)
+                except BrokenExecutor:
+                    # Stirbt schon der erste Prozess, lehnt der Pool jede
+                    # weitere Aufgabe ab. Auch diese Tage laufen einzeln weiter.
+                    remaining.append((index, origin))
+            if not in_flight:
+                break
+            done, _ = wait(list(in_flight), return_when=FIRST_COMPLETED)
+            for future in done:
+                index, origin = in_flight.pop(future)
+                try:
+                    fold = future.result()
+                except BrokenExecutor:
+                    remaining.append((index, origin))
+                    continue
+                except Exception as exc:
+                    fold = lost(origin, exc)
+                collect(index, fold)
     finally:
         pool.shutdown(wait=True, cancel_futures=True)
     if not remaining:
-        return
+        return paused
     remaining.sort(key=lambda item: item[0])
-    if note:
+    if note and not paused:
+        # Bei angefordertem Halt ist die Einzelrunde keine Rettungsaktion —
+        # die restlichen Tage rechnet der nächste Aufruf ab dem Cursor.
         note(
             f"Rechenprozess abgebrochen (vermutlich Speicher) — {len(remaining)} "
             "Tage laufen einzeln weiter"
@@ -662,6 +714,9 @@ def _run_pool(pending, make_pool, submit, collect, lost, *, note=None) -> None:
     pool = make_pool(1)
     try:
         for index, origin in remaining:
+            if pause_check is not None and pause_check():
+                paused = True
+                break
             if losses >= REPLAY_MAX_WORKER_LOSSES:
                 exc = RuntimeError("worker_lost: Rechenprozess mehrfach abgebrochen")
                 collect(index, lost(origin, exc))
@@ -678,6 +733,7 @@ def _run_pool(pending, make_pool, submit, collect, lost, *, note=None) -> None:
             collect(index, fold)
     finally:
         pool.shutdown(wait=True, cancel_futures=True)
+    return paused
 
 
 # RAM-Deckel für den NAS-Betrieb. Jeder Fold lädt den vorbereiteten Datensatz
@@ -738,6 +794,9 @@ def run_replay_job(
     params: dict[str, Any] | None = None,
     today: dt.date | None = None,
     decision_hours: tuple[float, ...] = REPLAY_DECISION_HOURS,
+    pause_check: Callable[[], bool] | None = None,
+    checkpoint: dict[str, Any] | None = None,
+    on_checkpoint: Callable[[dict[str, Any]], None] | None = None,
 ) -> dict[str, Any]:
     """Replay über die Historie, Evidenz in den Store, Kalibrierung danach.
 
@@ -745,6 +804,15 @@ def run_replay_job(
     Lauf da; im Betrieb kommt der Datensatz aus InfluxDB und die
     Fold-Settings aus den laufenden Einstellungen (nur Daten/Archiv
     umgelenkt).
+
+    ``pause_check`` (A21-B5.5) prüft zwischen zwei Tagen, ob angehalten
+    werden soll: Der laufende Tag wird zu Ende gerechnet, seine Evidenz
+    geschrieben und der Stand als ``paused`` zurückgegeben — kein harter
+    Abbruch mitten im Schreibvorgang. ``checkpoint`` setzt genau dort wieder
+    auf: Bereits abgerechnete Tage stehen in ``processed_days`` und werden
+    nicht ein zweites Mal gerechnet oder überschrieben. ``on_checkpoint``
+    meldet nach jedem Tag ``{cursor, done, total}`` (Live-Cursor im
+    Job-Zustand).
     """
     from .config import engine_config
     from .feedback import gate_row_from
@@ -767,10 +835,17 @@ def run_replay_job(
             "from_date": from_date,
             "days": 0,
         }
+    # Letzter eingeschlossener Tag — auch dann festgehalten, wenn der Aufrufer
+    # kein ``to_date`` nannte: Ein pausierter Lauf darf nach dem Fortsetzen
+    # nicht plötzlich ein anderes (mit dem Kalender gewachsenes) Fenster haben.
+    _, window_stop = replay_window(from_date, to_date=to_date, today=today)
+    last_day = (dt.date.fromisoformat(window_stop) - dt.timedelta(days=1)).isoformat()
     total = len(origins)
-    started = dt.datetime.now(UTC)
+    resumed = _checkpoint_state(checkpoint)
+    prior_active = resumed.active_seconds
+    started = resumed.started or dt.datetime.now(UTC)
     started_clock = time.monotonic()
-    run_id = uuid.uuid4().hex[:12]
+    run_id = resumed.run_id or uuid.uuid4().hex[:12]
     factory = settings_factory or (lambda workdir: _scratch_settings(settings, workdir))
     workdir = settings.runtime / "replay" / "folds" / run_id
     # Shared only within this run. Fingerprints guard cache hits, while atomic
@@ -858,27 +933,35 @@ def run_replay_job(
     if dataset["price"].isna().all():
         return empty_dataset_result()
 
-    actions: dict[str, int] = {}
-    reasons: dict[str, int] = {}
-    declines: dict[str, int] = {}
+    actions: dict[str, int] = dict(resumed.actions)
+    reasons: dict[str, int] = dict(resumed.reasons)
+    declines: dict[str, int] = dict(resumed.declines)
     entries: list[dict[str, Any]] = []
-    saved = {"written": 0, "skipped": 0}
-    errors: list[dict[str, Any]] = []
-    skipped_days: list[dict[str, Any]] = []
-    calibration_notes: dict[str, int] = {}
-    calibrated_errors: list[dict[str, Any]] = []
-    decision_errors: list[dict[str, Any]] = []
-    entries_by_mode: dict[str, int] = {}
-    archive_days: set[str] = set()
-    fold_days: set[str] = set()
-    decisions_by_hour: dict[str, dict[str, int]] = {}
-    shadow_rows: list[dict[str, Any]] = []
-    scored_rows: list[tuple[str, str, float, float]] = []
+    saved = {"written": 0, "skipped": 0, **resumed.saved}
+    errors: list[dict[str, Any]] = list(resumed.errors)
+    skipped_days: list[dict[str, Any]] = list(resumed.skipped_days)
+    calibration_notes: dict[str, int] = dict(resumed.calibration_notes)
+    calibrated_errors: list[dict[str, Any]] = list(resumed.calibrated_errors)
+    decision_errors: list[dict[str, Any]] = list(resumed.decision_errors)
+    entries_by_mode: dict[str, int] = dict(resumed.entries_by_mode)
+    archive_days: set[str] = set(resumed.archive_days)
+    fold_days: set[str] = set(resumed.fold_days)
+    decisions_by_hour: dict[str, dict[str, int]] = {
+        hour: dict(counts) for hour, counts in resumed.decisions_by_hour.items()
+    }
+    shadow_rows: list[dict[str, Any]] = list(resumed.shadow_rows)
+    scored_rows: list[tuple[str, str, float, float]] = list(resumed.scored_rows)
+    # Schon abgerechnete Tage des Checkpoints: kein zweiter Durchlauf, keine
+    # zweite Zählung, kein Überschreiben vorhandener Zeilen.
+    processed_days: set[str] = set(resumed.processed_days)
+    completed = resumed.completed
     if progress:
         progress.phase(
             "replay_simulate",
             total=total,
-            message=f"{total} Tage Punkt für Punkt nachrechnen",
+            completed=completed,
+            message=f"{total} Tage Punkt für Punkt nachrechnen"
+            + (f" · {completed} bereits gerechnet" if completed else ""),
         )
     now = (
         dt.datetime.combine(today, dt.time.max, tzinfo=UTC)
@@ -899,18 +982,50 @@ def run_replay_job(
     )
 
     pending = []
-    completed = 0
     for index, origin in enumerate(origins, start=1):
+        day = origin.tz_convert(cfg.timezone).date().isoformat()
+        if day in processed_days:
+            # Checkpoint: Dieser Tag ist abgerechnet und im Ledger — ein
+            # zweiter Durchlauf würde nur Zeit kosten (und Zähler doppeln).
+            continue
         if regime_start is not None and origin < regime_start:
             reasons["pre_regime"] = reasons.get("pre_regime", 0) + 1
             completed += 1
+            processed_days.add(day)
             if progress:
                 progress.step(
                     completed,
-                    label=f"Tag {completed}/{total} · {origin.tz_convert(cfg.timezone).date()} · übersprungen (pre_regime)",
+                    label=f"Tag {completed}/{total} · {day} · übersprungen (pre_regime)",
                 )
         else:
             pending.append((index, origin))
+
+    def run_counters() -> dict[str, Any]:
+        """Zähler des Laufs, JSON-fest — Grundlage des Pause-Checkpoints.
+
+        Der Checkpoint ist die Wahrheit für „was ist schon gerechnet“: Ohne
+        diese Zähler begänne ein fortgesetzter Lauf bei 0 und der Laufbericht
+        verlöre die Tage vor der Pause.
+        """
+        return {
+            "actions": dict(actions),
+            "reasons": dict(reasons),
+            "declines": dict(declines),
+            "saved": dict(saved),
+            "errors": list(errors),
+            "skipped_days": list(skipped_days),
+            "calibration_notes": dict(calibration_notes),
+            "calibrated_errors": list(calibrated_errors),
+            "decision_errors": list(decision_errors),
+            "entries_by_mode": dict(entries_by_mode),
+            "archive_days": sorted(archive_days),
+            "fold_days": sorted(fold_days),
+            "decisions_by_hour": {
+                hour: dict(counts) for hour, counts in decisions_by_hour.items()
+            },
+            "shadow_rows": list(shadow_rows),
+            "scored_rows": [list(row) for row in scored_rows],
+        }
 
     def tally(fold, evidence):
         """Zähler des Laufberichts — je Entscheidung, nicht je Tag."""
@@ -964,6 +1079,7 @@ def run_replay_job(
     def collect(index, fold):
         nonlocal completed
         completed += 1
+        processed_days.add(fold.day)
         fold_dir = workdir / f"fold-{index:04d}"
         if fold.error:
             errors.append(
@@ -1039,12 +1155,100 @@ def run_replay_job(
                 label += " · Fehler"
                 progress.note(f"{label}: {fold.error[:160]}", sticky=False)
             progress.step(completed, label=label)
+        if on_checkpoint is not None:
+            # Live-Cursor im Job-Zustand: Auch ein harter Prozess-Tod verliert
+            # so höchstens den laufenden Tag, nicht den ganzen Stand.
+            try:
+                on_checkpoint({"cursor": fold.day, "done": completed, "total": total})
+            except Exception:
+                pass
+
+    def pause_result() -> dict[str, Any]:
+        """Am Tages-Checkpoint anhalten — alles Gerechnete ist persistiert.
+
+        Reihenfolge ist Absicht: erst die offenen Evidenzzeilen schreiben,
+        dann den Checkpoint, dann den Fortschritt auf ``paused`` setzen. Ein
+        Abbruch dazwischen hinterlässt höchstens einen Lauf ohne Checkpoint —
+        nie einen Checkpoint mit noch nicht geschriebener Evidenz.
+        """
+        pause_at = dt.datetime.now(UTC)
+        active_seconds = round(prior_active + time.monotonic() - started_clock, 2)
+        if entries:
+            try:
+                flushed = record_evidence(settings, entries, saved=saved)
+            except Exception as exc:
+                if progress:
+                    progress.note(
+                        f"Pause-Zwischenstand nicht gespeichert: {type(exc).__name__}",
+                        sticky=False,
+                    )
+            else:
+                saved.update(written=flushed["written"], skipped=flushed["skipped"])
+                entries.clear()
+        errors.sort(key=lambda error: error.get("day") or "")
+        skipped_days.sort(key=lambda row: row.get("day") or "")
+        cursor = max(processed_days) if processed_days else None
+        payload = {
+            "schema_version": 1,
+            "from_date": from_date,
+            "to_date": last_day,
+            "fuel": fuel,
+            "decision_hours": list(decision_hours),
+            "run_id": run_id,
+            "started_at": started.isoformat(),
+            "active_seconds": active_seconds,
+            "total": total,
+            "done": completed,
+            "cursor": cursor,
+            "processed_days": sorted(processed_days),
+            "paused_at": pause_at.isoformat(),
+            **run_counters(),
+        }
+        write_checkpoint(settings, payload)
+        if progress:
+            progress.suspend(
+                "paused",
+                f"Pausiert bei {cursor or '—'} (Tag {completed}/{total})",
+            )
+        return {
+            "status": "paused",
+            "run_id": run_id,
+            "from_date": from_date,
+            "to_date": last_day,
+            "fuel": fuel,
+            "started_at": started.isoformat(),
+            "paused_at": pause_at.isoformat(),
+            "cursor": cursor,
+            "done": completed,
+            "total": total,
+            "active_seconds": active_seconds,
+            "days": total,
+            "days_total": total,
+            "days_ok": len(fold_days),
+            "days_error": len(errors),
+            "folds_ok": len(fold_days),
+            "folds_failed": len(errors),
+            "evidence": dict(saved),
+            "evidence_written": saved.get("written", 0),
+            "evidence_skipped": saved.get("skipped", 0),
+            "actions": dict(sorted(actions.items())),
+            "skip_reasons": dict(sorted(reasons.items())),
+            "decline_reasons": dict(sorted(declines.items())),
+            "errors": errors[-20:],
+            "degraded": [],
+        }
 
     workers = min(replay_workers(), len(pending))
+    paused_here = False
     # Custom factories are frequently closures supplied by test/CLI callers;
     # they cannot be pickled and deliberately keep the serial path.
     if workers <= 1 or settings_factory is not None:
         for index, origin in pending:
+            if pause_check is not None and pause_check():
+                # Kooperativer Halt: Der vorige Tag ist fertig und persistiert,
+                # der nächste beginnt nicht mehr. Kein Abschuss mitten im Fold.
+                paused_here = True
+                break
             fold = run_fold(
                 dataset=dataset,
                 settings_factory=factory,
@@ -1076,7 +1280,7 @@ def run_replay_job(
                 ),
             )
 
-        _run_pool(
+        paused_here = _run_pool(
             pending,
             make_pool,
             lambda pool, index, origin: pool.submit(
@@ -1085,8 +1289,12 @@ def run_replay_job(
             collect,
             partial(_lost_fold, cfg=cfg, decision_hour=decision_hour, fuel=fuel),
             note=(lambda text: progress.note(text)) if progress else None,
+            pause_check=pause_check,
+            window=workers,
         )
     shutil.rmtree(backtest_cache_dir, ignore_errors=True)
+    if paused_here:
+        return pause_result()
     entries.sort(
         key=lambda entry: (entry.get("decided_at") or "", entry.get("id") or "")
     )
@@ -1250,6 +1458,179 @@ RUN_BREAKDOWN_FIELDS = (
 )
 _REPLAY_LOCK = threading.Lock()
 _REPLAY_ACTIVE = threading.Event()
+# Kooperativer Pause-Wunsch (A21-B5.5). Das Event wirkt im laufenden Thread;
+# der ``pausing``-Stand in ``replay.json`` ist derselbe Wunsch für alle, die
+# gerade nicht im Speicher nachsehen (zweiter Prozess, Diagnose am Terminal).
+_PAUSE = threading.Event()
+
+# Zustände, die einen lebenden Schreiber erwarten (``pausing`` rechnet noch).
+REPLAY_LIVE_STATES = ("running", "pausing")
+REPLAY_CHECKPOINT = "replay.checkpoint.json"
+
+
+@dataclasses.dataclass
+class _ResumeState:
+    """Wiederhergestellte Zähler eines pausierten Laufs.
+
+    Nur eine Übergabeform: Der Checkpoint wird JSON gelesen und hier defensiv
+    in die Typen gebracht, die ``run_replay_job`` erwartet. Ist der Checkpoint
+    unlesbar, bleibt alles auf dem Startwert — ein Lauf beginnt dann von vorn,
+    statt an einem halben Zustand zu scheitern.
+    """
+
+    run_id: str | None = None
+    started: dt.datetime | None = None
+    active_seconds: float = 0.0
+    completed: int = 0
+    processed_days: tuple[str, ...] = ()
+    actions: dict[str, int] = dataclasses.field(default_factory=dict)
+    reasons: dict[str, int] = dataclasses.field(default_factory=dict)
+    declines: dict[str, int] = dataclasses.field(default_factory=dict)
+    saved: dict[str, int] = dataclasses.field(default_factory=dict)
+    errors: list[dict[str, Any]] = dataclasses.field(default_factory=list)
+    skipped_days: list[dict[str, Any]] = dataclasses.field(default_factory=list)
+    calibration_notes: dict[str, int] = dataclasses.field(default_factory=dict)
+    calibrated_errors: list[dict[str, Any]] = dataclasses.field(default_factory=list)
+    decision_errors: list[dict[str, Any]] = dataclasses.field(default_factory=list)
+    entries_by_mode: dict[str, int] = dataclasses.field(default_factory=dict)
+    archive_days: tuple[str, ...] = ()
+    fold_days: tuple[str, ...] = ()
+    decisions_by_hour: dict[str, dict[str, int]] = dataclasses.field(
+        default_factory=dict
+    )
+    shadow_rows: list[dict[str, Any]] = dataclasses.field(default_factory=list)
+    scored_rows: tuple[tuple[str, str, float, float], ...] = ()
+
+
+def _int_map(value: Any) -> dict[str, int]:
+    if not isinstance(value, dict):
+        return {}
+    return {
+        str(key): int(item)
+        for key, item in value.items()
+        if isinstance(item, (int, float)) and not isinstance(item, bool)
+    }
+
+
+def _row_list(value: Any) -> list[dict[str, Any]]:
+    if not isinstance(value, list):
+        return []
+    return [item for item in value if isinstance(item, dict)]
+
+
+def _str_tuple(value: Any) -> tuple[str, ...]:
+    if not isinstance(value, list):
+        return ()
+    return tuple(item for item in value if isinstance(item, str) and item)
+
+
+def _checkpoint_state(checkpoint: dict[str, Any] | None) -> _ResumeState:
+    """Checkpoint lesen — unbekannte oder kaputte Felder fallen auf Startwerte."""
+    if not isinstance(checkpoint, dict):
+        return _ResumeState()
+    state = _ResumeState()
+    run_id = checkpoint.get("run_id")
+    state.run_id = str(run_id) if isinstance(run_id, str) and run_id else None
+    started = checkpoint.get("started_at")
+    if isinstance(started, str):
+        try:
+            state.started = dt.datetime.fromisoformat(started.replace("Z", "+00:00"))
+        except ValueError:
+            state.started = None
+        if state.started is not None and state.started.tzinfo is None:
+            state.started = state.started.replace(tzinfo=UTC)
+    try:
+        state.active_seconds = max(0.0, float(checkpoint.get("active_seconds") or 0))
+    except (TypeError, ValueError):
+        state.active_seconds = 0.0
+    try:
+        state.completed = max(0, int(checkpoint.get("done") or 0))
+    except (TypeError, ValueError):
+        state.completed = 0
+    state.processed_days = _str_tuple(checkpoint.get("processed_days"))
+    state.actions = _int_map(checkpoint.get("actions"))
+    state.reasons = _int_map(checkpoint.get("reasons"))
+    state.declines = _int_map(checkpoint.get("declines"))
+    state.saved = {
+        key: value
+        for key, value in _int_map(checkpoint.get("saved")).items()
+        if key in ("written", "skipped")
+    }
+    state.errors = _row_list(checkpoint.get("errors"))
+    state.skipped_days = _row_list(checkpoint.get("skipped_days"))
+    state.calibration_notes = _int_map(checkpoint.get("calibration_notes"))
+    state.calibrated_errors = _row_list(checkpoint.get("calibrated_errors"))
+    state.decision_errors = _row_list(checkpoint.get("decision_errors"))
+    state.entries_by_mode = _int_map(checkpoint.get("entries_by_mode"))
+    state.archive_days = _str_tuple(checkpoint.get("archive_days"))
+    state.fold_days = _str_tuple(checkpoint.get("fold_days"))
+    hours = checkpoint.get("decisions_by_hour")
+    if isinstance(hours, dict):
+        state.decisions_by_hour = {
+            str(hour): _int_map(counts) for hour, counts in hours.items()
+        }
+    state.shadow_rows = _row_list(checkpoint.get("shadow_rows"))
+    scored = checkpoint.get("scored_rows")
+    if isinstance(scored, list):
+        rows: list[tuple[str, str, float, float]] = []
+        for row in scored:
+            if (
+                isinstance(row, list)
+                and len(row) == 4
+                and isinstance(row[0], str)
+                and isinstance(row[1], str)
+                and isinstance(row[2], (int, float))
+                and isinstance(row[3], (int, float))
+            ):
+                rows.append((row[0], row[1], float(row[2]), float(row[3])))
+        state.scored_rows = tuple(rows)
+    return state
+
+
+def checkpoint_path(settings):
+    return settings.runtime / "jobs" / REPLAY_CHECKPOINT
+
+
+def read_checkpoint(settings) -> dict[str, Any] | None:
+    """Gespeicherter Pause-Stand — ``None``, wenn es keinen (lesbaren) gibt.
+
+    Erkannt wird der Stand an seiner Struktur (``from_date`` +
+    ``processed_days``-Liste), **nicht** an gefüllten Tagen: Wer sofort nach
+    dem Start pausiert, hat noch keinen Tag gerechnet. Ein Checkpoint mit
+    leerer Tagesliste ist trotzdem ein gültiger Stand — ohne diese Regel
+    stünde der Lauf auf ``paused``, „Fortsetzen“ meldete „nichts
+    fortzusetzen“ und ein neuer Start wäre gesperrt: eine Sackgasse.
+    """
+    try:
+        import json
+
+        value = json.loads(checkpoint_path(settings).read_text(encoding="utf-8"))
+    except Exception:
+        return None
+    if not isinstance(value, dict):
+        return None
+    if not isinstance(value.get("from_date"), str) or not value.get("from_date"):
+        return None
+    if not isinstance(value.get("processed_days"), list):
+        return None
+    return value
+
+
+def write_checkpoint(settings, payload: dict[str, Any]) -> dict[str, Any]:
+    """Checkpoint atomar schreiben (Leser sehen nie eine halbe Datei)."""
+    from polling_plan import atomic_json
+
+    path = checkpoint_path(settings)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    atomic_json(path, payload)
+    return payload
+
+
+def clear_checkpoint(settings) -> None:
+    try:
+        checkpoint_path(settings).unlink(missing_ok=True)
+    except OSError:
+        pass
 
 
 def _read_job_state(settings) -> dict[str, Any]:
@@ -1263,8 +1644,8 @@ def _read_job_state(settings) -> dict[str, Any]:
         return {}
 
 
-def write_job_state(settings, **fields: Any) -> dict[str, Any]:
-    """Job-Zustand atomar schreiben (dieselbe Datei wie die Intervall-Jobs)."""
+def _write_job_state_locked(settings, **fields: Any) -> dict[str, Any]:
+    """Job-Zustand atomar schreiben — Aufrufer hält ``_REPLAY_LOCK``."""
     from polling_plan import atomic_json
 
     path = settings.runtime / "jobs" / f"{REPLAY_JOB}.json"
@@ -1279,14 +1660,26 @@ def write_job_state(settings, **fields: Any) -> dict[str, Any]:
     return current
 
 
+def write_job_state(settings, **fields: Any) -> dict[str, Any]:
+    """Job-Zustand atomar schreiben (dieselbe Datei wie die Intervall-Jobs).
+
+    Der Lock verhindert, dass ein Pause-Wunsch (``pausing``) und das Ende
+    eines Laufs (``success``/``failed``) einander überschreiben: Lesen,
+    Ändern und Schreiben sind eine Einheit.
+    """
+    with _REPLAY_LOCK:
+        return _write_job_state_locked(settings, **fields)
+
+
 def reclaim_orphaned_replay(settings) -> dict[str, Any]:
-    """Verwaister ``running``-Stand nach Prozess-Tod → ``interrupted``.
+    """Verwaister ``running``/``pausing``-Stand → ``interrupted``.
 
     Der Replay läuft als Thread im Server, nicht als Worker-Prozess. Stirbt
     der Container, bleibt ``runtime/jobs/replay.json`` sonst auf ``running``
     stehen — die GUI zeigt dauerhaft „Läuft …“ und der Start-Knopf bleibt
-    gesperrt. ``pid`` und der Thread-Flag entscheiden, ob der Schreiber
-    noch lebt.
+    gesperrt. ``pausing`` ist derselbe Geist mit anderem Etikett: Wer
+    anhalten *will*, rechnet noch. ``pid`` und der Thread-Flag entscheiden,
+    ob der Schreiber noch lebt.
     """
     from .progress import reclaim_orphaned_running
 
@@ -1296,11 +1689,48 @@ def reclaim_orphaned_replay(settings) -> dict[str, Any]:
 
 
 def replay_running(settings) -> bool:
-    """Läuft gerade ein Replay? (Prozess-Flag **oder** ehrlicher Job-Stand.)"""
+    """Läuft gerade ein Replay? (Prozess-Flag **oder** ehrlicher Job-Stand.)
+
+    ``pausing`` zählt als laufend: Der Lauf rechnet den aktuellen Tag noch zu
+    Ende. Nur ``paused`` ist ein Stand, den „Fortsetzen“ aufgreift.
+    """
     if _REPLAY_ACTIVE.is_set():
         return True
     state = reclaim_orphaned_replay(settings)
-    return state.get("state") == "running"
+    return str(state.get("state") or "") in REPLAY_LIVE_STATES
+
+
+def _claim_run_locked() -> bool:
+    """Lauf-Sperre setzen — Aufrufer hält ``_REPLAY_LOCK``."""
+    if _REPLAY_ACTIVE.is_set():
+        return False
+    _REPLAY_ACTIVE.set()
+    _PAUSE.clear()
+    return True
+
+
+def _claim_run() -> bool:
+    """Lauf-Sperre setzen — ``True``, wenn dieser Aufruf sie bekommt."""
+    with _REPLAY_LOCK:
+        return _claim_run_locked()
+
+
+def _release_run(settings, final_state: str) -> None:
+    """Lauf-Sperre freigeben und einen knapp zu späten Pause-Wunsch abfangen.
+
+    Hält der Lauf bereits seinen Endzustand, darf ein parallel eingetroffenes
+    ``pausing`` ihn nicht überdecken: Beides passiert unter demselben Lock,
+    also entweder vorher (dann schreibt der Lauf den Endzustand) oder
+    nachher (dann sieht :func:`request_pause` längst „nicht mehr laufend“).
+    """
+    with _REPLAY_LOCK:
+        current = str(_read_job_state(settings).get("state") or "")
+        if current in REPLAY_LIVE_STATES:
+            _write_job_state_locked(
+                settings, state=final_state, pause_requested_at=None
+            )
+        _PAUSE.clear()
+        _REPLAY_ACTIVE.clear()
 
 
 def start_replay(
@@ -1309,6 +1739,7 @@ def start_replay(
     from_date: str | None = None,
     to_date: str | None = None,
     wait: bool = False,
+    restart: bool = False,
 ) -> dict[str, Any]:
     """Replay asynchron starten (Labor-Knopf, ``POST /api/lab/replay``).
 
@@ -1317,7 +1748,12 @@ def start_replay(
     Zustand und Protokoll, der Aufruf kehrt erst nach dem Ende zurück.
 
     Doppelstart ist ein Zustand, kein Fehler: ``status="running"`` samt
-    laufendem Fortschritt — die GUI pollt ohnehin dieselbe Datei.
+    laufendem Fortschritt — die GUI pollt ohnehin dieselbe Datei. Ein
+    **pausierter** Lauf wird nicht stillschweigend von vorn gestartet: Der
+    Aufruf meldet ``status="paused"`` (409 in der API) und verweist auf
+    „Fortsetzen“. ``restart=True`` ist der bewusste Neuanfang (Checkpoint
+    verwerfen); die bereits geschriebene Evidenz bleibt idempotent, es wird
+    keine Zeile doppelt angelegt.
     """
     from_date = validate_from_date(from_date or REPLAY_FROM_DEFAULT)
     if to_date is not None:
@@ -1331,10 +1767,23 @@ def start_replay(
             "from_date": from_date,
             "progress": read_progress(settings, REPLAY_JOB),
         }
-    with _REPLAY_LOCK:
-        if _REPLAY_ACTIVE.is_set():
-            return {"status": "running", "job": REPLAY_JOB, "from_date": from_date}
-        _REPLAY_ACTIVE.set()
+    state = reclaim_orphaned_replay(settings)
+    if str(state.get("state") or "") == "paused" and not restart:
+        return {
+            "status": "paused",
+            "job": REPLAY_JOB,
+            "from_date": from_date,
+            "cursor": state.get("cursor"),
+            "done": state.get("done"),
+            "total": state.get("total"),
+            "paused_at": state.get("paused_at"),
+            "error_code": "job_paused",
+        }
+    if not _claim_run():
+        return {"status": "running", "job": REPLAY_JOB, "from_date": from_date}
+    # Frischer Lauf: ein alter Checkpoint gehört zu einem anderen Fenster und
+    # würde sonst Tage als „schon gerechnet“ überspringen.
+    clear_checkpoint(settings)
     write_job_state(
         settings,
         state="running",
@@ -1344,6 +1793,12 @@ def start_replay(
         error_detail=None,
         from_date=from_date,
         to_date=to_date,
+        cursor=None,
+        done=0,
+        total=None,
+        paused_at=None,
+        pause_requested_at=None,
+        resumed_at=None,
         pid=os.getpid(),
     )
     thread = threading.Thread(
@@ -1367,20 +1822,325 @@ def start_replay(
     return {"status": "started", "job": REPLAY_JOB, "from_date": from_date}
 
 
-def _run_replay_thread(settings, from_date: str, to_date: str | None) -> None:
-    """Hintergrund-Lauf: Fortschritt, Zustand, Fehlerbild — nie still."""
+def request_pause(settings) -> dict[str, Any]:
+    """Pause anfordern — kooperativ, idempotent, ohne Abschuss.
+
+    Der Worker prüft den Wunsch am nächsten Tages-Checkpoint: Der laufende
+    Tag wird zu Ende gerechnet und persistiert, dann wechselt der Zustand
+    nach ``paused``. Bis dahin steht ``pausing`` — ehrlich, weil noch
+    gerechnet wird.
+
+    Rückgabe ``status``: ``pausing`` (angenommen bzw. schon unterwegs),
+    ``paused`` (war schon angehalten) oder ``not_running`` (nichts zu
+    pausieren). ``already=True`` unterscheidet den wiederholten Aufruf.
+    """
+    with _REPLAY_LOCK:
+        state = reclaim_orphaned_replay(settings)
+        current = str(state.get("state") or "idle")
+        if current == "pausing":
+            return {
+                "status": "pausing",
+                "job": REPLAY_JOB,
+                "already": True,
+                "cursor": state.get("cursor"),
+                "done": state.get("done"),
+                "total": state.get("total"),
+                "pause_requested_at": state.get("pause_requested_at"),
+            }
+        if current == "paused":
+            return {
+                "status": "paused",
+                "job": REPLAY_JOB,
+                "already": True,
+                "cursor": state.get("cursor"),
+                "done": state.get("done"),
+                "total": state.get("total"),
+                "paused_at": state.get("paused_at"),
+            }
+        if not _REPLAY_ACTIVE.is_set():
+            return {
+                "status": "not_running",
+                "job": REPLAY_JOB,
+                "error_code": "not_running",
+                "state": current,
+            }
+        requested_at = dt.datetime.now(UTC).isoformat()
+        _PAUSE.set()
+        _write_job_state_locked(
+            settings,
+            state="pausing",
+            pause_requested_at=requested_at,
+            cursor=state.get("cursor"),
+            done=state.get("done"),
+            total=state.get("total"),
+        )
+    return {
+        "status": "pausing",
+        "job": REPLAY_JOB,
+        "already": False,
+        "pause_requested_at": requested_at,
+        "cursor": state.get("cursor"),
+        "done": state.get("done"),
+        "total": state.get("total"),
+    }
+
+
+def resume_replay(settings, *, wait: bool = False) -> dict[str, Any]:
+    """Pausierten Lauf ab dem gespeicherten Cursor fortsetzen.
+
+    Ohne Checkpoint gibt es nichts fortzusetzen (``nothing_to_resume``);
+    läuft bereits etwas, bleibt es bei ``running`` (kein zweiter Schreiber).
+    Bereits gerechnete Tage stehen im Checkpoint und werden nicht erneut
+    berechnet.
+    """
+    checkpoint = read_checkpoint(settings)
+    with _REPLAY_LOCK:
+        # Ein verwaister ``running``/``pausing``-Stand (Prozess tot) wäre sonst
+        # ein zweiter Schreiber im Job-Zustand; derselbe Aufräumweg wie beim
+        # Lesen des Status.
+        state = reclaim_orphaned_replay(settings)
+        if _REPLAY_ACTIVE.is_set():
+            return {
+                "status": "running",
+                "job": REPLAY_JOB,
+                "error_code": "job_already_running",
+            }
+        if checkpoint is None:
+            return {
+                "status": "nothing_to_resume",
+                "job": REPLAY_JOB,
+                "error_code": "nothing_to_resume",
+                "state": state.get("state") or "idle",
+            }
+        if not _claim_run_locked():
+            return {
+                "status": "running",
+                "job": REPLAY_JOB,
+                "error_code": "job_already_running",
+            }
+    from_date = str(checkpoint.get("from_date") or REPLAY_FROM_DEFAULT)
+    to_date = checkpoint.get("to_date")
+    resumed_at = dt.datetime.now(UTC).isoformat()
+    write_job_state(
+        settings,
+        state="running",
+        resumed_at=resumed_at,
+        paused_at=None,
+        pause_requested_at=None,
+        finished_at=None,
+        error_code=None,
+        error_detail=None,
+        from_date=from_date,
+        to_date=to_date,
+        cursor=checkpoint.get("cursor"),
+        done=checkpoint.get("done"),
+        total=checkpoint.get("total"),
+        pid=os.getpid(),
+    )
+    # Der Checkpoint bleibt bis zum regulären Ende liegen. Stirbt der Prozess
+    # mitten im fortgesetzten Lauf, ist er zwar älter als der Live-Cursor in
+    # ``replay.json`` — ein erneutes Fortsetzen rechnet dann höchstens ein paar
+    # Tage erneut. Das ist der Preis dafür, dass ein Checkpoint nie Zähler
+    # verspricht, die er nicht hat (Evidenz bleibt idempotent).
+    thread = threading.Thread(
+        target=_run_replay_thread,
+        args=(settings, from_date, to_date, checkpoint),
+        name="tankapp-replay",
+        daemon=True,
+    )
+    thread.start()
+    if wait:
+        thread.join()
+        job = _read_job_state(settings)
+        return {
+            "status": job.get("state"),
+            "job": REPLAY_JOB,
+            "from_date": from_date,
+            "result": job.get("last_result"),
+        }
+    return {
+        "status": "resumed",
+        "job": REPLAY_JOB,
+        "from_date": from_date,
+        "to_date": to_date,
+        "cursor": checkpoint.get("cursor"),
+        "done": checkpoint.get("done"),
+        "total": checkpoint.get("total"),
+        "resumed_at": resumed_at,
+    }
+
+
+def replay_status(settings) -> dict[str, Any]:
+    """Status des Replay-Laufs: Zustand, Fortschritt, Cursor, Pause-Zeitpunkt.
+
+    Der Endpunkt ersetzt keinen Poll auf ``GET /api/v1/jobs`` — er ist die
+    knappe, autoritative Sicht für Pause/Fortsetzen. ``cursor`` ist der
+    zuletzt abgerechnete Tag, ``done``/``total`` der Fortschritt, ``resumable``
+    sagt, ob „Fortsetzen“ etwas zu tun hätte.
+    """
+    from .progress import read_progress
+
+    state = reclaim_orphaned_replay(settings)
+    current = str(state.get("state") or "idle")
+    checkpoint = read_checkpoint(settings) or {}
+    cursor = state.get("cursor") or checkpoint.get("cursor")
+    done = state.get("done")
+    if done is None:
+        done = checkpoint.get("done")
+    total = state.get("total")
+    if total is None:
+        total = checkpoint.get("total")
+    progress = None
+    if current in (*REPLAY_LIVE_STATES, "paused"):
+        try:
+            progress = read_progress(settings, REPLAY_JOB)
+        except Exception:
+            progress = None
+    return {
+        "job": REPLAY_JOB,
+        "state": current,
+        "status": current,
+        "progress": progress,
+        "cursor": cursor,
+        "done": done,
+        "total": total,
+        "paused_at": state.get("paused_at"),
+        "pause_requested_at": state.get("pause_requested_at"),
+        "resumed_at": state.get("resumed_at"),
+        "from_date": state.get("from_date") or checkpoint.get("from_date"),
+        "to_date": state.get("to_date") or checkpoint.get("to_date"),
+        "fuel": checkpoint.get("fuel"),
+        "resumable": bool(checkpoint) and current not in REPLAY_LIVE_STATES,
+        "checkpoint": (
+            {
+                "cursor": checkpoint.get("cursor"),
+                "done": checkpoint.get("done"),
+                "total": checkpoint.get("total"),
+                "paused_at": checkpoint.get("paused_at"),
+            }
+            if checkpoint
+            else None
+        ),
+        "error_code": state.get("error_code"),
+        "error_detail": state.get("error_detail"),
+    }
+
+
+def _run_replay_thread(
+    settings,
+    from_date: str,
+    to_date: str | None,
+    checkpoint: dict[str, Any] | None = None,
+) -> None:
+    """Hintergrund-Lauf: Fortschritt, Zustand, Fehlerbild — nie still.
+
+    ``checkpoint`` setzt einen pausierten Lauf am gespeicherten Tages-Cursor
+    fort: derselbe ``run_id``, dieselben Zähler, keine zweite Rechnung für
+    Tage, die schon im Ledger stehen.
+    """
     from .progress import JobProgress
 
     progress = JobProgress(settings, REPLAY_JOB)
     run_started_stamp = progress.started.isoformat().replace("+00:00", "Z")
     state = "failed"
+    paused = False
+
+    def pause_check() -> bool:
+        """Pause-Wunsch: Prozess-Flag **oder** ehrlicher ``pausing``-Stand.
+
+        Der Datei-Weg fängt den Fall ab, dass der Wunsch aus einem anderen
+        Prozess kam (z. B. Neustart des Webprozesses bei laufendem Worker).
+        """
+        if _PAUSE.is_set():
+            return True
+        try:
+            return str(_read_job_state(settings).get("state")) == "pausing"
+        except Exception:
+            return False
+
+    def note_checkpoint(info: dict[str, Any]) -> None:
+        """Live-Cursor in den Job-Zustand schreiben (Tag für Tag)."""
+        try:
+            if str(_read_job_state(settings).get("state")) in REPLAY_LIVE_STATES:
+                write_job_state(settings, **info)
+        except Exception:
+            pass
+
     try:
+        # Ein fortgesetzter Lauf behält die Bedingungen seines ersten
+        # Abschnitts: gleiche Entscheidungszeiten, gleicher Kraftstoff. Sonst
+        # entstünden in einem Lauf zwei Kohorten (z. B. nach einem Update der
+        # ``REPLAY_DECISION_HOURS``), und der Bericht vergliche Äpfel mit
+        # Birnen.
+        resumed_options: dict[str, Any] = {}
+        if checkpoint:
+            hours = checkpoint.get("decision_hours")
+            if isinstance(hours, list) and hours:
+                resumed_options["decision_hours"] = tuple(
+                    float(hour) for hour in hours if isinstance(hour, (int, float))
+                )
+            fuel = checkpoint.get("fuel")
+            if isinstance(fuel, str) and fuel:
+                resumed_options["fuel"] = fuel
         result = run_replay_job(
             settings,
             from_date=from_date,
             to_date=to_date,
             progress=progress,
+            pause_check=pause_check,
+            checkpoint=checkpoint,
+            on_checkpoint=note_checkpoint,
+            **resumed_options,
         )
+        if result.get("status") == "paused":
+            # Checkpoint liegt bereits (run_replay_job schreibt ihn vor dem
+            # Fortschritt). Hier nur noch der ehrliche Job-Zustand.
+            paused = True
+            state = "paused"
+            paused_at = result.get("paused_at") or dt.datetime.now(UTC).isoformat()
+            write_job_state(
+                settings,
+                state="paused",
+                paused_at=paused_at,
+                pause_requested_at=None,
+                finished_at=None,
+                cursor=result.get("cursor"),
+                done=result.get("done"),
+                total=result.get("total"),
+                pid=os.getpid(),
+                last_result={
+                    "status": "paused",
+                    "run_id": result.get("run_id"),
+                    "started_at": result.get("started_at"),
+                    "from_date": result.get("from_date"),
+                    "to_date": result.get("to_date"),
+                    "fuel": result.get("fuel"),
+                    "days_total": result.get("days_total"),
+                    "days_ok": result.get("days_ok"),
+                    "days_error": result.get("days_error"),
+                    "evidence_written": result.get("evidence_written"),
+                    "evidence_skipped": result.get("evidence_skipped"),
+                    "actions": result.get("actions"),
+                    "skip_reasons": result.get("skip_reasons"),
+                    "decline_reasons": result.get("decline_reasons"),
+                    "cursor": result.get("cursor"),
+                    "done": result.get("done"),
+                    "total": result.get("total"),
+                },
+            )
+            if progress and progress.state != "paused":
+                # ``run_replay_job`` hat den Fortschritt schon auf ``paused``
+                # gesetzt (auch für den CLI-Weg ohne Thread). Kein zweiter
+                # Eintrag im Job-Log für denselben Halt.
+                try:
+                    progress.suspend(
+                        "paused",
+                        f"Pausiert bei {result.get('cursor') or '—'} "
+                        f"(Tag {result.get('done')}/{result.get('total')})",
+                    )
+                except Exception:
+                    pass
+            return
         state = (
             "success"
             if result.get("status") == "ok"
@@ -1449,6 +2209,11 @@ def _run_replay_thread(settings, from_date: str, to_date: str | None) -> None:
         }
         runs = list(previous_state.get("runs") or [])
         runs.append(run_entry)
+        # Der Lauf ist zu Ende: Ein Checkpoint aus einer früheren Pause würde
+        # beim nächsten „Fortsetzen“ Tage überspringen, die dieser Lauf schon
+        # gerechnet hat. Deshalb hier aufräumen — und den Cursor auf dem
+        # letzten Tag stehen lassen (lesbarer Abschluss).
+        clear_checkpoint(settings)
         write_job_state(
             settings,
             state=state,
@@ -1457,6 +2222,11 @@ def _run_replay_thread(settings, from_date: str, to_date: str | None) -> None:
             error_detail=result.get("detail"),
             last_result=result_data,
             runs=runs[-20:],
+            paused_at=None,
+            pause_requested_at=None,
+            cursor=result.get("to_date") or previous_state.get("cursor"),
+            done=result.get("days_total"),
+            total=result.get("days_total"),
         )
     except Exception as exc:  # ein Lauffehler darf den Job nicht unsichtbar lassen
         finished_at = dt.datetime.now(UTC).isoformat()
@@ -1512,6 +2282,7 @@ def _run_replay_thread(settings, from_date: str, to_date: str | None) -> None:
             error_code="replay_failed",
             error_detail=f"{type(exc).__name__}: {exc}"[:400],
             runs=runs[-20:],
+            pause_requested_at=None,
         )
         try:
             progress.finish("failed", "replay_failed")
@@ -1520,10 +2291,11 @@ def _run_replay_thread(settings, from_date: str, to_date: str | None) -> None:
     finally:
         # Ein früher Ausstieg (kein Tag im Fenster, Abbruch) darf keinen
         # „Läuft …“-Geist hinterlassen: Sonst beantwortet der Knopf jede
-        # Anfrage mit 409, bis der Fortschritt veraltet ist.
-        if not progress.done:
+        # Anfrage mit 409, bis der Fortschritt veraltet ist. Eine Pause ist
+        # kein Ausstieg — ihr Fortschritt bleibt absichtlich stehen.
+        if not paused and not progress.done:
             try:
                 progress.finish(state, "beendet")
             except Exception:
                 pass
-        _REPLAY_ACTIVE.clear()
+        _release_run(settings, "paused" if paused else state)

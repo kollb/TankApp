@@ -4,6 +4,55 @@ Alle nennenswerten Änderungen ab jetzt. Format lose an
 [Keep a Changelog](https://keepachangelog.com/de/1.1.0/) angelehnt;
 Version folgt [Semantic Versioning](https://semver.org/lang/de/).
 
+## [0.93.0] – 2026-12-26
+
+**„Historie nachrechnen“ lässt sich pausieren und fortsetzen (A21-B5.5)**
+
+- **Echte Pause mit Checkpoint.** Ein Replay über 150–240 Tage lief bisher
+  entweder durch oder wurde abgebrochen — mitsamt Fortschritt. Jetzt hält er
+  kooperativ am **Tages-Checkpoint** an: Der laufende Tag/Block wird zu Ende
+  gerechnet, seine Evidenz in den Ledger geschrieben, dann beginnt kein
+  weiterer Tag. Kein Abschuss mitten in einem Schreibvorgang.
+  Zustände: `running → pausing → paused` (plus `paused_at`, `cursor` =
+  zuletzt abgerechneter Tag, `done`/`total`); `pausing` wird in API und UI
+  ausgewiesen, solange noch gerechnet wird. Stirbt der Prozess in `pausing`,
+  gilt derselbe Geist-Aufräumweg wie bei `running` (`interrupted`).
+- **Fortsetzen ab dem Cursor.** `runtime/jobs/replay.checkpoint.json` hält
+  Fenster (`from_date`/`to_date`), `processed_days` und die Laufzähler.
+  Bereits gerechnete Tage werden übersprungen, nicht neu berechnet; der
+  Abschlussbericht zählt den ganzen Lauf. Der fortgesetzte Abschnitt behält
+  die Bedingungen des ersten (Entscheidungszeiten, Kraftstoff) — sonst
+  entstünden zwei Kohorten in einem Bericht. Evidenz bleibt idempotent — ein
+  doppelt gerechneter Tag schreibt keine zweite Ledger-Zeile.
+- **Kein toter Winkel am Anfang.** Ein Checkpoint gilt als vorhanden, sobald
+  Fenster und Tagesliste da sind — auch mit leerer Liste. Wer direkt nach dem
+  Start pausiert, sieht „Pausiert vor dem ersten Tag“ und kann fortsetzen;
+  vorher galt so ein Stand als „nicht vorhanden“: pausiert, aber weder
+  fortsetzbar noch neu startbar.
+- **Status überlebt den Reload.** `GET /api/v1/lab/replay/status` und
+  `GET /api/v1/jobs` liefern `status`, `progress`, `cursor`, `done`/`total`,
+  `paused_at` und `resumable` aus den Job-Dateien; im Labor steht nach dem
+  Neuladen derselbe Stand samt Fortschrittsbalken („Pausiert bei 14.08.2026 ·
+  Tag 45/150“).
+- **Zwei Knöpfe, ein Zustand.** `POST /api/v1/lab/replay/pause` (idempotent:
+  `200 pausing`, `200 paused` mit `already`, sonst `409 not_running`) und
+  `POST /api/v1/lab/replay/resume` (`202 resumed`, `409 job_already_running`
+  bzw. `409 nothing_to_resume`). Ein Start auf einem pausierten Lauf ist
+  `409 job_paused` statt eines stillen Neuanfangs bei Tag 1; der bewusste
+  Neustart ist `{"restart": true}`.
+- **UI.** Bei laufendem Replay steht dort **„Pause“**, während des Anhaltens
+  gesperrt mit „Pausiert nach aktuellem Schritt…“, danach **„Fortsetzen“**
+  mit erreichtem Stand. Doppelklick ist gesperrt (ein Auftrag, ein
+  Sperrzustand); nach `idle`/`completed`/`failed` gibt es keinen toten
+  Pause-Knopf.
+- **Tests.** `tests/test_replay_pause_resume.py` (19 Fälle) hält Pause am
+  Checkpoint, Resume ab Cursor, Fenster-Stabilität, idempotente Pause/Resume-API,
+  den Reload-Fall, den Halt **vor dem ersten Tag** (inklusive echtem
+  Hintergrund-Faden und `resume_replay`) und die übernommenen
+  Entscheidungszeiten fest; `labDiagnosis.test.tsx` prüft Knopfzustände,
+  Doppelklick-Sperre und die Texte, `paket5-ui.test.tsx` die System-Tab-Farbe
+  für `paused`. Bestehende Tests unverändert grün.
+
 ## [0.92.5] – 2026-12-26
 
 **Regime-Kante 2026-10-01 bestätigt; Offset-Doppelzählung behoben (B56)**

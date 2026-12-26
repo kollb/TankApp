@@ -546,4 +546,52 @@ describe("Paket 1–5 M3 UI & Payload-Verträge", () => {
     await settle();
     expect(postSpy).toHaveBeenCalledWith("jobs/run", { job: "selection" });
   });
+
+  it("zeigt einen pausierten Lauf im System-Tab als „wartet“, nicht als Leerlauf", async () => {
+    // ``paused``/``pausing`` sind weder Erfolg noch Fehler noch Leerlauf: Der
+    // Lauf wartet auf den Menschen. Vorher fielen beide Stufen auf „neutral“
+    // durch und sahen aus wie ein Job, der nie lief.
+    vi.spyOn(api, "get").mockImplementation(async <T,>(path: string) => {
+      if (path === "profiles") return { profiles: [], active: "" } as T;
+      if (path.startsWith("jobs")) {
+        return {
+          jobs_enabled: true,
+          gui_job_start: true,
+          jobs: {
+            replay: {
+              state: "paused",
+              last_status: "paused",
+              progress_pct: 30,
+              cursor: "2026-08-14",
+              logs: [],
+            },
+          },
+        } as T;
+      }
+      return {} as T;
+    });
+
+    const health: HealthResponse = {
+      version: "0.93.0",
+      station_count: 2,
+      collector: { available: true },
+      models: { count: 2 },
+      jobs: {},
+    };
+
+    host = document.createElement("div");
+    document.body.append(host);
+    root = createRoot(host);
+    await act(async () =>
+      root?.render(<AppProvider><SystemPage health={health} stations={stations} /></AppProvider>),
+    );
+    await settle();
+
+    const chips = Array.from(host.querySelectorAll(".m3-chip"));
+    const pausedChip = chips.find((chip) => chip.textContent?.trim() === "paused");
+    expect(pausedChip).toBeTruthy();
+    expect(pausedChip?.className).toContain("m3-chip-wait");
+    // Kein Start-Knopf für den Replay-Job — der läuft im Labor-Tab weiter.
+    expect(host.textContent).not.toContain("Läuft …");
+  });
 });

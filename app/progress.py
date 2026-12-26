@@ -134,6 +134,13 @@ JOB_PHASE_SCHEDULES: dict[str, tuple[dict[str, float], list[str]]] = {
 # mehr statt eine Geister-Anzeige zu konservieren.
 STALE_SECONDS = 6 * 3600
 
+# Zustände, in denen noch ein Schreiber erwartet wird. ``pausing`` gehört
+# dazu: Ein Lauf, der am nächsten Tages-Checkpoint anhalten soll, rechnet
+# gerade weiter — er ist nicht beendet. Stirbt der Prozess in dieser Phase,
+# gilt derselbe Aufräumweg wie bei ``running`` (sonst bliebe der Labor-Knopf
+# dauerhaft auf „pausiert nach aktuellem Schritt …“ stehen).
+LIVE_STATES = ("running", "pausing")
+
 # Persistierter ``running``-Stand ohne lebenden Prozess (Container-Recreate):
 # der Start-Knopf im Labor muss sofort wieder frei sein, nicht erst nach
 # STALE_SECONDS.
@@ -236,6 +243,19 @@ class JobProgress:
         if message:
             self.message = message
         self._emit(f"beendet: {state}")
+
+    def suspend(self, state: str = "paused", message: str = "") -> None:
+        """Lauf hält am Checkpoint an — Fortschritt bleibt sichtbar.
+
+        Anders als :meth:`finish` setzt ``suspend`` **kein** ``done``: Ein
+        pausierter Lauf ist nicht beendet, sein Balken und der zuletzt
+        gerechnete Tag sollen im Labor sichtbar bleiben und nach einem
+        Frontend-Reload wieder auftauchen. Erst ``finish`` schließt ab.
+        """
+        self.state = state
+        if message:
+            self.message = message
+        self._emit(f"angehalten: {state}")
 
     # -- schreiben ---------------------------------------------------------
     def payload(self) -> dict[str, Any]:
@@ -445,16 +465,19 @@ def reclaim_orphaned_running(
     thread_alive: bool = False,
     detail: str = INTERRUPTED_BY_RESTART,
 ) -> dict[str, Any]:
-    """``running`` ohne lebenden Prozess/Thread → ``interrupted``.
+    """``running``/``pausing`` ohne lebenden Prozess → ``interrupted``.
 
     Wird beim Start von Server/Worker und beim Lesen des Job-Status
     aufgerufen. Ein aktiver Thread (``thread_alive``) oder eine noch
-    existierende **fremde** ``pid`` lässt den Stand unberührt.
+    existierende **fremde** ``pid`` lässt den Stand unberührt. ``pausing``
+    zählt mit: Wer am Checkpoint anhalten *will*, rechnet noch — ein toter
+    Schreiber in dieser Phase ist genauso ein Geist wie ein toter
+    ``running``-Stand.
     """
     jobs_dir = settings.runtime / "jobs"
     path = jobs_dir / f"{job}.json"
     current = _read_job_dict(path)
-    if current.get("state") != "running":
+    if current.get("state") not in LIVE_STATES:
         return current
     if job_writer_is_live(current, job, thread_alive=thread_alive):
         return current
@@ -527,7 +550,7 @@ def read_progress(settings, job: str) -> dict[str, Any] | None:
         return None
     if raw.get("done"):
         return None
-    if raw.get("state") == "running":
+    if raw.get("state") in LIVE_STATES:
         pid = raw.get("pid")
         if pid is not None and not process_is_alive(pid):
             return None

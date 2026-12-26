@@ -210,6 +210,20 @@ Ohne Job-Betrieb (oder mit `TANKAPP_GUI_JOB_START=0`) existiert der Knopf
 nicht; ein zweiter Start meldet statt eines Fehlers „Es läuft bereits ein
 Replay — Fortschritt oben.“.
 
+Seit 0.93.0 lässt sich der Lauf **anhalten und fortsetzen** (A21-B5.5). Bei
+laufendem Replay steht statt des Startknopfs **„Pause“**; ein Klick fordert die
+Pause an und der Knopf wird gesperrt mit dem Hinweis „Pausiert nach aktuellem
+Schritt…“ — der laufende Tag wird zu Ende gerechnet. Danach steht dort
+**„Fortsetzen“** mit dem erreichten Stand („Pausiert bei 14.08.2026 · Tag
+45/150“). Ein pausierter Lauf startet nicht neu: Der Startknopf ist ausgeblendet,
+das Fortsetzen nimmt den gespeicherten Stand. Nach einem Neuladen der Seite
+steht derselbe Zustand wieder da, weil er im Job-Zustand liegt; das
+Replay-Protokoll zeigt den angehaltenen Lauf mit Balken und „Pausiert“.
+Wer sofort nach dem Start pausiert, hat noch keinen Tag gerechnet: Dann steht
+dort „Pausiert vor dem ersten Tag“ (nie „Pausiert bei —“), und Fortsetzen
+beginnt beim ersten Tag. Im System-Tab trägt der angehaltene Lauf dieselbe
+„wartet“-Farbe wie ein laufender, nicht die neutrale eines ruhenden Jobs.
+
 ### Labor: das Angebot bleibt freiwillig
 
 Das Labor ist ein Angebot, kein Pfad zur Empfehlung — der Guide funktioniert

@@ -285,7 +285,10 @@ frei (GUI-Polling).
 | `GET /api/v1/jobs/{job}/log?lines=200` | **B6** | Letzte Zeilen von `runtime/jobs/{job}.log` — dieselbe Datei wie `tail -f` auf dem NAS |
 | `POST /api/v1/jobs/{job}/run` | **B6** | Startknopf des GUI: Job jetzt ausführen (ohne Passwort; nur bei laufendem Job-Betrieb, abschaltbar per `TANKAPP_GUI_JOB_START=0`) |
 | `POST /api/v1/jobs/run` | **B6** | Dieselbe Aktion mit Job im Body: `{"job": "models"}` (ohne `job`: `models`); unbekannter Name → `400 invalid_query`, läuft bereits → `409 job_already_running`. Das ist die Form, die der System-Tab tatsächlich aufruft (`SystemPage.tsx`) |
-| `POST /api/lab/replay` | **A21-B5.4** | Historie nachrechnen: `{"from_date": "2026-07-01"` \| `"2026-04-01"}` startet den Replay-Job (202 = gestartet, 409 = läuft bereits, 400 = `invalid_from_date`); Fortschritt über `GET /api/v1/jobs` |
+| `POST /api/lab/replay` | **A21-B5.4** | Historie nachrechnen: `{"from_date": "2026-07-01"` \| `"2026-04-01"}` startet den Replay-Job (202 = gestartet, 409 = läuft bereits bzw. `job_paused`, 400 = `invalid_from_date`); Fortschritt über `GET /api/v1/jobs` |
+| `GET /api/v1/lab/replay/status` | **A21-B5.5** | Stand des Replay-Laufs: `status`, `progress`, `cursor` (zuletzt gerechneter Tag), `done`/`total`, `paused_at`, `resumable` |
+| `POST /api/v1/lab/replay/pause` | **A21-B5.5** | Pause anfordern (kooperativ am Tages-Checkpoint): `200 pausing`, bei bereits pausiertem Lauf `200 paused` mit `already: true`, sonst `409 not_running` |
+| `POST /api/v1/lab/replay/resume` | **A21-B5.5** | Ab dem gespeicherten Cursor fortsetzen: `202 resumed`, `409 job_already_running` / `409 nothing_to_resume` |
 | `GET /api/v1/route/evaluate?...` | **B3.12** | Umweg-Ökonomie serverseitig |
 
 ## Decide (B4 Primär)
@@ -1901,6 +1904,57 @@ Felder seit 0.92.0:
   ([Engine](ENGINE.md#früh-kalibrierung-seit-0810)).
 - Kalibrierungshülle der Prognose: `regime_warning` bei unbestätigtem
   Regime-Hinweis. Die Kurve bleibt dabei aktiv.
+
+### Pause und Fortsetzen (A21-B5.5, seit 0.93.0)
+
+Ein Replay über 150–240 Tage läuft Stunden. Er lässt sich anhalten und später
+fortsetzen, ohne den Fortschritt zu verlieren.
+
+```bash
+curl -s -X POST http://nas:1355/api/v1/lab/replay/pause             # Pause anfordern
+curl -s http://nas:1355/api/v1/lab/replay/status                    # Stand lesen
+curl -s -X POST http://nas:1355/api/v1/lab/replay/resume            # fortsetzen
+```
+
+Zustände (`runtime/jobs/replay.json → state`, sichtbar in
+`GET /api/v1/jobs → jobs.replay.state`):
+
+| Zustand | Bedeutung |
+|---|---|
+| `running` | rechnet |
+| `pausing` | Pause angefordert; der **aktuelle** Tag wird noch zu Ende gerechnet und geschrieben |
+| `paused` | angehalten am Checkpoint; `cursor` = zuletzt abgerechneter Tag, `done`/`total` = Fortschritt, `paused_at` = Zeitpunkt |
+| `success` / `partial` / `failed` / `waiting` | wie bisher |
+| `interrupted` | Schreiber tot (`running` **oder** `pausing` ohne lebenden Prozess) — fortsetzbar, wenn ein Checkpoint existiert |
+
+- **Pause ist kooperativ.** Kein Prozess wird abgeschossen: Der laufende
+  Tag/Block wird fertig gerechnet, seine Evidenz in den Ledger geschrieben,
+  dann hält der Worker am nächsten Tages-Checkpoint an. Zwei gleichzeitig
+  laufende Folds (RAM-Deckel) werden eingesammelt, kein neuer mehr abgegeben.
+- **Checkpoint** liegt in `runtime/jobs/replay.checkpoint.json` (atomar
+  geschrieben): `from_date`, `to_date` (festgehaltenes Fenster), `cursor`,
+  `done`, `total`, `processed_days` und die Laufzähler.
+- **Fortsetzen** rechnet ab `cursor`: Tage aus `processed_days` werden
+  übersprungen, nicht neu berechnet. Der Abschlussbericht zählt den ganzen
+  Lauf (auch die Tage vor der Pause), die Evidenz bleibt idempotent — eine
+  doppelt gerechnete Zeile wird nicht zweimal geschrieben.
+- **Status überlebt einen Frontend-Reload:** Er steht in
+  `runtime/jobs/replay.json` und `replay.progress.json`, nicht im Browser.
+- **`resumable`** ist `true`, sobald ein Checkpoint existiert und gerade kein
+  Lauf aktiv ist (`running`/`pausing`) — also auch nach `interrupted` oder
+  einem Absturz. Ein Checkpoint ohne gerechneten Tag (Pause direkt nach dem
+  Start) zählt mit: `done: 0`, `cursor: null`, „Fortsetzen“ rechnet das ganze
+  Fenster. `409 nothing_to_resume` heißt: es gibt **keinen** Checkpoint.
+- **Pause wirkt auf den Lauf dieses Prozesses.** Ein per CLI in einem anderen
+  Prozess gestarteter Backfill lässt sich nicht pausieren — die Antwort ist
+  dann `409 not_running`, der Backfill läuft zu Ende (siehe
+  [REPLAY](REPLAY.md#pause-und-fortsetzen-a21-b55-seit-0930)).
+- **Idempotente Antworten:** Pause auf einem pausierten Lauf → `200` mit
+  `{"status": "paused", "already": true}`; Pause ohne Lauf → `409 not_running`;
+  Fortsetzen ohne Checkpoint → `409 nothing_to_resume`; Fortsetzen während
+  eines Laufs → `409 job_already_running`. Ein **Start** auf einem pausierten
+  Lauf antwortet `409 job_paused` (kein stiller Neuanfang bei Tag 1); der
+  bewusste Neuanfang ist `POST /api/lab/replay` mit `{"restart": true}`.
 
 `POST /api/v1/jobs/{job}/run` — der Startknopf der Job-Karten im System-Tab.
 **Bewusst ohne Passwort**: Er wirkt nur im selben NAS-Webauftritt und nur,

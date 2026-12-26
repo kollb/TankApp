@@ -36,7 +36,11 @@ const JOB_DISPLAY_NAMES: Record<string, string> = {
 };
 
 function isRunningJob(job: JobStatus | null | undefined): boolean {
-  return ["running", "queued", "pending"].includes(String(job?.state ?? "").toLowerCase());
+  // `pausing` rechnet den aktuellen Tag noch zu Ende — der Balken läuft
+  // weiter, nur das Anhalten ist schon angefordert (A21-B5.5).
+  return ["running", "queued", "pending", "pausing"].includes(
+    String(job?.state ?? "").toLowerCase(),
+  );
 }
 
 function rawJobPct(job: JobStatus | null | undefined): number {
@@ -184,6 +188,10 @@ export function LabDiagnosis({
   const [displayPct, setDisplayPct] = useState<number>(0);
   const [replayPending, setReplayPending] = useState<string | null>(null);
   const [replayNote, setReplayNote] = useState<string | null>(null);
+  // Pause/Fortsetzen (A21-B5.5): eigener Sperrzustand, damit ein Doppelklick
+  // keinen zweiten Auftrag schickt, bevor der erste bestätigt ist.
+  const [replayControlPending, setReplayControlPending] = useState<"pause" | "resume" | null>(null);
+  const [pauseRequested, setPauseRequested] = useState(false);
   const jobsRef = useRef<JobsResponse | null>(null);
   const reloadJobsRef = useRef<() => void>(() => {});
   const cancelJobsRef = useRef<() => void>(() => {});
@@ -277,6 +285,56 @@ export function LabDiagnosis({
       if (replayControllerRef.current === controller) replayControllerRef.current = null;
       if (mountedRef.current) {
         setReplayPending(null);
+        reloadJobsRef.current();
+      }
+    }
+  }, []);
+
+  /**
+   * Pause anfordern oder fortsetzen — ein Auftrag, ein Sperrzustand.
+   *
+   * Der Knopf bleibt bis zur Antwort gesperrt (`replayControlPending`) und
+   * ein „Pause“-Wunsch wirkt sofort als `pausing` in der Anzeige
+   * (`pauseRequested`): Der Nutzer sieht „Pausiert nach aktuellem Schritt…“,
+   * statt in der Zwischenzeit erneut klicken zu können.
+   */
+  const controlReplay = useCallback(async (action: "pause" | "resume") => {
+    if (replayControllerRef.current) return;
+    const controller = new AbortController();
+    replayControllerRef.current = controller;
+    cancelJobsRef.current();
+    setReplayControlPending(action);
+    setReplayNote(null);
+    if (action === "pause") setPauseRequested(true);
+    try {
+      await timedLabRequest(
+        () => api.post(`lab/replay/${action}`, {}, controller.signal),
+        controller,
+      );
+      if (!mountedRef.current || controller.signal.aborted) return;
+      setReplayNote(
+        action === "pause"
+          ? "Pause angefordert — der aktuelle Tag wird noch zu Ende gerechnet."
+          : "Replay wird ab dem gespeicherten Stand fortgesetzt.",
+      );
+    } catch (error: unknown) {
+      if (!mountedRef.current) return;
+      if (action === "pause") setPauseRequested(false);
+      const code = error instanceof ApiError ? error.code : null;
+      if (code === "not_running") {
+        setReplayNote("Es läuft gerade kein Replay — nichts zu pausieren.");
+      } else if (code === "nothing_to_resume") {
+        setReplayNote("Kein gespeicherter Stand vorhanden — bitte neu starten.");
+      } else if (code === "job_already_running") {
+        setReplayNote("Es läuft bereits ein Replay — Fortschritt oben.");
+      } else {
+        const message = error instanceof Error ? error.message : "replay_control_failed";
+        setReplayNote(`Umschalten nicht bestätigt (${message}). Job-Status prüfen.`);
+      }
+    } finally {
+      if (replayControllerRef.current === controller) replayControllerRef.current = null;
+      if (mountedRef.current) {
+        setReplayControlPending(null);
         reloadJobsRef.current();
       }
     }
@@ -396,6 +454,29 @@ export function LabDiagnosis({
   const replayJob = jobs?.jobs?.replay;
   const replayRuns = [...(replayJob?.runs ?? [])].reverse();
   const activeReplayLogs = replayJob?.logs ?? [];
+  // A21-B5.5: Pause- und Fortsetzen-Knopf hängen am Job-Zustand, nicht am
+  // Browser-Gedächtnis. Nach einem Reload steht derselbe Stand wieder da.
+  const replayState = String(replayJob?.state ?? "").toLowerCase();
+  const replayRunning = replayState === "running" || replayState === "pausing";
+  const replayPausing = replayState === "pausing" || (replayState === "running" && pauseRequested);
+  const replayPaused = replayState === "paused";
+  const replayCursor = text(replayJob?.cursor);
+  const replayDone = num(replayJob?.done);
+  const replayTotal = num(replayJob?.total);
+  const replayCursorLabel = replayCursor ? dateLabel(`${replayCursor}T12:00:00Z`) : "—";
+  const replayPausedText = !replayCursor
+    ? replayDone != null && replayTotal != null
+      ? `Pausiert vor dem ersten Tag · Tag ${replayDone}/${replayTotal}`
+      : "Pausiert vor dem ersten Tag"
+    : replayDone != null && replayTotal != null
+      ? `Pausiert bei ${replayCursorLabel} · Tag ${replayDone}/${replayTotal}`
+      : `Pausiert bei ${replayCursorLabel}`;
+
+  useEffect(() => {
+    // Sobald der Server nicht mehr „running“ meldet, ist der lokale Wunsch
+    // erledigt: Der Zustand (pausing/paused/…) kommt dann von dort.
+    if (replayState !== "running") setPauseRequested(false);
+  }, [replayState]);
 
   return (
     <>
@@ -503,22 +584,65 @@ export function LabDiagnosis({
               role="group"
               aria-label="Historie nachrechnen"
             >
-              {REPLAY_OPTIONS.map((option) => (
+              {/* Start nur, wenn nichts läuft und nichts pausiert ist: Ein
+                  pausierter Lauf wird fortgesetzt, nicht neu angefangen —
+                  sonst begänne die Rechnung wieder bei Tag 1. */}
+              {!replayRunning &&
+                !replayPaused &&
+                REPLAY_OPTIONS.map((option) => (
+                  <button
+                    key={option.fromDate}
+                    type="button"
+                    className="secondary-action"
+                    disabled={
+                      jobsEnabled !== true ||
+                      replayPending !== null ||
+                      replayControlPending !== null
+                    }
+                    onClick={() => void startReplay(option.fromDate)}
+                  >
+                    {replayPending === option.fromDate ? "Startet …" : option.label}
+                  </button>
+                ))}
+              {replayRunning && (
                 <button
-                  key={option.fromDate}
                   type="button"
                   className="secondary-action"
                   disabled={
                     jobsEnabled !== true ||
-                    replayPending !== null ||
-                    activeJobEntry?.key === "replay"
+                    replayControlPending !== null ||
+                    replayPausing
                   }
-                  onClick={() => void startReplay(option.fromDate)}
+                  onClick={() => void controlReplay("pause")}
                 >
-                  {replayPending === option.fromDate ? "Startet …" : option.label}
+                  {replayPausing
+                    ? "Pausiert nach aktuellem Schritt…"
+                    : replayControlPending === "pause"
+                      ? "Pause wird angefordert …"
+                      : "Pause"}
                 </button>
-              ))}
+              )}
+              {replayPaused && (
+                <button
+                  type="button"
+                  className="secondary-action lab-replay-primary"
+                  disabled={jobsEnabled !== true || replayControlPending !== null}
+                  onClick={() => void controlReplay("resume")}
+                >
+                  {replayControlPending === "resume" ? "Setzt fort …" : "Fortsetzen"}
+                </button>
+              )}
             </div>
+            {replayPaused && (
+              <p
+                className="muted-line"
+                role="status"
+                style={{ marginTop: 4, fontSize: "11px" }}
+              >
+                {replayPausedText}
+                {" — der Stand bleibt nach dem Neuladen erhalten."}
+              </p>
+            )}
             {replayNote && (
               <p className="muted-line" role="status" style={{ marginTop: 4, fontSize: "11px" }}>
                 {replayNote}
@@ -599,6 +723,23 @@ export function LabDiagnosis({
     </M3Card>
 
     <M3Card eyebrow="Laufprotokoll" title="Replay-Protokoll">
+      {replayPaused && activeJobEntry?.key !== "replay" && (
+        <div className="job-row" aria-live="polite">
+          <div className="job-row-head">
+            <div>
+              <strong>Replay pausiert</strong>
+              <small className="muted-line">{replayPausedText}</small>
+            </div>
+            <M3Chip tone="wait">Pausiert</M3Chip>
+          </div>
+          <div className="job-progress-wrap">
+            <div className="m3-progress-track" role="progressbar" aria-label="Replay-Protokoll Fortschritt" aria-valuenow={Math.round(rawJobPct(replayJob))} aria-valuemin={0} aria-valuemax={100}>
+              <span className="m3-progress-bar m3-progress-wait" style={{ width: `${Math.round(rawJobPct(replayJob))}%` }} />
+            </div>
+          </div>
+          {activeReplayLogs.length > 0 && <pre className="job-log-view">{activeReplayLogs.slice(-20).join("\n")}</pre>}
+        </div>
+      )}
       {activeJobEntry?.key === "replay" && (
         <div className="job-row" aria-live="polite">
           <div className="job-row-head">
@@ -608,7 +749,9 @@ export function LabDiagnosis({
                 {replayJob?.from_date ? `ab ${dateLabel(`${replayJob.from_date}T12:00:00Z`)}` : activeJobStep(replayJob)}
               </small>
             </div>
-            <M3Chip tone="wait">Läuft · {percentLabel(activeRealPct, 0)}</M3Chip>
+            <M3Chip tone="wait">
+              {replayPausing ? "Pausiert nach aktuellem Schritt…" : `Läuft · ${percentLabel(activeRealPct, 0)}`}
+            </M3Chip>
           </div>
           <div className="job-progress-wrap">
             <div className="lab-job-progress-head"><span>{activeJobStep(replayJob)}</span><span className="numeric">{percentLabel(activeRealPct, 0)}</span></div>
