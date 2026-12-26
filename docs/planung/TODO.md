@@ -1,6 +1,6 @@
 # Notwendige nächste Schritte
 
-> Stand: 25.12.2026 · App-Version 0.92.4
+> Stand: 26.12.2026 · App-Version 0.92.4
 
 ## Inhaltsverzeichnis
 
@@ -44,10 +44,13 @@ Betriebsnachweise, die nur Zeit oder Feldmessung brauchen, stehen in
   Preisanstieg um 00:00 Uhr von der 12-Uhr-Regel ausgenommen ist.
 - [ ] Quelle und Ergebnis in `REGIME.md` festhalten und die im Betrieb
   verwendeten `TANKAPP_REGIMES` mit dem bestätigten Stand abgleichen.
-- [ ] Rabatt vom 01.10.2026 (Bundestag/Bundesrat laut Presse beschlossen, noch
-  kein amtlicher Beleg im Repo): nach der Kante prüfen, ob die Stationspreise
-  den Schritt zeigen, und erst dann den Eintrag auf `in_force` setzen. Bis dahin
-  warnt die GUI nur (`regime_notice`, [BETRIEB](../betrieb/BETRIEB.md)).
+- [ ] Rabatt vom 01.10.2026: Eintrag steht seit 26.12.2026 auf `in_force`
+  (Betreiberbestätigung; Bundestag/Bundesrat laut Presse vom 25.09.2026
+  beschlossen) — `regime_ref` folgt der Kante, die Angleichung trägt
+  `proof=status` und misst den Betrag aus den Preisen. Offen bleibt der
+  amtliche Beleg im Repo (erster Punkt oben) und die Prüfung, ob die
+  Stationspreise den Schritt wie angekündigt zeigen (`regime_check.py`);
+  das Rabattende zum 01.01.2027 bleibt `announced`.
 
 **Abnahme:** Bestätigte Regeln sind von bloßen Szenarien getrennt; ungeklärte
 Termine werden nicht als geltendes Recht oder feste Entwicklungsfrist

@@ -1082,7 +1082,11 @@ def test_new_year_edge_never_resets_the_cohort():
         ]
         for day in ((2026, 12, 23), (2027, 1, 1), (2027, 1, 5), (2027, 2, 1))
     }
-    assert refs == {"2026-07-01T00:00"}
+    # Die 01.10.2026-Kante ist seit der Betreiberbestätigung vom 26.12.2026
+    # in_force und damit der Regime-Bezug; das nur angekündigte
+    # Rabattende zum 01.01.2027 verschiebt ihn nicht (Szenario bleibt offen,
+    # Zählung läuft weiter).
+    assert refs == {"2026-10-01T00:00"}
 
 
 def test_alignment_waits_for_two_complete_days():

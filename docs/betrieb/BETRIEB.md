@@ -543,7 +543,7 @@ ausgeschlossen (`metrics_break_free` zeigt den Rest). Details:
 
 | Variable | Wirkung |
 |---|---|
-| `TANKAPP_REGIMES` | **leer/nicht gesetzt:** die vier bekannten Termine aus `app/regimes.py::DEFAULT_REGIMES` (01.05.2026 −17, 01.07.2026 +17, 01.10.2026 −17 angekündigt, 01.01.2027 +17 angekündigt; alle Sorten). **`0`/`off`/`none`:** kein Kalender (Gegenmessung ohne Marker). **JSON-Liste** `[{"announced_local": "2026-10-01T00:00", "kind": "tax_step", "fuel": null, "announced_value": -17.0, "status": "announced", "source": "…"}]` oder **Pfad einer `.json`-Datei** mit einer solchen Liste: genau diese Einträge — die nächste Maßnahme ist ein Eintrag, kein Code-Fassen. Ein bloßer ISO-String je Eintrag ist die Kurzform (`tax_step`, alle Sorten). |
+| `TANKAPP_REGIMES` | **leer/nicht gesetzt:** die vier bekannten Termine aus `app/regimes.py::DEFAULT_REGIMES` (01.05.2026 −17, 01.07.2026 +17, 01.10.2026 −17 in_force (Betreiberbestätigung 26.12.2026), 01.01.2027 +17 angekündigt; alle Sorten). **`0`/`off`/`none`:** kein Kalender (Gegenmessung ohne Marker). **JSON-Liste** `[{"announced_local": "2026-10-01T00:00", "kind": "tax_step", "fuel": null, "announced_value": -17.0, "status": "announced", "source": "…"}]` oder **Pfad einer `.json`-Datei** mit einer solchen Liste: genau diese Einträge — die nächste Maßnahme ist ein Eintrag, kein Code-Fassen. Ein bloßer ISO-String je Eintrag ist die Kurzform (`tax_step`, alle Sorten). |
 
 Erlaubte Werte: `kind` ∈ `tax_step`/`price_cap`, `fuel` ∈ `E5`/`E10`/`DIESEL`
 oder `null` (alle), `status` ∈ `announced`/`detected`/`in_force`/`unknown`,
@@ -639,7 +639,7 @@ dazu `ar_shrink_events`, `pit` und `pava_pool_stats`.
    {"regimes": [
      {"announced_local": "2026-05-01T00:00", "kind": "tax_step", "fuel": null, "announced_value": -17.0, "status": "in_force", "source": "Mai-Juni-Rabatt 2026, Start (Archiv)"},
      {"announced_local": "2026-07-01T00:00", "kind": "tax_step", "fuel": null, "announced_value": 17.0,  "status": "in_force", "source": "Mai-Juni-Rabatt 2026, Ende (Archiv)"},
-     {"announced_local": "2026-10-01T00:00", "kind": "tax_step", "fuel": null, "announced_value": -17.0, "status": "announced", "source": "Koalitionseinigung 19.09.2026"},
+     {"announced_local": "2026-10-01T00:00", "kind": "tax_step", "fuel": null, "announced_value": -17.0, "status": "in_force", "source": "Koalitionseinigung 19.09.2026, vom Betreiber bestätigt"},
      {"announced_local": "2027-01-01T00:00", "kind": "tax_step", "fuel": null, "announced_value": 17.0,  "status": "announced", "source": "Rabatt-Ende 31.12.2026"}
    ]}
    ```

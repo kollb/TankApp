@@ -44,10 +44,12 @@ import json
 import os
 from pathlib import Path
 
-# Bekannte Termine (Stand 19.09.2026, Befund Teil 5). Beträge sind die
-# **angekündigten** Größen in ct/L brutto, Vorzeichen = Richtung der Kante;
-# sie sind Prior, nicht Wahrheit (§5.3.2: die Durchgabe je Sorte ist offen,
-# R2 schätzt Kante und Betrag aus den Daten). Sorte None = alle Sorten.
+# Bekannte Termine (Stand 26.12.2026, Befund Teil 5; die Kante vom
+# 01.10.2026 hat der Betreiber am 26.12.2026 als ``in_force`` bestätigt,
+# A14). Beträge sind die **angekündigten** Größen in ct/L brutto, Vorzeichen
+# = Richtung der Kante; sie sind Prior, nicht Wahrheit (§5.3.2: die
+# Durchgabe je Sorte ist offen, R2 schätzt Kante und Betrag aus den Daten).
+# Sorte None = alle Sorten.
 DEFAULT_REGIMES: tuple[dict, ...] = (
     {
         "announced_local": "2026-05-01T00:00",
@@ -76,12 +78,15 @@ DEFAULT_REGIMES: tuple[dict, ...] = (
         "kind": "tax_step",
         "fuel": None,
         "announced_value": -17.0,
-        "status": "announced",
+        "status": "in_force",
         "source": (
             "Einigung der Koalition, Meldung 19.09.2026: Tankrabatt −17 ct/L "
             "(14 ct Energiesteuer + 3 ct USt-Effekt), befristet bis 31.12.2026; "
             "laut Presse (25.09.2026) von Bundestag und Bundesrat beschlossen — "
-            "Status bleibt „announced“, bis der Betreiber die Kante bestätigt (A14)"
+            "vom Betreiber am 26.12.2026 als in_force bestätigt (A14). "
+            "Der Schritt wird je Station aus den Preisen gemessen "
+            "(Angleichung mit proof=status), nie aus dem angekündigten "
+            "Betrag übernommen."
         ),
     },
     {
