@@ -1,6 +1,6 @@
 # Notwendige nächste Schritte
 
-> Stand: 25.12.2026 · App-Version 0.92.3
+> Stand: 25.12.2026 · App-Version 0.92.4
 
 ## Inhaltsverzeichnis
 
@@ -163,6 +163,22 @@ Die drei untersuchten Stationen sind Diagnose, kein Sonderfall.
   Drift-Untergrenze) und ob Bias/Brier für `wait` und `refuel_now` getrennt in
   dieselbe Richtung zeigen. `raw_eur = 0` bei aktivem Floor 0,004 EUR ist ein
   Prüfhinweis, kein Beweis.
+  *Zwischenstand 0.92.4 (synthetischer Steuerschritt, 54 Fälle, Diagnose — kein
+  Abnahmebeleg):* Nach dem Cache-Fix trennt die Ablation den Baustein.
+  `no_level_offsets` senkt den Brier von 0,0313 auf **0,0001**, `no_level_anchor`
+  auf 0,0290, `no_block_residuals`/`no_adaptive_drift`/`no_drift_floor` ändern
+  nichts (0,0311/0,0313). Der 0,99er-Wait-Block (n=18) fällt von 0,9900 auf
+  0,9579. Mit bestätigter Kante (`status: "in_force"` statt „angekündigt")
+  gehen `wait`-Bias −6,64 → **+0,36 pp** und Brier 0,0313 → **0,0011**.
+  Mechanismus, an einer Station gemessen: Der Niveau-Bruch steckt doppelt — im
+  gemessenen Anker (Punktpfad, richtig) und in den gezogenen Tagesoffsets
+  (Verteilung, falsch); die Pfad-Minima lagen q10 6,4 ct unter dem Punktpfad.
+- [ ] Baustein-Fix entscheiden: `_remove_level_steps` um einen Rampe-Zweig
+  erweitern (mehrtägige Weitergabe als Stufe), gemessen Brier 0,0089 und
+  `wait`-Bias −0,96 pp — verletzt aber die A11-Kopplungszusage
+  (`spread_new <= spread_old * 1.05`, +7 %). Erst die Grenze klären
+  (A11-Vertrag anpassen **oder** Offset-Zaun/Zentrierung neu justieren), dann
+  fixen; ohne diese Entscheidung nicht einbauen.
 - [ ] Holdout **vor** der Parameterwahl festlegen: spätere Fenster, mehr
   Stationen, keine überlappenden Fenster auf beiden Seiten des Schnitts;
   Kriterien und tolerierte Verschlechterung je Aktion vorher notieren.

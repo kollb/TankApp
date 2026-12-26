@@ -158,9 +158,12 @@ def align_regime_levels(
     Kantentag blendet die Angleichung aus: Er trägt oft beide Niveaus und
     ginge sonst als Tag mit Sprung in die Ziehungen ein.
 
-    Belegt ist eine Kante durch ihren Status (``CONFIRMED_STATUSES``) oder
-    durch die Preise selbst (``REGIME_ALIGN_PROOF_SHARE``). Die Kohorte der
-    Freigabe hängt davon nicht ab (``app/gate_context.py``).
+    Belegt ist eine Kante durch ihren Status (``CONFIRMED_STATUSES``) **oder**
+    durch die Preise selbst (``REGIME_ALIGN_PROOF_SHARE``). Eine angekündigte
+    Kante mit bloßer Teil-Weitergabe bleibt unangeglichen: Ob der Bruch
+    geltendes Recht ist, entscheidet der Kalender (``status``), nicht die
+    Messung. ``proof`` im Ergebnis nennt den tragenden Grund.
+    Die Kohorte der Freigabe hängt davon nicht ab (``app/gate_context.py``).
 
     Es zählen nur Preise vor ``origin``. Rückgabe: angeglichene Reihe und je
     Kante im Fenster ein Eintrag; ``aligned`` ist ``False``, solange zu wenige
@@ -215,9 +218,11 @@ def align_regime_levels(
         entry = {
             "announced_local": item["announced_local"],
             "at_utc": at.isoformat(),
+            "status": item.get("status"),
             "confirmed": confirmed,
             "aligned": False,
             "stable": False,
+            "proof": None,
             "step_eur": None,
             "days_before": int(day[before].nunique()),
             "days_after": int(day[after].nunique()),
@@ -232,6 +237,15 @@ def align_regime_levels(
         entry["step_eur"] = round(step, 5)
         share = step / announced if announced != 0 else 0.0
         proven = share > 0 if expired else share >= REGIME_ALIGN_PROOF_SHARE
+        # ``proof`` hält fest, **warum** eine Kante angeglichen wurde:
+        # Status (bestätigt) oder Preisbeleg mit der vollen Belegquote. Eine
+        # angekündigte Kante mit Teil-Weitergabe bleibt bewusst unangeglichen
+        # (tests/test_release_deadlock.py) — ihre Wirkung hängt am Kalender:
+        # Ist die Kante geltendes Recht, trägt sie ``status: in_force``.
+        if confirmed:
+            entry["proof"] = "status"
+        elif proven:
+            entry["proof"] = "share"
         if not (confirmed or proven):
             continue
         out = out.where(out.index >= at, out + step)

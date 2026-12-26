@@ -4104,6 +4104,13 @@ def predict(
         diagnostics["level_stages"]["q50_final"] = np.array(
             quantiles[:, q50_idx], dtype=float, copy=True
         )
+        # Die Kennzahlen gelten in zwei Bezügen, weil der erste allein
+        # irreführt: Über **alle** Rasterpunkte liegt ``null_fill_share`` bei
+        # 1,0 und ``effective_draws`` bei 0, sobald Nacht-/Schließzeiten im
+        # Index stehen — dort gibt es keine Beobachtung und damit auch keine
+        # Aussage (``supported`` ist dort schon False). Für die Kalibrierung
+        # zählt der zweite Bezug: die **freigegebenen** Zeitpunkte.
+        released = np.asarray(supported, dtype=bool)
         diagnostics["missingness"] = {
             "policy": (missingness_policy or MISSINGNESS_POLICY_DEFAULT)
             .strip()
@@ -4113,6 +4120,25 @@ def predict(
                 int(effective_draws.min()) if len(index) else int(cfg.bootstrap_samples)
             ),
             "release_ok_all": bool(release_ok.all()),
+            "slots_total": int(len(index)),
+            "slots_released": int(released.sum()),
+            "released_null_fill_share_max": (
+                float(null_fill_share[released].max()) if released.any() else None
+            ),
+            "released_effective_draws_min": (
+                int(effective_draws[released].min())
+                if released.any()
+                else int(cfg.bootstrap_samples)
+            ),
+            "released_below_threshold_n": int((~release_ok[released]).sum()),
+            # Freigegebene Punkte ohne eine einzige echte Ziehung: Sie tragen
+            # nur die 0-Füllung und damit den Punktpfad als Scheinverteilung
+            # (Schärfe 0 bei voller Sicherheit). Die Stützmenge der
+            # Blockstütze (``counts >= min_slot_days``) sagt dazu nichts: Sie
+            # zählt finite Zellen der **Trainingsblöcke**, nicht die
+            # tatsächlich gezogenen. Bleibt als Evidenz im Bericht, weil die
+            # Freigabe-Regel bewusst Sache der Policy ist.
+            "released_without_evidence_n": int((effective_draws[released] == 0).sum()),
         }
         # Phase 2 / Abnahmeprotokoll: die **finale** Pipeline wird nach der
         # nicht-steigenden Projektion und der Kalibrierung geprüft, nicht
