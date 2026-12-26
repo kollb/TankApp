@@ -5,7 +5,7 @@ warten? Hier oder woanders? Heute oder später?** Preisbeobachtung und Modellpro
 Beleg-/Wallet-Bilanz ist kein Produktbereich mehr; bestehende Feedback- und
 Prognose-Lernprotokolle bleiben davon unberührt.
 
-> Stand: 26.12.2026 · App-Version **0.93.0**
+> Stand: 26.12.2026 · App-Version **0.93.1**
 > [Dokumentation](docs/README.md) · [Offene Aufgaben](docs/planung/TODO.md) ·
 > [Release-Historie](docs/releases/CHANGELOG.md) · [Mitwirken](CONTRIBUTING.md)
 

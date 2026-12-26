@@ -1,5 +1,6 @@
 """One-command NAS start/update. Secrets are bind-mounted read-only, not image/env content."""
 
+import ast
 import datetime as dt
 import json
 import os
@@ -146,6 +147,41 @@ def _version_block(payload: object) -> dict:
     return {}
 
 
+def _checkout_version(root: Path | None = None) -> str:
+    """Frische App-Version aus dem Checkout auf Platte (`app/version.py`).
+
+    `VERSION` oben wird beim Import einmalig gelesen. `nas-update`
+    pullt dagegen im selben Prozess per Fast-Forward neue Dateien auf
+    die Platte und startet danach `up` — die importierte Konstante
+    zeigt dann noch auf den Stand *vor* dem Pull, während das neu
+    gebaute Image (Build-Kontext = Checkout) schon die neue Version
+    meldet. Der Health-Nachweis vergliche also das neue Image mit
+    einem veralteten Speicherwert und bräche falsch ab. Deshalb wird
+    die Versionsangabe hier ohne Import frisch aus der Datei gelesen
+    (einfache Literal-Zuweisung per AST; es wird nichts ausgeführt).
+    Fehlt die Datei oder ist sie nicht als Literal lesbar (z. B.
+    Tarball-Deploy ohne `app/version.py`), gilt die importierte
+    Konstante als Rückfall.
+    """
+    path = (ROOT if root is None else root) / "app" / "version.py"
+    try:
+        tree = ast.parse(path.read_text(encoding="utf-8"))
+    except (OSError, SyntaxError, UnicodeDecodeError):
+        return VERSION
+    for node in tree.body:
+        if not (
+            isinstance(node, ast.Assign)
+            and any(
+                isinstance(target, ast.Name) and target.id == "VERSION"
+                for target in node.targets
+            )
+        ):
+            continue
+        if isinstance(node.value, ast.Constant) and isinstance(node.value.value, str):
+            return node.value.value
+    return VERSION
+
+
 def _wait_for_health(
     port: int,
     *,
@@ -193,8 +229,12 @@ def _wait_for_health(
             if expect_version and seen_version and seen_version != expect_version:
                 raise ValueError(
                     f"Health-Nachweis: Läuft eine andere Version ({seen_version}) "
-                    f"als der Checkout ({expect_version}) — Image nicht neu gebaut "
-                    "oder alter Container noch aktiv. Logs: "
+                    f"als erwartet ({expect_version}) — das Image meldet "
+                    f"{seen_version}, erwartet wird {expect_version} (Stand "
+                    "des Checkouts). Möglichkeiten: Image nicht neu gebaut, "
+                    "alter Container noch aktiv — oder dieser Prozess kennt "
+                    "noch den alten Stand (z. B. `nas-update` vor dem Pull "
+                    "gestartet). Logs: "
                     "`docker ps --filter name=tankapp-web`, dann "
                     "`docker logs <container> --tail 80`."
                 )
@@ -297,10 +337,23 @@ def update(args):
         print(f"Stand bereits aktuell (Commit {after}); stelle Dienst sicher neu …")
     else:
         print(f"Stand aktualisiert: {before} → {after}. Baue und starte …")
-    return up(args)
+    # Die importierte `VERSION`-Konstante stammt vom Prozessstart — also
+    # von *vor* dem Pull. Nach dem Fast-Forward steht die neue Version
+    # nur auf Platte (und im neu gebauten Image). Deshalb hier frisch
+    # lesen und explizit an `up` durchreichen, statt dort die
+    # Modulkonstante zu benutzen.
+    return up(args, expect_version=_checkout_version())
 
 
-def up(args):
+def up(args, expect_version=None):
+    """Baut/startet den App-Dienst und weist ihn per Health-Abruf nach.
+
+    `expect_version` ist die für den Health-Nachweis erwartete App-Version.
+    Ohne Angabe wird sie frisch aus dem Checkout gelesen
+    (`_checkout_version`) — nicht aus der beim Import gelesenen
+    `VERSION`-Konstante, die in einem `nas-update`-Prozess nach dem
+    Pull noch den alten Stand kennt.
+    """
     state_path = ROOT / "data/nas-settings.json"
     try:
         previous = _robust_json_load(state_path)
@@ -562,10 +615,16 @@ def up(args):
     # Commit zum Checkout passen, gilt das Deploy als erfolgreich. Die
     # Einstellungen sind oben schon gespeichert, damit ein Retry mit
     # denselben Pfaden startet — aber der Befehl meldet klaren Fehler,
-    # statt einen toten Stand als Erfolg zu verkaufen.
-    _wait_for_health(port, expect_version=VERSION, expect_commit=build_commit)
+    # statt einen toten Stand als Erfolg zu verkaufen. Erwartete
+    # Version: durchgereicht von `update` (frisch nach dem Pull) oder
+    # hier frisch vom Checkout gelesen — nie die beim Import gelesene
+    # Modulkonstante, die nach einem Pull noch den alten Stand kennt.
+    if expect_version is None:
+        expect_version = _checkout_version()
+    _wait_for_health(port, expect_version=expect_version, expect_commit=build_commit)
     print(
-        f"Health-Nachweis OK: Version {VERSION}, Commit {build_commit or 'unbekannt'}."
+        f"Health-Nachweis OK: Version {expect_version}, "
+        f"Commit {build_commit or 'unbekannt'}."
     )
     print(f"TankApp gestartet: http://<NAS-Adresse>:{port}")
     print(
