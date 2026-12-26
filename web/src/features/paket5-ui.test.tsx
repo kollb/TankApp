@@ -572,7 +572,7 @@ describe("Paket 1–5 M3 UI & Payload-Verträge", () => {
     });
 
     const health: HealthResponse = {
-      version: "0.93.0",
+      version: "0.93.1",
       station_count: 2,
       collector: { available: true },
       models: { count: 2 },

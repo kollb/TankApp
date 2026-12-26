@@ -4,6 +4,42 @@ Alle nennenswerten Änderungen ab jetzt. Format lose an
 [Keep a Changelog](https://keepachangelog.com/de/1.1.0/) angelehnt;
 Version folgt [Semantic Versioning](https://semver.org/lang/de/).
 
+## [0.93.1] – 2026-12-26
+
+**NAS-Update meldet nach dem Pull keinen falschen Versionsfehler mehr**
+
+- **Ursache: veralteter Prozesswert.** `nas-update` (`app/nas.py`)
+  importiert `VERSION` einmal beim Prozessstart, pullt dann im selben
+  Prozess per Fast-Forward und startet `up`. Das neu gebaute Image
+  meldete folgerichtig die neue Version, der Health-Nachweis verglich
+  sie aber mit der importierten Konstante vom *alten* Stand und brach
+  mit „Läuft eine andere Version … als der Checkout“ ab — falsch
+  herum: alt war der Prozess, nicht der Checkout. Das Deployment
+  selbst (Image gebaut, Container gestartet, Einstellungen vorher
+  gespeichert) war durchgelaufen; nur der Nachweis meldete Rot.
+  Der Commit wurde dagegen schon immer live per `git rev-parse`
+  geholt und war frisch.
+- **Fix: Version frisch von Platte, explizit durchgereicht.**
+  `update` liest die Version nach dem Pull aus `app/version.py` im
+  Checkout (AST-Literal, ohne Import/Reload-Nebeneffekte) und gibt
+  sie als `expect_version` an `up` weiter. Auch `up` selbst liest
+  ohne Angabe frisch vom Checkout statt der Import-Konstante —
+  Rückfall auf die Konstante nur, wenn die Datei fehlt/unlesbar ist
+  (Tarball-Deploy). Die Erfolgsmeldung zeigt denselben Wert wie die
+  Prüfung.
+- **Fehlermeldung nennt beide Richtungen.** Sie weist jetzt aus,
+  welche Version das Image meldet und welche erwartet wird, und
+  zählt neben „Image nicht neu gebaut / alter Container“ auch den
+  veralteten Prozess als Möglichkeit auf, statt den Checkout
+  pauschal als alt zu behaupten.
+- **Tests.** `tests/test_nas_update.py`: Pull-Wechsel der Version
+  auf Platte wird an `up` durchgereicht und besteht den
+  Health-Nachweis gegen die neue Version; `_checkout_version` liest
+  von Platte (inkl. Rückfall); Fehlermeldung nennt beide Versionen
+  und die Prozess-Richtung. `tests/test_app_jobs.py`: echtes `up`
+  nutzt frische Checkout-Version statt gestubbter alter Import-
+  Konstante und respektiert ein explizites `expect_version`.
+
 ## [0.93.0] – 2026-12-26
 
 **„Historie nachrechnen“ lässt sich pausieren und fortsetzen (A21-B5.5)**

@@ -413,6 +413,49 @@ def test_nas_container_rejects_host_localhost_url(model_setup, monkeypatch, tmp_
         )
 
 
+def test_nas_up_health_proof_uses_fresh_checkout_version(
+    model_setup, monkeypatch, tmp_path
+):
+    """Regression (0.93.1): `up` vergleicht nicht mit der Import-Konstante.
+
+    In einem `nas-update`-Prozess kennt `nas.VERSION` nach dem Pull
+    noch den alten Stand; das Image meldet schon den neuen. Ohne
+    Angabe muss `up` frisch vom Checkout lesen, ein explizites
+    `expect_version` (von `update` durchgereicht) gewinnt.
+    """
+    import app.nas as nas
+
+    monkeypatch.setattr(nas, "ROOT", tmp_path)
+    monkeypatch.setattr(nas, "VERSION", "1.0.0")  # alt, wie vor dem Pull importiert
+    version_file = tmp_path / "app" / "version.py"
+    version_file.parent.mkdir(parents=True)
+    version_file.write_text('VERSION = "2.0.0"\n')
+    health_calls = []
+
+    def fake_health(*args, **kwargs):
+        health_calls.append((args, kwargs))
+        return {}
+
+    monkeypatch.setattr(nas, "_wait_for_health", fake_health)
+    monkeypatch.setattr("tankapp.netrc_args", lambda *a: [])
+    monkeypatch.setattr(
+        nas.subprocess,
+        "run",
+        lambda cmd, **kw: subprocess.CompletedProcess(cmd, 0),
+    )
+    args = argparse.Namespace(
+        polling=model_setup.polling,
+        influx_env=model_setup.influx_env,
+        archive_dir=model_setup.archive,
+        runtime_dir=model_setup.runtime,
+    )
+    assert nas.up(args) == 0
+    assert health_calls[-1][1]["expect_version"] == "2.0.0"
+
+    assert nas.up(args, expect_version="3.0.0") == 0
+    assert health_calls[-1][1]["expect_version"] == "3.0.0"
+
+
 @pytest.mark.parametrize("failure", [PermissionError("private-path"), 1])
 def test_scheduler_retries_failed_starts_and_exposes_safe_status(
     tmp_path, monkeypatch, failure
