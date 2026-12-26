@@ -1003,6 +1003,12 @@ def test_resume_after_a_pause_before_the_first_day_runs_the_whole_window(
         calls.append(day)
         return _fold(origin, evidence=_evidence(day, b5.CTX), calibration_note="raw")
 
+    # Der Faden ruft ``run_replay_job`` ohne ``settings_factory`` auf. Auf einer
+    # Maschine mit genug Kernen nimmt der Job dann den Prozess-Pool — und ein
+    # Kindprozess importiert ``run_fold`` frisch, sieht also die Attrappe nicht.
+    # Der Test prüft die Pause-/Resume-Verdrahtung, nicht den Pool (der hat
+    # eigene Tests), deshalb hier fest der serielle Pfad.
+    monkeypatch.setenv("TANKAPP_REPLAY_WORKERS", "1")
     monkeypatch.setattr(replay_job, "run_fold", fake_fold, raising=False)
     # Der Faden ruft ``run_replay_job`` ohne Datensatz auf: Export und
     # Fold-Settings kommen hier aus der Attrappe statt aus Influx/Config.
