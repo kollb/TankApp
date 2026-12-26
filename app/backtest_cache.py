@@ -77,7 +77,12 @@ from typing import Any
 # Abnahme verlangt mindestens 90 % Abdeckung.
 # Schema 12: Konstante Trainingspreise ohne künstliche Streuung und
 # Mittagsdiagnose mit Polling-Toleranz.
-CACHE_SCHEMA_VERSION = 12
+# Schema 13 (0.92.5, B56): Rampenbereinigte Tagesniveau-Offsets an
+# deklarierten Steuerkanten ändern die Pfade,
+# ohne dass Kern, Config oder Fingerabdruck-Spalten anders wären —
+# ein Schema-12-Bericht gehört zu einem anderen Verteilungsvertrag
+# und wird deshalb verfehlt (keine alten Cache-Artefakte).
+CACHE_SCHEMA_VERSION = 13
 
 # Dieselben Spalten gehen als schlanke initargs in den Modell-Pool. Sie sind
 # vollständig für fit() + run_backtest(); die übrigen PriceSeries-Spalten sind

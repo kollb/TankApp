@@ -17,7 +17,17 @@ import pandas as pd
 from .config import Config
 from .data import PriceSeries
 from .holidays import holiday_flags
-from .regimes import align_regime_levels, align_training
+from .regimes import (
+    REGIME_ALIGN_MIN_DAYS,
+    REGIME_ALIGN_PROOF_SHARE,
+    REGIME_ALIGN_WINDOW_DAYS,
+    REGIME_STEP_MAX_DAYS,
+    REGIME_STABLE_DAYS,
+    REGIME_STABLE_RANGE_EUR,
+    align_regime_levels,
+    align_training,
+    regime_breaks_utc,
+)
 from .storage import json_safe
 
 QUANTILES = (0.025, 0.10, 0.50, 0.90, 0.975)
@@ -255,6 +265,26 @@ ADAPTIVE_LEVEL_OFFSET_FENCE_EUR = 0.09
 # Tagesunsicherheit und gehört ins Band. Eine Stufe muss deshalb zusätzlich
 # (a) ein Vielfaches der gewöhnlichen Tag-zu-Tag-Änderung dieser Reihe sein
 # und (b) zum größten Teil binnen zwei Tagen entstehen.
+#
+# B56 (0.92.5): Eine **mehrtägige Weitergabe** an einer deklarierten
+# Steuerkante (Rampe statt Sprung) erfüllte (b) nie — der gemessene Anker
+# (Punktpfad) trug den neuen Stand schon, die gezogenen Tagesoffsets
+# zählten denselben Bruch ein zweites Mal (angekündigte Teil-Weitergabe
+# wird auf Preisebene bewusst nicht angeglichen, A14). Der Rampen-Zweig
+# (``_calendar_ramp_levels``) gleicht deshalb **nur an deklarierten
+# Kanten** (``Config.regimes`` mit Kalendertagen aus dem Fit) und nur mit
+# dem dort gemessenen Schritt an — eine Rampe ohne Kante bleibt, wie
+# bisher, ehrliche Wanderungsunsicherheit im Band (A11-Kopplung und
+# Wanderungsfälle bleiben bitgleich).
+#
+# Die Methodenbezeichnung bleibt bewusst ``step_adjusted``: Sie ist Teil
+# der Gate-Kohortenkennung (``model_contract_id``) und der Replay-
+# Fallauswahl. Ein Wechsel der Kennung machte gespeicherte Fälle einer
+# anderen Verteilung unsichtbar *und* bräche den gepaarten Vorher/Nachher-
+# Nachweis (``--pair`` verlangt dieselbe Kohorte in beiden Bäumen). Die
+# Invalidierung alter Ergebnisse trägt stattdessen der Backtest-Cache
+# (Schema 13, ``app/backtest_cache.py``) und die Code-Hashes im Replay-
+# Schlüssel (``plan_key``) — dort ändert sich mit dem Baum ohnehin alles.
 LEVEL_STEP_THRESHOLD_EUR = 0.05
 LEVEL_STEP_NOISE_MULTIPLE = 5.0
 LEVEL_STEP_SUDDEN_SHARE = 0.7
@@ -623,8 +653,148 @@ def _remove_level_steps(levels: np.ndarray) -> np.ndarray:
     return out
 
 
+def _ramp_settled_start(
+    levels: np.ndarray, after_idx: list[int], before_med: float, announced_eur: float
+) -> int | None:
+    """Erster Tag, ab dem der Schritt an einer Kante steht (Rampe, B56).
+
+    Spiegel von ``engine.regimes._settled_since`` auf Tagesniveaus: drei
+    aufeinanderfolgende verfügbare Tage, deren Schritte um höchstens
+    ``REGIME_STABLE_RANGE_EUR`` auseinanderliegen und deren Median — bei
+    genanntem Betrag — mindestens ``REGIME_ALIGN_PROOF_SHARE`` des
+    angekündigten Schritts zeigt. ``None``, solange der Schritt läuft.
+    """
+    for pos in range(len(after_idx) - REGIME_STABLE_DAYS + 1):
+        run_idx = after_idx[pos : pos + REGIME_STABLE_DAYS]
+        run = levels[run_idx]
+        visible = (
+            announced_eur == 0
+            or float(np.median(run) - before_med) / announced_eur
+            >= REGIME_ALIGN_PROOF_SHARE
+        )
+        if visible and float(run.max() - run.min()) <= REGIME_STABLE_RANGE_EUR + 1e-9:
+            return int(run_idx[0])
+    return None
+
+
+def _calendar_ramp_levels(
+    day_level: np.ndarray,
+    day_dates,
+    cfg: Config | None,
+    fuel: str | None,
+) -> np.ndarray:
+    """Tagesniveaus an deklarierten Steuerkanten rampenbereinigt (B56).
+
+    Eine mehrtägig weitergegebene Steuer (Rampe) steht in den
+    Tagesniveaus, obwohl der gemessene Anker den neuen Stand längst
+    trägt: Ohne diesen Zweig zählten die gezogenen Offsets denselben
+    Bruch ein zweites Mal. Angeglichen wird **nur an deklarierten
+    Kanten** (``cfg.regimes``, Steuerkanten dieser Sorte) und nur um den
+    **gemessenen** Schritt — dieselbe Messlogik wie
+    ``engine.regimes.align_regime_levels`` (Fenster, Stillstand, Frist),
+    auf Tagesniveaus statt auf Stundenmedianen:
+
+    * Tage **vor** der Kante werden um den gemessenen Schritt auf das
+      neue Niveau gehoben (ihre Tagesschwankung bleibt erhalten),
+    * Rampentage von der Kante bis zum stehenden Schritt fallen auf das
+      neue Niveau (``before_med + step``) — wie die rampenweise
+      Angleichung auf Preisebene, nur ist das Tagesniveau selbst die
+      Größe, die hier angeglichen wird,
+    * der Kantentag gehört zur Rampe (er trägt oft beide Niveaus).
+
+    Grenzen, bewusst wie auf Preisebene: Braucht es weniger als
+    ``REGIME_ALIGN_MIN_DAYS`` volle Tage vor oder nach der Kante, bleibt
+    alles unverändert (die Kante ist zu jung, um sie von einem
+    Ausreißer zu trennen). Ein Schritt gegen die Ankündigung (falsches
+    Vorzeichen) und ein Betrag unter ``LEVEL_STEP_THRESHOLD_EUR`` werden
+    nicht angeglichen. Steht der Schritt binnen eines Tages nach der
+    Kante, ist das ein harter Sprung: Der generische
+    ``_remove_level_steps``-Pfad behandelt ihn bitgleich wie bisher,
+    dieser Zweig greift erst ab zwei Rampentagen.
+
+    Ohne ``day_dates`` (reine Einheitenaufrufe) oder ohne deklarierte
+    Kante ist die Rückgabe bitgleich zur Eingabe — wandernde Niveaus
+    ohne Kalenderbezug bleiben die ehrliche Tagesunsicherheit, die
+    dieser Baustein abbilden soll. Bereits angeglichene (``in_force``,
+    ``proof=status``) Reihen zeigen keinen Schritt mehr und bleiben
+    ebenfalls unverändert.
+    """
+    out = np.array(day_level, dtype=float, copy=True)
+    if cfg is None or day_dates is None or not getattr(cfg, "regimes", ()):
+        return out
+    dates = [str(day)[:10] for day in day_dates]
+    if len(dates) != len(out):
+        return out
+    positions = {date: idx for idx, date in enumerate(dates)}
+    breaks = [
+        item
+        for item in regime_breaks_utc(cfg, fuel)
+        if str(item.get("kind") or "tax_step").strip().lower() == "tax_step"
+    ]
+    if not breaks:
+        return out
+    timezone = getattr(cfg, "timezone", "Europe/Berlin")
+    newer = len(out)
+    # Neueste Kante zuerst (wie align_regime_levels): Der Schritt der
+    # älteren Kante wird gegen das bereits angeglichene Niveau gemessen,
+    # und ihr Nachfenster endet an der jüngeren Kante.
+    for item in sorted(breaks, key=lambda entry: entry["at"], reverse=True):
+        edge_idx = positions.get(str(item["at"].tz_convert(timezone).date()))
+        if edge_idx is None:
+            continue
+        seg_end = min(newer, len(out))
+        newer = edge_idx
+        before_idx = [
+            day
+            for day in range(max(0, edge_idx - 3), edge_idx)
+            if np.isfinite(out[day])
+        ]
+        if len(before_idx) < REGIME_ALIGN_MIN_DAYS:
+            continue
+        before_med = float(np.median(out[before_idx]))
+        first = edge_idx + 1
+        limit = first + REGIME_STEP_MAX_DAYS
+        after_idx = [
+            day for day in range(first, min(seg_end, limit)) if np.isfinite(out[day])
+        ]
+        if len(after_idx) < REGIME_ALIGN_MIN_DAYS:
+            continue
+        announced = float(item.get("announced_value") or 0.0) / 100.0
+        settled = _ramp_settled_start(out, after_idx, before_med, announced)
+        if settled is not None:
+            start = settled
+        elif seg_end >= limit:
+            start = limit - REGIME_ALIGN_WINDOW_DAYS
+        else:
+            start = seg_end - REGIME_STABLE_DAYS
+        start = max(first, start)
+        stop = min(start + REGIME_ALIGN_WINDOW_DAYS, seg_end)
+        after_sel = [day for day in after_idx if start <= day < stop]
+        if len(after_sel) < REGIME_ALIGN_MIN_DAYS:
+            continue
+        step = float(np.median(out[after_sel]) - before_med)
+        if abs(step) <= LEVEL_STEP_THRESHOLD_EUR:
+            continue
+        if announced != 0.0 and np.sign(step) != np.sign(announced):
+            continue
+        if start - edge_idx < 2:
+            # Harter Sprung binnen eines Tages: der generische Pfad
+            # (_remove_level_steps) rechnet ihn wie bisher.
+            continue
+        out[:edge_idx] += step
+        for day in range(edge_idx, start):
+            if np.isfinite(out[day]):
+                out[day] = before_med + step
+    return out
+
+
 def _daily_level_offsets(
-    trace: np.ndarray, day_codes: np.ndarray, cfg: Config | None = None
+    trace: np.ndarray,
+    day_codes: np.ndarray,
+    cfg: Config | None = None,
+    *,
+    day_dates=None,
+    fuel: str | None = None,
 ) -> tuple[np.ndarray, np.ndarray]:
     """Tagesniveau und zentrierte Niveau-Offsets je Trainingstag.
 
@@ -640,7 +810,10 @@ def _daily_level_offsets(
       Exponentialgewichte wie die Tagesblöcke, mit derselben Regel für einen
       frischen Regimewechsel wie ``_sanitize_residual_blocks``) und an
       fehlenden Tagen 0. Niveaubrüche sind vorher herausgerechnet
-      (``_remove_level_steps``). Das ist die ehrliche *Unsicherheit* über das
+      (``_remove_level_steps`` für harte Sprünge,
+      ``_calendar_ramp_levels`` für mehrtägige Weitergaben an deklarierten
+      Steuerkanten, B56 — nur mit ``day_dates`` aus dem Fit wirksam).
+      Das ist die ehrliche *Unsicherheit* über das
       Tagesniveau: Streuung wie die historische Streuung der Tagesniveaus,
       Median 0 **unter der Ziehung** — sie verschiebt also keinen Punktpfad,
       sondern nur die Verteilung.
@@ -675,7 +848,12 @@ def _daily_level_offsets(
     if not finite.any():
         return day_level, offsets
     adjusted = np.full(n_days, np.nan, dtype=float)
-    adjusted[finite] = _remove_level_steps(day_level[finite])
+    # B56: Mehrtägige Weitergaben an deklarierten Kanten zuerst auf das
+    # neue Niveau heben (nur mit Kalendertagen aus ``fit`` wirksam), dann
+    # den generischen Sprung-Pfad unverändert darüberlaufen lassen.
+    # Ohne ``day_dates`` bleibt alles bitgleich zum bisherigen Stand.
+    ramped = _calendar_ramp_levels(day_level, day_dates, cfg, fuel)
+    adjusted[finite] = _remove_level_steps(ramped[finite])
     current = float(adjusted[finite][-1])
     raw = np.where(finite, adjusted - current, np.nan)
     center = _weighted_level_center(raw[finite], cfg)
@@ -2464,11 +2642,23 @@ def fit(
     # (``predict``), statt in den Residuen versteckt zu sein.
     rest_h = residual - level_h["trace"]
     rest_p = profile_residual - level_p["trace"]
+    # B56: Kalendertage je Tagescode für den Rampen-Zweig der Offsets
+    # (``local_norm`` läuft chronologisch über das volle Trainingsraster,
+    # die Codes sind seine Faktorisierung in derselben Reihenfolge).
+    day_dates_train = local_norm.unique()
     day_level_h, offsets_h = _daily_level_offsets(
-        level_h["trace"], day_codes_train, cfg
+        level_h["trace"],
+        day_codes_train,
+        cfg,
+        day_dates=day_dates_train,
+        fuel=series.fuel,
     )
     day_level_p, offsets_p = _daily_level_offsets(
-        level_p["trace"], day_codes_train, cfg
+        level_p["trace"],
+        day_codes_train,
+        cfg,
+        day_dates=day_dates_train,
+        fuel=series.fuel,
     )
     block_source_h = residual - day_level_h[day_codes_train]
     block_source_p = profile_residual - day_level_p[day_codes_train]

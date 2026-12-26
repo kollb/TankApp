@@ -4,6 +4,39 @@ Alle nennenswerten Änderungen ab jetzt. Format lose an
 [Keep a Changelog](https://keepachangelog.com/de/1.1.0/) angelehnt;
 Version folgt [Semantic Versioning](https://semver.org/lang/de/).
 
+## [0.92.5] – 2026-12-26
+
+**Regime-Kante 2026-10-01 bestätigt; Offset-Doppelzählung behoben (B56)**
+
+- **Kalender (A14):** Die Steuerkante vom 01.10.2026 (−17 ct) steht auf
+  `in_force` (Betreiberbestätigung 26.12.2026). Die Angleichung trägt sie
+  damit per Status (`proof=status`), gemessen wird weiterhin der
+  tatsächliche Schritt je Station — der angekündigte Betrag wird nie
+  gerechnet. Die Kante 01.01.2027 bleibt `announced`.
+- **B56-Fix:** Mehrtägig weitergegebene Steuern (Rampe statt Sprung)
+  standen bisher doppelt in der Prognose — im gemessenen Anker
+  (Punktpfad, richtig) und in den gezogenen Tagesoffsets (falsch).
+  `engine.models._calendar_ramp_levels` gleicht die Tagesniveaus jetzt
+  **nur an deklarierten Steuerkanten** und nur um den dort gemessenen
+  Schritt an (dieselbe Messlogik wie `align_regime_levels`: Fenster,
+  Stillstand, Frist). Rampen ohne Kante bleiben ehrliche
+  Wanderungsunsicherheit; harte Sprünge rechnet unverändert
+  `_remove_level_steps`. Gemessen (synthetischer Store, 30 Fälle,
+  `--pair`, angekündigte Kante): `all`-Brier 0,1826 → 0,1278,
+  `refuel_now`-Brier 0,1565 → 0,0607, 12 von 30 P geändert (nur
+  Ursprünge mit belegter Weitergabe); bestätigte Kante (`auto`):
+  bitgleich, keine Regression. Die Ablation `no_level_offsets` bleibt
+  bitgleich bedienbar. Der instrumentierte NAS-Lauf als
+  Betriebsnachweis bleibt offen ([B56](../planung/TODO.md#b56-stations-bias-im-e10-replay-isolieren)).
+- **A11-Vertrag differenziert:** Die 1,05-Schranke bleibt für den
+  kantenlosen Fall bestehen (gemessen 0,99). An deklarierten Kanten
+  gilt 1,15: Die alte Enge (0,93) war das Artefakt der gemeinsamen
+  falschen Rampe; ehrlich gemessen bis 1,12 (Saat-Scan), Korrelation
+  bleibt > 0,99. Begründung am Test
+  (`tests/test_a11_shared_draws.py`).
+- **Cache:** Backtest-Cache-Schema 13 — Schema-12-Berichte gehören zu
+  einem anderen Verteilungsvertrag und werden verfehlt.
+
 ## [0.92.4] – 2026-12-25
 
 **Replay-Diagnose: Varianten-Cache, Paar-Lauf, Kalibrierung und Herkunft**

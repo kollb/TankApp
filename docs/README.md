@@ -1,6 +1,6 @@
 # Dokumentation
 
-> Stand: 25.12.2026 · App-Version **0.92.4**
+> Stand: 26.12.2026 · App-Version **0.92.5**
 > Dieser Index ist kein pauschaler Prüfvermerk für alle verlinkten Dokumente.
 > Technische Einzelreferenzen behalten ihren jeweiligen Prüfstand.
 
