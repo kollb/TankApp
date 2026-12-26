@@ -11,6 +11,7 @@
 - [Aktivierungsbedingungen](#aktivierungsbedingungen)
 - [Ablation](#ablation)
 - [Lücken-Ablation (seit 0.70.0)](#lücken-ablation-seit-0700)
+- [Diagnose nach der Freigabe](#diagnose-nach-der-freigabe-seit-0924)
 - [Grenzen](#grenzen)
 
 ## Problem
@@ -112,7 +113,7 @@ der Datenqualität:
   `models.data_quality`. Die Hampel-Ablation bleibt Messung, keine
   Modellkomplexität (Priorität 6).
 
-## Diagnose nach der Freigabe (seit 0.72)
+## Diagnose nach der Freigabe (seit 0.92.4)
 
 `diagnostics["missingness"]` beschrieb bisher **alle** Rasterpunkte. Über den
 ganzen Index liegt `null_fill_share_max` bei 1,0 und `effective_draws_min` bei

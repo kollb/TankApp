@@ -4,6 +4,53 @@ Alle nennenswerten Änderungen ab jetzt. Format lose an
 [Keep a Changelog](https://keepachangelog.com/de/1.1.0/) angelehnt;
 Version folgt [Semantic Versioning](https://semver.org/lang/de/).
 
+## [0.92.4] – 2026-12-25
+
+**Replay-Diagnose: Varianten-Cache, Paar-Lauf, Kalibrierung und Herkunft**
+
+- **Warum alle Ablationsvarianten gleich aussahen:** Der Replay-Cache war je
+  Station adressiert, die Variante stand nicht im Schlüssel — der
+  Baseline-Lauf beantwortete jeden weiteren Schalter. `plan_key()` umfasst
+  jetzt die vollständige `Ablation`, Horizont, Regime-Stand, Kalibriermodus und
+  die Hashes der gerechneten Codedateien (`provenance.code`). Im gemessenen
+  Lauf (54 Fälle) waren vorher vier von sechs Varianten bitgleich zu
+  `baseline`; nachher trennt die Tabelle: `no_level_offsets` senkt den Brier
+  von 0,0313 auf 0,0001, `no_level_anchor` auf 0,0290, Residuenblöcke/Drift
+  ändern nichts.
+- **Paar-Lauf mit Identitätsnachweis:** `--pair VORHER NACHHER` rechnet beide
+  Bäume auf denselben Fällen und schreibt `pair.code_identical`,
+  `code_files_differing`, `p_changed_n`/`p_identical_n`. `--require-pair-delta`
+  bricht mit Exitcode ≠ 0 ab, statt einen bitgleichen Bericht als Nachweis
+  auszugeben.
+- **Kalibrierung wird wirklich angehängt:** `--calibration` lädt die aktive
+  Hülle (`status: "active"`, Kurve je Horizont geprüft) und protokolliert
+  `provenance.calibration` (Datei, `sha256`, `model_kind`/`model_kind_matches`,
+  `n_pit`, `end_local`). Der Kohortenmodus `raw`/`calibrated` geht in den
+  Schlüssel ein; gemischte Kohorten werden mit „Kohorte" abgewiesen. Ein
+  Modell-Artefakt mit `calibration_candidate` ist nicht die Hülle und wird
+  zurückgewiesen.
+- **Regime-Stand ausgewiesen:** `--regime-ref auto` (Default) folgt dem Ledger
+  und stellt ihm den Kalender gegenüber (`regime_ref_source`,
+  `regime_ref_calendar`, `regime_ref_stored`, `regime_ref_mismatch_n`,
+  `regime_scenario_pending`). Damit ist sichtbar, wenn ein Lauf nach einer nur
+  **angekündigten** Kante gegen eine andere Betriebsannahme rechnet als die
+  veröffentlichte Kurve (A14/Issue 211).
+- **Missingness-Kennzahlen in zwei Bezügen:** `slots_total`/`slots_released`,
+  `released_null_fill_share_max`, `released_effective_draws_min`,
+  `released_below_threshold_n`, `released_without_evidence_n`. Die alten Zahlen
+  (0 Ziehungen, `null_fill_share` 1,0) beschrieben den ganzen Rasterindex
+  inklusive Nachtstunden und sahen wie Modellversagen aus; für die 24-h-Ausgabe
+  gemessen: `released_effective_draws_min` 1751,
+  `released_null_fill_share_max` 0,1245, `released_without_evidence_n` 0.
+- **Angleich-Bericht:** `engine/regimes.py` weist je Kante `proof`
+  (`"status"` | `"share"`) aus; angekündigte Kanten bleiben unangeglichen.
+- **Nicht behoben (gemessen, offen):** der Offset-Baustein zählt das Regime-
+  Niveau doppelt. Ein Rampe erkennender `_remove_level_steps`-Nachlauf senkt
+  den Brier auf 0,0089 und den `wait`-Bias von −6,64 auf −0,96 pp, verletzt
+  aber die A11-Kopplungszusage (`spread ≤ 1,05×`) — als
+  [B56](../planung/TODO.md#b56-stations-bias-im-e10-replay-isolieren)
+  dokumentiert.
+
 ## [0.92.3] – 2026-12-25
 
 **Replay: Parität und Ursache je Fall statt einer Sammelzahl**

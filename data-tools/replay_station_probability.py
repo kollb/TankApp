@@ -659,8 +659,8 @@ def calibration_mode_for(mode: str | None, envelope: dict | None) -> str:
     return value
 
 
-def calibration_provenance(envelope: dict | None) -> dict:
-    """Provenienz der angewandten Kurve (keine Rohdaten, nur Kennzahlen)."""
+def calibration_provenance(envelope: dict | None, path: Path | None = None) -> dict:
+    """Provenienz der angewandten Kurve (keine Rohdaten, nur Kennzahlen/Beweis)."""
     if envelope is None:
         return {"attached": False, "mode": "raw"}
     curve = (envelope.get("by_horizon") or {}).get(f"{REPLAY_HORIZON_HOURS}h") or {}
@@ -673,6 +673,10 @@ def calibration_provenance(envelope: dict | None) -> dict:
         # False — der Bericht muss das sagen, statt „kalibriert" zu wirken.
         "model_kind": declared or None,
         "model_kind_matches": None if not declared else declared == MODEL,
+        # Datei und Inhalt: eine angehängte Kurve muss nachprüfbar sein, ohne
+        # dass der Bericht Rohdaten trägt.
+        "path": str(path) if path is not None else None,
+        "sha256": sha256(path) if path is not None and path.is_file() else None,
         "status": envelope.get("status"),
         "method": envelope.get("method"),
         "n_pit": curve.get("n_pit"),
@@ -834,7 +838,7 @@ def score_cases(args, source: Path) -> dict:
         "regime_scenario_pending": regime["scenario_pending"],
         "regime_ref_stored": regime["stored_refs"],
         "calibration_mode": calibration_mode,
-        "calibration": calibration_provenance(calibration_envelope),
+        "calibration": calibration_provenance(calibration_envelope, args.calibration),
         "code": code_hashes(source),
         "variants": variants,
         "support": tree["support"],
