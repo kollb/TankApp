@@ -36,6 +36,12 @@ Version folgt [Semantic Versioning](https://semver.org/lang/de/).
   (`tests/test_a11_shared_draws.py`).
 - **Cache:** Backtest-Cache-Schema 13 — Schema-12-Berichte gehören zu
   einem anderen Verteilungsvertrag und werden verfehlt.
+- **Deployment vereinfacht:** `python3 tankapp.py nas-update` ist der
+  neue Standardweg auf dem NAS — ein Befehl zieht per Fast-Forward,
+  baut neu, startet und weist den Stand über `/api/v1/health`
+  (Version + Commit) nach; Fehler brechen laut mit Log-Hinweis ab,
+  lokaler Dreck im Checkout wird nie angefasst. Auch `nas-up` endet
+  jetzt erst mit dem Health-Nachweis.
 
 ## [0.92.4] – 2026-12-25
 

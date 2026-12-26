@@ -124,7 +124,7 @@ python3 tankapp.py nas-up --archive-dir /srv/tankapp/archive --runtime-dir /srv/
 
 Das sind Beispielpfade, keine Pflichtverzeichnisse. Ohne Optionen liegen Archiv und Laufdaten dauerhaft unter `data/raw` und `data/runtime` im Checkout, nicht im flüchtigen Container. Ausführender Benutzer braucht Docker-Zugriff, Lesezugriff auf private Dateien und Schreibzugriff auf Archiv/Laufdaten. Neu angelegte Ausgabeordner bekommen bei sudo ursprünglichen Benutzer; vorhandene NAS-ACLs nicht rekursiv verändert. Private Dateien nur für diesen Benutzer lesbar halten.
 
-**Start und spätere Updates bleiben derselbe Befehl:** `python3 tankapp.py nas-up`. Merkt sich Pfade/Optionen in privater `data/nas-settings.json`, baut aktuelles App-Image und startet neu. Code selbst vorher aktualisieren. Auch nach Austausch privater Konfigurationsdateien wiederholen, weil Dateien read-only eingebunden sind. Zugangsdaten kommen nicht ins Image.
+**Start:** `python3 tankapp.py nas-up`. **Spätere Code-Updates:** ein Befehl, `python3 tankapp.py nas-update` (Fast-Forward-Pull, Neu-Bau, Start und Health-/Versionsnachweis; Details und Sicherheitseinbauten in [BETRIEB](BETRIEB.md#update-auf-dem-nas-standardweg-ein-befehl)). `nas-up` merkt sich Pfade/Optionen in privater `data/nas-settings.json`, baut aktuelles App-Image und startet neu. Auch nach Austausch privater Konfigurationsdateien wiederholen, weil Dateien read-only eingebunden sind. Zugangsdaten kommen nicht ins Image.
 
 **Nur Heimnetz/VPN:** App hat bewusst noch keine Benutzeranmeldung. Keine ungeschützte Portfreigabe ins Internet. Für TLS vorhandenen privaten NAS-Reverse-Proxy verwenden; API bleibt unter selber Browser-Adresse.
 

@@ -327,7 +327,36 @@ python3 tankapp.py nas-up --archive-dir /srv/tankapp/archive --runtime-dir /srv/
 
 Ohne Optionen: Archiv `data/raw`, Runtime `data/runtime` im Checkout, nicht im Container.
 
-Start und Updates bleiben derselbe Befehl, merkt sich Pfade in `data/nas-settings.json`, setzt vor dem App-Deploy die Influx-Retention auf 180 Tage und löscht ältere Punkte aus dem Bucket. Zusätzlich entfernt es aus dem Roharchiv Preis-/Stationsdateien sowie abgeleitete Archiv-Caches vor dem rollenden 180-Tage-Fenster und verschiebt den Sync-Watermark, damit diese Daten nicht zurückgeladen werden. Das Fenster reicht für das 120-Tage-Modellfenster plus Reserve. Backups werden nicht automatisch verändert. Danach baut `nas-up` das Image neu. Nach Austausch privater Dateien wiederholen (read-only bind mount).
+Start und manuelles Neustarten bleiben derselbe Befehl (`nas-up`); für Code-Updates gibt es den Standardweg unten (`nas-update`). `nas-up` merkt sich Pfade in `data/nas-settings.json`, setzt vor dem App-Deploy die Influx-Retention auf 180 Tage und löscht ältere Punkte aus dem Bucket. Zusätzlich entfernt es aus dem Roharchiv Preis-/Stationsdateien sowie abgeleitete Archiv-Caches vor dem rollenden 180-Tage-Fenster und verschiebt den Sync-Watermark, damit diese Daten nicht zurückgeladen werden. Das Fenster reicht für das 120-Tage-Modellfenster plus Reserve. Backups werden nicht automatisch verändert. Danach baut `nas-up` das Image neu. Nach Austausch privater Dateien wiederholen (read-only bind mount).
+
+### Update auf dem NAS (Standardweg, ein Befehl)
+
+Nach einem Merge auf `main` genügt auf dem NAS **ein** Befehl im Checkout:
+
+```bash
+python3 tankapp.py nas-update
+```
+
+Er macht der Reihe nach: Fast-Forward-Pull (`git pull --ff-only`) →
+`nas-up` (baut das Image neu, startet den Dienst) → **Health-Nachweis**:
+Erst wenn `/api/v1/health` auf dem Host-Port antwortet und Version +
+Commit zum Checkout passen, endet der Befehl mit Erfolg („Health-Nachweis
+OK“). Dadurch ist ein toter oder alter Container sofort sichtbar, statt
+erst in der GUI zu fehlen. Bei Fehlern bricht er laut ab (Exit 1) und
+nennt die Log-Befehle (`docker ps --filter name=tankapp-web`, dann
+`docker logs <container> --tail 80`).
+
+Sicherheitseinbauten: Bei lokalem Dreck im Checkout (`git status`
+nicht sauber) oder Pull-Konflikt bricht er **vor** jedem Bauen ab und
+fasst lokale Änderungen nie an; eine nicht-committete NAS-Anpassung
+bleibt also unversehrt (dann bewusst `git pull` von Hand klären oder
+mit `nas-up` ohne Pull arbeiten). Kein Git-Checkout (Tarball-Deploy)?
+Dann kommt eine klare Meldung mit dem manuellen Weg. Wartezeit des
+Nachweises: `TANKAPP_NAS_HEALTH_TIMEOUT=<Sekunden>` (Default 180).
+
+Pfad-Optionen (`--polling`, `--archive-dir`, `--uid`, …) nimmt
+`nas-update` wie `nas-up` entgegen; gespeicherte Einstellungen in
+`data/nas-settings.json` gelten ohne Angabe weiter.
 
 Nur Heimnetz/VPN, keine Portfreigabe ins Internet, TLS via NAS Reverse Proxy.
 

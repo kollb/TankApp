@@ -462,6 +462,12 @@ def nas_up(args):
     return up(args)
 
 
+def nas_update(args):
+    from app.nas import update
+
+    return update(args)
+
+
 def refresh_models(args):
     from dataclasses import replace
     from app.config import Settings
@@ -740,6 +746,27 @@ def parser():
     nas.add_argument("--gid", type=int, help="Container-GID; Unraid-Konvention: 100")
     nas.add_argument("--history-days", type=int)
     nas.add_argument("--model-fuels", help="Default e10; optional e10,e5,diesel")
+    nas_update_parser = commands.add_parser(
+        "nas-update",
+        help="NAS-Standardweg: git pull (nur Fast-Forward), neu bauen/starten, "
+        "Health- und Versionsnachweis — ein Befehl",
+    )
+    nas_update_parser.add_argument("--polling", type=Path)
+    nas_update_parser.add_argument("--influx-env", type=Path)
+    nas_update_parser.add_argument("--netrc", type=Path)
+    nas_update_parser.add_argument("--archive-dir", type=Path)
+    nas_update_parser.add_argument("--runtime-dir", type=Path)
+    nas_update_parser.add_argument("--port", type=int)
+    nas_update_parser.add_argument(
+        "--uid", type=int, help="Container-UID; Unraid-Konvention: 99"
+    )
+    nas_update_parser.add_argument(
+        "--gid", type=int, help="Container-GID; Unraid-Konvention: 100"
+    )
+    nas_update_parser.add_argument("--history-days", type=int)
+    nas_update_parser.add_argument(
+        "--model-fuels", help="Default e10; optional e10,e5,diesel"
+    )
     models = commands.add_parser(
         "refresh-models",
         help="Ein Rechenlauf: Export → Archiv-Ereignisse → Bootstrap → Fit/Backtest → Veröffentlichung",
@@ -837,6 +864,7 @@ def main(argv=None):
         return {
             "serve": serve_app,
             "nas-up": nas_up,
+            "nas-update": nas_update,
             "refresh-models": refresh_models,
             "history-sync": history_sync,
             "add-city": add_city,
