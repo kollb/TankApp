@@ -270,6 +270,7 @@ def test_nas_up_reuses_influx_and_mounts_secrets_read_only(
     import app.nas as nas
 
     monkeypatch.setattr(nas, "ROOT", tmp_path)
+    monkeypatch.setattr(nas, "_wait_for_health", lambda *a, **k: {})
     monkeypatch.setattr("tankapp.netrc_args", lambda *a: [])
     monkeypatch.setenv("TANKAPP_CITY_SUBDIVS", "Frankfurt:HE;Gütersloh:NW")
     legacy_state = model_setup.archive / ".sync/state.json"
@@ -319,6 +320,7 @@ def test_nas_up_applies_and_remembers_explicit_container_uid_gid(
     import app.nas as nas
 
     monkeypatch.setattr(nas, "ROOT", tmp_path)
+    monkeypatch.setattr(nas, "_wait_for_health", lambda *a, **k: {})
     monkeypatch.setattr("tankapp.netrc_args", lambda *a: [])
     calls = []
 
@@ -363,6 +365,7 @@ def test_nas_up_defaults_to_executing_user_without_flags(
     import app.nas as nas
 
     monkeypatch.setattr(nas, "ROOT", tmp_path)
+    monkeypatch.setattr(nas, "_wait_for_health", lambda *a, **k: {})
     monkeypatch.setattr("tankapp.netrc_args", lambda *a: [])
     monkeypatch.delenv("SUDO_UID", raising=False)
     monkeypatch.delenv("SUDO_GID", raising=False)
@@ -393,6 +396,7 @@ def test_nas_container_rejects_host_localhost_url(model_setup, monkeypatch, tmp_
     import app.nas as nas
 
     monkeypatch.setattr(nas, "ROOT", tmp_path)
+    monkeypatch.setattr(nas, "_wait_for_health", lambda *a, **k: {})
     model_setup.influx_env.write_text(
         model_setup.influx_env.read_text().replace(
             "http://nas:8086", "http://localhost:8086"

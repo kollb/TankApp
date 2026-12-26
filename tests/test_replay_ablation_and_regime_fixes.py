@@ -421,32 +421,33 @@ def test_confirmed_edge_aligns_regardless_of_the_measured_share():
 def test_default_calendar_announcement_does_not_move_the_regime_ref():
     """A14/Issue 211: ein angekündigter Termin ist ein Szenario, kein Regime.
 
-    Genau das sieht ein Replay nach der Kante: ``regime_ref`` bleibt
-    ``2026-07-01T00:00`` (letzte **bestätigte** Kante), obwohl der Kalender den
-    01.10.2026 längst führt — ``scenario_pending`` markiert den Unterschied.
-    Die Kante wird deshalb nicht niveaualgeglichen; der Replay muss den
-    Regime-Stand ausweisen (``--regime-ref``), sonst bewertet er eine andere
-    Betriebsannahme als die, für die die Kurve veröffentlicht wurde.
+    Stand im Default-Kalender seit der Betreiberbestätigung vom 26.12.2026:
+    Die Kante vom 01.10.2026 ist ``in_force`` und damit der Regime-Bezug für
+    alle Zeitpunkte danach; das Rabattende zum 01.01.2027 bleibt
+    ``announced`` — ein Szenario, das den Bezug nicht verschiebt, aber als
+    ``scenario_pending`` sichtbar bleibt. Vor der Okt-Kante bleibt der Bezug
+    die letzte bestätigte Kante (01.07.2026). Der Replay muss den
+    Regime-Stand trotzdem ausweisen (``--regime-ref``), sonst bewertet er
+    eine andere Betriebsannahme als die, für die die Kurve veröffentlicht
+    wurde.
     """
     statuses = {entry["announced_local"]: entry["status"] for entry in DEFAULT_REGIMES}
-    assert statuses["2026-10-01T00:00"] == "announced"
+    assert statuses["2026-10-01T00:00"] == "in_force"
     assert statuses["2027-01-01T00:00"] == "announced"
     after = pd.Timestamp("2026-12-25T12:00:00", tz="Europe/Berlin").to_pydatetime()
     before = pd.Timestamp("2026-09-20T12:00:00", tz="Europe/Berlin").to_pydatetime()
     ref_after, pending_after = regime_ref_for("e10", after, DEFAULT_REGIMES)
     ref_before, pending_before = regime_ref_for("e10", before, DEFAULT_REGIMES)
-    assert ref_after == "2026-07-01T00:00"
-    assert pending_after is True  # die Kante ist bekannt, aber nicht bestätigt
+    assert ref_after == "2026-10-01T00:00"
+    assert pending_after is True  # 2027 ist bekannt, aber nicht bestätigt
     assert ref_before == "2026-07-01T00:00"
     assert pending_before is True
-    confirmed = tuple(
-        {**entry, "status": "in_force"}
-        if entry["announced_local"].startswith("2026-10-01")
-        else entry
-        for entry in DEFAULT_REGIMES
-    )
-    # Bestätigt wandert der Bezug auf die Kante; das Szenario 2027 bleibt offen.
-    assert regime_ref_for("e10", after, confirmed) == ("2026-10-01T00:00", True)
+    confirmed = tuple({**entry, "status": "in_force"} for entry in DEFAULT_REGIMES)
+    # Bestätigt wandert der Bezug auf die Kante, sobald sie erreicht ist;
+    # ohne angekündigtes Szenario ist ``scenario_pending`` False.
+    assert regime_ref_for("e10", after, confirmed) == ("2026-10-01T00:00", False)
+    new_year = pd.Timestamp("2027-01-05T12:00:00", tz="Europe/Berlin").to_pydatetime()
+    assert regime_ref_for("e10", new_year, confirmed) == ("2027-01-01T00:00", False)
 
 
 # ---------------------------------------------------------------------------

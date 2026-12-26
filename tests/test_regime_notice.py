@@ -27,7 +27,10 @@ def test_tankrabatt_am_vortag_ist_bevorstehend():
     assert notice["phase"] == "upcoming"
     assert notice["announced_ct"] == -17.0
     assert notice["announced_local"] == "2026-10-01T00:00"
-    assert notice["status"] == "announced"
+    # Seit der Betreiberbestätigung vom 26.12.2026 steht die Kante im
+    # Default-Kalender auf in_force (A14) — der Hinweis bleibt, sein Status
+    # folgt dem Kalender.
+    assert notice["status"] == "in_force"
     assert notice["at"] == "2026-09-30T22:00:00+00:00"
     assert notice["days"] == 0
 

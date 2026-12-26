@@ -126,8 +126,8 @@ def _series_map(observations, cfg):
 def test_backtest_payload_traegt_die_messgrundlagen_und_ueberlebt_den_cache(
     observations, cfg, tmp_path
 ):
-    # Schema 12: Konstante Trainingspreise und Polling-Toleranz.
-    assert backtest_cache.CACHE_SCHEMA_VERSION == 12
+    # Schema 13 (0.92.5, B56): Rampenbereinigte Offsets an Steuerkanten.
+    assert backtest_cache.CACHE_SCHEMA_VERSION == 13
     assert {
         "pit",
         "regime_breaks_in_window",
@@ -194,7 +194,7 @@ def test_backtest_payload_traegt_die_messgrundlagen_und_ueberlebt_den_cache(
     ):
         assert hit[field] == fresh[field], field
     stored = json.loads(next(cache_dir.glob("e10-*.json")).read_text(encoding="utf-8"))
-    assert stored["cache_schema"] == 12
+    assert stored["cache_schema"] == 13
     assert "pit" in stored["payload"] and "regime_breaks_in_window" in stored["payload"]
 
 

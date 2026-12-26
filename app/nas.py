@@ -4,6 +4,8 @@ import datetime as dt
 import json
 import os
 import subprocess
+import time
+import urllib.request
 from pathlib import Path
 from urllib.parse import urlsplit
 from zoneinfo import ZoneInfo
@@ -12,6 +14,7 @@ import tankapp
 import export_influx as influx
 from polling_plan import atomic_json, collector_lock, validate_sets
 from .config import ROOT
+from .version import VERSION
 
 ARCHIVE_RETENTION_DAYS = 180
 
@@ -124,6 +127,177 @@ def _warn_if_model_job_active(runtime_dir: Path) -> None:
         "als abgebrochen verbucht. Für ein Update: Lauf beenden lassen "
         "oder bewusst fortsetzen."
     )
+
+
+def _health_fetch(url: str):
+    """Ein Health-Abruf gegen den gerade gestarteten App-Dienst (localhost)."""
+    with urllib.request.urlopen(url, timeout=5) as response:  # noqa: S310 - feste LAN-Localhost-URL
+        return json.loads(response.read().decode("utf-8"))
+
+
+def _version_block(payload: object) -> dict:
+    """Versions-/Commit-Block aus dem Health-Payload (tolerant zur Form)."""
+    if isinstance(payload, dict):
+        block = payload.get("version")
+        if isinstance(block, dict):
+            return block
+        if "commit" in payload:
+            return payload
+    return {}
+
+
+def _wait_for_health(
+    port: int,
+    *,
+    expect_version: str = "",
+    expect_commit: str = "",
+    timeout_s: float | None = None,
+    interval_s: float = 2.0,
+    fetch=None,
+    sleep=None,
+):
+    """Wartet, bis der neue App-Dienst auf dem Host-Port antwortet — mit Nachweis.
+
+    Erfolg heißt: HTTP 200 mit JSON *und* (soweit im Payload vorhanden)
+    Version/Commit des frisch gebauten Images. Das ist der Unterschied
+    zwischen "Compose lief durch" und "der neue Stand läuft": Ein
+    abgestürzter oder noch alter Container fällt hier laut auf, statt
+    erst in der GUI zu fehlen. ``TANKAPP_NAS_HEALTH_TIMEOUT`` (Sekunden,
+    Default 180) begrenzt die Wartezeit.
+    """
+    if timeout_s is None:
+        raw_timeout = os.environ.get("TANKAPP_NAS_HEALTH_TIMEOUT", "180") or "180"
+        try:
+            timeout_s = float(raw_timeout)
+        except ValueError:
+            print(
+                f"Hinweis: TANKAPP_NAS_HEALTH_TIMEOUT={raw_timeout!r} ist keine "
+                "Zahl — verwende 180 Sekunden."
+            )
+            timeout_s = 180.0
+    fetch = fetch or _health_fetch
+    sleep = sleep or time.sleep
+    url = f"http://127.0.0.1:{port}/api/v1/health"
+    deadline = time.monotonic() + max(timeout_s, 0.0)
+    last_error: Exception | None = None
+    while True:
+        payload = None
+        try:
+            payload = fetch(url)
+        except Exception as exc:  # noch nicht bereit / gerade im Neustart
+            last_error = exc
+        if isinstance(payload, dict):
+            block = _version_block(payload)
+            seen_version = str(block.get("version") or "")
+            seen_commit = str(block.get("commit") or "")
+            if expect_version and seen_version and seen_version != expect_version:
+                raise ValueError(
+                    f"Health-Nachweis: Läuft eine andere Version ({seen_version}) "
+                    f"als der Checkout ({expect_version}) — Image nicht neu gebaut "
+                    "oder alter Container noch aktiv. Logs: "
+                    "`docker ps --filter name=tankapp-web`, dann "
+                    "`docker logs <container> --tail 80`."
+                )
+            if (
+                expect_commit
+                and seen_commit
+                and not (
+                    seen_commit.startswith(expect_commit)
+                    or expect_commit.startswith(seen_commit)
+                )
+            ):
+                raise ValueError(
+                    f"Health-Nachweis: Läuft Commit {seen_commit}, erwartet "
+                    f"{expect_commit} — Image nicht neu gebaut oder alter "
+                    "Container noch aktiv. Logs: "
+                    "`docker ps --filter name=tankapp-web`, dann "
+                    "`docker logs <container> --tail 80`."
+                )
+            return payload
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            detail = f" (letzter Fehler: {last_error})" if last_error else ""
+            raise ValueError(
+                f"Health-Nachweis fehlgeschlagen: {url} antwortete nicht "
+                f"innerhalb von {timeout_s:.0f} s{detail}. Der neue Stand "
+                "läuft nicht nachweislich. Logs ansehen: "
+                "`docker ps --filter name=tankapp-web`, dann "
+                "`docker logs <container> --tail 80`. Mit "
+                "TANKAPP_NAS_HEALTH_TIMEOUT=<Sekunden> lässt sich die "
+                "Wartezeit verlängern."
+            )
+        sleep(min(interval_s, max(remaining, 0.05)))
+
+
+def _git_output(*git_args: str, timeout: int = 30) -> subprocess.CompletedProcess:
+    return subprocess.run(
+        ["git", *git_args],
+        cwd=str(ROOT),
+        capture_output=True,
+        text=True,
+        timeout=timeout,
+    )
+
+
+def update(args):
+    """Ein-Befehl-Update (Standardweg): Fast-Forward-Pull, dann ``nas-up``.
+
+    B05/Deployment-Einfachheit: Vorher waren es zwei Handgriffe
+    (``git pull`` von Hand, dann ``nas-up``) ohne Sauberkeits- oder
+    Erfolgsnachweis. ``nas-update`` zieht nur per Fast-Forward, bricht
+    bei lokalem Dreck oder Pull-Konflikt *vor* jedem Bauen ab und
+    übergibt danach unverändert an ``up`` — inklusive dessen
+    Health-Nachweis. Lokale Änderungen werden nie angefasst.
+    """
+    if not (ROOT / ".git").exists():
+        raise ValueError(
+            f"Kein Git-Checkout unter {ROOT}: nas-update braucht `git pull`. "
+            "Manuell: neuen Stand einspielen (tar/zip), dann "
+            "`python3 tankapp.py nas-up` ausführen."
+        )
+    status = _git_output("status", "--porcelain", "--untracked-files=no")
+    if status.returncode != 0:
+        raise ValueError(
+            "git status fehlgeschlagen — kein nutzbarer Checkout. "
+            "Manuell: `git pull` (+ Fehler lesen), dann "
+            "`python3 tankapp.py nas-up`."
+        )
+    dirty = [line for line in status.stdout.splitlines() if line.strip()]
+    if dirty:
+        raise ValueError(
+            f"Checkout ist nicht sauber ({len(dirty)} geänderte Dateien, "
+            f"z. B. `{dirty[0].strip()}`). nas-update fasst lokale "
+            "Änderungen nicht an: erst committen/stashen oder bewusst "
+            "ohne Pull mit `python3 tankapp.py nas-up` arbeiten."
+        )
+
+    def head_short() -> str:
+        proc = _git_output("rev-parse", "--short=12", "HEAD")
+        return proc.stdout.strip() if proc.returncode == 0 else "unbekannt"
+
+    before = head_short()
+    print(f"Update: ziehe aktuellen Stand (vorher Commit {before}) …")
+    try:
+        pulled = _git_output("pull", "--ff-only", timeout=300)
+    except subprocess.TimeoutExpired:
+        raise ValueError(
+            "git pull lief in 300 s nicht durch (Netz/Origin prüfen) — "
+            "nichts gebaut, nichts gestartet. Danach erneut versuchen."
+        ) from None
+    if pulled.returncode != 0:
+        tail = "\n".join((pulled.stderr or pulled.stdout or "").splitlines()[-5:])
+        raise ValueError(
+            "git pull --ff-only fehlgeschlagen — nichts gebaut, nichts "
+            f"gestartet.\n{tail}\nManuell klären (`git status`), dann "
+            "`python3 tankapp.py nas-update` erneut oder "
+            "`git pull` + `python3 tankapp.py nas-up`."
+        )
+    after = head_short()
+    if after == before:
+        print(f"Stand bereits aktuell (Commit {after}); stelle Dienst sicher neu …")
+    else:
+        print(f"Stand aktualisiert: {before} → {after}. Baue und starte …")
+    return up(args)
 
 
 def up(args):
@@ -383,6 +557,15 @@ def up(args):
             "history_days": days,
             "model_fuels": fuels,
         },
+    )
+    # Health-Nachweis: Erst wenn der neue Dienst antwortet und Version/
+    # Commit zum Checkout passen, gilt das Deploy als erfolgreich. Die
+    # Einstellungen sind oben schon gespeichert, damit ein Retry mit
+    # denselben Pfaden startet — aber der Befehl meldet klaren Fehler,
+    # statt einen toten Stand als Erfolg zu verkaufen.
+    _wait_for_health(port, expect_version=VERSION, expect_commit=build_commit)
+    print(
+        f"Health-Nachweis OK: Version {VERSION}, Commit {build_commit or 'unbekannt'}."
     )
     print(f"TankApp gestartet: http://<NAS-Adresse>:{port}")
     print(

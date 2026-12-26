@@ -675,11 +675,19 @@ nicht angeglichen — das ist eine Betriebsannahme, keine Codeänderung, und der
 Bericht weist sie jetzt aus (`regime_ref_source`, `regime_ref_mismatch_n`,
 `regime_scenario_pending`).
 
-Die Behebung des Bausteins selbst (mehrtägige Weitergabe als Rampe erkennen,
-`_remove_level_steps`-Nachlauf) ist gemessen, aber **nicht** Teil dieser
-Änderung: sie senkt den Brier auf 0.0089 und den `wait`-Bias auf −0,96 pp,
-verbreitert dabei aber die Offset-Verteilung so, dass die A11-Kopplungszusage
-(`spread_new <= spread_old * 1.05`) verletzt wird. Offen als
+Die Behebung des Bausteins ist seit 0.92.5 ausgeliefert — bewusst nicht als
+generischer `_remove_level_steps`-Nachlauf (der senkte den Brier auf 0.0089,
+erkannte aber auch wanderndes Niveau fälschlich als Rampe), sondern
+kalendergeführt: `_calendar_ramp_levels` gleicht Tagesniveaus nur an
+deklarierten Steuerkanten und nur um den dort gemessenen Schritt an;
+Rampen ohne Kante und harte Sprünge bleiben unverändert. Die
+A11-Kopplungszusage ist dafür differenziert (1,05 kantenlos, 1,15 an
+deklarierten Kanten; Begründung und Messung in
+[`tests/test_a11_shared_draws.py`](../../tests/test_a11_shared_draws.py)).
+Gepaarter Synthetik-Nachweis (30 Fälle, `--pair`): angekündigte Kante
+`all`-Brier 0,1826 → 0,1278 bei 12 geänderten P; bestätigte Kante
+(`--regime-ref auto`) bitgleich. Offen bleibt der instrumentierte NAS-Lauf
+als [B56](../planung/TODO.md#b56-stations-bias-im-e10-replay-isolieren).
 [TODO B56](../planung/TODO.md#b56-stations-bias-im-e10-replay-isolieren).
 
 **Grenzen — ehrlich benannt:**

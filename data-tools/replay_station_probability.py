@@ -47,6 +47,14 @@ import sys
 import numpy as np
 import pandas as pd
 
+# 0.92.5 (B56): Dieselbe Kennung wie bisher (``step_adjusted``) — die
+# Rampen-Angleichung an deklarierten Steuerkanten
+# (``engine.models._calendar_ramp_levels``) läuft unter demselben
+# Verteilungsnamen. Die Kennung ist Teil der Kohortenauswahl; sie zu
+# wechseln bräche die gepaarte Messung gegen den vorherigen Baum
+# (``--pair`` verlangt dieselbe Kohorte). Baumwechsel weist
+# ``plan_key`` über die Code-Hashes aus (``pair.code_files_differing``),
+# Artefakte invalidiert der Backtest-Cache (Schema 13).
 MODEL = (
     "profile_ar2+day_pair=1+shared=1+bootstrap=default+"
     "level_anchor=adaptive+level_offsets=step_adjusted"

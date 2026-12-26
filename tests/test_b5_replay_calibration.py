@@ -48,6 +48,50 @@ from app.replay_job import (
 )
 
 BERLIN = "Europe/Berlin"
+# Kalenderstand der Fixtures (Juli–November 2026): Die 01.10.2026-Kante war
+# damals nur angekündigt, der aktive Replay-Start folgte der 01.07.2026-
+# Kante. Seit der Betreiberbestätigung vom 26.12.2026 steht sie in
+# ``DEFAULT_REGIMES`` auf ``in_force`` — ein Juli-Replay mit ``today`` im
+# November würde dann vollständig als ``pre_regime`` übersprungen statt die
+# hier geprüfte Mechanik (Skip-Gründe, Fehlerzählung, Persistenz) zu zeigen.
+# Die Fixtures pinnen deshalb ihren Kalender; das neue Verhalten (Start
+# folgt der bestätigten Kante) deckt ``test_replay_...pre_regime`` mit
+# explizitem Kalender sowie die ``regime_ref``-Prüfungen in
+# ``test_release_deadlock``/``test_replay_ablation_and_regime_fixes`` ab.
+_FIXTURE_REGIMES = (
+    {
+        "announced_local": "2026-05-01T00:00",
+        "kind": "tax_step",
+        "fuel": None,
+        "announced_value": -17.0,
+        "status": "in_force",
+        "source": "Fixture-Kalender (Mai-Juni-Rabatt, Start)",
+    },
+    {
+        "announced_local": "2026-07-01T00:00",
+        "kind": "tax_step",
+        "fuel": None,
+        "announced_value": 17.0,
+        "status": "in_force",
+        "source": "Fixture-Kalender (Mai-Juni-Rabatt, Ende)",
+    },
+    {
+        "announced_local": "2026-10-01T00:00",
+        "kind": "tax_step",
+        "fuel": None,
+        "announced_value": -17.0,
+        "status": "announced",
+        "source": "Fixture-Kalender (Okt-Kante damals angekündigt)",
+    },
+    {
+        "announced_local": "2027-01-01T00:00",
+        "kind": "tax_step",
+        "fuel": None,
+        "announced_value": 17.0,
+        "status": "announced",
+        "source": "Fixture-Kalender (Rabatt-Ende angekündigt)",
+    },
+)
 CTX = {
     "fuel": "e10",
     "model_contract": "profile_ar2+day_pair=1+shared=1+bootstrap=regime_short+level_anchor=adaptive",
@@ -65,6 +109,7 @@ def _settings(tmp_path: Path) -> Settings:
         influx_env=tmp_path / "influx.env",
         netrc=tmp_path / "netrc",
         model_fuels=("e10",),
+        regimes=_FIXTURE_REGIMES,
     )
 
 
@@ -787,6 +832,7 @@ def _factory(dataset: pd.DataFrame):
             influx_env=env,
             netrc=workdir / "netrc",
             model_fuels=("e10",),
+            regimes=_FIXTURE_REGIMES,
         )
 
     return factory

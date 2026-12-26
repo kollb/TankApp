@@ -324,6 +324,134 @@ def test_wandering_level_keeps_its_spread():
     assert abs(_draw_weighted_median(offsets, Config())) < 1e-6
 
 
+# --- B56: Mehrtägige Weitergabe an deklarierten Kanten ------------------------
+
+
+def _ramp_levels(total: float, days: int = 7, end: int = 32, n: int = 42) -> np.ndarray:
+    """Teil-Weitergabe als Rampe: ``total`` über ``days`` Tage bis ``end``."""
+    noise = np.random.default_rng(3).normal(0, 0.006, n)
+    start = end - days
+    ramp = np.zeros(n)
+    for day in range(n):
+        if day < start:
+            ramp[day] = total
+        elif day < end:
+            ramp[day] = total * (1 - (day - start + 1) / days)
+    return noise + ramp
+
+
+def _offsets_at_edge(levels, edge_idx: int, announced_ct: float, status: str):
+    """Offsets wie _offsets, aber mit Kalendertagen und deklarierter Kante."""
+    levels = np.asarray(levels, dtype=float)
+    trace = np.repeat(levels, 4)
+    codes = np.repeat(np.arange(len(levels)), 4)
+    dates = pd.date_range("2026-09-01", periods=len(levels), freq="D")
+    cfg = Config(
+        regimes=(
+            {
+                "announced_local": f"{dates[edge_idx].date()}T00:00",
+                "kind": "tax_step",
+                "fuel": None,
+                "announced_value": announced_ct,
+                "status": status,
+                "source": "B56-Testkalender",
+            },
+        )
+    )
+    return _daily_level_offsets(trace, codes, cfg, day_dates=dates, fuel="E10")[1]
+
+
+def test_ramp_at_announced_edge_is_not_counted_twice():
+    """B56: −7 ct Rampe an angekündigter −17-ct-Kante (Teil-Weitergabe).
+
+    Preisebene gleicht das bewusst nicht an (unter der Belegquote, A14);
+    der Anker trägt den neuen Stand im Punktpfad. Die Offsets dürfen
+    denselben Bruch nicht ein zweites Mal als Verteilung tragen: Vorher
+    lagen die alten Tage um +6 bis +8 ct über dem neuen Stand
+    (Streuung 0,032), nach dem Fix auf Zufallsniveau der flachen Reihe.
+    """
+    levels = _ramp_levels(0.07)
+    offsets = _offsets_at_edge(
+        levels, edge_idx=25, announced_ct=-17.0, status="announced"
+    )
+    assert offsets.std() < 0.015
+    assert offsets[:10].max() < 0.03
+    assert abs(_draw_weighted_median(offsets, Config())) < 1e-6
+
+
+def test_full_ramp_at_announced_edge_is_levelled():
+    """Volle −17-ct-Rampe: gemessener Schritt wird angeglichen, nicht geraten."""
+    levels = _ramp_levels(0.17)
+    offsets = _offsets_at_edge(
+        levels, edge_idx=25, announced_ct=-17.0, status="announced"
+    )
+    assert offsets.std() < 0.015
+    assert abs(_draw_weighted_median(offsets, Config())) < 1e-6
+
+
+def test_ramp_without_declared_edge_stays_uncertainty():
+    """Ohne Kalenderbezug bleibt dieselbe Rampe Wanderungsunsicherheit.
+
+    Der Rampen-Zweig greift nur an deklarierten Kanten: Eine mehrtägige
+    Bewegung ohne Kante ist vom Niveau-Wandern nicht zu trennen und
+    gehört ins Band (A11-/Wanderungsvertrag, bitgleich zum Altverhalten).
+    """
+    levels = _ramp_levels(0.07)
+    assert _offsets(list(levels)).std() > 0.02
+
+
+def test_sudden_step_at_edge_stays_bit_identical():
+    """Harter Sprung an der Kante: generischer Pfad, keine Rampen-Logik.
+
+    Steht der Schritt binnen eines Tages, übernimmt unverändert
+    ``_remove_level_steps`` — die Offsets sind mit und ohne
+    Kalenderzweig bitgleich (keine Regression bei Sprung-Kanten,
+    weder angekündigt noch bestätigt).
+    """
+    noise = np.random.default_rng(3).normal(0, 0.006, 42)
+    levels = noise + np.where(np.arange(42) < 38, 0.0, -0.10)
+    generic = _offsets(list(levels))
+    ramped = _offsets_at_edge(
+        levels, edge_idx=38, announced_ct=-17.0, status="announced"
+    )
+    assert np.array_equal(generic, ramped)
+
+
+def test_ramp_against_the_announcement_is_not_levelled():
+    """Falsches Vorzeichen: Preisbewegung gegen die Ankündigung bleibt."""
+    levels = _ramp_levels(0.07)
+    offsets = _offsets_at_edge(
+        levels, edge_idx=25, announced_ct=17.0, status="announced"
+    )
+    assert np.array_equal(offsets, _offsets(list(levels)))
+
+
+def test_ramp_edge_needs_two_full_days_after():
+    """Zu junge Kante (ein voller Tag): Rampen-Zweig lehnt ab.
+
+    Die Kante läge am Tag 40 von 42 — nur ein voller Tag danach. Der
+    Rampen-Zweig verlangt mindestens zwei volle Tage mit belegtem
+    neuem Stand und greift dann nicht; die Offsets fallen bitgleich
+    auf den generischen Pfad zurück (keine Angleichung auf
+    Ein-Tages-Evidenz, kein stiller Teilschritt).
+    """
+    levels = _ramp_levels(0.17, days=7, end=41)
+    offsets = _offsets_at_edge(
+        levels, edge_idx=40, announced_ct=-17.0, status="announced"
+    )
+    assert np.array_equal(offsets, _offsets(list(levels)))
+
+
+def test_flat_trace_with_edge_is_bit_identical():
+    """Keine Kantenbewegung (z. B. bereits angeglichene in_force-Reihe)."""
+    levels = np.random.default_rng(3).normal(0, 0.006, 42)
+    generic = _offsets(list(levels))
+    ramped = _offsets_at_edge(
+        levels, edge_idx=25, announced_ct=-17.0, status="in_force"
+    )
+    assert np.array_equal(generic, ramped)
+
+
 # --- Preisfrische ------------------------------------------------------------
 
 
@@ -1082,7 +1210,11 @@ def test_new_year_edge_never_resets_the_cohort():
         ]
         for day in ((2026, 12, 23), (2027, 1, 1), (2027, 1, 5), (2027, 2, 1))
     }
-    assert refs == {"2026-07-01T00:00"}
+    # Die 01.10.2026-Kante ist seit der Betreiberbestätigung vom 26.12.2026
+    # in_force und damit der Regime-Bezug; das nur angekündigte
+    # Rabattende zum 01.01.2027 verschiebt ihn nicht (Szenario bleibt offen,
+    # Zählung läuft weiter).
+    assert refs == {"2026-10-01T00:00"}
 
 
 def test_alignment_waits_for_two_complete_days():

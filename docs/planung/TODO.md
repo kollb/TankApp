@@ -1,6 +1,6 @@
 # Notwendige nächste Schritte
 
-> Stand: 25.12.2026 · App-Version 0.92.4
+> Stand: 26.12.2026 · App-Version 0.92.5
 
 ## Inhaltsverzeichnis
 
@@ -44,10 +44,13 @@ Betriebsnachweise, die nur Zeit oder Feldmessung brauchen, stehen in
   Preisanstieg um 00:00 Uhr von der 12-Uhr-Regel ausgenommen ist.
 - [ ] Quelle und Ergebnis in `REGIME.md` festhalten und die im Betrieb
   verwendeten `TANKAPP_REGIMES` mit dem bestätigten Stand abgleichen.
-- [ ] Rabatt vom 01.10.2026 (Bundestag/Bundesrat laut Presse beschlossen, noch
-  kein amtlicher Beleg im Repo): nach der Kante prüfen, ob die Stationspreise
-  den Schritt zeigen, und erst dann den Eintrag auf `in_force` setzen. Bis dahin
-  warnt die GUI nur (`regime_notice`, [BETRIEB](../betrieb/BETRIEB.md)).
+- [ ] Rabatt vom 01.10.2026: Eintrag steht seit 26.12.2026 auf `in_force`
+  (Betreiberbestätigung; Bundestag/Bundesrat laut Presse vom 25.09.2026
+  beschlossen) — `regime_ref` folgt der Kante, die Angleichung trägt
+  `proof=status` und misst den Betrag aus den Preisen. Offen bleibt der
+  amtliche Beleg im Repo (erster Punkt oben) und die Prüfung, ob die
+  Stationspreise den Schritt wie angekündigt zeigen (`regime_check.py`);
+  das Rabattende zum 01.01.2027 bleibt `announced`.
 
 **Abnahme:** Bestätigte Regeln sind von bloßen Szenarien getrennt; ungeklärte
 Termine werden nicht als geltendes Recht oder feste Entwicklungsfrist
@@ -153,36 +156,40 @@ Die drei untersuchten Stationen sind Diagnose, kein Sonderfall.
   (`STATION_REPLAY_VARIANTS=baseline,no_level_anchor,no_level_offsets,no_block_residuals,no_adaptive_drift,no_drift_floor,point_only`).
   Abnahmekriterium: `paired_n ≥ 40`, je Variante `delta_vs_baseline` und
   `drift_floor_active_n` im Bericht; `baseline_matches_stored_n` und
-  `parity.reasons` sind vor jeder Deutung gelesen.
+  `parity.reasons` sind vor jeder Deutung gelesen. Damit ist auch der
+  unten synthetisch belegte Baustein-Fix (0.92.5) am NAS-Export zu
+  bestätigen — bis dahin gilt der Bias im Betrieb als unbelegt.
 - [ ] Parität ausweisen: Anteil Fälle, in denen P innerhalb 1e-4 liegt und `y`
   in Rohbestand **und** Engine-Raster übereinstimmt; jede Abweichung über
   `parity.reasons` einer Ursache zuordnen. Abnahmekriterium: Quote je Ursache
   genannt, keine unbenannte Restabweichung.
-- [ ] Ursache benennen: welche Komponente die Fenster-Minima verschiebt
-  (Niveau-Anker/Punktpfad, Offsets, Residuenblöcke, adaptive Drift,
-  Drift-Untergrenze) und ob Bias/Brier für `wait` und `refuel_now` getrennt in
-  dieselbe Richtung zeigen. `raw_eur = 0` bei aktivem Floor 0,004 EUR ist ein
-  Prüfhinweis, kein Beweis.
+- [ ] Holdout **vor** der Parameterwahl festlegen: spätere Fenster, mehr
+  Stationen, keine überlappenden Fenster auf beiden Seiten des Schnitts;
+  Kriterien und tolerierte Verschlechterung je Aktion vorher notieren.
+  Abnahmekriterium: Holdout-Definition steht im PR, bevor ein Fix läuft.
   *Zwischenstand 0.92.4 (synthetischer Steuerschritt, 54 Fälle, Diagnose — kein
   Abnahmebeleg):* Nach dem Cache-Fix trennt die Ablation den Baustein.
   `no_level_offsets` senkt den Brier von 0,0313 auf **0,0001**, `no_level_anchor`
   auf 0,0290, `no_block_residuals`/`no_adaptive_drift`/`no_drift_floor` ändern
   nichts (0,0311/0,0313). Der 0,99er-Wait-Block (n=18) fällt von 0,9900 auf
-  0,9579. Mit bestätigter Kante (`status: "in_force"` statt „angekündigt")
+  0,9579. Mit bestätigter Kante (`status: "in_force"` statt „angekündigt“)
   gehen `wait`-Bias −6,64 → **+0,36 pp** und Brier 0,0313 → **0,0011**.
   Mechanismus, an einer Station gemessen: Der Niveau-Bruch steckt doppelt — im
   gemessenen Anker (Punktpfad, richtig) und in den gezogenen Tagesoffsets
   (Verteilung, falsch); die Pfad-Minima lagen q10 6,4 ct unter dem Punktpfad.
-- [ ] Baustein-Fix entscheiden: `_remove_level_steps` um einen Rampe-Zweig
-  erweitern (mehrtägige Weitergabe als Stufe), gemessen Brier 0,0089 und
-  `wait`-Bias −0,96 pp — verletzt aber die A11-Kopplungszusage
-  (`spread_new <= spread_old * 1.05`, +7 %). Erst die Grenze klären
-  (A11-Vertrag anpassen **oder** Offset-Zaun/Zentrierung neu justieren), dann
-  fixen; ohne diese Entscheidung nicht einbauen.
-- [ ] Holdout **vor** der Parameterwahl festlegen: spätere Fenster, mehr
-  Stationen, keine überlappenden Fenster auf beiden Seiten des Schnitts;
-  Kriterien und tolerierte Verschlechterung je Aktion vorher notieren.
-  Abnahmekriterium: Holdout-Definition steht im PR, bevor ein Fix läuft.
+  *Stand 0.92.5 (Code-Fix, synthetisch gemessen, kein NAS-Beleg):* Der
+  generische Rampe-Zweig wurde verworfen (Wanderungs-Fehlalarme); stattdessen
+  gleicht `_calendar_ramp_levels` die Tagesniveaus **nur an deklarierten
+  Steuerkanten** und nur um den dort gemessenen Schritt an (Messlogik wie
+  `align_regime_levels`). Harte Sprünge und Rampen ohne Kante bleiben
+  unverändert (Tests in `test_release_deadlock.py`). A11 wurde differenziert:
+  1,05 kantenlos (gemessen 0,99), **1,15 an deklarierten Kanten**
+  (Saatscan-Maximum 1,12; die alte Enge war das Rampen-Artefakt),
+  Korrelationswächter unverändert. Gepaarter Nachweis (`--pair`,
+  synthetischer Store, 30 Fälle): angekündigte Kante `all`-Brier
+  0,1826 → **0,1278**, `refuel_now` 0,1565 → **0,0607**, 12/30 P geändert;
+  bestätigte Kante (`--regime-ref auto`) bitgleich (keine Regression),
+  `regime_ref_mismatch_n = 0`. Backtest-Cache-Schema 13.
 - [ ] Fix nur bei belegter Ursache und als kleinste Änderung: kein pauschales
   Abschalten der Drift, keine globale Absenkung von P(wait), kein
   Stations-Sonderfall. Abnahmekriterium: auf dem Holdout kleinerer
@@ -191,12 +198,15 @@ Die drei untersuchten Stationen sind Diagnose, kein Sonderfall.
   der Punkt als unentschieden dokumentiert.
 - [ ] Regressionstests mit **variabler** Trainingshistorie (flaches Profil,
   echte Sprünge, beide Aktionen, Gleichstand, Mittags- und Abendregel) in der
-  Python-Suite und der 3.11-Teilmenge.
+  Python-Suite und der 3.11-Teilmenge. Die Rampen-/Sprungfälle für die
+  Offsets stehen seit 0.92.5 in `test_release_deadlock.py`; der Rest bleibt
+  gegen die Suite zu prüfen.
 
 **Abnahme:** Ursache und Größe je Komponente stehen im Bericht, der Holdout ist
 vor dem Fix festgelegt, und der PR nennt, ob nur der Replay-Fix oder zusätzlich
-ein holdout-validierter Stations-Fix ausgeliefert wird. Bis zur technischen
-Abnahme gilt der Stations-Bias als **nicht** behoben.
+ein holdout-validierter Stations-Fix ausgeliefert wird. Der Code-Fix ist seit
+0.92.5 ausgeliefert und synthetisch gemessen; bis zum NAS-Lauf und Holdout
+gilt der Stations-Bias im Betrieb als **nicht** behoben.
 
 ### D2: GUI von der als veraltet markierten Stationsroute trennen
 
