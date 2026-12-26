@@ -1112,6 +1112,16 @@ def public_job(settings, name):
             "run_id",
             "from_date",
             "to_date",
+            # A21-B5.5: Pause/Fortsetzen des Replay-Laufs. ``cursor`` ist der
+            # zuletzt abgerechnete Tag, ``done``/``total`` der Fortschritt —
+            # beides überlebt einen Frontend-Reload, weil es im Job-Zustand
+            # steht und nicht nur im Browser.
+            "cursor",
+            "done",
+            "total",
+            "paused_at",
+            "pause_requested_at",
+            "resumed_at",
             # P1-3 (seit 0.89.0): Diagnose der Früh-Kalibrierung. Der
             # Abrechnungslauf bleibt bei einem Kalibrierungsfehler `success`,
             # aber ohne diese beiden Felder wäre die Warnung nur im Log —
@@ -1138,14 +1148,16 @@ def public_job(settings, name):
                 payload[key] = safe_public_value(payload[key])
     # Fortschritt nur für *laufende* Jobs (app/progress.py): „Läuft …“ ohne
     # „wo?“ ist bei einem 20-Minuten-Modelllauf genau die Lücke, die der
-    # System-Status schließen soll.
-    if raw.get("state") == "running":
-        try:
-            from .progress import read_progress
+    # System-Status schließen soll. ``pausing`` und ``paused`` gehören dazu:
+    # Ein pausierter Replay-Lauf ist nicht beendet und soll nach dem Reload
+    # wieder mit Balken und Tag erscheinen.
+    try:
+        from .progress import LIVE_STATES, read_progress
 
+        if raw.get("state") in (*LIVE_STATES, "paused"):
             payload["progress"] = read_progress(settings, name)
-        except Exception:
-            payload["progress"] = None
+    except Exception:
+        payload["progress"] = None
     return payload
 
 

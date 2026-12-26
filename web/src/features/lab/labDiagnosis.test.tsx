@@ -753,3 +753,188 @@ describe("Stale-While-Revalidate Polling im Labor", () => {
     expect(host.textContent).not.toContain("Status-Aktualisierung verzögert – zeige letzten Stand");
   });
 });
+
+describe("A21-B5.5 — Replay pausieren und fortsetzen", () => {
+  beforeAll(() => {
+    (globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+  });
+  afterAll(() => {
+    delete (globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT;
+  });
+  afterEach(() => {
+    if (root) act(() => root?.unmount());
+    root = null;
+    host?.remove();
+    host = null;
+    vi.restoreAllMocks();
+  });
+
+  const pauseStats = (): StatsSummaryResponse => ({
+    generated_at: "2026-12-26T10:00:00Z",
+    quality_metrics: { picp_95: 91.5 },
+    live_advice: {
+      gate_n: 42,
+      min_recommendations: 100,
+      gate_context: { fuel: "e10", calibration_mode: "raw" },
+    },
+  });
+
+  function jobs(payload: Record<string, unknown>) {
+    vi.spyOn(api, "get").mockResolvedValue({ jobs_enabled: true, jobs: payload });
+  }
+
+  const buttonWith = (label: string) =>
+    Array.from(host?.querySelectorAll("button") ?? []).find((node) =>
+      (node.textContent ?? "").includes(label),
+    );
+
+  it("zeigt bei laufendem Replay einen aktiven Pause-Knopf statt eines toten Starts", async () => {
+    jobs({
+      replay: {
+        state: "running",
+        from_date: "2026-07-01",
+        cursor: "2026-08-13",
+        done: 44,
+        total: 150,
+        progress: { phase: "replay_simulate", phase_label: "Tage simulieren", step: 44, total: 150, pct: 30 },
+      },
+    });
+    host = document.createElement("div");
+    document.body.append(host);
+    root = createRoot(host);
+    await act(async () => root?.render(<LabDiagnosis stats={pauseStats()} />));
+    await settle();
+
+    const pause = buttonWith("Pause");
+    expect(pause).not.toBeUndefined();
+    expect(pause?.disabled).toBe(false);
+    // Kein Startknopf neben dem laufenden Lauf: sonst zwei Wege im gleichen Feld.
+    expect(buttonWith("Historie nachrechnen")).toBeUndefined();
+  });
+
+  it("fordert die Pause an und sperrt den Knopf bis zum nächsten Schritt", async () => {
+    jobs({
+      replay: { state: "running", from_date: "2026-07-01", cursor: "2026-08-13", done: 44, total: 150 },
+    });
+    const post = vi.spyOn(api, "post").mockResolvedValue({ status: "pausing" });
+    host = document.createElement("div");
+    document.body.append(host);
+    root = createRoot(host);
+    await act(async () => root?.render(<LabDiagnosis stats={pauseStats()} />));
+    await settle();
+
+    const pause = buttonWith("Pause");
+    await act(async () => {
+      pause?.dispatchEvent(new MouseEvent("click", { bubbles: true }));
+      await Promise.resolve();
+    });
+    await settle();
+
+    expect(post).toHaveBeenCalledWith("lab/replay/pause", {}, expect.any(AbortSignal));
+    expect(host.textContent).toContain("Pause angefordert");
+    // Optimistisch: Der Knopf ist zu, der Text nennt den Grund.
+    const pending = buttonWith("Pausiert nach aktuellem Schritt");
+    expect(pending).not.toBeUndefined();
+    expect(pending?.disabled).toBe(true);
+  });
+
+  it("schickt bei Doppelklick nur einen Auftrag", async () => {
+    jobs({
+      replay: { state: "running", from_date: "2026-07-01", cursor: "2026-08-13", done: 44, total: 150 },
+    });
+    // Antwort kommt nicht zurück: Der Knopf muss trotzdem gesperrt bleiben.
+    const post = vi.spyOn(api, "post").mockReturnValue(new Promise(() => {}) as never);
+    host = document.createElement("div");
+    document.body.append(host);
+    root = createRoot(host);
+    await act(async () => root?.render(<LabDiagnosis stats={pauseStats()} />));
+    await settle();
+
+    const pause = buttonWith("Pause");
+    await act(async () => {
+      pause?.dispatchEvent(new MouseEvent("click", { bubbles: true }));
+      pause?.dispatchEvent(new MouseEvent("click", { bubbles: true }));
+      await Promise.resolve();
+    });
+    await settle();
+
+    expect(post).toHaveBeenCalledTimes(1);
+  });
+
+  it("zeigt bei pausiertem Lauf „Fortsetzen“ und den erreichten Stand", async () => {
+    jobs({
+      replay: {
+        state: "paused",
+        from_date: "2026-07-01",
+        cursor: "2026-08-14",
+        done: 45,
+        total: 150,
+        paused_at: "2026-12-26T09:30:00Z",
+        progress: { state: "paused", phase: "replay_simulate", pct: 30 },
+      },
+    });
+    const post = vi.spyOn(api, "post").mockResolvedValue({ status: "resumed" });
+    host = document.createElement("div");
+    document.body.append(host);
+    root = createRoot(host);
+    await act(async () => root?.render(<LabDiagnosis stats={pauseStats()} />));
+    await settle();
+
+    const text = host.textContent ?? "";
+    expect(text).toContain("Fortsetzen");
+    expect(text).toContain("Pausiert bei 14.08.2026 · Tag 45/150");
+    expect(text).toContain("der Stand bleibt nach dem Neuladen erhalten");
+    // Ein pausierter Lauf wird fortgesetzt, nicht neu angefangen.
+    expect(buttonWith("Historie nachrechnen")).toBeUndefined();
+
+    const resume = buttonWith("Fortsetzen");
+    expect(resume?.disabled).toBe(false);
+    await act(async () => {
+      resume?.dispatchEvent(new MouseEvent("click", { bubbles: true }));
+      await Promise.resolve();
+    });
+    await settle();
+
+    expect(post).toHaveBeenCalledWith("lab/replay/resume", {}, expect.any(AbortSignal));
+    expect(host.textContent).toContain("Replay wird ab dem gespeicherten Stand fortgesetzt");
+  });
+
+  it("erklärt, wenn ohne gespeicherten Stand nichts fortzusetzen ist", async () => {
+    jobs({
+      replay: { state: "paused", cursor: "2026-08-14", done: 45, total: 150 },
+    });
+    vi.spyOn(api, "post").mockRejectedValue(
+      new ApiError("API-Anfrage fehlgeschlagen (409)", 409, "nothing_to_resume"),
+    );
+    host = document.createElement("div");
+    document.body.append(host);
+    root = createRoot(host);
+    await act(async () => root?.render(<LabDiagnosis stats={pauseStats()} />));
+    await settle();
+
+    const resume = buttonWith("Fortsetzen");
+    await act(async () => {
+      resume?.dispatchEvent(new MouseEvent("click", { bubbles: true }));
+      await Promise.resolve();
+    });
+    await settle();
+
+    expect(host.textContent).toContain("Kein gespeicherter Stand vorhanden");
+  });
+
+  it("lässt nach einem abgeschlossenen Lauf wieder den Start zu", async () => {
+    jobs({ replay: { state: "success", from_date: "2026-07-01", cursor: "2026-11-28" } });
+    host = document.createElement("div");
+    document.body.append(host);
+    root = createRoot(host);
+    await act(async () => root?.render(<LabDiagnosis stats={pauseStats()} />));
+    await settle();
+
+    const start = buttonWith("Historie nachrechnen");
+    expect(start).not.toBeUndefined();
+    expect(start?.disabled).toBe(false);
+    // Kein toter Pause-Knopf nach dem Ende.
+    expect(buttonWith("Fortsetzen")).toBeUndefined();
+    expect(buttonWith("Pause")).toBeUndefined();
+  });
+});

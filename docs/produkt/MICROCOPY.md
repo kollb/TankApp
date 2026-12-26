@@ -187,6 +187,12 @@ bei offener Statistik steht „Statistik offen — keine Tagesprognose“.
 | Schon aktiv | `Es läuft bereits ein Replay — Fortschritt oben.` |
 | Fehlschlag | `Replay nicht gestartet (<Code>).` |
 | Laufender Job | `Historie nachrechnen: Tag 45/150 · 2026-08-14` |
+| Pause-Knopf bei `running` | `Pause` |
+| Pause angefordert (`pausing`) | Knopf: `Pausiert nach aktuellem Schritt…` · Zeile: `Pause angefordert — der aktuelle Tag wird noch zu Ende gerechnet.` |
+| Pausiert (`paused`) | Knopf: `Fortsetzen` · Zeile: `Pausiert bei 14.08.2026 · Tag 45/150 — der Stand bleibt nach dem Neuladen erhalten.` |
+| Fortsetzen bestätigt | `Replay wird ab dem gespeicherten Stand fortgesetzt.` |
+| Nichts zu pausieren | `Es läuft gerade kein Replay — nichts zu pausieren.` |
+| Nichts fortzusetzen | `Kein gespeicherter Stand vorhanden — bitte neu starten.` |
 
 Ohne Job-Betrieb (`--jobs` fehlt oder `TANKAPP_GUI_JOB_START=0`) gibt es den
 Knopf nicht — stattdessen steht der Grund („Hintergrundjobs sind in diesem

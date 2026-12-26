@@ -227,3 +227,14 @@
   padding: 0 10px;
   font-size: 11px;
 }
+
+/* A21-B5.5: „Fortsetzen“ ist die eine Handlung, die ein pausierter Replay
+   anbietet — sie darf im Knopfpaar nicht wie eine Nebensache aussehen. */
+.lab-replay-actions button.lab-replay-primary {
+  border-color: var(--accent-wait);
+  color: var(--accent-wait);
+  font-weight: 600;
+}
+.lab-replay-actions button.lab-replay-primary:hover:not(:disabled) {
+  background: var(--accent-wait-container);
+}

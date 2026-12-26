@@ -645,6 +645,9 @@ _METRIC_KNOWN_ROUTES = frozenset(
         "/api/v1/jobs",
         "/api/lab/replay",
         "/api/v1/lab/replay",
+        "/api/v1/lab/replay/status",
+        "/api/v1/lab/replay/pause",
+        "/api/v1/lab/replay/resume",
         "/api/v1/jobs/run",
     )
 )
@@ -1211,6 +1214,22 @@ class Handler(SimpleHTTPRequestHandler):
         if norm_path == "/api/v1/collector/status":
             return self.data.collector_status()
 
+        # --- A21-B5.5: Status des Replay-Laufs (Pause/Fortsetzen) ---
+        # Knappe, autoritative Sicht auf ``status``, ``progress``, ``cursor``
+        # und ``paused_at``. Ohne Job-Betrieb existiert der Endpunkt nicht —
+        # dieselbe Regel wie beim Startknopf.
+        if norm_path in ("/api/lab/replay/status", "/api/v1/lab/replay/status"):
+            scheduler = getattr(self.data, "scheduler", None)
+            if (
+                not getattr(self.data, "jobs_enabled", False)
+                or not getattr(self.data.settings, "gui_job_start", True)
+                or scheduler is None
+            ):
+                return None
+            from .replay_job import replay_status
+
+            return replay_status(self.data.settings)
+
         # --- Job-Log: dieselben Zeilen wie `tail -f runtime/jobs/<job>.log` ---
         # Nur die vier bekannten Jobs, nur deren Logdatei, zeilenweise bereinigt
         # (app/errors.redact). Damit ist „fehlgeschlagen“ im GUI erklärbar,
@@ -1604,11 +1623,15 @@ class Handler(SimpleHTTPRequestHandler):
             raw_to = payload.get("to_date")
             try:
                 from_date = validate_from_date(raw_from)
-                res = start_replay(
-                    self.data.settings,
-                    from_date=from_date,
-                    to_date=str(raw_to).strip() if raw_to else None,
-                )
+                options = {
+                    "from_date": from_date,
+                    "to_date": str(raw_to).strip() if raw_to else None,
+                }
+                if payload.get("restart"):
+                    # ``restart`` verwirft einen Pause-Checkpoint bewusst —
+                    # ohne den Schalter bleibt ein pausierter Lauf stehen.
+                    options["restart"] = True
+                res = start_replay(self.data.settings, **options)
             except ValueError as exc:
                 self.json({"error_code": "invalid_from_date", "detail": str(exc)}, 400)
                 return
@@ -1619,7 +1642,52 @@ class Handler(SimpleHTTPRequestHandler):
             if res.get("status") == "running":
                 self.json({**res, "error_code": "job_already_running"}, 409)
                 return
+            if res.get("status") == "paused":
+                # Ein pausierter Lauf wird nicht stillschweigend neu gestartet:
+                # Erst „Fortsetzen“ (oder ein bewusster Neustart per API).
+                self.json({**res, "error_code": "job_paused"}, 409)
+                return
             self.json(res, status)
+            return
+
+        # --- A21-B5.5: Replay pausieren und fortsetzen ------------------
+        # Zwei schmale Kommandos auf denselben Job-Zustand. Beide sind
+        # idempotent: Pause auf einem bereits pausierten Lauf ist kein
+        # Fehler, sondern derselbe Zustand; Fortsetzen ohne Checkpoint sagt
+        # ehrlich „nichts fortzusetzen“ statt einen leeren Lauf zu starten.
+        if norm_path in (
+            "/api/lab/replay/pause",
+            "/api/v1/lab/replay/pause",
+            "/api/lab/replay/resume",
+            "/api/v1/lab/replay/resume",
+        ):
+            scheduler = getattr(self.data, "scheduler", None)
+            if (
+                not getattr(self.data, "jobs_enabled", False)
+                or not getattr(self.data.settings, "gui_job_start", True)
+                or scheduler is None
+            ):
+                self.json({"error_code": "not_found"}, 404)
+                return
+            if norm_path.endswith("/pause"):
+                from .replay_job import request_pause
+
+                res = request_pause(self.data.settings)
+                if res.get("status") == "not_running":
+                    self.json({**res, "error_code": "not_running"}, 409)
+                    return
+                self.json(res, 200)
+                return
+            from .replay_job import resume_replay
+
+            res = resume_replay(self.data.settings)
+            if res.get("status") == "running":
+                self.json({**res, "error_code": "job_already_running"}, 409)
+                return
+            if res.get("status") == "nothing_to_resume":
+                self.json({**res, "error_code": "nothing_to_resume"}, 409)
+                return
+            self.json(res, 202)
             return
 
         # --- Startknopf im GUI: POST /api/v1/jobs/{job}/run (B6) ---

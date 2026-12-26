@@ -335,10 +335,45 @@ hängt von CPU-Quote, Speicher und Datenträger ab. Eigene Settings-Factories
 laufen aus Kompatibilitätsgründen seriell.
 
 Der letzte Replay-Tag ist standardmäßig gestern; ein einzelner abgerechneter
-Tag ist zulässig. Es gibt derzeit keinen Replay-Abbruchknopf oder eine
-Abbruch-API. Bei einer Ausnahme werden noch nicht gestartete Pool-Aufgaben
+Tag ist zulässig. Bei einer Ausnahme werden noch nicht gestartete Pool-Aufgaben
 abgebrochen; bereits laufende Folds werden beim Herunterfahren abgewartet.
 Ein Containerabbruch kann nicht gespeicherte Ergebnisse verlieren.
+
+### Pause und Fortsetzen (A21-B5.5, seit 0.93.0)
+
+Seit 0.93.0 gibt es **Pause** und **Fortsetzen** statt eines Abbruchs
+(`POST /api/v1/lab/replay/pause|resume`, Labor-Knöpfe). Die Pause ist
+kooperativ und wirkt am Tages-Checkpoint:
+
+1. Der Pause-Wunsch setzt den Zustand auf `pausing` (Prozess-Flag **und**
+   `runtime/jobs/replay.json`). Eine Pause, die nur im Speicher lebte, wäre
+   nach einem Worker-Neustart weg.
+2. Der Pool gibt keinen neuen Tag mehr ab. Bereits laufende Folds (höchstens
+   `REPLAY_WORKERS_DEFAULT_CAP` = 2) rechnen ihren Tag zu Ende und werden wie
+   immer in den Ledger geschrieben — kein Abschuss mitten im Schreibvorgang.
+3. Offene Belege werden geschrieben, dann der Checkpoint
+   `runtime/jobs/replay.checkpoint.json`: festgehaltenes Fenster
+   (`from_date`/`to_date`), `cursor` (zuletzt abgerechneter Tag), `done`/
+   `total`, `processed_days` und die Laufzähler (Aktionen, Gründe, Fehler,
+   Evidenz je Kohorte). Die Reihenfolge ist Absicht: erst Evidenz, dann
+   Checkpoint — nie ein Checkpoint, der Zeilen verspricht, die nicht im Store
+   stehen.
+4. Der Zustand wird `paused`; der Fortschritt bleibt als `paused` stehen
+   (`JobProgress.suspend`, **kein** `done`), damit der Balken nach einem
+   Frontend-Reload wieder erscheint.
+
+Fortsetzen liest den Checkpoint, verwendet dasselbe Fenster und überspringt
+jeden Tag aus `processed_days` — inklusive der als `pre_regime` übersprungenen.
+Der Lauf behält `run_id` und Zähler, sodass der Bericht den ganzen Lauf
+beschreibt; die Evidenz bleibt idempotent (Schlüssel = Emit-Zeitpunkt +
+Station + Kraftstoff + Kohorte + Settlement-Vertrag). Nach dem Ende wird der
+Checkpoint gelöscht.
+
+Grenzen: Pausiert wird zwischen Tagen, nicht innerhalb eines Folds — ein
+einzelner Fold bleibt unteilbar (eine Entscheidung je Station braucht den
+vollständigen Datensatz). Ein harter Prozess-Tod bleibt ein `interrupted`
+mit Verlust des laufenden Tages; der Live-Cursor (`cursor`, `done`, `total`)
+steht dann bereits im Job-Zustand.
 
 ## Verifikation der numerischen Pfade
 

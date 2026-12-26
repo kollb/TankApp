@@ -51,6 +51,7 @@ tests/test_regime_check.py
 tests/test_release_deadlock.py
 tests/test_replay_ablation_and_regime_fixes.py
 tests/test_replay_duplicate_timestamps.py
+tests/test_replay_pause_resume.py
 tests/test_rp2_cache.py
 tests/test_rp2_fallback.py
 tests/test_rp2_read_model.py
