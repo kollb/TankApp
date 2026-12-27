@@ -64,13 +64,13 @@ DECISION_CONTRACT = "decision-v2-sliding-60m"
 #: Fall durch ein neues P die Gruppe wechselt.
 P_BIN_EDGES = (0.0, 0.2, 0.4, 0.6, 0.8, 1.0000001)
 P_BIN_LABELS = ("0-20", "20-40", "40-60", "60-80", "80-100")
-# Strata for the specific morning/drift check.  The 2 h and 6 h edges are not
+# Strata for the specific morning/drift check.  The 1 h and 6 h edges are not
 # fitted to a cohort: +1 h is the first possible drift contribution and +6 h
 # is where ``engine.models._level_drift_scale`` saturates.  The groups therefore
 # make the mechanism inspectable without relabelling cases after a model change.
 REST_HORIZON_GROUPS = (
-    (0.0, 2.0, "rest_horizon_0_2h"),
-    (2.0, 6.0, "rest_horizon_2_6h"),
+    (0.0, 1.0, "rest_horizon_0_1h"),
+    (1.0, 6.0, "rest_horizon_1_6h"),
     (6.0, 12.0, "rest_horizon_6_12h"),
     (12.0, 24.0000001, "rest_horizon_12_24h"),
 )

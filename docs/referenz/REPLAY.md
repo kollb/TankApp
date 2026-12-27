@@ -563,7 +563,7 @@ ordnet einen Fall um:
 Modellalter zur Emission, Rest- und Forecasthorizont sowie tatsächliche
 Fensterlänge zusammen. Es zeigt außerdem unter
 `q50_vs_path_minimum[before|after]` die Differenz in ct/L zwischen dem
-**Median der Punkt-q50 im Fenster** (genau der Rangwert von
+**Median der Punkt-q50 im Fenster** (der `expected_price`-Preisanteil von
 `_overlapping_windows`) und dem **Median der pfadweisen Fensterminima**
 (Grundlage von P und Settlement). Die Größen sind reine
 Vorhersage-Geometrie; sie verändern weder P, Policy, Gate noch den Store.

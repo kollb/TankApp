@@ -506,7 +506,7 @@ def test_replay_tool_reports_parity_and_ablations(tmp_path):
     timing = morning["case_structure"]["timing"]
     assert timing["emitted_local_06_11_n"] == 2
     assert timing["emitted_local_hour"]["q50"] == pytest.approx(8.0)
-    assert report["groups"]["rest_horizon_2_6h"]["n"] == 1
+    assert report["groups"]["rest_horizon_1_6h"]["n"] == 1
     assert report["groups"]["rest_horizon_6_12h"]["n"] == 1
     # Ranking follows point-q50 while P comes from path minima. Both values
     # must therefore be present separately on the fixed baseline case; this is
