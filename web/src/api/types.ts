@@ -809,6 +809,15 @@ export interface CausalDiagnoseResponse {
   finished_at?: string | null;
   error_code?: string | null;
   detail?: string | null;
+  progress?: {
+    phase: "ready" | "starting" | "inputs" | "archive" | "score" | "compare" | "complete" | string;
+    message: string;
+    completed: number | null;
+    total: number | null;
+    percent: number | null;
+    elapsed_seconds: number;
+    estimated_remaining_seconds: number | null;
+  };
   inputs: {
     available: boolean;
     error_code?: string;

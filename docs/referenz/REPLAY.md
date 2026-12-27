@@ -637,13 +637,24 @@ Teilausschnitt belegt kein konstantes vollständiges Trainingsfenster.
 Im Labor startet **„Ursache prüfen“** den einfachsten verfügbaren
 Komponentenlauf: kein Shell-Aufruf, keine Exportdatei und kein
 „Historie nachrechnen“. Die App liest ausschließlich den vorhandenen
-Feedback-Store, `runtime/replay/history_e10.csv.gz`, das Preisarchiv und die
-aktuelle Engine-Konfiguration. Archivpolls werden wie beim Replay nur in einem
-flüchtigen `/tmp`-Cache ergänzt; weder Store, Gate, Jobstatus noch
+Feedback-Store, `runtime/replay/history_e10.csv.gz`, einen bereits vorhandenen
+Replay-Archivcache und die aktuelle Engine-Konfiguration. Der Ursachenlauf
+**baut keinen kalten Archivcache nach**: nur ein vollständiger, gültiger
+bestehender Cache wird in einen flüchtigen `/tmp`-Bereich kopiert und dort
+lesend ergänzt. Fehlt er, rechnet die Diagnose mit der gespeicherten
+Replay-Historie weiter und weist die engere Abdeckung aus, statt minutenlang
+nationale Archivdateien umzuwandeln. Weder Store, Gate, Jobstatus noch
 Produktions-Volumes werden verändert. Der Lauf hat einen einzelnen, niedriger
 priorisierten Prozess und hält Status sowie Aggregat ausschließlich im Speicher.
 Ein Neustart verwirft diesen Status statt ein Artefakt im Runtime-Verzeichnis zu
 hinterlassen.
+
+Der Status enthält beim Rechnen Phase, fertiggestellte/gesamte Fit-Gruppen,
+bisherige Laufzeit und – erst nach der ersten Fit-Gruppe – eine vorsichtige
+Restzeitschätzung. Die gleiche Quelle wird nur **einmal** rekonstruiert; der
+same-source Vergleich fasst diesen unveränderten Bericht gegen sich selbst
+zusammen. Das spart die zuvor doppelte NAS-Rechenzeit, ohne die
+Komponentenablation zu verändern.
 
 Der Laborlauf rechnet den installierten Quellstand bewusst als **gleiches
 Vorher/Nachher-Paar** und schaltet auf den unveränderten, gespeicherten Fällen

@@ -17,18 +17,21 @@ from __future__ import annotations
 import contextlib
 import dataclasses
 import datetime as dt
+import hashlib
 import importlib.util
 import io
 import json
 import multiprocessing as mp
 import os
 import queue
+import shutil
 import sys
 import tempfile
 import threading
 import time
 from dataclasses import asdict
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 from .config import engine_config
@@ -88,12 +91,116 @@ def _tool_module():
     return module
 
 
-def _archive_enriched_history(settings: Any, history_path: Path, cfg: Any):
-    """Rebuild the wrapper's input in memory; its cache lives only in ``/tmp``.
+def _cached_archive_key(metas: dict, fuel: str) -> str:
+    """The same cache key as ``history.prepare_archive``, without a write."""
+    stations = {uid: meta for (_city, uid), meta in metas.items()}
+    encoded = json.dumps([stations, (fuel,)], sort_keys=True).encode()
+    return hashlib.sha256(encoded).hexdigest()[:20]
 
-    ``app.replay_job._with_archive`` needs an archive cache directory.  Giving
-    it a temporary ``data`` root is intentional: production runtime/archive
-    mounts remain read-only inputs from this diagnostic's perspective.
+
+def _copy_cached_archive(
+    settings: Any,
+    scratch_settings: Any,
+    *,
+    live: Any,
+    start: Any,
+    stop: Any,
+    cfg: Any,
+    fuel: str,
+) -> tuple[bool, dict[str, Any]]:
+    """Copy only a *complete existing* archive cache into the temp workspace.
+
+    The normal replay is allowed to populate ``runtime/archive-cache``.  A
+    diagnosis is not: a cold cache previously made this ostensibly read-only
+    request convert raw national archive files in ``/tmp`` for up to 45
+    minutes.  We therefore use the durable cache as an input snapshot only.
+    If it is not complete for this range, scoring proceeds from the saved
+    replay history and reports that limited provenance instead of rebuilding.
+    """
+    import datetime as date_time
+
+    import pandas as pd
+
+    from .data import metadata
+    from .history import date_files
+
+    try:
+        # Metadata may refresh a missing road-distance cache in the background.
+        # Point that cache at the temporary data root as well; production
+        # runtime remains an input even while deriving the cache fingerprint.
+        metas, metadata_error = metadata(scratch_settings)
+    except (OSError, ValueError, TypeError, KeyError) as exc:
+        return False, {"status": "metadata_unavailable", "detail": type(exc).__name__}
+    if metadata_error or not metas:
+        return False, {
+            "status": "metadata_unavailable",
+            "detail": metadata_error or "no_stations",
+        }
+
+    start_day = start.date()
+    stop_day = stop.date()
+    # Mirror ``archive_polls`` exactly: the archive is only relevant before a
+    # station's first live observation, never for the whole replay range.
+    boundary = (
+        live.groupby(live["station_id"].astype(str), sort=False)["timestamp"]
+        .min()
+        .to_dict()
+    )
+    window_stop = pd.Timestamp(stop_day, tz=cfg.timezone).tz_convert("UTC")
+    ends = {
+        uid: min(boundary.get(uid, window_stop), window_stop) for _city, uid in metas
+    }
+    if not ends:
+        return False, {"status": "metadata_unavailable", "detail": "no_stations"}
+    latest = max(ends.values())
+    archive_stop = min(
+        stop_day, latest.tz_convert(cfg.timezone).date() + date_time.timedelta(days=1)
+    )
+    if archive_stop <= start_day:
+        return True, {"status": "not_needed", "cached_days": 0}
+
+    source_dir = settings.runtime / "archive-cache" / _cached_archive_key(metas, fuel)
+    raw_days = date_files(settings.archive, "prices")
+    needed: list[tuple[Any, Path, Path]] = []
+    day = start_day
+    while day < archive_stop:
+        raw = raw_days.get(day)
+        if raw is not None:
+            destination = source_dir / f"{day}.csv.gz"
+            manifest = source_dir / f"{day}.json"
+            try:
+                stat = raw.stat()
+                saved = json.loads(manifest.read_text(encoding="utf-8"))
+            except (OSError, ValueError, TypeError):
+                return False, {"status": "incomplete", "cached_days": len(needed)}
+            signature = [str(raw.resolve()), stat.st_size, stat.st_mtime_ns, 1]
+            if not destination.is_file() or saved.get("signature") != signature:
+                return False, {"status": "incomplete", "cached_days": len(needed)}
+            needed.append((day, destination, manifest))
+        day += date_time.timedelta(days=1)
+
+    destination_dir = scratch_settings.runtime / "archive-cache" / source_dir.name
+    try:
+        destination_dir.mkdir(parents=True, exist_ok=True)
+        # ``copyfile`` is deliberately used rather than links: the production
+        # cache is an input, so even its link count must not be changed.
+        for day, cached, manifest in needed:
+            shutil.copyfile(cached, destination_dir / f"{day}.csv.gz")
+            shutil.copyfile(manifest, destination_dir / f"{day}.json")
+    except OSError as exc:
+        return False, {"status": "copy_failed", "detail": type(exc).__name__}
+    return True, {"status": "reused", "cached_days": len(needed)}
+
+
+def _archive_enriched_history(
+    settings: Any, history_path: Path, cfg: Any, progress=None
+):
+    """Read the saved history and opportunistically reuse a finished cache.
+
+    No cold archive conversion is ever started from this UI diagnosis.  A
+    complete cache is copied into a temporary directory and processed there;
+    without one, the saved replay export remains a valid but explicitly
+    narrower input.  That keeps this request bounded and genuinely read-only.
     """
     import pandas as pd
 
@@ -125,19 +232,35 @@ def _archive_enriched_history(settings: Any, history_path: Path, cfg: Any):
         origins.min() - pd.Timedelta(days=int(cfg.train_days) + 2),
     )
     stop = max(live.timestamp.max(), origins.max()) + pd.Timedelta(days=2)
+    if callable(progress):
+        progress("archive", 0, None, "Vorhandenen Replay-Archivcache prüfen")
     with tempfile.TemporaryDirectory(prefix="tankapp-cause-") as scratch:
-        # The helper reads polling/archive and writes a derived archive cache
-        # only below this temporary directory.
         scratch_settings = dataclasses.replace(settings, data=Path(scratch))
-        # ``prepare_archive`` normally reports cache progress for a model job.
-        # This UI diagnostic retains only the aggregate result and must not
-        # turn an on-demand read into noisy operational job logs.
-        with contextlib.redirect_stdout(io.StringIO()):
-            merged, quality = _with_archive(
-                scratch_settings, live, fuel="e10", start=start, stop=stop
-            )
+        reusable, cache = _copy_cached_archive(
+            settings,
+            scratch_settings,
+            live=live,
+            start=start,
+            stop=stop,
+            cfg=cfg,
+            fuel="e10",
+        )
+        if reusable:
+            # ``prepare_archive`` only reads the copied cache.  It cannot
+            # convert a raw day because completeness was verified above.
+            with contextlib.redirect_stdout(io.StringIO()):
+                merged, quality = _with_archive(
+                    scratch_settings, live, fuel="e10", start=start, stop=stop
+                )
+            source = "saved_replay_history_plus_cached_archive"
+        else:
+            merged = live
+            quality = {"skipped": "cold_or_incomplete_cache", **cache}
+            source = "saved_replay_history_only"
+    if callable(progress):
+        progress("archive", 1, 1, "Replay-Historie bereit")
     return merged, {
-        "source": "saved_replay_history_plus_archive",
+        "source": source,
         "live_history_file": history_path.name,
         "archive_quality": quality,
     }
@@ -191,7 +314,7 @@ def _compact(report: dict[str, Any]) -> dict[str, Any]:
     }
 
 
-def _run_readonly_pair(settings: Any) -> dict[str, Any]:
+def _run_readonly_pair(settings: Any, progress=None) -> dict[str, Any]:
     """Child entry: build a same-source paired report with no output files."""
     # Do not leave __pycache__ files in a bind-mounted development checkout.
     sys.dont_write_bytecode = True
@@ -201,46 +324,91 @@ def _run_readonly_pair(settings: Any) -> dict[str, Any]:
         pass
     paths = _paths(settings)
     cfg = engine_config(settings)
+    if callable(progress):
+        progress("inputs", 0, None, "Gespeicherte Replay-Eingaben werden gelesen")
     history_frame, history_provenance = _archive_enriched_history(
-        settings, paths["history"], cfg
+        settings, paths["history"], cfg, progress=progress
     )
     tool = _tool_module()
-    args = type(
-        "CauseArgs",
-        (),
-        {
-            "history": paths["history"],
-            "history_frame": history_frame,
-            "history_provenance": history_provenance,
-            "store": paths["store"],
-            "config": None,
-            "config_values": asdict(cfg),
-            "station": [],
-            "regime_ref": "auto",
-            "calibration": None,
-            # The cohort shown to the user is raw.  Never attach a different
-            # curve silently; mismatch returns an explicit unavailable result.
-            "calibration_mode": "raw",
-            "variant": list(VARIANTS),
-        },
-    )()
-    source = ROOT
-    before = tool.score_cases(args, source)
-    after = tool.score_cases(args, source)
-    return _compact(tool.compare(before, after))
+    args = SimpleNamespace(
+        history=paths["history"],
+        history_frame=history_frame,
+        history_provenance=history_provenance,
+        store=paths["store"],
+        config=None,
+        config_values=asdict(cfg),
+        station=[],
+        regime_ref="auto",
+        calibration=None,
+        progress=progress,
+        # The cohort shown to the user is raw.  Never attach a different curve
+        # silently; mismatch returns an explicit unavailable result.
+        calibration_mode="raw",
+        variant=list(VARIANTS),
+    )
+    if callable(progress):
+        progress("score", 0, None, "Gespeicherte Fälle werden gruppiert")
+    report = tool.score_cases(args, ROOT)
+    if callable(progress):
+        progress("compare", 0, 1, "Identische Komponentenpaare werden zusammengefasst")
+    # This is intentionally a same-source comparison.  Reconstructing the
+    # exact same code tree a second time doubled NAS CPU time without adding
+    # any evidence; ``compare`` is read-only and does not mutate its reports.
+    result = _compact(tool.compare(report, report))
+    if callable(progress):
+        progress("complete", 1, 1, "Komponentenvergleich abgeschlossen")
+    return result
 
 
 def _worker(result_queue, settings: Any) -> None:
+    last_fraction: tuple[str, int | None, int | None] | None = None
+
+    def progress(
+        phase: str, completed: int | None, total: int | None, message: str
+    ) -> None:
+        """Bounded, aggregate-only worker telemetry; never block scoring."""
+        nonlocal last_fraction
+        marker = (phase, completed, total)
+        if marker == last_fraction:
+            return
+        last_fraction = marker
+        try:
+            result_queue.put_nowait(
+                {
+                    "kind": "progress",
+                    "phase": phase,
+                    "completed": completed,
+                    "total": total,
+                    "message": message[:180],
+                }
+            )
+        except queue.Full:
+            # Polling can be paused by a sleeping browser.  Progress must not
+            # hold a low-priority model calculation hostage.
+            pass
+
     try:
-        result_queue.put({"ok": True, "result": _run_readonly_pair(settings)})
-    except Exception as exc:  # Result intentionally omits paths and traceback.
         result_queue.put(
             {
-                "ok": False,
-                "error_code": "causal_diagnosis_failed",
-                "detail": f"{type(exc).__name__}: {str(exc)[:180]}",
-            }
+                "kind": "result",
+                "ok": True,
+                "result": _run_readonly_pair(settings, progress),
+            },
+            timeout=10,
         )
+    except Exception as exc:  # Result intentionally omits paths and traceback.
+        try:
+            result_queue.put(
+                {
+                    "kind": "result",
+                    "ok": False,
+                    "error_code": "causal_diagnosis_failed",
+                    "detail": f"{type(exc).__name__}: {str(exc)[:180]}",
+                },
+                timeout=10,
+            )
+        except queue.Full:
+            pass
 
 
 class CausalDiagnosis:
@@ -258,6 +426,52 @@ class CausalDiagnosis:
             "started_at": None,
             "finished_at": None,
             "result": None,
+            "progress": {
+                "phase": "ready",
+                "message": "Noch nicht gestartet",
+                "completed": 0,
+                "total": None,
+                "percent": None,
+                "elapsed_seconds": 0,
+                "estimated_remaining_seconds": None,
+            },
+        }
+
+    def _record_progress(self, message: dict[str, Any]) -> None:
+        """Store aggregate worker progress and a conservative group-based ETA."""
+        now = time.monotonic()
+        phase = str(message.get("phase") or "working")
+        completed = message.get("completed")
+        total = message.get("total")
+        completed = completed if isinstance(completed, int) and completed >= 0 else None
+        total = total if isinstance(total, int) and total > 0 else None
+        if phase == "score" and self._state.get("score_started_monotonic") is None:
+            self._state["score_started_monotonic"] = now
+        started = self._state.get("started_monotonic")
+        elapsed = int(max(0, now - started)) if isinstance(started, (int, float)) else 0
+        percent = (
+            round(completed / total * 100, 1)
+            if completed is not None and total
+            else None
+        )
+        eta = None
+        score_started = self._state.get("score_started_monotonic")
+        if (
+            phase == "score"
+            and completed is not None
+            and completed > 0
+            and total is not None
+            and isinstance(score_started, (int, float))
+        ):
+            eta = int(max(0, (now - score_started) / completed * (total - completed)))
+        self._state["progress"] = {
+            "phase": phase,
+            "message": str(message.get("message") or "Diagnose läuft")[:180],
+            "completed": completed,
+            "total": total,
+            "percent": percent,
+            "elapsed_seconds": elapsed,
+            "estimated_remaining_seconds": eta,
         }
 
     def _finish_if_ready(self) -> None:
@@ -268,55 +482,91 @@ class CausalDiagnosis:
         if process is None or result_queue is None:
             self._state.update(status="failed", error_code="causal_diagnosis_failed")
             return
+
+        result = None
+
+        def accept(message: Any) -> None:
+            nonlocal result
+            if not isinstance(message, dict):
+                return
+            if message.get("kind") == "progress":
+                self._record_progress(message)
+            elif message.get("kind") == "result" or "ok" in message:
+                result = message
+
+        # Drain all queued progress first.  In particular, a result already
+        # sent at the 45-minute boundary wins over the watchdog timeout.
+        while True:
+            try:
+                accept(result_queue.get_nowait())
+            except queue.Empty:
+                break
+        if result is None and not process.is_alive():
+            # A multiprocessing feeder can publish its final short result just
+            # after the child exits.  Give the pipe a bounded grace period.
+            deadline = time.monotonic() + 0.5
+            while result is None and time.monotonic() < deadline:
+                try:
+                    accept(
+                        result_queue.get(timeout=max(0.01, deadline - time.monotonic()))
+                    )
+                except queue.Empty:
+                    break
+
+        if result is not None:
+            process.join(timeout=5)
+            if result.get("ok"):
+                self._record_progress(
+                    {
+                        "phase": "complete",
+                        "completed": 1,
+                        "total": 1,
+                        "message": "Komponentenvergleich abgeschlossen",
+                    }
+                )
+                self._state.update(
+                    status="complete",
+                    result=result.get("result"),
+                    error_code=None,
+                    detail=None,
+                    finished_at=dt.datetime.now(UTC).isoformat(),
+                )
+            else:
+                self._state.update(
+                    status="failed",
+                    error_code=result.get("error_code") or "causal_diagnosis_failed",
+                    detail=result.get("detail")
+                    or "Die Diagnose konnte nicht abgeschlossen werden.",
+                    finished_at=dt.datetime.now(UTC).isoformat(),
+                )
+            return
+
         started = self._state.get("started_monotonic")
         if (
             isinstance(started, (int, float))
             and time.monotonic() - started > MAX_SECONDS
         ):
+            progress = self._state.get("progress") or {}
+            last = str(progress.get("message") or "kein Zwischenstand")
             if process.is_alive():
                 process.terminate()
                 process.join(timeout=5)
             self._state.update(
                 status="failed",
                 error_code="causal_diagnosis_timed_out",
-                detail="Die Diagnose überschritt ihr festes Zeitbudget; der Live-Betrieb wurde nicht weiter belastet.",
+                detail=(
+                    "Die Diagnose überschritt ihr festes Zeitbudget; der Live-Betrieb wurde nicht weiter belastet. "
+                    f"Letzter Stand: {last}."
+                ),
                 finished_at=dt.datetime.now(UTC).isoformat(),
             )
             return
-        try:
-            message = result_queue.get_nowait()
-        except queue.Empty:
-            if process.is_alive():
-                return
-            # A multiprocessing feeder can publish a final small result just
-            # after the child exits.  Give that pipe a bounded grace period
-            # rather than falsely calling a successful read-only run lost.
-            try:
-                message = result_queue.get(timeout=0.5)
-            except queue.Empty:
-                process.join(timeout=0)
-                self._state.update(
-                    status="failed",
-                    error_code="causal_diagnosis_failed",
-                    detail="Die Diagnose endete ohne auswertbares Ergebnis.",
-                    finished_at=dt.datetime.now(UTC).isoformat(),
-                )
-                return
-        process.join(timeout=5)
-        if message.get("ok"):
-            self._state.update(
-                status="complete",
-                result=message.get("result"),
-                error_code=None,
-                detail=None,
-                finished_at=dt.datetime.now(UTC).isoformat(),
-            )
-        else:
+        if not process.is_alive():
+            process.join(timeout=0)
             self._state.update(
                 status="failed",
-                error_code=message.get("error_code") or "causal_diagnosis_failed",
-                detail=message.get("detail")
-                or "Die Diagnose konnte nicht abgeschlossen werden.",
+                error_code="causal_diagnosis_failed",
+                detail="Die Diagnose endete ohne auswertbares Ergebnis.",
                 finished_at=dt.datetime.now(UTC).isoformat(),
             )
 
@@ -327,7 +577,7 @@ class CausalDiagnosis:
             state = {
                 key: value
                 for key, value in self._state.items()
-                if key not in {"started_monotonic"}
+                if key not in {"started_monotonic", "score_started_monotonic"}
             }
             state["inputs"] = inputs
             return state
@@ -347,7 +597,9 @@ class CausalDiagnosis:
                 )
                 return self.status()
             context = mp.get_context("spawn")
-            self._queue = context.Queue(maxsize=1)
+            # Progress uses a bounded, lossy queue; room remains for the final
+            # result even when the browser has not polled for a few minutes.
+            self._queue = context.Queue(maxsize=64)
             self._process = context.Process(
                 target=_worker,
                 args=(self._queue, self.settings),
@@ -360,8 +612,18 @@ class CausalDiagnosis:
                 error_code=None,
                 detail=None,
                 result=None,
+                progress={
+                    "phase": "starting",
+                    "message": "Ursachenlauf wird vorbereitet",
+                    "completed": 0,
+                    "total": None,
+                    "percent": None,
+                    "elapsed_seconds": 0,
+                    "estimated_remaining_seconds": None,
+                },
                 started_at=dt.datetime.now(UTC).isoformat(),
                 started_monotonic=time.monotonic(),
+                score_started_monotonic=None,
                 finished_at=None,
             )
             return self.status()

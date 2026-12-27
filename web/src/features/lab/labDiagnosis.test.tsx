@@ -240,6 +240,41 @@ describe("AP4 — Gate-Status & Pipeline im Labor", () => {
     expect(host.textContent).toContain("Ablationshinweis, kein Modellfix");
   });
 
+  it("zeigt Gruppenfortschritt und vorsichtige Restzeit im laufenden Ursachenlauf", async () => {
+    vi.spyOn(api, "get").mockResolvedValue({ jobs_enabled: true, jobs: {} });
+    vi.spyOn(api, "post").mockResolvedValue({
+      status: "running",
+      read_only: true,
+      writes_runtime: false,
+      inputs: { available: true, missing_inputs: [] },
+      progress: {
+        phase: "score",
+        message: "Modellpfade und Komponenten werden berechnet",
+        completed: 3,
+        total: 12,
+        percent: 25,
+        elapsed_seconds: 120,
+        estimated_remaining_seconds: 360,
+      },
+    });
+    host = document.createElement("div");
+    document.body.append(host);
+    root = createRoot(host);
+    await act(async () => root?.render(<LabDiagnosis stats={stats()} />));
+    await settle();
+
+    const button = Array.from(host.querySelectorAll("button")).find(
+      (node) => node.textContent === "Ursache prüfen",
+    ) as HTMLButtonElement;
+    await act(async () => button.click());
+    await settle();
+
+    expect(host.textContent).toContain("3 von 12 Fit-Gruppen");
+    expect(host.textContent).toContain("25 %");
+    expect(host.textContent).toContain("bisher 2 Min.");
+    expect(host.textContent).toContain("ungefähr noch 6 Min.");
+  });
+
   it("fällt im LAN-HTTP-Modus auf die Auswahl-Zwischenablage zurück", async () => {
     Object.defineProperty(navigator, "clipboard", { configurable: true, value: undefined });
     const execCopy = vi.fn(() => true);

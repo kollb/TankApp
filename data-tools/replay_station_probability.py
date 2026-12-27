@@ -815,6 +815,7 @@ def score_cases(args, source: Path) -> dict:
         raise ValueError("Engine-Config ist kein JSON-Objekt")
     cfg = tree["Config"](**config_values)
     variants = list(dict.fromkeys(args.variant or ["baseline"]))
+    progress = getattr(args, "progress", None)
     unknown = [name for name in variants if name not in tree["plans"]]
     if unknown:
         raise ValueError(
@@ -947,7 +948,18 @@ def score_cases(args, source: Path) -> dict:
             (row, result, snapshot)
         )
     notes: dict[str, dict] = {}
-    for (station, cutoff), cases in groups.items():
+    grouped_cases = list(groups.items())
+    total_groups = len(grouped_cases)
+    if callable(progress):
+        progress(
+            "score",
+            0,
+            total_groups,
+            "Modellpfade und Komponenten werden berechnet",
+        )
+    # Do not flood the process queue: twenty aggregate updates are enough for
+    # an honest ETA while a single group can take noticeably longer on a NAS.
+    for position, ((station, cutoff), cases) in enumerate(grouped_cases, start=1):
         try:
             score_group(
                 cases,
@@ -964,6 +976,16 @@ def score_cases(args, source: Path) -> dict:
         except ValueError as exc:
             for _, result, _snapshot in cases:
                 result.update(cutoff=cutoff, error=str(exc))
+        if callable(progress) and (
+            position == total_groups
+            or position * 20 // total_groups > (position - 1) * 20 // total_groups
+        ):
+            progress(
+                "score",
+                position,
+                total_groups,
+                "Modellpfade und Komponenten werden berechnet",
+            )
     return {
         "cohort_n": len(cohort),
         "config": asdict(cfg),

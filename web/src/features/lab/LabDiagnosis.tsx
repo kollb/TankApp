@@ -42,6 +42,28 @@ const text = (value: unknown): string | null =>
  * LAN HTTP app.  Keep a user-gesture fallback for those NAS installations;
  * otherwise the diagnosis button would promise a copy operation it cannot do.
  */
+function shortDuration(seconds: number | null | undefined): string | null {
+  if (seconds == null || !Number.isFinite(seconds) || seconds < 0) return null;
+  const rounded = Math.round(seconds);
+  if (rounded < 60) return "unter 1 Min.";
+  const minutes = Math.round(rounded / 60);
+  return `${minutes} Min.`;
+}
+
+function causalProgressLine(progress: CausalDiagnoseResponse["progress"]): string | null {
+  if (!progress) return "Zwischenstand wird geladen …";
+  const counts = progress.completed != null && progress.total != null
+    ? ` · ${countLabel(progress.completed)} von ${countLabel(progress.total)} Fit-Gruppen`
+    : "";
+  const percent = progress.percent != null ? ` (${progress.percent.toFixed(0)} %)` : "";
+  const elapsed = shortDuration(progress.elapsed_seconds);
+  const eta = shortDuration(progress.estimated_remaining_seconds);
+  const timing = elapsed
+    ? ` · bisher ${elapsed}${eta ? ` · ungefähr noch ${eta}` : ""}`
+    : "";
+  return `${progress.message}${counts}${percent}${timing}`;
+}
+
 function causalResultLine(result: CausalDiagnoseResponse["result"]): string | null {
   if (!result) return null;
   const coverage = obj(result.coverage).all;
@@ -879,6 +901,11 @@ export function LabDiagnosis({
               <span className="muted-line" style={{ fontSize: "12px" }}>
                 Liest nur gespeicherte Replay-Evidenz und Historie. Kein Replay, kein Gate- oder Store-Update.
               </span>
+              {causalDiagnosis?.status === "running" && (
+                <span className="muted-line" role="status" style={{ fontSize: "12px" }}>
+                  {causalProgressLine(causalDiagnosis.progress)}
+                </span>
+              )}
               {causalDiagnosis?.status === "unavailable" && (
                 <span className="muted-line" role="status" style={{ fontSize: "12px" }}>
                   Nicht startbar: {causalDiagnosis.inputs.missing_inputs.join(", ") || "Eingaben fehlen"}.

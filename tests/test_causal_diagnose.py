@@ -5,12 +5,14 @@ from __future__ import annotations
 import dataclasses
 import http.client
 import json
+import queue
 import threading
 import time
 from pathlib import Path
 
 import pandas as pd
 
+from app import causal_diagnose
 from app.causal_diagnose import CausalDiagnosis, _compact
 from app.config import Settings
 from app.data import LiveData
@@ -46,6 +48,43 @@ def test_missing_inputs_are_named_without_creating_a_runtime_directory(tmp_path)
         "gespeicherte Replay-Historie",
     ]
     assert not settings.runtime.exists()
+
+
+def test_status_exposes_group_progress_and_eta_before_the_child_finishes(tmp_path):
+    class RunningProcess:
+        def is_alive(self):
+            return True
+
+        def join(self, timeout=0):
+            return None
+
+    diagnosis = CausalDiagnosis(_settings(tmp_path))
+    diagnosis._process = RunningProcess()
+    diagnosis._queue = queue.Queue()
+    diagnosis._state.update(
+        status="running",
+        started_monotonic=time.monotonic() - 120,
+        score_started_monotonic=time.monotonic() - 90,
+    )
+    diagnosis._queue.put(
+        {
+            "kind": "progress",
+            "phase": "score",
+            "completed": 3,
+            "total": 12,
+            "message": "Modellpfade und Komponenten werden berechnet",
+        }
+    )
+
+    status = diagnosis.status()
+
+    assert status["status"] == "running"
+    assert status["progress"]["completed"] == 3
+    assert status["progress"]["total"] == 12
+    assert status["progress"]["percent"] == 25.0
+    assert status["progress"]["elapsed_seconds"] >= 120
+    assert status["progress"]["estimated_remaining_seconds"] is not None
+    assert "score_started_monotonic" not in status
 
 
 def test_component_worker_uses_saved_inputs_and_never_mutates_them(tmp_path):
@@ -122,6 +161,95 @@ def test_component_worker_uses_saved_inputs_and_never_mutates_them(tmp_path):
     assert status["result"]["selected_n"] == status["result"]["paired_n"] == 2
     assert {path: path.read_bytes() for path in (store, history)} == before
     assert not (settings.runtime / "jobs").exists()
+
+
+def test_cached_archive_is_copied_to_tmp_without_touching_runtime_cache(
+    tmp_path, monkeypatch
+):
+    settings = _settings(tmp_path)
+    metas = {("Stadt", "s-1"): {"name": "Station"}}
+    monkeypatch.setattr("app.data.metadata", lambda _settings: (metas, None))
+    raw = settings.archive / "prices" / "2026" / "07" / "2026-07-01-prices.csv.gz"
+    raw.parent.mkdir(parents=True)
+    raw.write_bytes(b"raw archive input")
+    cache = (
+        settings.runtime
+        / "archive-cache"
+        / causal_diagnose._cached_archive_key(metas, "e10")
+    )
+    cache.mkdir(parents=True)
+    cached_day = cache / "2026-07-01.csv.gz"
+    cached_day.write_bytes(b"prepared archive cache")
+    stat = raw.stat()
+    manifest = cache / "2026-07-01.json"
+    manifest.write_text(
+        json.dumps(
+            {"signature": [str(raw.resolve()), stat.st_size, stat.st_mtime_ns, 1]}
+        ),
+        encoding="utf-8",
+    )
+    before = {path: path.read_bytes() for path in (cached_day, manifest)}
+    scratch = dataclasses.replace(settings, data=tmp_path / "scratch")
+    live = pd.DataFrame(
+        {
+            "timestamp": [pd.Timestamp("2026-07-03T08:00:00Z")],
+            "station_id": ["s-1"],
+        }
+    )
+
+    reusable, detail = causal_diagnose._copy_cached_archive(
+        settings,
+        scratch,
+        live=live,
+        start=pd.Timestamp("2026-07-01T00:00:00Z"),
+        stop=pd.Timestamp("2026-07-04T00:00:00Z"),
+        cfg=causal_diagnose.engine_config(settings),
+        fuel="e10",
+    )
+
+    staged = scratch.runtime / "archive-cache" / cache.name / "2026-07-01.csv.gz"
+    assert reusable is True
+    assert detail == {"status": "reused", "cached_days": 1}
+    assert staged.read_bytes() == b"prepared archive cache"
+    assert {path: path.read_bytes() for path in (cached_day, manifest)} == before
+
+
+def test_same_source_component_ablation_scores_once(tmp_path, monkeypatch):
+    settings = _settings(tmp_path)
+    calls = []
+
+    monkeypatch.setattr(
+        causal_diagnose,
+        "_archive_enriched_history",
+        lambda *_args, **_kwargs: (
+            pd.DataFrame(),
+            {"source": "saved_replay_history_only"},
+        ),
+    )
+
+    class Tool:
+        def score_cases(self, _args, _source):
+            calls.append("score")
+            return {"single": True}
+
+        def compare(self, before, after):
+            assert before is after
+            return {
+                "selected_n": 1,
+                "paired_n": 1,
+                "coverage": {"all": {"selected_n": 1, "unpaired_n": 0}},
+                "parity": {},
+                "pair": {"code_identical": True},
+                "groups": {},
+                "ablations": {},
+            }
+
+    monkeypatch.setattr(causal_diagnose, "_tool_module", lambda: Tool())
+
+    result = causal_diagnose._run_readonly_pair(settings)
+
+    assert calls == ["score"]
+    assert result["run_kind"] == "same_source_paired_component_ablation"
 
 
 def test_compact_result_exposes_aggregates_not_cases_or_prices():
