@@ -497,7 +497,27 @@ def test_replay_tool_reports_parity_and_ablations(tmp_path):
     baseline = report["ablations"]["baseline"]["groups"]
     assert baseline["all"]["n"] == 2
     assert baseline["wait"]["n"] == 1
-    # ``delta_p`` vergleicht die beiden Quellbäume und ist bei identischen
+    # Der Paarbericht stratifiziert die unveränderten gespeicherten Fälle nach
+    # lokaler Emissionszeit und Resthorizont. Der 2/6-h-Schnitt entspricht der
+    # dokumentierten Aktivierung/Sättigung des Driftbausteins, nicht einer
+    # nachträglich aus diesen Testdaten gewählten Schwelle.
+    morning = report["groups"]["emitted_local_06_11"]
+    assert morning["n"] == 2
+    timing = morning["case_structure"]["timing"]
+    assert timing["emitted_local_06_11_n"] == 2
+    assert timing["emitted_local_hour"]["q50"] == pytest.approx(8.0)
+    assert report["groups"]["rest_horizon_2_6h"]["n"] == 1
+    assert report["groups"]["rest_horizon_6_12h"]["n"] == 1
+    # Ranking follows point-q50 while P comes from path minima. Both values
+    # must therefore be present separately on the fixed baseline case; this is
+    # diagnostic metadata only and cannot alter P, policy or the frozen list.
+    first_case = report["cases"][0]["after"]
+    assert first_case["timing"]["window_covered_minutes"] == pytest.approx(120.0)
+    spread = first_case["variants"]["baseline"]["q50_vs_path_minimum"]
+    assert spread["q50_points_n"] == 24
+    assert spread["rank_q50_median_minus_path_minimum_median_ct"] is not None
+    assert morning["case_structure"]["q50_vs_path_minimum"]["after"]["available_n"] == 2
+    # ``delta_p`` vergleicht die beiden Quellbäumen und ist bei identischen
     # Bäumen 0. Der Ablationsbefund steht in ``delta_vs_baseline``: Der
     # Niveau-Anker bewegt die Fenster-P auf beiden Fällen.
     tree_deltas = {
@@ -553,6 +573,10 @@ def test_replay_tool_freezes_and_verifies_case_list(tmp_path):
     assert payload["bins"]["80-100"] == 1  # anhand des gespeicherten P, nicht des neuen
     assert payload["provenance"]["support"]["ablation"] is True
     assert payload["cases"][0]["stored_bin"] in payload["bins"]
+    # Der Cutoff gehört zur eingefrorenen Identität: Ohne ihn könnte sich ein
+    # Fall still in eine andere Resthorizont-Gruppe bewegen.
+    assert payload["schema_version"] == 2
+    assert payload["cases"][0]["cutoff"] == "2026-07-01T06:00:00+00:00"
 
     verified = _run([*arguments[:-2], "--frozen", str(frozen)])
     assert verified.returncode == 0, verified.stderr
@@ -679,3 +703,26 @@ def test_quantile_keys_are_stable():
     assert module.quantile_key(0.025) == "q2_5"
     assert module.quantile_key(0.1) == "q10"
     assert module.quantile_key(0.975) == "q97_5"
+
+
+def test_replay_tool_uses_saved_p_for_mid_reliability_strata():
+    """A reconstruction must not move a case out of the 30–70 % diagnosis."""
+    module = _tool_module()
+    row = {
+        "action": "refuel_now",
+        "stored_p": 0.64,
+        "after": {
+            "timing": {
+                "available": True,
+                "emission_daypart": "06_11",
+                "emission_to_window_start_hours": 6.0,
+            }
+        },
+    }
+    assert module.case_groups(row) == [
+        "all",
+        "refuel_now",
+        "stored_p_60_70",
+        "emitted_local_06_11",
+        "rest_horizon_6_12h",
+    ]

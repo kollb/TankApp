@@ -544,10 +544,39 @@ stehen `mean_p`, signierter Bias und Brier für gespeichertes P, VORHER und
 NACHHER, `delta_p` zwischen den Quellbäumen (bei zwei identischen Bäumen 0)
 sowie `delta_vs_baseline` **innerhalb** von NACHHER — das ist der eigentliche
 Ablationsbefund —, `share_wait_changed_n` und `drift_floor_active_n`.
+
+Für die Ursachenprüfung einer flachen Reliabilität ergänzt der gepaarte Bericht
+seit `frozen.schema_version = 2` **feste, gespeicherte** Strata; keine neue P
+ordnet einen Fall um:
+
+* `emitted_local_06_11` — die Emission lag lokal zwischen 06:00 (inklusive)
+  und 12:00 Uhr (exklusive),
+* `rest_horizon_0_2h`, `rest_horizon_2_6h`, `rest_horizon_6_12h` und
+  `rest_horizon_12_24h` — Abstand von der gespeicherten Emission bis zum
+  gespeicherten Fensterbeginn; 2 h und 6 h sind die vorab feststehenden
+  Aktivierungs-/Sättigungsgrenzen der Niveau-Drift, **keine** nachträglich
+  optimierten Policy-Schwellen,
+* `stored_p_30_40` bis `stored_p_60_70` — vier 10-Prozentpunkt-Schnitte der
+  gespeicherten P für den problematischen 30–70-%-Bereich.
+
+`groups[STRATUM].case_structure` fasst dazu lokale Emissionsstunde,
+Modellalter zur Emission, Rest- und Forecasthorizont sowie tatsächliche
+Fensterlänge zusammen. Es zeigt außerdem unter
+`q50_vs_path_minimum[before|after]` die Differenz in ct/L zwischen dem
+**Median der Punkt-q50 im Fenster** (genau der Rangwert von
+`_overlapping_windows`) und dem **Median der pfadweisen Fensterminima**
+(Grundlage von P und Settlement). Die Größen sind reine
+Vorhersage-Geometrie; sie verändern weder P, Policy, Gate noch den Store.
+Der Fit-Cutoff ist nun Teil der eingefrorenen Fallliste, weil er die
+Resthorizont-Gruppe bestimmt.
+
 Per Fall liefert `variants[NAME]` P, Quantile der simulierten Minima,
 `share_wait`/`share_refuel_now` (derselbe Zählcode wie P und Abrechnung, ohne
 Rundung), Anker und Schwelle, die Produktionszuordnung und den Driftzustand
 (`sigma_eur`, `raw_eur`, `floor_eur`, `floor_active`, `clipped`, `applied`).
+`variants.baseline.q50_vs_path_minimum` enthält die beiden unaggregierten
+Rang-/Minimum-Größen; sie sind auch dann sichtbar, wenn eine Ablation keine P
+verändert.
 Gruppenweit (`groups_diagnostics`) kommen Punktpfad vor/nach Niveau und Drift
 (`level_stages.point_projected`/`point_raw`/`point`), der Niveau-Versatz
 getrennt nach Trend und Anker (`level_shift_drift`/`level_shift_anchor`),
