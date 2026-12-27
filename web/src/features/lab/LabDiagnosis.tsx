@@ -321,8 +321,13 @@ export function LabDiagnosis({
       await timedLabRequest(() => api.post("lab/replay", body, controller.signal), controller);
       if (!mountedRef.current || controller.signal.aborted) return;
       wasRunningRef.current = true;
+      // Option-Label ist „Auf <Host> rechnen (N Kerne)" — die Notiz braucht
+      // nur den Host (QA U3, kein doppeltes „an Auf … rechnen").
+      const shortLabel = (remoteLabel ?? "")
+        .replace(/^Auf\s+/, "")
+        .replace(/\s+rechnen\s*\(.*\)\s*$/, "");
       setReplayNote(remoteTarget
-        ? `Replay an ${remoteLabel ?? "Worker"} übergeben — Fortschritt oben.`
+        ? `Replay an ${shortLabel || "den Worker"} übergeben — Fortschritt oben.`
         : `Replay seit ${fromDate} gestartet — Fortschritt oben.`);
     } catch (error: unknown) {
       if (!mountedRef.current) return;
@@ -414,7 +419,16 @@ export function LabDiagnosis({
       } catch {
         ticket = null;
       }
-      window.location.href = withDownloadTicket(path, ticket);
+      // Download auslösen, ohne die GUI zu verlassen (QA U5): Ein
+      // temporärer Anker-Klick lädt die Datei (der Server antwortet mit
+      // Attachment bzw. leitet aufs Release-Asset um), die Seite bleibt.
+      const anchor = document.createElement("a");
+      anchor.href = withDownloadTicket(path, ticket);
+      anchor.download = "";
+      anchor.rel = "noopener";
+      document.body.appendChild(anchor);
+      anchor.click();
+      anchor.remove();
     },
     [],
   );
@@ -586,6 +600,19 @@ export function LabDiagnosis({
     : replayDone != null && replayTotal != null
       ? `Pausiert bei ${replayCursorLabel} · Tag ${replayDone}/${replayTotal}`
       : `Pausiert bei ${replayCursorLabel}`;
+  // Remote-Lauf: Wer rechnet (Hostname aus dem Job-Stand) und ist er noch
+  // verbunden? (QA U2/U4 — sonst bleibt der Balken kommentarlos stehen.)
+  const replayWorkerHost = text(replayJob?.worker_hostname);
+  const replayTargetWorkerId = text(replayJob?.target_worker_id);
+  const replayWorkerGone = Boolean(
+    replayTargetWorkerId &&
+      !connectedWorkers.some((worker) => worker.worker_id === replayTargetWorkerId),
+  );
+  const replayInterruptedText = `${
+    replayWorkerHost ? `Der Rechner ${replayWorkerHost}` : "Der Rechner"
+  } ist nicht mehr erreichbar${
+    replayCursor ? ` — gesicherter Stand bei ${replayCursorLabel}` : ""
+  } — mit „Fortsetzen“ geht es weiter, sobald ein Worker bereitsteht.`;
 
   useEffect(() => {
     // Sobald der Server nicht mehr „running“ meldet, ist der lokale Wunsch
@@ -773,6 +800,12 @@ export function LabDiagnosis({
               )}
             </div>
             <div className="lab-worker-line" role="status">
+              {connectedWorkers.length === 0 && (
+                <p className="muted-line" style={{ margin: "4px 0 0" }}>
+                  Kein Rechen-PC verbunden — „Historie nachrechnen“ läuft lokal
+                  auf dem NAS.
+                </p>
+              )}
               {connectedWorkers.map((worker) => (
                 <p key={worker.worker_id} style={{ margin: "4px 0 0" }}>
                   <M3Chip tone="go">{workerStatusLine(worker)}</M3Chip>
@@ -814,6 +847,8 @@ export function LabDiagnosis({
                   Einrichtungsdatei (NAS-URL + Token)
                 </a>{" "}
                 — Programm starten, fertig; kein Repo und kein Python nötig.
+                Linux: nach dem Laden einmalig im Terminal{" "}
+                <code>chmod +x tankapp-worker</code> ausführen.
                 {jobsEnabled === false && " Die Einrichtungsdatei gibt es erst mit Hintergrundjobs."}
               </p>
               <p className="muted-line" style={{ margin: "4px 0 0", fontSize: "11px" }}>
@@ -860,6 +895,27 @@ export function LabDiagnosis({
               >
                 {replayPausedText}
                 {" — der Stand bleibt nach dem Neuladen erhalten."}
+              </p>
+            )}
+            {replayInterrupted && (
+              <p
+                className="muted-line"
+                role="status"
+                style={{ marginTop: 4, fontSize: "11px" }}
+              >
+                {replayInterruptedText}
+              </p>
+            )}
+            {replayRunning && replayWorkerHost && (
+              <p
+                className="muted-line"
+                role="status"
+                style={{ marginTop: 4, fontSize: "11px" }}
+              >
+                Rechnet auf {replayWorkerHost}
+                {replayWorkerGone
+                  ? " — dieser Rechner ist gerade nicht verbunden; bleibt der Fortschritt aus, schließt der NAS den Lauf als unterbrochen (dann „Fortsetzen“)."
+                  : "."}
               </p>
             )}
             {replayNote && (

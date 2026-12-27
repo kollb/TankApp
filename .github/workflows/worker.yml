@@ -18,8 +18,10 @@ on:
       - "engine/**"
       - ".github/workflows/worker.yml"
 
+# Der Build selbst liest nur — Schreibzugriff (Release-Anhang) bekommt
+# ausschließlich der eigene Release-Job unten (QA B4/B5).
 permissions:
-  contents: write
+  contents: read
 
 jobs:
   build:
@@ -28,7 +30,9 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, windows-latest]
+        # Linux fest auf 22.04 (glibc 2.35): Ein Binary von ubuntu-latest
+        # (24.04+, glibc 2.39) startet auf älteren Distributionen nicht.
+        os: [ubuntu-22.04, windows-latest]
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-python@v7
@@ -40,14 +44,14 @@ jobs:
             engine/requirements.txt
       - name: Abhängigkeiten + PyInstaller
         run: |
-          python -m pip install pyinstaller
+          python -m pip install "pyinstaller>=6.11,<7"
           python -m pip install -r app/requirements.txt -r engine/requirements.txt
       - name: Binary bauen (onefile, Engine eingebaut)
         run: python -m PyInstaller --noconfirm worker/tankapp-worker.spec
-      - name: Smoke-Test (--version/--help, kein NAS nötig)
+      - name: Smoke-Test (--version/--help/--selftest, kein NAS nötig)
         shell: python
         run: |
-          import pathlib, subprocess, sys
+          import pathlib, re, subprocess, sys
           exe = pathlib.Path("dist/tankapp-worker.exe" if sys.platform.startswith("win") else "dist/tankapp-worker")
           assert exe.is_file(), f"Binary fehlt: {exe}"
           version = subprocess.run([str(exe), "--version"], capture_output=True, text=True, timeout=120)
@@ -55,6 +59,19 @@ jobs:
           assert "tankapp-worker" in version.stdout, version.stdout
           help_out = subprocess.run([str(exe), "--help"], capture_output=True, text=True, timeout=120)
           assert help_out.returncode == 0 and "--nas-url" in help_out.stdout, help_out.stdout
+          # Gefrorene Umgebung beweisen (QA B3/B4): Zeitzone, Engine-Import,
+          # Spawn-Pool über die .exe — und der Engine-Hash des Binary muss
+          # dem Repo-Stand entsprechen (CRLF im Windows-Checkout inklusive).
+          selftest = subprocess.run([str(exe), "--selftest"], capture_output=True, text=True, timeout=600)
+          print(selftest.stdout)
+          assert selftest.returncode == 0, selftest.stderr
+          match = re.search(r"SELFTEST OK engine_hash=([0-9a-f]{24})", selftest.stdout)
+          assert match, selftest.stdout
+          binary_hash = match.group(1)
+          sys.path.insert(0, ".")
+          from app.worker_registry import engine_hash
+          repo_hash = engine_hash()
+          assert binary_hash == repo_hash, f"Binary-Hash {binary_hash} != Repo-Hash {repo_hash}"
           print(version.stdout.strip())
       - name: Prüfsummen schreiben (.sha256 fürs Auto-Update)
         shell: python
@@ -73,14 +90,26 @@ jobs:
           name: tankapp-worker-${{ matrix.os }}
           path: dist/tankapp-worker*
           if-no-files-found: error
-      - name: An GitHub-Release anhängen (Tag)
-        if: startsWith(github.ref, 'refs/tags/')
-        uses: softprops/action-gh-release@v2
+
+  release:
+    name: Worker an Release anhängen
+    needs: build
+    if: startsWith(github.ref, 'refs/tags/') || github.event_name == 'release'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v7
         with:
-          files: dist/tankapp-worker*
-      - name: An GitHub-Release anhängen (published)
-        if: github.event_name == 'release'
-        uses: softprops/action-gh-release@v2
-        with:
-          tag_name: ${{ github.event.release.tag_name }}
-          files: dist/tankapp-worker*
+          pattern: tankapp-worker-*
+          merge-multiple: true
+          path: dist
+      - name: Assets ans Release hängen (gh statt Drittaktion)
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ github.event.release.tag_name || github.ref_name }}
+        run: |
+          gh release view "$TAG" >/dev/null 2>&1 || gh release create "$TAG" --title "$TAG" --generate-notes
+          gh release upload "$TAG" dist/tankapp-worker* --clobber
+          ls -l dist

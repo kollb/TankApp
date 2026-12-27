@@ -739,6 +739,9 @@ export interface JobStatus {
   paused_at?: string | null;
   pause_requested_at?: string | null;
   resumed_at?: string | null;
+  /** Remote-Replay: Ziel-Worker dieses Laufs (QA U2/U4 — Anzeige im Labor). */
+  target_worker_id?: string | null;
+  worker_hostname?: string | null;
   progress?: {
     state?: string;
     phase?: string;

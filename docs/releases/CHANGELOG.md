@@ -50,8 +50,24 @@ Version folgt [Semantic Versioning](https://semver.org/lang/de/).
   ohne Nicht-ASCII-Crash, Download-Tickets + Token-Rotation in der GUI,
   gestreamte Binary-Auslieferung, Client mit Import-Retry (dieselben
   Bytes), verdeckter Token-Eingabe und sauberem SIGTERM-/Konsolen-Stopp.
-  Ausgenommen bleibt bewusst nur die Härtung der CI-Workflow-Datei
-  selbst (Permissions/Pinning) — sie folgt separat.
+- **QA-Runde Windows/Linux-Start.** Unabhängige Prüfung „Nutzer ohne
+  Repo/Python/Docker" mit Start-Anleitung in `WORKER.md` (Schritt für
+  Schritt für Windows-`.exe` und Linux-Binary, Fehlerhilfe, Maintainer-
+  Release-Ablauf): Engine-Hash normalisiert Zeilenenden (CRLF-Checkout
+  hashte sonst anders als der NAS) und `.gitattributes` pinnt LF;
+  `tzdata`/`holidays` werden ins Binary gesammelt; neuer
+  `--selftest` (Zeitzone, Engine-Import, Spawn-Pool) läuft im CI-Smoke
+  beider Plattformen; Linux-Binary fest auf `ubuntu-22.04` gebaut
+  (glibc-Untergrenze), Release-Assets per eigenem Job mit `gh` statt
+  Drittaktion; Doppelklick-Fenster bleibt bei **jedem** Fehlercode lesbar
+  stehen (nicht nur beim ersten Start); NAS-URL-Eingaben fehlertolerant
+  (fehlendes `http://` wird ergänzt, Leereingaben erfragt statt
+  gespeichert); 401-Meldungen nennen den echten Recovery-Weg
+  (JSON löschen + frische Einrichtungsdatei); GUI benennt „Kein
+  Rechen-PC verbunden", den unterbrochenen Lauf mit Rechnername und den
+  Rechner im laufenden Fortschritt und löst Downloads ohne Seitenwechsel
+  aus; System-Seite zeigt die Worker-Flotte. Ausgenommen bleibt nur das
+  Pinnen der CI-Actions per SHA (TODO B57).
 
 ## [0.93.1] – 2026-12-26
 

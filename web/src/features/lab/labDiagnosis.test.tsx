@@ -953,6 +953,44 @@ describe("A21-B5.5 — Replay pausieren und fortsetzen", () => {
     expect(host.textContent).toContain("Replay wird ab dem gespeicherten Stand fortgesetzt");
   });
 
+  it("erklärt unterbrochenen Lauf mit Rechnername und gesichertem Stand (QA U2)", async () => {
+    jobs({
+      replay: {
+        state: "interrupted",
+        from_date: "2026-07-01",
+        cursor: "2026-08-14",
+        done: 45,
+        total: 150,
+        target_worker_id: "w-gone",
+        worker_hostname: "DESKTOP-1",
+      },
+    });
+    host = document.createElement("div");
+    document.body.append(host);
+    root = createRoot(host);
+    await act(async () => root?.render(<LabDiagnosis stats={pauseStats()} />));
+    await settle();
+
+    const text = host.textContent ?? "";
+    expect(text).toContain("Der Rechner DESKTOP-1 ist nicht mehr erreichbar");
+    expect(text).toContain("gesicherter Stand bei 14.08.2026");
+    expect(text).toContain("mit „Fortsetzen“ geht es weiter");
+    expect(buttonWith("Fortsetzen")).toBeDefined();
+    // Kein stiller Neustart-Knopf neben dem Fortsetzen.
+    expect(buttonWith("Historie nachrechnen")).toBeUndefined();
+  });
+
+  it("benennt den Leerzustand, wenn kein Worker verbunden ist (QA U1)", async () => {
+    host = document.createElement("div");
+    document.body.append(host);
+    root = createRoot(host);
+    await act(async () => root?.render(<LabDiagnosis stats={pauseStats()} />));
+    await settle();
+
+    expect(host.textContent).toContain("Kein Rechen-PC verbunden");
+    expect(host.textContent).toContain("läuft lokal");
+  });
+
   it("erklärt, wenn ohne gespeicherten Stand nichts fortzusetzen ist", async () => {
     jobs({
       replay: { state: "paused", cursor: "2026-08-14", done: 45, total: 150 },

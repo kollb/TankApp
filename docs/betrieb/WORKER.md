@@ -15,6 +15,10 @@ oder Docker nötig wäre. Grundlage:
 ## Inhaltsverzeichnis
 
 - [Einrichten (einmalig)](#einrichten-einmalig)
+- [Startanleitung Windows (.exe)](#startanleitung-windows-exe)
+- [Startanleitung Linux](#startanleitung-linux)
+- [Erster Offload in der GUI](#erster-offload-in-der-gui)
+- [Fehlerhilfe](#fehlerhilfe)
 - [Starten und Protokoll](#starten-und-protokoll)
 - [Pause, Fortsetzen, Versionen](#pause-fortsetzen-versionen)
 - [Grenzen](#grenzen)
@@ -55,6 +59,122 @@ bleiben offen. Das Fleet-Token erneuert die GUI per „Worker-Token
 erneuern“ (bestehende Worker behalten ihr Credential). Transport ist
 HTTP im Heimnetz — wer den Pfad zum NAS über ein VPN/einen Reverse-Proxy
 mit TLS führt, sollte das nutzen; Token und Updates reisen sonst im Klartext.
+
+## Startanleitung Windows (.exe)
+
+Einmalig auf dem Windows-Rechner (z. B. dem Ryzen-PC):
+
+1. TankApp-GUI im Browser öffnen: `http://<NAS-IP>:1355` — die Adresse
+   merken, sie wandert in die Einrichtungsdatei (NAS muss mit
+   Hintergrundjobs laufen, sonst bleiben die Labor-Knöpfe grau; das
+   Docker-Image tut das per Default).
+2. **Labor** → Karte **„Gate-Status & Pipeline"** → Zeile
+   **„Rechner einrichten:"** → **„Worker für Windows (.exe)"** klicken.
+3. Ebendort **„Einrichtungsdatei (NAS-URL + Token)"** klicken. Beide
+   Dateien landen in `Downloads`.
+4. Eigenen Ordner anlegen und beide Dateien hineinverschieben
+   (PowerShell):
+   ```powershell
+   mkdir $env:USERPROFILE\Desktop\TankAppWorker
+   Move-Item $env:USERPROFILE\Downloads\tankapp-worker.exe, $env:USERPROFILE\Downloads\tankapp-worker.json $env:USERPROFILE\Desktop\TankAppWorker\
+   explorer $env:USERPROFILE\Desktop\TankAppWorker
+   ```
+   `.exe` und `.json` gehören in **denselben** Ordner — und nicht nach
+   `C:\Program Files` (dort darf das Programm die Config nicht schreiben
+   und bricht mit erklärter Meldung ab). Die JSON enthält das Token:
+   nur auf dem eigenen Rechner ablegen, nicht teilen.
+5. `tankapp-worker.exe` per **Doppelklick** starten. Beim ersten Start
+   kann das Fenster einige Sekunden schwarz bleiben (das Binary entpackt
+   sich) — nicht mehrfach klicken. Fragt Windows („Windows hat Ihren PC
+   geschützt", das Binary ist unsigniert): **„Weitere Informationen" →
+   „Trotzdem ausführen"**.
+6. Erfolgskontrolle im Konsolenfenster: `[Verbunden] NAS erreichbar ·
+   Bereit (<N> Kerne) · <PC-Name>`. In der GUI erscheint nach wenigen
+   Sekunden der Chip „Worker verbunden: \<PC-Name\> · \<N\> Kerne"
+   (N = Threads − 2, mindestens 1).
+7. **Alltag:** Das Konsolenfenster offen lassen — es *ist* der Worker.
+   Optional Autostart: `Win+R` → `shell:startup` → Verknüpfung auf die
+   exe dort ablegen. Beenden: `Strg+C` (zweites `Strg+C` beendet sofort)
+   oder Fenster schließen — der Stand geht in beiden Fällen an den NAS.
+8. **Spätere Updates:** Worker-Fenster schließen → neue exe aus der GUI
+   in denselben Ordner laden, alte ersetzen → **JSON behalten** → neu
+   starten. Die neue exe nicht als zweite Kopie (z. B. „(1)") parallel
+   starten — das erzeugt einen zweiten, fremden Worker.
+
+## Startanleitung Linux
+
+Einmalig auf dem Linux-Rechner (z. B. dem Fujitsu Lifebook):
+
+1. GUI wie oben öffnen, **„Worker für Linux"** + Einrichtungsdatei laden
+   (beide Dateien landen in `~/Downloads`).
+2. Im Terminal einrichten und starten:
+   ```bash
+   mkdir -p ~/tankapp-worker
+   mv ~/Downloads/tankapp-worker ~/Downloads/tankapp-worker.json ~/tankapp-worker/
+   cd ~/tankapp-worker
+   chmod +x tankapp-worker
+   ./tankapp-worker --version    # muss "tankapp-worker 0.94.0" zeigen
+   ./tankapp-worker              # läuft im Terminal; Strg+C = Stand übergeben + Pause
+   ```
+   Das Binary ist ab **Ubuntu 22.04 / Debian 12** (glibc ≥ 2.35) lauffähig;
+   ältere Systeme melden beim `--version`-Check eine fehlende
+   `GLIBC_2.x`-Version (siehe Fehlerhilfe).
+3. **Alltag ohne offenes Terminal** (empfohlen) — als Nutzer-Dienst mit
+   Autostart:
+   ```bash
+   mkdir -p ~/.config/systemd/user
+   cat > ~/.config/systemd/user/tankapp-worker.service <<'EOF'
+   [Unit]
+   Description=TankApp Rechen-Worker
+   After=network-online.target
+
+   [Service]
+   WorkingDirectory=%h/tankapp-worker
+   ExecStart=%h/tankapp-worker/tankapp-worker
+   Restart=on-failure
+
+   [Install]
+   WantedBy=default.target
+   EOF
+   systemctl --user daemon-reload
+   systemctl --user enable --now tankapp-worker.service
+   loginctl enable-linger $USER            # startet auch ohne Bildschirm-Anmeldung
+   journalctl --user -u tankapp-worker.service -f   # Live-Protokoll (Strg+C beendet nur die Anzeige)
+   ```
+   Entweder Dienst **oder** Terminal — nicht beides gleichzeitig.
+   Stoppen mit `systemctl --user stop tankapp-worker.service` übergibt
+   den Stand sauber an den NAS (SIGTERM-Pfad).
+
+## Erster Offload in der GUI
+
+1. GUI → **Labor** → Karte **„Gate-Status & Pipeline"**.
+2. Warten, bis der Chip „Worker verbunden: \<Hostname\> · \<N\> Kerne"
+   erscheint (sonst: am Rechner die Konsole prüfen, siehe Fehlerhilfe).
+   Ohne Worker steht dort ehrlich „Kein Rechen-PC verbunden — … läuft
+   lokal auf dem NAS".
+3. Bei **„Historie nachrechnen"** das Dropdown **„Rechner"** auf
+   **„Auf \<Hostname\> rechnen (N Kerne)"** stellen.
+4. Button **„Historie nachrechnen (seit 01.07.2026)"** klicken (das
+   Datum ist der aktuell eingebaute Startpunkt).
+5. Ablauf: Notiz „Replay an \<Hostname\> übergeben", Fortschrittsbalken
+   oben, am Worker-Chip „· rechnet gerade" und die Zeile „Rechnet auf
+   \<Hostname\>", in der Worker-Konsole `[Job] Tag x/y …`. **Pause** per
+   Knopf (der Tag wird zu Ende gerechnet, dann „Fortsetzen"). Geht der
+   Rechner mitten im Lauf verloren, meldet die GUI nach kurzer Zeit
+   „unterbrochen" mit gesichertem Stand — „Fortsetzen" greift ihn wieder
+   auf. Nach dem Lauf macht die Kalibrierung der NAS selbst.
+
+## Fehlerhilfe
+
+| Symptom | Ursache & Lösung |
+|---|---|
+| Fenster schließt sofort, Meldung nicht lesbar (Windows) | Konsole öffnen: `cd $env:USERPROFILE\Desktop\TankAppWorker` und `.\tankapp-worker.exe` — die Meldung bleibt in der Konsole stehen. (Bei echtem Fehlercode hält das Doppelklick-Fenster seit 0.94.0 ohnehin an.) |
+| „Token abgelehnt (401)" | Worker beenden → `tankapp-worker.json` im Programm-Ordner **löschen** → Einrichtungsdatei aus der GUI frisch laden, danebenlegen → neu starten. Nur das Token in der alten Datei zu ersetzen reicht nicht (alte `worker_id` bleibt sonst abgewiesen). |
+| Endlosschleife „NAS nicht erreichbar" | JSON öffnen: `nas_url` muss mit `http://` beginnen und exakt die IP **mit Port 1355** der GUI-Adresse sein (kein `https`, kein Text davor). Wird die URL interaktiv erfragt, ergänzt der Worker fehlendes `http://` selbst und fragt Leereingaben erneut ab. |
+| Linux: `GLIBC_2.x not found` | `ldd --version \| head -1` notieren und dem Maintainer melden — das Binary braucht mindestens Ubuntu 22.04/Debian 12. Kein Fehler am Rechner. |
+| „Engine-Stand alt" / „Version zu alt" im Worker | Neue Version aus der GUI laden: Worker **beenden**, exe im Ordner ersetzen, **JSON behalten**, neu starten. |
+| Worker in der GUI nicht sichtbar | Läuft das Konsolenfenster/der Dienst? Erreicht der Rechner den NAS unter der `nas_url` (Browser-Test mit der IP:1355)? Erscheint der Chip erst nach ~10–20 s (Listen-Takt)? |
+| Zwei gleiche Hostnamen in der GUI | Eine zweite Kopie der exe (z. B. aus `Downloads`) wurde parallel gestartet oder mit eigener JSON. Nur **eine** Kopie pro Rechner laufen lassen; die fremde beenden und ihre JSON mitlöschen. |
 
 ## Starten und Protokoll
 
@@ -126,9 +246,42 @@ verlassen. Die feinere Sicherung ist der Engine-Hash: Der NAS fixiert
 ihn mit den übrigen Soll-Hashes im Job-Zustand, der Worker vergleicht
 ihn mit seiner Engine und rechnet bei Abweichung nicht, sondern meldet
 den Lauf als fehlgeschlagen (mit `--auto-update` lädt er vorher eine
-neuere, prüfsummen-geprüfte Binary und startet neu). Download-Adressen
+neuere, prüfsummen-geprüfte Binary und startet neu — die Prüfsummen
+liefert die NAS-Umgebung, ohne sie wird nichts ersetzt, s.
+[Release ausliefern](#release-ausliefern-maintainer)). Download-Adressen
 und Prüfsummen kommen aus `TANKAPP_WORKER_{DOWNLOAD_URL,REPO,SHA256}_*`
 bzw. den `latest/download`-Release-Assets des Repos.
+
+## Release ausliefern (Maintainer)
+
+Die GUI-Downloads zeigen auf die Assets des jeweils letzten
+GitHub-Releases (`releases/latest/download`). Damit die Links nicht auf
+eine 404-Seite laufen, **vor dem Bekanntgeben der neuen Version ein
+Release publishen**:
+
+1. Tag `v<Version>` auf dem Release-Commit erstellen und pushen
+   (z. B. `git tag v0.94.0 && git push origin v0.94.0`) **oder** im
+   GitHub-UI ein Release zu diesem Tag veröffentlichen.
+2. Der Workflow `Worker-Binary bauen` baut dann `.exe` + Linux-Binary
+   (inkl. Selbsttest-Smoke, s. u.) und hängt beide Dateien samt
+   `.sha256` an das Release. Prüfen: `gh release view v<Version>`.
+3. Optional, für Auto-Update der Worker: die Prüfsummen der beiden
+   Assets als `TANKAPP_WORKER_SHA256_WINDOWS` / `TANKAPP_WORKER_SHA256_LINUX`
+   in der NAS-Umgebung setzen. Ohne diese Werte lädt ein Worker auch mit
+   `--auto-update` **keine** neue Binary herunter (ehrlich abgewiesen:
+   „Keine Prüfsumme bekannt") — das manuelle Neuladen aus der GUI bleibt
+   dann der Weg. Download-Ziele lassen sich per
+   `TANKAPP_WORKER_DOWNLOAD_URL_*` / `TANKAPP_WORKER_REPO` überschreiben.
+4. Alternativ (ohne Release): Binaries unter `data/runtime/worker-downloads/`
+   auf dem NAS ablegen (`tankapp-worker.exe`, `tankapp-worker`) — der NAS
+   liefert sie dann direkt aus (hinter Read-Token/Ticket) statt zu
+   GitHub umzuleiten.
+
+Der Linux-Binary entsteht auf `ubuntu-22.04` (glibc 2.35 als Untergrenze).
+Der CI-Smoke fährt zusätzlich `--selftest` im gebauten Binary (Zeitzone,
+Engine-Import, Feiertage, Spawn-Pool) und vergleicht dessen Engine-Hash
+mit dem Repo-Stand — so fallen Windows-spezifische Stolpersteine
+(CRLF-Zeilenenden, fehlende `tzdata`-Daten, Spawn-Start) schon beim Bau auf.
 
 ## Grenzen
 
@@ -147,3 +300,7 @@ bzw. den `latest/download`-Release-Assets des Repos.
 - Das Binary ist nicht signiert (kein Code-Signing-Zertifikat im Heimnetz
   verfügbar): Die Prüfsumme (`.sha256` neben dem Release-Asset) ist der
   Integritätsanker, Windows SmartScreen kann einmalig nachfragen.
+- Das Linux-Binary braucht glibc ≥ 2.35 (Ubuntu 22.04/Debian 12+) und
+  einmalig `chmod +x`; als onefile-Binary entpackt es sich nach `/tmp` —
+  auf einem System mit `noexec`-`/tmp` startet es nicht (dann `TMPDIR`
+  auf einen ausführbaren Ordner zeigen lassen).

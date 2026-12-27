@@ -875,3 +875,101 @@ def test_echter_client_ueber_http_mit_einschreibung(server_data, monkeypatch):
     store = load_store(settings)
     assert len(store["replay"]["settlements"]) == 1
     assert rj.replay_status(settings)["state"] == "success"
+
+
+# --- QA-Runde (Windows/Linux-Starttauglichkeit) -----------------------------------
+
+
+def test_engine_hash_ignoriert_zeilenenden(tmp_path):
+    """Gleicher Quellstand, CRLF-Checkout (Windows) vs. LF (NAS): ein Hash."""
+    lf_root = tmp_path / "lf"
+    crlf_root = tmp_path / "crlf"
+    for root, newline in ((lf_root, "\n"), (crlf_root, "\r\n")):
+        engine = root / "engine"
+        engine.mkdir(parents=True)
+        (engine / "x.py").write_bytes(f"a = 1{newline}b = 2{newline}".encode("utf-8"))
+    assert wr.engine_hash(lf_root) == wr.engine_hash(crlf_root)
+    (crlf_root / "engine" / "x.py").write_bytes(b"a = 9\r\nb = 2\r\n")
+    assert wr.engine_hash(crlf_root) != wr.engine_hash(lf_root)
+
+
+def test_normalize_nas_url_varianten():
+    worker = _worker_module()
+    assert worker.normalize_nas_url("192.168.1.10:1355") == "http://192.168.1.10:1355"
+    assert worker.normalize_nas_url("http://nas.local:1355/") == "http://nas.local:1355"
+    assert worker.normalize_nas_url(" https://nas:1355 ") == "https://nas:1355"
+    assert worker.normalize_nas_url("nas:1355") == "http://nas:1355"
+    for invalid in ("", "http://", "http://mein nas:1355", "ftp://nas:1355"):
+        with pytest.raises(ValueError):
+            worker.normalize_nas_url(invalid)
+
+
+def test_load_config_prompt_wiederholt_leere_eingaben(tmp_path):
+    worker = _worker_module()
+    urls = iter(["", "nas:1355"])
+    secrets = iter(["", "tok-geheim-123"])
+    config, created = worker.load_config(
+        tmp_path / "c.json",
+        interactive=True,
+        input_fn=lambda _p: next(urls),
+        secret_fn=lambda _p: next(secrets),
+        output=lambda _m: None,
+    )
+    assert created
+    assert config.nas_url == "http://nas:1355"
+    assert config.token == "tok-geheim-123"
+
+
+def test_load_config_ohne_gueltige_url_scheitert_ehrlich(tmp_path):
+    worker = _worker_module()
+    with pytest.raises(ValueError, match="config_missing:nas_url"):
+        worker.load_config(
+            tmp_path / "c.json",
+            interactive=True,
+            input_fn=lambda _p: "",
+            secret_fn=lambda _p: "tok",
+            output=lambda _m: None,
+        )
+
+
+def test_load_config_schreibfehler_als_valueerror(tmp_path):
+    worker = _worker_module()
+    folder = tmp_path / "readonly"
+    folder.mkdir()
+    folder.chmod(0o500)
+    try:
+        with pytest.raises(ValueError, match="config_write_failed"):
+            worker.load_config(
+                folder / "tankapp-worker.json",
+                nas_url="http://nas:1355",
+                token="tok-geheim-123",
+                interactive=False,
+                output=lambda _m: None,
+            )
+    finally:
+        folder.chmod(0o700)
+
+
+def test_selftest_laeuft_und_nennt_engine_hash():
+    worker = _worker_module()
+    lines: list[str] = []
+    assert worker.run_selftest(output=lines.append) == 0
+    text = "\n".join(lines)
+    assert "SELFTEST OK zoneinfo" in text
+    assert "SELFTEST OK spawn-pool" in text
+    assert "SELFTEST OK engine_hash=" in text
+
+
+def test_exit_pause_nur_fuer_fehler_unter_windows():
+    worker = _worker_module()
+    assert worker._exit_pause_needed(2, frozen=True, platform_name="win32")
+    assert worker._exit_pause_needed(1, frozen=True, platform_name="win32")
+    assert not worker._exit_pause_needed(0, frozen=True, platform_name="win32")
+    assert not worker._exit_pause_needed(2, frozen=True, platform_name="linux")
+    assert not worker._exit_pause_needed(2, frozen=False, platform_name="win32")
+
+
+def test_worker_version_sync_zur_app_version():
+    from app.version import VERSION
+
+    assert _worker_module().WORKER_VERSION == VERSION

@@ -138,11 +138,12 @@ Ablehnungsgrund.
 Blocker sind umgesetzt (siehe CHANGELOG 0.94.0); offen bleiben Ausbau und
 Betrieb:
 
-- [ ] **CI-Lieferkette härten** (bewusst aus dem Review ausgeklammert):
-  `.github/workflows/worker.yml` mit minimalen `permissions`, gepinnten
-  Action-Versionen (SHA statt Tag) und ohne ungeprüfte
-  `actions/download-artifact`-Weitergabe. Abnahme: Workflow läuft grün,
-  keine schreibenden Default-Rechte mehr.
+- [ ] **CI-Lieferkette fertig härten**: `.github/workflows/worker.yml` hat
+  schon getrennte Rechte (Build nur lesend, eigener Release-Job schreibend),
+  lädt Release-Assets per `gh` statt Drittaktion hoch und fährt einen
+  `--selftest`-Smoke im Binary (Engine-Hash gegen Repo-Stand geprüft).
+  Offen bleibt nur das Pinnen der Actions per SHA statt Tag-Version.
+  Abnahme: Workflow läuft grün, alle `uses:` mit vollem Commit-SHA.
 - [ ] **Segment-Teilimporte / Outbox auf dem Client**: Der Worker importiert
   erst am Segment-Ende; ein hart beendeter Prozess verliert die Rechnung
   seit dem letzten Import. Optional: Tages-Teilimporte mit persistenter

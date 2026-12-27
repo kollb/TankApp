@@ -420,7 +420,10 @@ def engine_hash(root: Path | None = None) -> str:
             relative = path.name
         digest.update(relative.encode("utf-8"))
         digest.update(b"\0")
-        digest.update(path.read_bytes())
+        # Zeilenenden normalisieren: Ein Windows-Checkout (CRLF) darf
+        # denselben Quellstand nicht anders hashen als der NAS (LF) —
+        # sonst gilt jede Windows-Engine als „veraltet" (QA B2).
+        digest.update(path.read_bytes().replace(b"\r\n", b"\n"))
         digest.update(b"\0")
     value = digest.hexdigest()[:24]
     _ENGINE_HASH_CACHE[cache_key] = (fingerprint, value)

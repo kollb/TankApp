@@ -48,6 +48,12 @@ if not getattr(sys, "frozen", False):
 
 WORKER_VERSION = "0.94.0"
 CONFIG_NAME = "tankapp-worker.json"
+# Recovery-Anleitung bei 401 (QA U7): Nur „Token prüfen" hilft nicht — mit
+# alter worker_id in der Datei wird auch ein frisches Fleet-Token abgewiesen.
+AUTH_RECOVERY_HINT = (
+    "Hilfe: tankapp-worker.json im Programm-Ordner löschen, "
+    "Einrichtungsdatei aus der TankApp-GUI frisch laden, danebenlegen, neu starten."
+)
 HEARTBEAT_SECONDS = 10
 POLL_SECONDS = 5
 
@@ -94,6 +100,25 @@ def save_config(path: Path, config: WorkerConfig) -> None:
     os.replace(tmp, path)
 
 
+def normalize_nas_url(value: str) -> str:
+    """NAS-URL fehlertolerant machen: Schema ergänzen, Slash abschneiden.
+
+    ``192.168.1.10:1355`` (abgetippt ohne ``http://``) wird zu
+    ``http://192.168.1.10:1355``; was keinen Host/Namen (``netloc``) hat
+    oder Leerzeichen enthält, ist ungültig und wirft ``ValueError`` —
+    statt später endlos als „nicht erreichbar" durchzulaufen (QA U6).
+    """
+    text = str(value or "").strip()
+    if not text or any(char.isspace() for char in text):
+        raise ValueError("nas_url_invalid")
+    if "://" not in text:
+        text = "http://" + text
+    parsed = urllib.parse.urlparse(text)
+    if parsed.scheme not in ("http", "https") or not parsed.netloc:
+        raise ValueError("nas_url_invalid")
+    return text.rstrip("/")
+
+
 def load_config(
     path: Path,
     *,
@@ -106,8 +131,9 @@ def load_config(
 ) -> tuple[WorkerConfig, bool]:
     """Config lesen; fehlende Werte interaktiv erfragen (Ersteinrichtung).
 
-    Rückgabe ``(config, created)`` — ``created`` sagt der Aufrufer, ob er das
-    Fenster nach dem Beenden offen halten soll (Doppelklick-Freundlichkeit).
+    Rückgabe ``(config, created)`` — ``created`` meldet nur noch, ob diese
+    Einrichtung frisch gespeichert wurde (Fenster-Offenhalten beim Beenden
+    entscheidet allein der Exit-Code, siehe ``_exit_pause_needed``).
     Flags schlagen die Datei; die Datei schlägt die Rückfrage.
     """
     config = WorkerConfig()
@@ -127,9 +153,20 @@ def load_config(
     except (OSError, ValueError, TypeError):
         created = True
     if nas_url:
-        config.nas_url = nas_url.rstrip("/")
+        config.nas_url = nas_url
     if token:
         config.token = token
+    if config.nas_url:
+        try:
+            config.nas_url = normalize_nas_url(config.nas_url)
+        except ValueError:
+            if not interactive:
+                raise ValueError("nas_url_invalid") from None
+            output(
+                f"Gespeicherte NAS-URL ist ungültig ({config.nas_url!r}) — "
+                "bitte korrigieren."
+            )
+            config.nas_url = ""
     if not config.worker_id:
         config.worker_id = uuid.uuid4().hex[:16]
         created = True
@@ -143,21 +180,47 @@ def load_config(
         output("  NAS-URL und Token stehen in der TankApp-GUI unter")
         output("  „Historie nachrechnen“ → „Einrichtungsdatei laden“")
         output("  (dort liegt die tankapp-worker.json schon fertig).")
+        # Fehlertolerante Rückfrage (QA U6): Leere/ungültige Eingaben werden
+        # nicht gespeichert, sondern bis zu drei Mal erfragt — danach ist
+        # die Einrichtung ehrlich gescheitert statt endlos „wartend".
+        for _attempt in range(3):
+            if config.nas_url:
+                break
+            try:
+                config.nas_url = normalize_nas_url(
+                    input_fn("NAS-URL (z. B. http://192.168.1.10:1355): ")
+                )
+            except ValueError:
+                output(
+                    "  Bitte die NAS-Adresse so angeben, z. B. http://192.168.1.10:1355"
+                )
         if not config.nas_url:
-            config.nas_url = (
-                input_fn("NAS-URL (z. B. http://192.168.1.10:1355): ")
-                .strip()
-                .rstrip("/")
-            )
-        if not config.token:
-            # Token nie ins Terminal echoen (Schulterblick/Logs) — getpass,
-            # wo interaktiv; Rückfrage bleibt für URL/Tests.
-            ask_secret = secret_fn or input_fn
+            raise ValueError("config_missing:nas_url")
+        # Token nie ins Terminal echoen (Schulterblick/Logs) — getpass,
+        # wo interaktiv; Rückfrage bleibt für URL/Tests.
+        ask_secret = secret_fn or input_fn
+        for _attempt in range(3):
+            if config.token:
+                break
             config.token = ask_secret("Worker-Token: ").strip()
+            if not config.token:
+                output("  Bitte das Worker-Token aus der Einrichtungsdatei eingeben.")
+        if not config.token:
+            raise ValueError("config_missing:token")
         created = True
     if created:
-        save_config(path, config)
-        if created and interactive:
+        try:
+            save_config(path, config)
+        except OSError as exc:
+            # Z. B. .exe in C:\Programme abgelegt (nur lesbar): Ohne
+            # speicherbare Config keine verlässliche Identität — ehrlich
+            # scheitern statt mit flüchtigem Token zu starten (QA U10).
+            raise ValueError(
+                f"config_write_failed: {exc} — Ordner ohne Schreibrechte? "
+                "Das Programm in einen eigenen Ordner legen (z. B. Desktop "
+                "oder ~/tankapp-worker), nicht nach C:\\Programme."
+            ) from exc
+        if interactive:
             output(f"Einrichtung gespeichert: {path}")
     return config, created
 
@@ -964,15 +1027,36 @@ def attempt_self_update(version_info: dict[str, Any]) -> bool:
             os.replace(exe, old)
             os.replace(tmp, exe)
         else:
+            # Auch unter Linux eine Kopie behalten, damit ein sofort
+            # sterbender Neustart überhaupt zurückrollen kann.
+            try:
+                import shutil
+
+                shutil.copy2(exe, old)
+            except OSError:
+                pass
             os.replace(tmp, exe)
         import subprocess
 
         try:
-            subprocess.Popen([str(exe), *sys.argv[1:]])
+            process = subprocess.Popen([str(exe), *sys.argv[1:]])
+            # Kurz hinschauen (QA U8): „Popen erfolgreich" beweist nicht,
+            # dass die neue Version läuft. Stirbt sie innerhalb weniger
+            # Sekunden mit Fehlercode, wird die alte zurückgestellt und
+            # neu gestartet. Exit 0 im Zeitfenster (z. B. ``--once`` ohne
+            # Job) gilt als gelungener Lauf.
+            try:
+                quick_code = process.wait(timeout=3)
+            except subprocess.TimeoutExpired:
+                quick_code = None
+            if quick_code not in (None, 0):
+                raise OSError(f"Neue Version endete sofort ({quick_code})")
         except OSError:
-            # Neue Version startet gar nicht erst → alte zurückstellen
-            # (Windows hält die laufende .exe gesperrt, darum .old).
-            if platform_name == "windows" and old.is_file():
+            # Neue Version startet nicht (oder stirbt sofort) → alte Datei
+            # zurückstellen (Windows hält die laufende .exe gesperrt, darum
+            # .old). Dieser Prozess läuft als alte Version weiter — kein
+            # zweiter Start, nur die Datei für den nächsten Start heilen.
+            if old.is_file():
                 try:
                     os.replace(old, exe)
                 except OSError:
@@ -1036,14 +1120,16 @@ def initial_heartbeat(
             if isinstance(answer, dict) and answer.get("pause_requested"):
                 pause_event.set()
             return answer
-        except WorkerUnavailable:
-            log("[Warten] NAS nicht erreichbar — neuer Versuch in 5 s (Strg+C beendet)")
+        except WorkerUnavailable as exc:
+            log(
+                f"[Warten] NAS nicht erreichbar ({exc}) — neuer Versuch in 5 s "
+                "(Strg+C beendet). Tipp: Die NAS-URL in der Config muss mit "
+                "http:// beginnen und genau die Adresse der TankApp-GUI sein."
+            )
             stop_event.wait(5)
         except WorkerApiError as exc:
             if exc.status == 401:
-                log(
-                    "[Fehler] Token abgelehnt (401) — Token in der GUI-Einrichtungsdatei prüfen."
-                )
+                log("[Fehler] Token abgelehnt (401). " + AUTH_RECOVERY_HINT)
                 raise SystemExit(2) from exc
             log(f"[Warten] NAS fehlerhaft ({exc}) — neuer Versuch in 5 s")
             stop_event.wait(5)
@@ -1127,10 +1213,7 @@ def process_assignment(
             return "retry"
         except WorkerApiError as exc:
             if exc.status == 401:
-                output(
-                    "[Fehler] Credential abgelehnt (401) — "
-                    "Worker-Token in der Config prüfen und neu starten."
-                )
+                output("[Fehler] Credential abgelehnt (401). " + AUTH_RECOVERY_HINT)
                 return "fatal"
             output(f"[Fehler] Bundle abgelehnt ({exc})")
             return "retry"
@@ -1255,6 +1338,93 @@ def _install_windows_console_handler(
         return False
 
 
+def run_selftest(output: Callable[[str], None] = log) -> int:
+    """Gefrorene-Umgebung-Selbsttest (QA B3/B4): kein NAS nötig.
+
+    Beweist im *gebauten* Binary, was ``--version``/``--help`` nicht
+    sehen: Zeitzone auflösbar (``tzdata`` im Bundle), Engine-Importe
+    laufen (``app.feedback`` instanziiert ``ZoneInfo`` auf Modulebene),
+    Feiertage da (``holidays``-Submodule) und der Spawn-Pool startet
+    unter Windows über die ``.exe`` (``freeze_support``-Pfad) und rechnet
+    denselben Engine-Hash wie der Elternprozess. Die CI fährt das auf
+    beiden Plattformen und vergleicht den Hash mit dem Repo-Stand.
+    Rückgabe 0 = alles gut, 1 = ein Check ist fehlgeschlagen.
+    """
+    failures: list[str] = []
+
+    def check(name: str, fn: Callable[[], str]) -> str | None:
+        try:
+            detail = fn()
+        except Exception as exc:  # ehrlich: Typ + Meldung statt Schweigen
+            failures.append(name)
+            output(f"SELFTEST FAIL {name}: {type(exc).__name__}: {exc}")
+            return None
+        output(f"SELFTEST OK {name} ({detail})")
+        return detail
+
+    def _zoneinfo() -> str:
+        from zoneinfo import ZoneInfo
+
+        return str(ZoneInfo("Europe/Berlin"))
+
+    check("zoneinfo", _zoneinfo)
+
+    def _engine_import() -> str:
+        import app.feedback  # noqa: F401  (Modulebene: ZoneInfo + Store-Code)
+
+        return "app.feedback importiert"
+
+    check("engine-import", _engine_import)
+
+    def _holidays() -> str:
+        import holidays
+
+        calendar = holidays.Germany(years=2026)
+        count = len(calendar)
+        if count == 0:
+            raise RuntimeError("keine Feiertage 2026")
+        return f"{count} Feiertage 2026"
+
+    check("holidays", _holidays)
+
+    parent_hash = check("engine-hash", lambda: local_engine_hash() or "leer")
+    if parent_hash in (None, "leer"):
+        failures.append("engine-hash")
+        parent_hash = None
+
+    def _spawn_pool() -> str:
+        from concurrent.futures import ProcessPoolExecutor
+
+        from app.worker_registry import engine_hash
+
+        with ProcessPoolExecutor(
+            max_workers=2,
+            mp_context=multiprocessing.get_context("spawn"),
+        ) as pool:
+            child_hash = pool.submit(engine_hash).result(timeout=180)
+        if parent_hash is not None and child_hash != parent_hash:
+            raise RuntimeError(f"Spawn-Hash {child_hash} != Eltern-Hash {parent_hash}")
+        return f"spawn-engine-hash={child_hash}"
+
+    check("spawn-pool", _spawn_pool)
+
+    if failures:
+        output(f"SELFTEST FAILED: {', '.join(failures)}")
+        return 1
+    output(f"SELFTEST OK engine_hash={parent_hash}")
+    return 0
+
+
+def _exit_pause_needed(exit_code: int, *, frozen: bool, platform_name: str) -> bool:
+    """Doppelklick-Freundlichkeit (QA B6): Fehler-Ende hält das Fenster an.
+
+    ``created`` aus der Ersteinrichtung zählt nicht mehr — ab dem zweiten
+    Start muss auch ein Fehler (401, „zu alt", Absturz) lesbar bleiben.
+    Sauberes Ende (0, auch per SIGTERM/Konsolen-X) schließt sofort.
+    """
+    return bool(frozen and platform_name.startswith("win") and exit_code != 0)
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
         prog="tankapp-worker",
@@ -1289,15 +1459,22 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument(
         "--version", action="store_true", help="Nur eigene Version zeigen"
     )
+    parser.add_argument(
+        "--selftest",
+        action="store_true",
+        help="Gefrorene Umgebung prüfen (Zeitzone, Engine, Spawn-Pool) und beenden",
+    )
     args = parser.parse_args(argv)
     if args.version:
         print(f"tankapp-worker {WORKER_VERSION}")
         return 0
+    if args.selftest:
+        return run_selftest()
     config_path = Path(args.config) if args.config else default_config_path()
     interactive = sys.stdin.isatty() if hasattr(sys.stdin, "isatty") else False
     env_token = os.environ.get("TANKAPP_WORKER_TOKEN_CLI", "").strip()
     try:
-        config, created = load_config(
+        config, _created = load_config(
             config_path,
             nas_url=args.nas_url,
             token=args.token or env_token or None,
@@ -1389,9 +1566,7 @@ def main(argv: list[str] | None = None) -> int:
                 continue
             except WorkerApiError as exc:
                 if exc.status == 401:
-                    log(
-                        "[Fehler] Token abgelehnt (401) — bitte Token prüfen und neu starten."
-                    )
+                    log("[Fehler] Token abgelehnt (401). " + AUTH_RECOVERY_HINT)
                     return 2
                 code = (
                     exc.payload.get("error_code")
@@ -1453,14 +1628,29 @@ def main(argv: list[str] | None = None) -> int:
                 signal.signal(signal.SIGTERM, previous_term)
         except ValueError:
             pass
-        if created and getattr(sys, "frozen", False) and sys.platform.startswith("win"):
-            try:
-                input("Enter zum Schließen …")
-            except EOFError:
-                pass
     return 0
 
 
 if __name__ == "__main__":
     multiprocessing.freeze_support()
-    sys.exit(main())
+    try:
+        _exit_code = main()
+    except SystemExit as _exit:
+        # z. B. check_version/initial_heartbeat beenden mit Code 2 — für
+        # die Fenster-Pause wie ein Rückgabewert behandeln (QA B6).
+        _exit_code = _exit.code if isinstance(_exit.code, int) else 1
+    except Exception:
+        import traceback
+
+        traceback.print_exc()
+        _exit_code = 1
+    if _exit_pause_needed(
+        _exit_code,
+        frozen=bool(getattr(sys, "frozen", False)),
+        platform_name=sys.platform,
+    ):
+        try:
+            input("Enter zum Schließen …")
+        except EOFError:
+            pass
+    sys.exit(_exit_code)
