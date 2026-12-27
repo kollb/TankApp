@@ -87,6 +87,41 @@ def test_status_exposes_group_progress_and_eta_before_the_child_finishes(tmp_pat
     assert "score_started_monotonic" not in status
 
 
+def test_timeout_reports_the_last_visible_group_progress(tmp_path):
+    class SlowProcess:
+        def __init__(self):
+            self.alive = True
+
+        def is_alive(self):
+            return self.alive
+
+        def terminate(self):
+            self.alive = False
+
+        def join(self, timeout=0):
+            return None
+
+    diagnosis = CausalDiagnosis(_settings(tmp_path))
+    diagnosis._process = SlowProcess()
+    diagnosis._queue = queue.Queue()
+    diagnosis._state.update(
+        status="running",
+        started_monotonic=time.monotonic() - causal_diagnose.MAX_SECONDS - 1,
+        progress={
+            "phase": "score",
+            "message": "Modellpfade und Komponenten werden berechnet",
+            "completed": 3,
+            "total": 12,
+        },
+    )
+
+    status = diagnosis.status()
+
+    assert status["status"] == "failed"
+    assert status["error_code"] == "causal_diagnosis_timed_out"
+    assert "3 von 12 Fit-Gruppen" in status["detail"]
+
+
 def test_component_worker_uses_saved_inputs_and_never_mutates_them(tmp_path):
     """The actual spawned path is low-priority/in-memory, not a replay backfill."""
     settings = _settings(tmp_path)

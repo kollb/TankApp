@@ -548,6 +548,10 @@ class CausalDiagnosis:
         ):
             progress = self._state.get("progress") or {}
             last = str(progress.get("message") or "kein Zwischenstand")
+            completed = progress.get("completed")
+            total = progress.get("total")
+            if isinstance(completed, int) and isinstance(total, int) and total > 0:
+                last += f" ({completed} von {total} Fit-Gruppen)"
             if process.is_alive():
                 process.terminate()
                 process.join(timeout=5)
