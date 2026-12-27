@@ -17,14 +17,19 @@ from __future__ import annotations
 import contextlib
 import dataclasses
 import datetime as dt
+from concurrent.futures import ProcessPoolExecutor, as_completed
+from concurrent.futures.process import BrokenProcessPool
+from functools import partial
 import hashlib
 import importlib.util
 import io
 import json
+import math
 import multiprocessing as mp
 import os
 import queue
 import shutil
+import signal
 import sys
 import tempfile
 import threading
@@ -50,6 +55,13 @@ VARIANTS = (
     "no_drift_floor",
     "point_only",
 )
+# The on-demand diagnosis is intentionally gentler than the scheduled model
+# job: it shares a live NAS with HTTP traffic, yet can still use more than one
+# core for independent station/cutoff fits.  The cgroup-aware worker resolver
+# below supplies the first bound; this second bound prevents a diagnostic from
+# multiplying its in-memory replay history across a large host.
+MAX_CAUSAL_WORKERS = 4
+_PARALLEL_SCORE_STATE: dict[str, Any] = {}
 
 
 def _paths(settings: Any) -> dict[str, Path]:
@@ -323,7 +335,9 @@ def _ablation_coverage(report: dict[str, Any]) -> dict[str, dict[str, Any]]:
     labels = {
         "source_not_instrumented": "Ablation am installierten Modellpfad nicht verfügbar",
         "score_failed": "Komponenten-Score nicht rekonstruierbar",
+        "brier_aggregation_missing": "Komponenten-Brier konnte nicht aggregiert werden",
     }
+    ablations = report.get("ablations") or {}
     output: dict[str, dict[str, Any]] = {}
     for name in VARIANTS:
         if name == "baseline":
@@ -354,10 +368,18 @@ def _ablation_coverage(report: dict[str, Any]) -> dict[str, dict[str, Any]]:
                 else "score_failed"
             )
             reasons[code] = reasons.get(code, 0) + 1
+        summary = (
+            ((ablations.get(name) or {}).get("groups") or {}).get("all") or {}
+        ).get("after") or {}
+        brier = summary.get("brier")
+        brier_available = isinstance(brier, (int, float)) and math.isfinite(brier)
+        if eligible == scored and not brier_available:
+            reasons["brier_aggregation_missing"] = 1
         output[name] = {
             "eligible_n": eligible,
             "scored_n": scored,
             "unscored_n": eligible - scored,
+            "brier_available": brier_available,
             "reasons": [
                 {"code": code, "label": labels[code], "count": count}
                 for code, count in sorted(
@@ -397,6 +419,10 @@ def _compact(report: dict[str, Any]) -> dict[str, Any]:
     coverage = report.get("coverage") or {}
     selected_coverage = {key: coverage[key] for key in group_keys if key in coverage}
     selected_groups = {key: groups[key] for key in group_keys if key in groups}
+    provenance = report.get("provenance") or {}
+    execution = provenance.get("execution") or (provenance.get("after") or {}).get(
+        "execution"
+    )
     return {
         "run_kind": "same_source_paired_component_ablation",
         "read_only": True,
@@ -410,12 +436,221 @@ def _compact(report: dict[str, Any]) -> dict[str, Any]:
         "groups": selected_groups,
         "ablations": compact_ablations,
         "ablation_coverage": _ablation_coverage(report),
+        "execution": execution
+        if isinstance(execution, dict)
+        else {"mode": "unknown", "workers": None, "groups_total": None},
         "interpretation": {
             "not_a_before_after_model_comparison": True,
             "reason": "Vorher und nachher sind absichtlich derselbe installierte Quellstand; gemessen wird nur das Ausschalten einzelner Komponenten auf identischen gespeicherten Fällen.",
             "coverage_rule": "Fehlende oder ungepaarte Fälle werden als Abdeckung ausgewiesen; daraus wird keine Ursachenbehauptung abgeleitet.",
         },
     }
+
+
+def _parallel_score_initializer(
+    config_values: dict[str, Any],
+    frames: dict[str, Any],
+    quality: dict[str, Any],
+    variants: list[str],
+    calibration: dict[str, Any] | None,
+) -> None:
+    """Load one isolated scoring context for a read-only subprocess."""
+    # Each process owns one NumPy/BLAS lane.  Without this cap, four process
+    # workers could silently become dozens of competing BLAS threads.
+    os.environ.setdefault("OPENBLAS_NUM_THREADS", "1")
+    os.environ.setdefault("OMP_NUM_THREADS", "1")
+    try:
+        os.nice(10)
+    except (AttributeError, OSError):
+        pass
+    tool = _tool_module()
+    tree = tool.load_tree(ROOT)
+    _PARALLEL_SCORE_STATE.clear()
+    _PARALLEL_SCORE_STATE.update(
+        tool=tool,
+        tree=tree,
+        cfg=tree["Config"](**config_values),
+        frames=frames,
+        quality=quality,
+        variants=variants,
+        calibration=calibration,
+    )
+
+
+def _parallel_score_task(
+    task: tuple[int, str, str, list[Any]],
+) -> tuple[int, list[Any], dict[str, Any]]:
+    """Score one independent station/cutoff group in a child process."""
+    position, station, cutoff, cases = task
+    state = _PARALLEL_SCORE_STATE
+    notes: dict[str, Any] = {}
+    try:
+        state["tool"].score_group(
+            cases,
+            station=station,
+            cutoff=cutoff,
+            cfg=state["cfg"],
+            frames={station: state["frames"][station]},
+            quality=state["quality"],
+            variants=state["variants"],
+            tree=state["tree"],
+            notes=notes,
+            calibration=state["calibration"],
+        )
+    except ValueError as exc:
+        for _, result, _snapshot in cases:
+            result.update(cutoff=cutoff, error=str(exc))
+    return position, cases, notes
+
+
+def _score_group_serial(
+    *,
+    station: str,
+    cutoff: str,
+    cases: list[Any],
+    cfg: Any,
+    frames: dict[str, Any],
+    quality: dict[str, Any],
+    variants: list[str],
+    tree: dict[str, Any],
+    notes: dict[str, Any],
+    calibration: dict[str, Any] | None,
+) -> None:
+    """The identical per-group operation used for serial fallback."""
+    tool = _tool_module()
+    try:
+        tool.score_group(
+            cases,
+            station=station,
+            cutoff=cutoff,
+            cfg=cfg,
+            frames=frames,
+            quality=quality,
+            variants=variants,
+            tree=tree,
+            notes=notes,
+            calibration=calibration,
+        )
+    except ValueError as exc:
+        for _, result, _snapshot in cases:
+            result.update(cutoff=cutoff, error=str(exc))
+
+
+def _emit_score_progress(progress, completed: int, total: int, message: str) -> None:
+    """Keep bounded UI updates at about five-percent intervals."""
+    if not callable(progress):
+        return
+    if (
+        completed == 0
+        or completed == total
+        or completed * 20 // total > (completed - 1) * 20 // total
+    ):
+        progress("score", completed, total, message)
+
+
+def _score_groups_parallel(
+    *,
+    grouped_cases: list[tuple[tuple[str, str], list[Any]]],
+    cfg: Any,
+    frames: dict[str, Any],
+    quality: dict[str, Any],
+    variants: list[str],
+    tree: dict[str, Any],
+    notes: dict[str, Any],
+    calibration: dict[str, Any] | None,
+    progress=None,
+    workers: int = 1,
+) -> dict[str, Any]:
+    """Use bounded process parallelism for independent fit-cutoff groups.
+
+    Results are copied back in their original group order, so paired reporting
+    is deterministic even though progress follows actual completion order.
+    Infrastructure/pickling failures finish untouched groups serially; scoring
+    failures retain their existing case-level error contract.
+    """
+    total = len(grouped_cases)
+    workers = min(max(1, int(workers)), total, MAX_CAUSAL_WORKERS)
+    serial_message = "Modellpfade und Komponenten werden seriell berechnet"
+
+    def serial_groups(positions: list[int], *, message: str) -> None:
+        completed = total - len(positions)
+        for position in positions:
+            (station, cutoff), cases = grouped_cases[position]
+            _score_group_serial(
+                station=station,
+                cutoff=cutoff,
+                cases=cases,
+                cfg=cfg,
+                frames=frames,
+                quality=quality,
+                variants=variants,
+                tree=tree,
+                notes=notes,
+                calibration=calibration,
+            )
+            completed += 1
+            _emit_score_progress(progress, completed, total, message)
+
+    if workers <= 1:
+        serial_groups(list(range(total)), message=serial_message)
+        return {"mode": "serial", "workers": 1}
+
+    message = f"Mehrkern: {workers} Prozesse berechnen unabhängige Fit-Gruppen"
+    _emit_score_progress(progress, 0, total, message)
+    completed_positions: set[int] = set()
+    try:
+        # Spawn is intentional: the outer diagnosis has already handed progress
+        # to a multiprocessing queue, so forking its helper thread is unsafe.
+        # Each worker receives the read-only frame once at startup, never per
+        # group; no runtime file, lock, cache or store is written.
+        context = mp.get_context("spawn")
+        with ProcessPoolExecutor(
+            max_workers=workers,
+            mp_context=context,
+            initializer=_parallel_score_initializer,
+            initargs=(asdict(cfg), frames, quality, variants, calibration),
+        ) as pool:
+            futures = {
+                pool.submit(
+                    _parallel_score_task, (position, station, cutoff, cases)
+                ): position
+                for position, ((station, cutoff), cases) in enumerate(grouped_cases)
+            }
+            for future in as_completed(futures):
+                position, updated_cases, group_notes = future.result()
+                original_cases = grouped_cases[position][1]
+                for (_, original, _), (_, updated, _) in zip(
+                    original_cases, updated_cases, strict=True
+                ):
+                    original.update(updated)
+                notes.update(group_notes)
+                completed_positions.add(position)
+                _emit_score_progress(progress, len(completed_positions), total, message)
+        return {"mode": "parallel", "workers": workers}
+    except (BrokenProcessPool, EOFError, OSError, RuntimeError, TypeError):
+        # A constrained NAS can reject child processes or a large dataframe
+        # transfer.  Preserve the read-only result contract instead of failing
+        # the whole diagnosis or presenting partial Brier values as complete.
+        missing = [
+            position for position in range(total) if position not in completed_positions
+        ]
+        fallback_message = "Mehrkern nicht verfügbar; verbleibende Fit-Gruppen werden seriell berechnet"
+        _emit_score_progress(
+            progress, len(completed_positions), total, fallback_message
+        )
+        serial_groups(missing, message=fallback_message)
+        return {"mode": "serial_fallback", "workers": 1}
+
+
+def _causal_worker_count(settings: Any) -> int:
+    """Respect configured/cgroup CPU limits while reserving room for the NAS."""
+    try:
+        from .model_jobs import resolve_workers
+
+        requested = getattr(settings, "model_workers", 0) or None
+        return min(MAX_CAUSAL_WORKERS, max(1, resolve_workers(requested)))
+    except (ImportError, OSError, ValueError):
+        return 1
 
 
 def _run_readonly_pair(settings: Any, progress=None) -> dict[str, Any]:
@@ -449,6 +684,12 @@ def _run_readonly_pair(settings: Any, progress=None) -> dict[str, Any]:
         # silently; mismatch returns an explicit unavailable result.
         calibration_mode="raw",
         variant=list(VARIANTS),
+        # The tool invokes this in the isolated low-priority diagnosis child.
+        # It is never part of the command-line or production replay path.
+        group_runner=partial(
+            _score_groups_parallel,
+            workers=_causal_worker_count(settings),
+        ),
     )
     if callable(progress):
         progress("score", 0, None, "Gespeicherte Fälle werden gruppiert")
@@ -464,15 +705,50 @@ def _run_readonly_pair(settings: Any, progress=None) -> dict[str, Any]:
     return result
 
 
+def _terminate_worker_tree(process: Any) -> None:
+    """Stop the diagnosis leader and every score subprocess on timeout.
+
+    The child calls ``setsid`` before it starts work, so its PID is also a
+    private process-group ID on POSIX.  This avoids orphaned CPU workers when
+    the live-protection budget expires mid-fit.  Windows keeps the standard
+    multiprocessing termination path.
+    """
+    try:
+        pid = getattr(process, "pid", None)
+        if os.name == "posix" and isinstance(pid, int) and pid > 0:
+            os.killpg(pid, signal.SIGTERM)
+        else:
+            process.terminate()
+    except (AttributeError, OSError, ProcessLookupError):
+        pass
+    process.join(timeout=5)
+    if process.is_alive():
+        try:
+            pid = getattr(process, "pid", None)
+            if os.name == "posix" and isinstance(pid, int) and pid > 0:
+                os.killpg(pid, signal.SIGKILL)
+            else:
+                process.kill()
+        except (AttributeError, OSError, ProcessLookupError):
+            pass
+        process.join(timeout=2)
+
+
 def _worker(result_queue, settings: Any) -> None:
-    last_fraction: tuple[str, int | None, int | None] | None = None
+    # A private group lets the parent terminate this worker plus any parallel
+    # fit children as one bounded read-only operation.  It is a no-op fallback
+    # on platforms without POSIX process groups.
+    if os.name == "posix":
+        with contextlib.suppress(OSError):
+            os.setsid()
+    last_fraction: tuple[str, int | None, int | None, str] | None = None
 
     def progress(
         phase: str, completed: int | None, total: int | None, message: str
     ) -> None:
         """Bounded, aggregate-only worker telemetry; never block scoring."""
         nonlocal last_fraction
-        marker = (phase, completed, total)
+        marker = (phase, completed, total, message[:180])
         if marker == last_fraction:
             return
         last_fraction = marker
@@ -657,8 +933,7 @@ class CausalDiagnosis:
             if isinstance(completed, int) and isinstance(total, int) and total > 0:
                 last += f" ({completed} von {total} Fit-Gruppen)"
             if process.is_alive():
-                process.terminate()
-                process.join(timeout=5)
+                _terminate_worker_tree(process)
             self._state.update(
                 status="failed",
                 error_code="causal_diagnosis_timed_out",
@@ -711,7 +986,9 @@ class CausalDiagnosis:
             self._process = context.Process(
                 target=_worker,
                 args=(self._queue, self.settings),
-                daemon=True,
+                # The diagnosis process owns its bounded score subprocesses.
+                # A daemon process may not create those workers at all.
+                daemon=False,
                 name="tankapp-causal-diagnosis",
             )
             self._process.start()

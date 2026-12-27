@@ -124,7 +124,7 @@ def test_timeout_reports_the_last_visible_group_progress(tmp_path):
 
 def test_component_worker_uses_saved_inputs_and_never_mutates_them(tmp_path):
     """The actual spawned path is low-priority/in-memory, not a replay backfill."""
-    settings = _settings(tmp_path)
+    settings = dataclasses.replace(_settings(tmp_path), model_workers=2)
     frame = synthetic_holdout(days=45, stations=1, seed=42, start="2026-06-01")
     history = settings.runtime / "replay" / "history_e10.csv.gz"
     history.parent.mkdir(parents=True)
@@ -133,7 +133,6 @@ def test_component_worker_uses_saved_inputs_and_never_mutates_them(tmp_path):
     station = str(frame.station_id.iloc[0])
     known = frame.copy()
     known["timestamp"] = pd.to_datetime(known.timestamp, utc=True)
-    price_now = float(known.loc[known.timestamp <= origin, "price"].iloc[-1])
     observations = [
         (row.timestamp.to_pydatetime(), float(row.price), True)
         for row in known.itertuples()
@@ -148,7 +147,11 @@ def test_component_worker_uses_saved_inputs_and_never_mutates_them(tmp_path):
     }
     entries = []
     for index, action in enumerate(("wait", "refuel_now")):
-        start = origin + pd.Timedelta(hours=4 + index * 2)
+        # Distinct frozen cutoffs make two independent fit groups, proving
+        # that the read-only worker can use two CPU processes end to end.
+        cutoff = origin + pd.Timedelta(hours=index * 2)
+        price_now = float(known.loc[known.timestamp <= cutoff, "price"].iloc[-1])
+        start = cutoff + pd.Timedelta(hours=4)
         end = start + pd.Timedelta(minutes=115)
         realized = window_minimum(observations, start, end)
         outcome, _ = event_outcome(action, price_now, realized)
@@ -157,7 +160,7 @@ def test_component_worker_uses_saved_inputs_and_never_mutates_them(tmp_path):
                 "id": f"replay-{index}",
                 "source": "replay",
                 "fuel": "e10",
-                "replay_origin": origin.isoformat(),
+                "replay_origin": cutoff.isoformat(),
                 "settlement_contract": "decision-event-v4",
                 "outcome": outcome,
                 "p_emit": price_now,
@@ -172,7 +175,7 @@ def test_component_worker_uses_saved_inputs_and_never_mutates_them(tmp_path):
                     "p_correct": 0.5,
                     "p_source": "verteilung",
                     "price_now": price_now,
-                    "emitted_at": origin.isoformat(),
+                    "emitted_at": cutoff.isoformat(),
                     "window_start": start.isoformat(),
                     "window_end": end.isoformat(),
                     "gate_context": context,
@@ -194,8 +197,55 @@ def test_component_worker_uses_saved_inputs_and_never_mutates_them(tmp_path):
     assert status["status"] == "complete", status
     assert status["result"]["run_kind"] == "same_source_paired_component_ablation"
     assert status["result"]["selected_n"] == status["result"]["paired_n"] == 2
+    assert status["result"]["execution"] == {
+        "mode": "parallel",
+        "workers": 2,
+        "groups_total": 2,
+    }
     assert {path: path.read_bytes() for path in (store, history)} == before
     assert not (settings.runtime / "jobs").exists()
+
+
+def test_multicore_pool_falls_back_to_serial_without_partial_component_result(
+    tmp_path, monkeypatch
+):
+    class Tool:
+        def score_group(self, cases, *, notes, **_kwargs):
+            for _row, result, _snapshot in cases:
+                result["p"] = 0.5
+            notes["serial"] = {"used": True}
+
+    class UnavailablePool:
+        def __init__(self, *_args, **_kwargs):
+            raise OSError("processes unavailable")
+
+    monkeypatch.setattr(causal_diagnose, "_tool_module", lambda: Tool())
+    monkeypatch.setattr(causal_diagnose, "ProcessPoolExecutor", UnavailablePool)
+    cases = [({}, {"p": None}, {})]
+    second_cases = [({}, {"p": None}, {})]
+    notes = {}
+    updates = []
+
+    execution = causal_diagnose._score_groups_parallel(
+        grouped_cases=[
+            (("s-1", "2026-07-10T06:00:00Z"), cases),
+            (("s-1", "2026-07-10T08:00:00Z"), second_cases),
+        ],
+        cfg=causal_diagnose.engine_config(_settings(tmp_path)),
+        frames={"s-1": pd.DataFrame()},
+        quality={},
+        variants=["baseline"],
+        tree={},
+        notes=notes,
+        calibration=None,
+        progress=lambda *_args: updates.append(_args),
+        workers=2,
+    )
+
+    assert execution == {"mode": "serial_fallback", "workers": 1}
+    assert cases[0][1]["p"] == second_cases[0][1]["p"] == 0.5
+    assert notes == {"serial": {"used": True}}
+    assert any("Mehrkern nicht verfügbar" in update[-1] for update in updates)
 
 
 def test_cached_archive_is_copied_to_tmp_without_touching_runtime_cache(
@@ -330,6 +380,9 @@ def test_compact_result_groups_unpaired_cases_by_safe_reconstruction_reason():
 
 def test_ablation_coverage_requires_each_component_on_baseline_pairs():
     report = {
+        "ablations": {
+            "no_block_residuals": {"groups": {"all": {"after": {"brier": 0.12}}}},
+        },
         "cases": [
             {
                 "before": {
@@ -339,6 +392,7 @@ def test_ablation_coverage_requires_each_component_on_baseline_pairs():
                             "p": None,
                             "error": "Ablation im Quellbaum nicht verfügbar",
                         },
+                        "no_level_anchor": {"p": 0.3},
                         "no_block_residuals": {"p": 0.3},
                     },
                 },
@@ -349,6 +403,7 @@ def test_ablation_coverage_requires_each_component_on_baseline_pairs():
                             "p": None,
                             "error": "Ablation im Quellbaum nicht verfügbar",
                         },
+                        "no_level_anchor": {"p": 0.3},
                         "no_block_residuals": {"p": 0.3},
                     },
                 },
@@ -362,6 +417,7 @@ def test_ablation_coverage_requires_each_component_on_baseline_pairs():
         "eligible_n": 1,
         "scored_n": 0,
         "unscored_n": 1,
+        "brier_available": False,
         "reasons": [
             {
                 "code": "source_not_instrumented",
@@ -370,8 +426,17 @@ def test_ablation_coverage_requires_each_component_on_baseline_pairs():
             }
         ],
     }
+    assert coverage["no_level_anchor"]["brier_available"] is False
+    assert coverage["no_level_anchor"]["reasons"] == [
+        {
+            "code": "brier_aggregation_missing",
+            "label": "Komponenten-Brier konnte nicht aggregiert werden",
+            "count": 1,
+        }
+    ]
     assert coverage["no_block_residuals"]["scored_n"] == 1
     assert coverage["no_block_residuals"]["unscored_n"] == 0
+    assert coverage["no_block_residuals"]["brier_available"] is True
 
 
 def test_compact_result_exposes_aggregates_not_cases_or_prices():
@@ -380,6 +445,7 @@ def test_compact_result_exposes_aggregates_not_cases_or_prices():
         "paired_n": 3,
         "coverage": {"all": {"selected_n": 3, "unpaired_n": 0}},
         "parity": {"p_matches_stored_1e4_n": 3},
+        "provenance": {"after": {"execution": {"mode": "parallel", "workers": 2}}},
         "pair": {"code_identical": True, "p_changed_n": 0},
         "groups": {"all": {"after": {"brier": 0.18}}},
         "ablations": {
@@ -401,6 +467,7 @@ def test_compact_result_exposes_aggregates_not_cases_or_prices():
     assert compact["run_kind"] == "same_source_paired_component_ablation"
     assert compact["read_only"] is True
     assert compact["paired_n"] == 3
+    assert compact["execution"] == {"mode": "parallel", "workers": 2}
     assert compact["ablations"]["no_level_offsets"]["all"]["after"]["brier"] == 0.16
     assert "private-station" not in text
     assert "raw_price" not in text

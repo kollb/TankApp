@@ -957,35 +957,61 @@ def score_cases(args, source: Path) -> dict:
             total_groups,
             "Modellpfade und Komponenten werden berechnet",
         )
-    # Do not flood the process queue: twenty aggregate updates are enough for
-    # an honest ETA while a single group can take noticeably longer on a NAS.
-    for position, ((station, cutoff), cases) in enumerate(grouped_cases, start=1):
-        try:
-            score_group(
-                cases,
-                station=station,
-                cutoff=cutoff,
-                cfg=cfg,
-                frames=frames,
-                quality=quality,
-                variants=variants,
-                tree=tree,
-                notes=notes,
-                calibration=calibration_envelope,
-            )
-        except ValueError as exc:
-            for _, result, _snapshot in cases:
-                result.update(cutoff=cutoff, error=str(exc))
-        if callable(progress) and (
-            position == total_groups
-            or position * 20 // total_groups > (position - 1) * 20 // total_groups
-        ):
-            progress(
-                "score",
-                position,
-                total_groups,
-                "Modellpfade und Komponenten werden berechnet",
-            )
+    # The NAS bridge supplies a process-safe runner.  The command line and
+    # every other caller keep the deliberately simple serial implementation;
+    # both paths mutate the same case/result shape and therefore compare
+    # identically.  A runner returns execution provenance rather than a score.
+    group_runner = getattr(args, "group_runner", None)
+    if callable(group_runner):
+        execution = group_runner(
+            grouped_cases=grouped_cases,
+            cfg=cfg,
+            frames=frames,
+            quality=quality,
+            variants=variants,
+            tree=tree,
+            notes=notes,
+            calibration=calibration_envelope,
+            progress=progress,
+        )
+        if not isinstance(execution, dict):
+            execution = {"mode": "serial", "workers": 1}
+    else:
+        execution = {"mode": "serial", "workers": 1}
+        # Do not flood the process queue: twenty aggregate updates are enough
+        # for an honest ETA while a single group can take noticeably longer.
+        for position, ((station, cutoff), cases) in enumerate(grouped_cases, start=1):
+            try:
+                score_group(
+                    cases,
+                    station=station,
+                    cutoff=cutoff,
+                    cfg=cfg,
+                    frames=frames,
+                    quality=quality,
+                    variants=variants,
+                    tree=tree,
+                    notes=notes,
+                    calibration=calibration_envelope,
+                )
+            except ValueError as exc:
+                for _, result, _snapshot in cases:
+                    result.update(cutoff=cutoff, error=str(exc))
+            if callable(progress) and (
+                position == total_groups
+                or position * 20 // total_groups > (position - 1) * 20 // total_groups
+            ):
+                progress(
+                    "score",
+                    position,
+                    total_groups,
+                    "Modellpfade und Komponenten werden berechnet",
+                )
+    provenance["execution"] = {
+        "mode": str(execution.get("mode") or "serial"),
+        "workers": max(1, int(execution.get("workers") or 1)),
+        "groups_total": total_groups,
+    }
     return {
         "cohort_n": len(cohort),
         "config": asdict(cfg),

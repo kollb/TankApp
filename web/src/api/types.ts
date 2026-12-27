@@ -839,8 +839,14 @@ export interface CausalDiagnoseResponse {
       eligible_n: number;
       scored_n: number;
       unscored_n: number;
+      brier_available: boolean;
       reasons: Array<{ code: string; label: string; count: number }>;
     }>;
+    execution: {
+      mode: "parallel" | "serial" | "serial_fallback" | "unknown" | string;
+      workers: number | null;
+      groups_total: number | null;
+    };
     interpretation: Record<string, unknown>;
   } | null;
 }

@@ -97,13 +97,28 @@ function causalResultLine(result: CausalDiagnoseResponse["result"]): string | nu
       const eligible = num(coverage.eligible_n) ?? selected;
       const scored = num(coverage.scored_n) ?? 0;
       const firstReason = Array.isArray(coverage.reasons) ? obj(coverage.reasons[0]) : {};
-      return { name, eligible, scored, reason: text(firstReason.label) };
+      return {
+        name,
+        eligible,
+        scored,
+        brierAvailable: coverage.brier_available === true,
+        reason: text(firstReason.label),
+      };
     });
-  const incomplete = componentCoverage.filter((row) => row.scored !== row.eligible);
+  const incomplete = componentCoverage.filter(
+    (row) => row.scored !== row.eligible || !row.brierAvailable,
+  );
   const hasCompleteComponentCoverage = componentCoverage.length > 0 && incomplete.length === 0;
   const hasEveryBrier = hasCompleteComponentCoverage
     && candidates.length === componentCoverage.length
     && baselineBrier != null;
+  const execution = obj(result.execution);
+  const workers = num(execution.workers);
+  const executionLine = execution.mode === "parallel" && workers != null
+    ? ` Mehrkern: ${countLabel(workers)} Prozesse.`
+    : execution.mode === "serial_fallback"
+      ? " Mehrkern-Fallback: verbleibende Gruppen seriell gerechnet."
+      : "";
   if (!hasEveryBrier) {
     const details = incomplete.slice(0, 2).map((row) => {
       const reason = row.reason ? `, ${row.reason}` : "";
@@ -111,13 +126,15 @@ function causalResultLine(result: CausalDiagnoseResponse["result"]): string | nu
     }).join(" · ");
     const suffix = details
       ? ` Fehlende Komponentenwerte: ${details}.`
-      : " Der Komponenten-Brier ist im Ergebnis nicht vollständig vorhanden.";
-    return `${countLabel(selected)} gepaarte Fälle – Komponentenmessung vorhanden, aber ohne vollständigen Brier-Vergleich.${suffix} Keine Ursachenbehauptung und kein Modellfix.`;
+      : componentCoverage.length === 0
+        ? " Die Komponentenabdeckung wurde nicht übertragen; App- und Diagnoseversion stimmen nicht überein."
+        : " Der Komponenten-Brier ist trotz vollständiger Komponenten-Scores nicht aggregiert.";
+    return `${countLabel(selected)} gepaarte Fälle – Komponentenmessung vorhanden, aber ohne vollständigen Brier-Vergleich.${suffix}${executionLine} Keine Ursachenbehauptung und kein Modellfix.`;
   }
   const best = candidates[0];
   const delta = best.brier - baselineBrier;
   const direction = delta < -0.00005 ? "senkt" : delta > 0.00005 ? "erhöht" : "verändert nicht";
-  return `${countLabel(selected)} gepaarte Fälle · Basis-Brier ${baselineBrier.toFixed(4)} · „${best.name}“ ${direction} ihn auf ${best.brier.toFixed(4)}. Das ist ein Ablationshinweis, kein Modellfix.`;
+  return `${countLabel(selected)} gepaarte Fälle · Basis-Brier ${baselineBrier.toFixed(4)} · „${best.name}“ ${direction} ihn auf ${best.brier.toFixed(4)}.${executionLine} Das ist ein Ablationshinweis, kein Modellfix.`;
 }
 
 async function copyText(textToCopy: string): Promise<void> {

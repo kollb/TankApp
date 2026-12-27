@@ -643,11 +643,20 @@ Replay-Archivcache und die aktuelle Engine-Konfiguration. Der Ursachenlauf
 bestehender Cache wird in einen flüchtigen `/tmp`-Bereich kopiert und dort
 lesend ergänzt. Fehlt er, rechnet die Diagnose mit der gespeicherten
 Replay-Historie weiter und weist die engere Abdeckung aus, statt minutenlang
-nationale Archivdateien umzuwandeln. Weder Store, Gate, Jobstatus noch
-Produktions-Volumes werden verändert. Der Lauf hat einen einzelnen, niedriger
-priorisierten Prozess und hält Status sowie Aggregat ausschließlich im Speicher.
-Ein Neustart verwirft diesen Status statt ein Artefakt im Runtime-Verzeichnis zu
-hinterlassen.
+nationale Archivdateien umzuwandeln. Weder Store, Gate, Jobstatus noch Produktions-Volumes werden verändert. Der
+Lauf hält Status und Aggregat ausschließlich im Speicher; ein Neustart verwirft
+beides statt ein Artefakt im Runtime-Verzeichnis zu hinterlassen.
+
+Unabhängige Station-/Fit-Cutoff-Gruppen rechnet der Ursachenlauf
+**prozessparallel**. Die Zahl folgt der cgroup-/Konfigurationsgrenze des
+Modelllaufs, ist zum Schutz des Live-NAS zusätzlich auf vier niedrig
+priorisierte Prozesse begrenzt und setzt je Prozess eine einzelne BLAS-Spur.
+Der Fortschritt nennt dabei „Mehrkern“ und die tatsächlich fertiggestellten
+Fit-Gruppen. Kann ein eingeschränktes System keine Kindprozesse starten oder
+keine Historie übertragen, rechnet es die noch offenen Gruppen seriell weiter;
+dieser Fallback steht im kompakten Ergebnis. Beim Zeitbudget-Abbruch beendet
+der Elternprozess die gesamte private Prozessgruppe, damit kein Fit-Worker
+weiterläuft.
 
 Der Status enthält beim Rechnen Phase, fertiggestellte/gesamte Fit-Gruppen,
 bisherige Laufzeit und – erst nach der ersten Fit-Gruppe – eine vorsichtige
@@ -663,8 +672,16 @@ Residualblöcke, adaptive Drift und Drift-Boden sowie `point_only`. Dadurch ist
 er ein Komponenten-Ablationslauf, **kein** Modell-Vorher/Nachher-Nachweis.
 Die UI benennt das ausdrücklich und zeigt bei fehlender Replay-Historie,
 fehlenden Ledger-Fit-Cutoffs oder ungepaarten Fällen keinen Ursachenbefund.
-Der spätere Fix-Nachweis benötigt weiterhin zwei isolierte Quellbäume über
-`--pair VORHER NACHHER` und eine eingefrorene Fallliste.
+Auch **vollständig gepaarte Basisfälle** genügen nicht allein: Für jede
+angekündigte Ablation muss auf allen identischen Basisfällen eine Wahrscheinlichkeit
+und ein aggregierter Brier vorliegen. `ablation_coverage` weist deshalb je
+Komponente `scored_n/eligible_n`, `brier_available` und ausschließlich
+aggregierte Ursachen aus (nicht instrumentierter Modellpfad,
+Komponenten-Score nicht rekonstruierbar oder fehlende Brier-Aggregation).
+Fehlt dieser Block ganz, meldet die UI eine App-/Diagnoseversionsabweichung,
+statt das Ergebnis als Modellursache zu deuten. Der spätere Fix-Nachweis
+benötigt weiterhin zwei isolierte Quellbäume über `--pair VORHER NACHHER` und
+eine eingefrorene Fallliste.
 
 `data-tools/replay_station_probability.py` beantwortet seit 0.92.4 zwei Fragen,
 die vorher stillschweigend dieselbe Antwort bekamen: **Warum sehen alle

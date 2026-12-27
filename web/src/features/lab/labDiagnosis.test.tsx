@@ -220,8 +220,15 @@ describe("AP4 — Gate-Status & Pipeline im Labor", () => {
           no_level_offsets: { groups: { all: { after: { brier: 0.16 } } } },
         },
         ablation_coverage: {
-          no_level_offsets: { eligible_n: 12, scored_n: 12, unscored_n: 0, reasons: [] },
+          no_level_offsets: {
+            eligible_n: 12,
+            scored_n: 12,
+            unscored_n: 0,
+            brier_available: true,
+            reasons: [],
+          },
         },
+        execution: { mode: "parallel", workers: 2, groups_total: 12 },
         interpretation: {},
       },
     });
@@ -267,6 +274,7 @@ describe("AP4 — Gate-Status & Pipeline im Labor", () => {
             eligible_n: 279,
             scored_n: 0,
             unscored_n: 279,
+            brier_available: false,
             reasons: [
               {
                 code: "source_not_instrumented",
@@ -276,6 +284,7 @@ describe("AP4 — Gate-Status & Pipeline im Labor", () => {
             ],
           },
         },
+        execution: { mode: "parallel", workers: 4, groups_total: 279 },
         interpretation: {},
       },
     });
@@ -295,6 +304,47 @@ describe("AP4 — Gate-Status & Pipeline im Labor", () => {
     expect(host.textContent).toContain("ohne vollständigen Brier-Vergleich");
     expect(host.textContent).toContain("no_level_offsets 0/279");
     expect(host.textContent).toContain("Ablation am installierten Modellpfad nicht verfügbar");
+    expect(host.textContent).toContain("kein Modellfix");
+  });
+
+  it("erkennt eine fehlende Komponentenabdeckung als Versionsabweichung statt als Modellbefund", async () => {
+    vi.spyOn(api, "get").mockResolvedValue({ jobs_enabled: true, jobs: {} });
+    vi.spyOn(api, "post").mockResolvedValue({
+      status: "complete",
+      read_only: true,
+      writes_runtime: false,
+      inputs: { available: true, missing_inputs: [] },
+      result: {
+        run_kind: "same_source_paired_component_ablation",
+        read_only: true,
+        scope: "Gespeicherte Replay-Fälle",
+        selected_n: 279,
+        paired_n: 279,
+        coverage: { all: { selected_n: 279, unpaired_n: 0 } },
+        coverage_reasons: [],
+        parity: {},
+        pair: { code_identical: true },
+        groups: {},
+        ablations: { baseline: { groups: { all: { after: { brier: 0.1734 } } } } },
+        ablation_coverage: {},
+        execution: { mode: "unknown", workers: null, groups_total: null },
+        interpretation: {},
+      },
+    });
+    host = document.createElement("div");
+    document.body.append(host);
+    root = createRoot(host);
+    await act(async () => root?.render(<LabDiagnosis stats={stats()} />));
+    await settle();
+
+    const button = Array.from(host.querySelectorAll("button")).find(
+      (node) => node.textContent === "Ursache prüfen",
+    ) as HTMLButtonElement;
+    await act(async () => button.click());
+    await settle();
+
+    expect(host.textContent).toContain("Komponentenabdeckung wurde nicht übertragen");
+    expect(host.textContent).toContain("App- und Diagnoseversion stimmen nicht überein");
     expect(host.textContent).toContain("kein Modellfix");
   });
 
