@@ -72,7 +72,13 @@ function causalResultLine(result: CausalDiagnoseResponse["result"]): string | nu
   const unpaired = num(coverageAll.unpaired_n) ?? 0;
   if (selected == null || selected <= 0) return "Keine auswertbaren gespeicherten Replay-Fälle in dieser Kohorte.";
   if (unpaired > 0 || result.paired_n !== selected) {
-    return `${countLabel(result.paired_n ?? 0)} von ${countLabel(selected)} Fällen sind gepaart – keine Ursachenbehauptung bei unvollständiger Abdeckung.`;
+    const reasons = (result.coverage_reasons ?? [])
+      .filter((reason) => reason.count > 0)
+      .slice(0, 2)
+      .map((reason) => `${reason.label} (${countLabel(reason.count)})`)
+      .join(", ");
+    const detail = reasons ? ` Nicht rekonstruiert: ${reasons}.` : "";
+    return `${countLabel(result.paired_n ?? 0)} von ${countLabel(selected)} Fällen sind gepaart – keine Ursachenbehauptung bei unvollständiger Abdeckung.${detail}`;
   }
   const variants = obj(result.ablations);
   const baseline = obj(obj(variants.baseline).groups).all;

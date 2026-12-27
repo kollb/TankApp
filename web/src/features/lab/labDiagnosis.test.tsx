@@ -240,6 +240,49 @@ describe("AP4 — Gate-Status & Pipeline im Labor", () => {
     expect(host.textContent).toContain("Ablationshinweis, kein Modellfix");
   });
 
+  it("nennt aggregierte Rekonstruktionslücken, ohne daraus eine Modellursache abzuleiten", async () => {
+    vi.spyOn(api, "get").mockResolvedValue({ jobs_enabled: true, jobs: {} });
+    vi.spyOn(api, "post").mockResolvedValue({
+      status: "complete",
+      read_only: true,
+      writes_runtime: false,
+      inputs: { available: true, missing_inputs: [] },
+      result: {
+        run_kind: "same_source_paired_component_ablation",
+        read_only: true,
+        scope: "Gespeicherte Replay-Fälle",
+        selected_n: 279,
+        paired_n: 265,
+        coverage: { all: { selected_n: 279, unpaired_n: 14 } },
+        coverage_reasons: [
+          { code: "missing_before_cutoff", label: "kein Preis vor dem gespeicherten Fit-Cutoff", count: 9 },
+          { code: "insufficient_training", label: "historische Trainingsabdeckung fehlt", count: 5 },
+        ],
+        parity: {},
+        pair: { code_identical: true },
+        groups: {},
+        ablations: {},
+        interpretation: {},
+      },
+    });
+    host = document.createElement("div");
+    document.body.append(host);
+    root = createRoot(host);
+    await act(async () => root?.render(<LabDiagnosis stats={stats()} />));
+    await settle();
+
+    const button = Array.from(host.querySelectorAll("button")).find(
+      (node) => node.textContent === "Ursache prüfen",
+    ) as HTMLButtonElement;
+    await act(async () => button.click());
+    await settle();
+
+    expect(host.textContent).toContain("265 von 279 Fällen sind gepaart");
+    expect(host.textContent).toContain("keine Ursachenbehauptung");
+    expect(host.textContent).toContain("kein Preis vor dem gespeicherten Fit-Cutoff (9)");
+    expect(host.textContent).toContain("historische Trainingsabdeckung fehlt (5)");
+  });
+
   it("zeigt Gruppenfortschritt und vorsichtige Restzeit im laufenden Ursachenlauf", async () => {
     vi.spyOn(api, "get").mockResolvedValue({ jobs_enabled: true, jobs: {} });
     vi.spyOn(api, "post").mockResolvedValue({

@@ -276,6 +276,41 @@ def _archive_enriched_history(
     }
 
 
+def _unpaired_reason_summary(report: dict[str, Any]) -> list[dict[str, Any]]:
+    """Public, aggregate-only reason codes for incomplete reconstruction."""
+    labels = {
+        "insufficient_training": "historische Trainingsabdeckung fehlt",
+        "missing_station": "Station fehlt in der gespeicherten Historie",
+        "missing_before_cutoff": "kein Preis vor dem gespeicherten Fit-Cutoff",
+        "missing_cutoff": "gespeicherter Fit-Cutoff oder Fall fehlt",
+        "other": "Rekonstruktion unvollständig",
+    }
+    counts: dict[str, int] = {}
+    for pair in report.get("cases") or []:
+        if not isinstance(pair, dict) or ("before" not in pair and "after" not in pair):
+            continue
+        before = pair.get("before") or {}
+        after = pair.get("after") or {}
+        if before.get("p") is not None and after.get("p") is not None:
+            continue
+        error = str(after.get("error") or before.get("error") or "")
+        if "Unzureichende Trainingsabdeckung" in error:
+            code = "insufficient_training"
+        elif "Station fehlt vollständig" in error:
+            code = "missing_station"
+        elif "keine Stationsmeldung vor dem Fit-Cutoff" in error:
+            code = "missing_before_cutoff"
+        elif "Replay-ID oder Fit-Cutoff fehlt" in error:
+            code = "missing_cutoff"
+        else:
+            code = "other"
+        counts[code] = counts.get(code, 0) + 1
+    return [
+        {"code": code, "label": labels[code], "count": count}
+        for code, count in sorted(counts.items(), key=lambda item: (-item[1], item[0]))
+    ]
+
+
 def _compact(report: dict[str, Any]) -> dict[str, Any]:
     """Expose only aggregate diagnostic evidence; never stations/prices/cases."""
     group_keys = (
@@ -312,6 +347,7 @@ def _compact(report: dict[str, Any]) -> dict[str, Any]:
         "selected_n": report.get("selected_n"),
         "paired_n": report.get("paired_n"),
         "coverage": selected_coverage,
+        "coverage_reasons": _unpaired_reason_summary(report),
         "parity": report.get("parity") or {},
         "pair": report.get("pair") or {},
         "groups": selected_groups,

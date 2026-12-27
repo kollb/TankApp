@@ -294,6 +294,40 @@ def test_same_source_component_ablation_scores_once(tmp_path, monkeypatch):
     assert result["run_kind"] == "same_source_paired_component_ablation"
 
 
+def test_compact_result_groups_unpaired_cases_by_safe_reconstruction_reason():
+    report = {
+        "cases": [
+            {
+                "before": {"p": 0.4},
+                "after": {"p": None, "error": "Unzureichende Trainingsabdeckung"},
+            },
+            {
+                "before": {
+                    "p": None,
+                    "error": "Station fehlt vollständig in der Historie",
+                },
+                "after": {"p": 0.5},
+            },
+            {"before": {"p": 0.5}, "after": {"p": 0.6}},
+        ],
+    }
+
+    reasons = causal_diagnose._unpaired_reason_summary(report)
+
+    assert reasons == [
+        {
+            "code": "insufficient_training",
+            "label": "historische Trainingsabdeckung fehlt",
+            "count": 1,
+        },
+        {
+            "code": "missing_station",
+            "label": "Station fehlt in der gespeicherten Historie",
+            "count": 1,
+        },
+    ]
+
+
 def test_compact_result_exposes_aggregates_not_cases_or_prices():
     report = {
         "selected_n": 3,

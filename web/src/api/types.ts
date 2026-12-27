@@ -830,6 +830,7 @@ export interface CausalDiagnoseResponse {
     selected_n: number | null;
     paired_n: number | null;
     coverage: Record<string, unknown>;
+    coverage_reasons: Array<{ code: string; label: string; count: number }>;
     parity: Record<string, unknown>;
     pair: Record<string, unknown>;
     groups: Record<string, unknown>;
