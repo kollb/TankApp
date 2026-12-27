@@ -551,9 +551,9 @@ ordnet einen Fall um:
 
 * `emitted_local_06_11` — die Emission lag lokal zwischen 06:00 (inklusive)
   und 12:00 Uhr (exklusive),
-* `rest_horizon_0_2h`, `rest_horizon_2_6h`, `rest_horizon_6_12h` und
+* `rest_horizon_0_1h`, `rest_horizon_1_6h`, `rest_horizon_6_12h` und
   `rest_horizon_12_24h` — Abstand von der gespeicherten Emission bis zum
-  gespeicherten Fensterbeginn; 2 h und 6 h sind die vorab feststehenden
+  gespeicherten Fensterbeginn; 1 h und 6 h sind die vorab feststehenden
   Aktivierungs-/Sättigungsgrenzen der Niveau-Drift, **keine** nachträglich
   optimierten Policy-Schwellen,
 * `stored_p_30_40` bis `stored_p_60_70` — vier 10-Prozentpunkt-Schnitte der

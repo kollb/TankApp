@@ -1510,7 +1510,7 @@ def case_groups(row) -> list[str]:
     Assignment uses saved P, timestamps and replay fit cutoff only.  A changed
     model cannot move a case between a reliability, morning or remaining-horizon
     group.
-    The 2 h/6 h horizon cuts map directly to the documented adaptive-drift
+    The 1 h/6 h horizon cuts map directly to the documented adaptive-drift
     activation/saturation points; they are diagnostic cuts, not new policy
     thresholds.
     """

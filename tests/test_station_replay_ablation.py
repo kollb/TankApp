@@ -498,7 +498,7 @@ def test_replay_tool_reports_parity_and_ablations(tmp_path):
     assert baseline["all"]["n"] == 2
     assert baseline["wait"]["n"] == 1
     # Der Paarbericht stratifiziert die unveränderten gespeicherten Fälle nach
-    # lokaler Emissionszeit und Resthorizont. Der 2/6-h-Schnitt entspricht der
+    # lokaler Emissionszeit und Resthorizont. Der 1/6-h-Schnitt entspricht der
     # dokumentierten Aktivierung/Sättigung des Driftbausteins, nicht einer
     # nachträglich aus diesen Testdaten gewählten Schwelle.
     morning = report["groups"]["emitted_local_06_11"]
