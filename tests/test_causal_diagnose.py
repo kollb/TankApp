@@ -223,7 +223,9 @@ def test_cached_archive_is_copied_to_tmp_without_touching_runtime_cache(
         ),
         encoding="utf-8",
     )
-    before = {path: path.read_bytes() for path in (cached_day, manifest)}
+    road_cache = settings.runtime / "road_route_cache.json"
+    road_cache.write_text('{"routes": {}}', encoding="utf-8")
+    before = {path: path.read_bytes() for path in (cached_day, manifest, road_cache)}
     scratch = dataclasses.replace(settings, data=tmp_path / "scratch")
     live = pd.DataFrame(
         {
@@ -246,7 +248,12 @@ def test_cached_archive_is_copied_to_tmp_without_touching_runtime_cache(
     assert reusable is True
     assert detail == {"status": "reused", "cached_days": 1}
     assert staged.read_bytes() == b"prepared archive cache"
-    assert {path: path.read_bytes() for path in (cached_day, manifest)} == before
+    assert (scratch.runtime / "road_route_cache.json").read_text(
+        encoding="utf-8"
+    ) == '{"routes": {}}'
+    assert {
+        path: path.read_bytes() for path in (cached_day, manifest, road_cache)
+    } == before
 
 
 def test_same_source_component_ablation_scores_once(tmp_path, monkeypatch):

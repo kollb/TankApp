@@ -125,6 +125,16 @@ def _copy_cached_archive(
     from .history import date_files
 
     try:
+        # ``prepare_archive`` includes full station metadata in its cache key.
+        # That metadata contains road-distance fields.  Reuse a snapshot of
+        # the production road cache first, otherwise a scratch-only fallback
+        # (air instead of cached road distance) could derive a different key
+        # and falsely miss the already prepared replay archive cache.
+        road_source = settings.runtime / "road_route_cache.json"
+        road_target = scratch_settings.runtime / "road_route_cache.json"
+        if road_source.is_file():
+            road_target.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(road_source, road_target)
         # Metadata may refresh a missing road-distance cache in the background.
         # Point that cache at the temporary data root as well; production
         # runtime remains an input even while deriving the cache fingerprint.
