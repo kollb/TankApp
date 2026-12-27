@@ -160,6 +160,68 @@ describe("AP4 — Gate-Status & Pipeline im Labor", () => {
     expect(host.textContent).toContain("Statistik freigegeben · Stichprobe erreicht (115 / 100)");
   });
 
+  it("lädt und kopiert die Kohorten-Diagnose auf Nachfrage", async () => {
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    Object.defineProperty(navigator, "clipboard", {
+      configurable: true,
+      value: { writeText },
+    });
+    vi.spyOn(api, "get").mockImplementation(async <T,>(path: string) => {
+      if (path === "lab/diagnose/cohort") {
+        return {
+          generated_at: "2026-12-27T12:00:00Z",
+          status: "ok",
+          errors: [],
+          read_only: true,
+          markdown: "# Kohorten-Diagnose\n\nZeitliches Out-of-Fold-Experiment",
+          cohort: { context_key: "ctx", label: "e10 · raw", context: {} },
+          summary: { n: 36, brier: 0.12 },
+          cluster: {},
+          out_of_fold: { status: "ok", verdict: "scenario_b_signal_problem", methods: [] },
+        } as T;
+      }
+      return { jobs_enabled: true, jobs: {} } as T;
+    });
+    host = document.createElement("div");
+    document.body.append(host);
+    root = createRoot(host);
+    await act(async () => root?.render(<LabDiagnosis stats={stats()} />));
+    await settle();
+
+    const button = Array.from(host.querySelectorAll("button")).find(
+      (node) => node.textContent === "Diagnose kopieren",
+    ) as HTMLButtonElement;
+    await act(async () => button.click());
+    await settle();
+
+    expect(writeText).toHaveBeenCalledWith("# Kohorten-Diagnose\n\nZeitliches Out-of-Fold-Experiment");
+    expect(host.textContent).toContain("Kopiert");
+  });
+
+  it("zeigt beim Diagnose-Kopieren einen knappen Fehler", async () => {
+    Object.defineProperty(navigator, "clipboard", {
+      configurable: true,
+      value: { writeText: vi.fn() },
+    });
+    vi.spyOn(api, "get").mockImplementation(async <T,>(path: string) => {
+      if (path === "lab/diagnose/cohort") throw new Error("Backend nicht erreichbar");
+      return { jobs_enabled: true, jobs: {} } as T;
+    });
+    host = document.createElement("div");
+    document.body.append(host);
+    root = createRoot(host);
+    await act(async () => root?.render(<LabDiagnosis stats={stats()} />));
+    await settle();
+
+    const button = Array.from(host.querySelectorAll("button")).find(
+      (node) => node.textContent === "Diagnose kopieren",
+    ) as HTMLButtonElement;
+    await act(async () => button.click());
+    await settle();
+
+    expect(host.textContent).toContain("Diagnose nicht kopiert: Backend nicht erreichbar");
+  });
+
   it("zeigt ohne Jobs-Zugriff einen lesbaren Hinweis statt zu schweigen", async () => {
     vi.spyOn(api, "get").mockRejectedValue(new Error("jobs_unavailable"));
     host = document.createElement("div");

@@ -58,6 +58,9 @@ PERSONAL_READ_ROUTES = (
     "/api/v1/overview",
     "/api/v1/stats/summary",
     "/api/v1/decide",
+    # Read-only cohort report aggregates the personal advice ledger.
+    "/api/lab/diagnose/cohort",
+    "/api/v1/lab/diagnose/cohort",
     # Worker-Flotte (Hostnamen/Job-IDs) und die Ticket-/Rotate-Endpunkte:
     # Mit gesetztem Read-Token gehören sie zum geschützten Bestand — die
     # GUI hängt das Bearer ohnehin an jede API-Anfrage.
@@ -1351,6 +1354,15 @@ class Handler(SimpleHTTPRequestHandler):
 
         if norm_path == "/api/v1/collector/status":
             return self.data.collector_status()
+
+        # --- A21-B5.6: Kohorten-Diagnose (nur Lesen, keine Jobs/Locks) ---
+        # Der Bericht liest Store und Archiv direkt, ohne ``load_store()``:
+        # Das Labor kann ihn deshalb auch während eines Live-Jobs gefahrlos
+        # kopieren; bei leerem Store liefert er eine ehrliche leere Kohorte.
+        if norm_path in ("/api/lab/diagnose/cohort", "/api/v1/lab/diagnose/cohort"):
+            from .cohort_diagnose import diagnose_cohort
+
+            return diagnose_cohort(self.data.settings)
 
         # --- A21-B5.5: Status des Replay-Laufs (Pause/Fortsetzen) ---
         # Knappe, autoritative Sicht auf ``status``, ``progress``, ``cursor``

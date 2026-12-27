@@ -2,7 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Activity, CircleHelp, Clock3, Gauge, Loader2, ShieldAlert, Timer } from "lucide-react";
 import { api, ApiError } from "../../api/client";
 import { requestLab, timedLabRequest } from "./useLabResource";
-import type { JobsResponse, JobStatus, ReplayRunRecord, StatsSummaryResponse, WorkersResponse } from "../../api/types";
+import type { CohortDiagnoseResponse, JobsResponse, JobStatus, ReplayRunRecord, StatsSummaryResponse, WorkersResponse } from "../../api/types";
 import {
   onlineWorkers,
   parseWorkers,
@@ -207,6 +207,8 @@ export function LabDiagnosis({
   // keinen zweiten Auftrag schickt, bevor der erste bestätigt ist.
   const [replayControlPending, setReplayControlPending] = useState<"pause" | "resume" | null>(null);
   const [pauseRequested, setPauseRequested] = useState(false);
+  const [diagnosePending, setDiagnosePending] = useState(false);
+  const [diagnoseNote, setDiagnoseNote] = useState<string | null>(null);
   const jobsRef = useRef<JobsResponse | null>(null);
   const reloadJobsRef = useRef<() => void>(() => {});
   const cancelJobsRef = useRef<() => void>(() => {});
@@ -608,6 +610,29 @@ export function LabDiagnosis({
     replayTargetWorkerId &&
       !connectedWorkers.some((worker) => worker.worker_id === replayTargetWorkerId),
   );
+  const copyDiagnose = useCallback(async () => {
+    if (diagnosePending) return;
+    setDiagnosePending(true);
+    setDiagnoseNote(null);
+    const controller = new AbortController();
+    try {
+      const payload = await requestLab<CohortDiagnoseResponse>("lab/diagnose/cohort", controller);
+      if (!payload?.markdown || typeof payload.markdown !== "string") {
+        throw new Error("Ungültige Diagnoseantwort");
+      }
+      if (!navigator.clipboard?.writeText) {
+        throw new Error("Zwischenablage nicht verfügbar");
+      }
+      await navigator.clipboard.writeText(payload.markdown);
+      if (mountedRef.current) setDiagnoseNote("Kopiert");
+    } catch (error: unknown) {
+      if (!mountedRef.current) return;
+      const message = error instanceof Error ? error.message : "Diagnose nicht verfügbar";
+      setDiagnoseNote(`Diagnose nicht kopiert: ${message}`);
+    } finally {
+      if (mountedRef.current) setDiagnosePending(false);
+    }
+  }, [diagnosePending]);
   const replayInterruptedText = `${
     replayWorkerHost ? `Der Rechner ${replayWorkerHost}` : "Der Rechner"
   } ist nicht mehr erreichbar${
@@ -715,6 +740,21 @@ export function LabDiagnosis({
                 {countdown.explanation}
               </p>
             )}
+            <div className="lab-replay-actions" role="group" aria-label="Kohorten-Diagnose">
+              <button
+                type="button"
+                className="secondary-action"
+                disabled={diagnosePending}
+                onClick={() => void copyDiagnose()}
+              >
+                {diagnosePending ? "Diagnose wird geladen …" : "Diagnose kopieren"}
+              </button>
+              {diagnoseNote && (
+                <span className="muted-line" role="status" style={{ fontSize: "12px" }}>
+                  {diagnoseNote}
+                </span>
+              )}
+            </div>
             {/* Der Knopf bleibt im DOM, auch wenn er nicht wirken kann: Er
                 erscheint mit der Karte (kein Layout-Sprung nach dem ersten
                 Abruf — CLS-Budget 0,1 auf ?tab=labor) und ist ohne

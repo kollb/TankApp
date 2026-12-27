@@ -789,6 +789,18 @@ export interface WorkerInfo {
   [key: string]: unknown;
 }
 
+export interface CohortDiagnoseResponse {
+  generated_at: string;
+  status: "ok" | "partial";
+  errors: string[];
+  read_only: true;
+  markdown: string;
+  cohort: { context_key: string; label: string; context: Record<string, unknown> };
+  summary: { n: number; brier: number | null };
+  cluster: Record<string, unknown>;
+  out_of_fold: { status: string; verdict: string; methods: unknown[] };
+}
+
 export interface WorkersResponse {
   generated_at?: string;
   workers: WorkerInfo[];

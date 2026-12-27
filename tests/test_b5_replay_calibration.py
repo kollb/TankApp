@@ -316,10 +316,11 @@ def test_full_stage_still_requires_hundred(tmp_path):
     stats = compute_advice_stats(load_store(settings))
     assert stats["gate_n"] == 100
     # Statistik und Herkunft fehlen hier (keine Tagesblock-Intervalle) — die
-    # volle Stufe bleibt ehrlich zu; die vorläufige ist bei n ≥ 100 nicht
-    # mehr zuständig.
-    assert stats["calibrated_early"] is False
-    assert stats["gate_stage"] == GATE_STAGE_RAW
+    # volle Stufe bleibt ehrlich zu. Das zeitlich angenommene Früh-Artefakt
+    # bleibt aber sichtbar; es darf die volle Freigabe nicht ersetzen.
+    assert stats["calibrated_early"] is True
+    assert stats["calibrated"] is False
+    assert stats["gate_stage"] == GATE_STAGE_EARLY
 
 
 def _mixed_store(
