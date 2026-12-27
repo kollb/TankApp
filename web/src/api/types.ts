@@ -801,6 +801,34 @@ export interface CohortDiagnoseResponse {
   out_of_fold: { status: string; verdict: string; methods: unknown[] };
 }
 
+export interface CausalDiagnoseResponse {
+  status: "ready" | "running" | "complete" | "failed" | "unavailable";
+  read_only: true;
+  writes_runtime: false;
+  started_at?: string | null;
+  finished_at?: string | null;
+  error_code?: string | null;
+  detail?: string | null;
+  inputs: {
+    available: boolean;
+    error_code?: string;
+    missing_inputs: string[];
+  };
+  result?: {
+    run_kind: "same_source_paired_component_ablation";
+    read_only: true;
+    scope: string;
+    selected_n: number | null;
+    paired_n: number | null;
+    coverage: Record<string, unknown>;
+    parity: Record<string, unknown>;
+    pair: Record<string, unknown>;
+    groups: Record<string, unknown>;
+    ablations: Record<string, unknown>;
+    interpretation: Record<string, unknown>;
+  } | null;
+}
+
 export interface WorkersResponse {
   generated_at?: string;
   workers: WorkerInfo[];

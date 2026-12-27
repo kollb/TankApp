@@ -2,7 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Activity, CircleHelp, Clock3, Gauge, Loader2, ShieldAlert, Timer } from "lucide-react";
 import { api, ApiError } from "../../api/client";
 import { requestLab, timedLabRequest } from "./useLabResource";
-import type { CohortDiagnoseResponse, JobsResponse, JobStatus, ReplayRunRecord, StatsSummaryResponse, WorkersResponse } from "../../api/types";
+import type { CausalDiagnoseResponse, CohortDiagnoseResponse, JobsResponse, JobStatus, ReplayRunRecord, StatsSummaryResponse, WorkersResponse } from "../../api/types";
 import {
   onlineWorkers,
   parseWorkers,
@@ -42,6 +42,36 @@ const text = (value: unknown): string | null =>
  * LAN HTTP app.  Keep a user-gesture fallback for those NAS installations;
  * otherwise the diagnosis button would promise a copy operation it cannot do.
  */
+function causalResultLine(result: CausalDiagnoseResponse["result"]): string | null {
+  if (!result) return null;
+  const coverage = obj(result.coverage).all;
+  const coverageAll = obj(coverage);
+  const selected = num(coverageAll.selected_n) ?? result.selected_n;
+  const unpaired = num(coverageAll.unpaired_n) ?? 0;
+  if (selected == null || selected <= 0) return "Keine auswertbaren gespeicherten Replay-Fälle in dieser Kohorte.";
+  if (unpaired > 0 || result.paired_n !== selected) {
+    return `${countLabel(result.paired_n ?? 0)} von ${countLabel(selected)} Fällen sind gepaart – keine Ursachenbehauptung bei unvollständiger Abdeckung.`;
+  }
+  const variants = obj(result.ablations);
+  const baseline = obj(obj(variants.baseline).groups).all;
+  const baselineBrier = num(obj(obj(baseline).after).brier);
+  const candidates = Object.entries(variants)
+    .filter(([name]) => name !== "baseline")
+    .map(([name, payload]) => {
+      const brier = num(obj(obj(obj(obj(payload).groups).all).after).brier);
+      return { name, brier };
+    })
+    .filter((row): row is { name: string; brier: number } => row.brier != null && baselineBrier != null)
+    .sort((left, right) => left.brier - right.brier);
+  if (baselineBrier == null || candidates.length === 0) {
+    return `${countLabel(selected)} gepaarte Fälle – Komponentenmessung vorhanden, aber ohne vollständigen Brier-Vergleich.`;
+  }
+  const best = candidates[0];
+  const delta = best.brier - baselineBrier;
+  const direction = delta < -0.00005 ? "senkt" : delta > 0.00005 ? "erhöht" : "verändert nicht";
+  return `${countLabel(selected)} gepaarte Fälle · Basis-Brier ${baselineBrier.toFixed(4)} · „${best.name}“ ${direction} ihn auf ${best.brier.toFixed(4)}. Das ist ein Ablationshinweis, kein Modellfix.`;
+}
+
 async function copyText(textToCopy: string): Promise<void> {
   if (navigator.clipboard?.writeText) {
     try {
@@ -245,6 +275,8 @@ export function LabDiagnosis({
   const [pauseRequested, setPauseRequested] = useState(false);
   const [diagnosePending, setDiagnosePending] = useState(false);
   const [diagnoseNote, setDiagnoseNote] = useState<string | null>(null);
+  const [causalPending, setCausalPending] = useState(false);
+  const [causalDiagnosis, setCausalDiagnosis] = useState<CausalDiagnoseResponse | null>(null);
   const jobsRef = useRef<JobsResponse | null>(null);
   const reloadJobsRef = useRef<() => void>(() => {});
   const cancelJobsRef = useRef<() => void>(() => {});
@@ -666,6 +698,51 @@ export function LabDiagnosis({
       if (mountedRef.current) setDiagnosePending(false);
     }
   }, [diagnosePending]);
+  const startCausalDiagnosis = useCallback(async () => {
+    if (causalPending || causalDiagnosis?.status === "running") return;
+    setCausalPending(true);
+    try {
+      const payload = await api.post<CausalDiagnoseResponse>("lab/diagnose/causes", {});
+      if (!payload || typeof payload !== "object") throw new Error("Ungültige Ursachen-Antwort");
+      if (mountedRef.current) setCausalDiagnosis(payload);
+    } catch (error: unknown) {
+      if (!mountedRef.current) return;
+      const message = error instanceof Error ? error.message : "Ursachenlauf nicht verfügbar";
+      setCausalDiagnosis({
+        status: "failed",
+        read_only: true,
+        writes_runtime: false,
+        error_code: "causal_diagnosis_failed",
+        detail: message,
+        inputs: { available: true, missing_inputs: [] },
+      });
+    } finally {
+      if (mountedRef.current) setCausalPending(false);
+    }
+  }, [causalDiagnosis?.status, causalPending]);
+  useEffect(() => {
+    if (causalDiagnosis?.status !== "running") return;
+    let stopped = false;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const poll = async () => {
+      try {
+        const payload = await requestLab<CausalDiagnoseResponse>("lab/diagnose/causes", new AbortController());
+        if (stopped) return;
+        setCausalDiagnosis(payload);
+        if (payload.status === "running") timer = setTimeout(() => void poll(), 5_000);
+      } catch (error: unknown) {
+        if (stopped) return;
+        const message = error instanceof Error ? error.message : "Ursachenlauf nicht erreichbar";
+        setCausalDiagnosis((current) => current ? { ...current, detail: message } : current);
+        timer = setTimeout(() => void poll(), 5_000);
+      }
+    };
+    timer = setTimeout(() => void poll(), 2_000);
+    return () => {
+      stopped = true;
+      if (timer !== undefined) clearTimeout(timer);
+    };
+  }, [causalDiagnosis?.started_at, causalDiagnosis?.status]);
   const replayInterruptedText = `${
     replayWorkerHost ? `Der Rechner ${replayWorkerHost}` : "Der Rechner"
   } ist nicht mehr erreichbar${
@@ -785,6 +862,36 @@ export function LabDiagnosis({
               {diagnoseNote && (
                 <span className="muted-line" role="status" style={{ fontSize: "12px" }}>
                   {diagnoseNote}
+                </span>
+              )}
+            </div>
+            <div className="lab-replay-actions" role="group" aria-label="Read-only Ursachenlauf">
+              <button
+                type="button"
+                className="secondary-action"
+                disabled={causalPending || causalDiagnosis?.status === "running"}
+                onClick={() => void startCausalDiagnosis()}
+              >
+                {causalPending || causalDiagnosis?.status === "running"
+                  ? "Ursache wird geprüft …"
+                  : "Ursache prüfen"}
+              </button>
+              <span className="muted-line" style={{ fontSize: "12px" }}>
+                Liest nur gespeicherte Replay-Evidenz und Historie. Kein Replay, kein Gate- oder Store-Update.
+              </span>
+              {causalDiagnosis?.status === "unavailable" && (
+                <span className="muted-line" role="status" style={{ fontSize: "12px" }}>
+                  Nicht startbar: {causalDiagnosis.inputs.missing_inputs.join(", ") || "Eingaben fehlen"}.
+                </span>
+              )}
+              {causalDiagnosis?.status === "failed" && (
+                <span className="muted-line" role="status" style={{ fontSize: "12px" }}>
+                  Ursachenlauf ohne Ergebnis: {causalDiagnosis.detail ?? "erneut versuchen"}
+                </span>
+              )}
+              {causalDiagnosis?.status === "complete" && (
+                <span className="muted-line" role="status" style={{ fontSize: "12px" }}>
+                  {causalResultLine(causalDiagnosis.result)}
                 </span>
               )}
             </div>

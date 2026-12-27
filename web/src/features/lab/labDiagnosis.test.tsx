@@ -198,6 +198,48 @@ describe("AP4 — Gate-Status & Pipeline im Labor", () => {
     expect(host.textContent).toContain("Kopiert");
   });
 
+  it("startet den read-only Ursachenlauf ohne den Replay-Knopf zu verwenden", async () => {
+    vi.spyOn(api, "get").mockResolvedValue({ jobs_enabled: true, jobs: {} });
+    vi.spyOn(api, "post").mockResolvedValue({
+      status: "complete",
+      read_only: true,
+      writes_runtime: false,
+      inputs: { available: true, missing_inputs: [] },
+      result: {
+        run_kind: "same_source_paired_component_ablation",
+        read_only: true,
+        scope: "Gespeicherte Replay-Fälle",
+        selected_n: 12,
+        paired_n: 12,
+        coverage: { all: { selected_n: 12, unpaired_n: 0 } },
+        parity: {},
+        pair: { code_identical: true },
+        groups: {},
+        ablations: {
+          baseline: { groups: { all: { after: { brier: 0.18 } } } },
+          no_level_offsets: { groups: { all: { after: { brier: 0.16 } } } },
+        },
+        interpretation: {},
+      },
+    });
+    host = document.createElement("div");
+    document.body.append(host);
+    root = createRoot(host);
+    await act(async () => root?.render(<LabDiagnosis stats={stats()} />));
+    await settle();
+
+    const button = Array.from(host.querySelectorAll("button")).find(
+      (node) => node.textContent === "Ursache prüfen",
+    ) as HTMLButtonElement;
+    await act(async () => button.click());
+    await settle();
+
+    expect(api.post).toHaveBeenCalledWith("lab/diagnose/causes", {});
+    expect(host.textContent).toContain("Liest nur gespeicherte Replay-Evidenz und Historie");
+    expect(host.textContent).toContain("Basis-Brier 0.1800");
+    expect(host.textContent).toContain("Ablationshinweis, kein Modellfix");
+  });
+
   it("fällt im LAN-HTTP-Modus auf die Auswahl-Zwischenablage zurück", async () => {
     Object.defineProperty(navigator, "clipboard", { configurable: true, value: undefined });
     const execCopy = vi.fn(() => true);

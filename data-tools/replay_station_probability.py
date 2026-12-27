@@ -498,7 +498,7 @@ def load_tree(source: Path) -> dict:
     from engine import models as models_module
     from engine import probabilities as probabilities_module
     from engine.config import Config
-    from engine.data import load_observations, prepare_series
+    from engine.data import load_observations, normalize_observations, prepare_series
 
     try:  # 2-h-Kalenderblock wie ``app/decide.py`` (DST-sichere UTC-Identität)
         from engine.timeblocks import block_key_utc
@@ -551,6 +551,7 @@ def load_tree(source: Path) -> dict:
         "action_p_better": action_p_better,
         "Config": Config,
         "load_observations": load_observations,
+        "normalize_observations": normalize_observations,
         "prepare_series": prepare_series,
         "align_training": align_training,
         "calendar_before": calendar_before,
@@ -796,11 +797,23 @@ def collect_cohort(
 
 
 def score_cases(args, source: Path) -> dict:
-    """Rechnet alle gewählten Fälle im Quellbaum ``source`` nach."""
+    """Rechnet alle gewählten Fälle im Quellbaum ``source`` nach.
+
+    The CLI supplies a JSON ``config`` and CSV ``history`` path.  The NAS GUI
+    bridge may instead pass the same Config mapping and an archive-enriched
+    observations frame in memory.  That alternative is intentionally
+    read-only: it avoids creating a copied export merely to call this shared
+    scoring implementation.
+    """
     source = source.resolve()
     tree = load_tree(source)
     probabilities = tree["probabilities"]
-    cfg = tree["Config"](**json.loads(args.config.read_text()))
+    config_values = getattr(args, "config_values", None)
+    if config_values is None:
+        config_values = json.loads(args.config.read_text())
+    if not isinstance(config_values, dict):
+        raise ValueError("Engine-Config ist kein JSON-Objekt")
+    cfg = tree["Config"](**config_values)
     variants = list(dict.fromkeys(args.variant or ["baseline"]))
     unknown = [name for name in variants if name not in tree["plans"]]
     if unknown:
@@ -840,9 +853,34 @@ def score_cases(args, source: Path) -> dict:
             )
         )
     station_ids = {row["station_id"] for row in selected if row.get("station_id")}
-    observations, quality = tree["load_observations"](
-        [args.history], cfg, station_ids=station_ids
-    )
+    history_frame = getattr(args, "history_frame", None)
+    if history_frame is None:
+        observations, quality = tree["load_observations"](
+            [args.history], cfg, station_ids=station_ids
+        )
+        history_provenance = {
+            "file": args.history.name,
+            "sha256": sha256(args.history),
+            "size_bytes": args.history.stat().st_size,
+        }
+    else:
+        # The caller has already built the frame from existing read-only NAS
+        # inputs (live replay export plus archive).  Apply the exact same
+        # normalizer as CSV input, after narrowing to the frozen stations.
+        if not hasattr(history_frame, "loc") or "station_id" not in history_frame:
+            raise ValueError("In-memory-Replay-Historie ist ungültig")
+        narrowed = history_frame.loc[
+            history_frame["station_id"].astype(str).isin(station_ids)
+        ].copy()
+        if narrowed.empty:
+            raise ValueError("Keine Daten für die gewählten Stationen gefunden.")
+        observations, quality = tree["normalize_observations"](narrowed, cfg)
+        supplied = getattr(args, "history_provenance", None)
+        history_provenance = (
+            supplied
+            if isinstance(supplied, dict)
+            else {"source": "in_memory_observations"}
+        )
     frames = {sid: group for sid, group in observations.groupby("station_id")}
     provenance = {
         "tool": "replay_station_probability",
@@ -865,11 +903,7 @@ def score_cases(args, source: Path) -> dict:
         "support": tree["support"],
         "seed": cfg.seed,
         "decision_draws": probabilities.DECISION_DRAWS,
-        "history": {
-            "file": args.history.name,
-            "sha256": sha256(args.history),
-            "size_bytes": args.history.stat().st_size,
-        },
+        "history": history_provenance,
         "store": {
             "file": args.store.name,
             "sha256": sha256(args.store),

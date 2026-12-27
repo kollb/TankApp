@@ -17,6 +17,7 @@
 - [Grenzen](#grenzen)
 - [Verifikation der numerischen Pfade](#verifikation-der-numerischen-pfade)
 - [Varianten-Ablation und A/B: Identität erkennen, nicht deuten](#varianten-ablation-und-ab-identität-erkennen-nicht-deuten)
+  - [Labor: read-only Ursachenlauf](#labor-read-only-ursachenlauf)
 
 ## Zweck
 
@@ -630,6 +631,29 @@ Spannweite und nutzbare Tage des vorliegenden Ausschnitts. Ein flacher
 Teilausschnitt belegt kein konstantes vollständiges Trainingsfenster.
 
 ## Varianten-Ablation und A/B: Identität erkennen, nicht deuten
+
+### Labor: read-only Ursachenlauf
+
+Im Labor startet **„Ursache prüfen“** den einfachsten verfügbaren
+Komponentenlauf: kein Shell-Aufruf, keine Exportdatei und kein
+„Historie nachrechnen“. Die App liest ausschließlich den vorhandenen
+Feedback-Store, `runtime/replay/history_e10.csv.gz`, das Preisarchiv und die
+aktuelle Engine-Konfiguration. Archivpolls werden wie beim Replay nur in einem
+flüchtigen `/tmp`-Cache ergänzt; weder Store, Gate, Jobstatus noch
+Produktions-Volumes werden verändert. Der Lauf hat einen einzelnen, niedriger
+priorisierten Prozess und hält Status sowie Aggregat ausschließlich im Speicher.
+Ein Neustart verwirft diesen Status statt ein Artefakt im Runtime-Verzeichnis zu
+hinterlassen.
+
+Der Laborlauf rechnet den installierten Quellstand bewusst als **gleiches
+Vorher/Nachher-Paar** und schaltet auf den unveränderten, gespeicherten Fällen
+jeweils genau eine Komponente aus: Niveau-Anker, Niveau-Offsets,
+Residualblöcke, adaptive Drift und Drift-Boden sowie `point_only`. Dadurch ist
+er ein Komponenten-Ablationslauf, **kein** Modell-Vorher/Nachher-Nachweis.
+Die UI benennt das ausdrücklich und zeigt bei fehlender Replay-Historie,
+fehlenden Ledger-Fit-Cutoffs oder ungepaarten Fällen keinen Ursachenbefund.
+Der spätere Fix-Nachweis benötigt weiterhin zwei isolierte Quellbäume über
+`--pair VORHER NACHHER` und eine eingefrorene Fallliste.
 
 `data-tools/replay_station_probability.py` beantwortet seit 0.92.4 zwei Fragen,
 die vorher stillschweigend dieselbe Antwort bekamen: **Warum sehen alle

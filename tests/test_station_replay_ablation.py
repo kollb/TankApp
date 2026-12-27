@@ -21,6 +21,7 @@ import json
 from pathlib import Path
 import subprocess
 import sys
+from types import SimpleNamespace
 
 import numpy as np
 import pandas as pd
@@ -547,6 +548,33 @@ def test_replay_tool_reports_parity_and_ablations(tmp_path):
         assert row["after"]["missing_metadata"]
         assert isinstance(row["after"]["params"]["fit_config"], dict)
         assert row["after"]["last_available_poll"] is not None
+
+
+def test_replay_tool_accepts_read_only_in_memory_history_and_config(tmp_path):
+    """The NAS GUI bridge needs no copied config/history file to score cases."""
+    history, store, config = _replay_fixture(tmp_path)
+    module = _tool_module()
+    config_values = json.loads(config.read_text())
+    frame = pd.read_csv(history)
+    args = SimpleNamespace(
+        history=history,
+        history_frame=frame,
+        history_provenance={"source": "test_in_memory"},
+        store=store,
+        config=None,
+        config_values=config_values,
+        station=["station-1"],
+        regime_ref="auto",
+        calibration=None,
+        calibration_mode="raw",
+        variant=["baseline", "no_level_offsets"],
+    )
+
+    report = module.score_cases(args, ROOT)
+
+    assert report["selected_n"] == 2
+    assert report["provenance"]["history"] == {"source": "test_in_memory"}
+    assert report["cases"][0]["variants"]["baseline"]["p"] is not None
 
 
 def test_replay_tool_freezes_and_verifies_case_list(tmp_path):
