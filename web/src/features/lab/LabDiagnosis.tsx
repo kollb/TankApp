@@ -2,7 +2,14 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Activity, CircleHelp, Clock3, Gauge, Loader2, ShieldAlert, Timer } from "lucide-react";
 import { api, ApiError } from "../../api/client";
 import { requestLab, timedLabRequest } from "./useLabResource";
-import type { JobsResponse, JobStatus, ReplayRunRecord, StatsSummaryResponse } from "../../api/types";
+import type { JobsResponse, JobStatus, ReplayRunRecord, StatsSummaryResponse, WorkersResponse } from "../../api/types";
+import {
+  onlineWorkers,
+  parseWorkers,
+  resolveTargetWorkerId,
+  workerStatusLine,
+  workerTargetOptions,
+} from "./remoteWorker";
 import { M3Card, M3Chip } from "../../components/ui/index";
 import { clockLabel, countLabel, dateLabel, percentLabel } from "../../utils/format";
 import {
@@ -186,6 +193,8 @@ export function LabDiagnosis({
   const [jobsStale, setJobsStale] = useState(false);
   const [jobsLoaded, setJobsLoaded] = useState(false);
   const [displayPct, setDisplayPct] = useState<number>(0);
+  const [workersResponse, setWorkersResponse] = useState<WorkersResponse | null>(null);
+  const [targetWorkerId, setTargetWorkerId] = useState("");
   const [replayPending, setReplayPending] = useState<string | null>(null);
   const [replayNote, setReplayNote] = useState<string | null>(null);
   // Pause/Fortsetzen (A21-B5.5): eigener Sperrzustand, damit ein Doppelklick
@@ -261,7 +270,38 @@ export function LabDiagnosis({
     };
   }, [pollingInterval, refreshKey]);
 
-  const startReplay = useCallback(async (fromDate: string) => {
+  // Externe Worker: eigener, ruhiger Poll (10 s; der NAS-Heartbeat-Takt des
+  // Workers ist derselbe). Ein Fehler löscht den letzten Stand nicht — die
+  // Statuszeile bleibt ehrlich, statt zu flackern.
+  useEffect(() => {
+    let stopped = false;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    let controller: AbortController | null = null;
+    const load = async () => {
+      controller?.abort();
+      controller = new AbortController();
+      try {
+        const payload = await api.get<WorkersResponse>("lab/workers", controller.signal);
+        if (stopped) return;
+        setWorkersResponse({
+          ...(payload ?? {}),
+          workers: parseWorkers(payload),
+        } as WorkersResponse);
+      } catch {
+        // Letzter Stand bleibt; der nächste Takt versucht es erneut.
+      } finally {
+        if (!stopped) timer = setTimeout(load, 10_000);
+      }
+    };
+    void load();
+    return () => {
+      stopped = true;
+      controller?.abort();
+      if (timer !== undefined) clearTimeout(timer);
+    };
+  }, []);
+
+  const startReplay = useCallback(async (fromDate: string, remoteTarget?: string, remoteLabel?: string) => {
     if (replayControllerRef.current) return;
     const controller = new AbortController();
     replayControllerRef.current = controller;
@@ -269,18 +309,26 @@ export function LabDiagnosis({
     setReplayPending(fromDate);
     setReplayNote(null);
     try {
-      await timedLabRequest(() => api.post("lab/replay", { from_date: fromDate }, controller.signal), controller);
+      const body = remoteTarget
+        ? { from_date: fromDate, target_worker_id: remoteTarget }
+        : { from_date: fromDate };
+      await timedLabRequest(() => api.post("lab/replay", body, controller.signal), controller);
       if (!mountedRef.current || controller.signal.aborted) return;
       wasRunningRef.current = true;
-      setReplayNote(`Replay seit ${fromDate} gestartet — Fortschritt oben.`);
+      setReplayNote(remoteTarget
+        ? `Replay an ${remoteLabel ?? "Worker"} übergeben — Fortschritt oben.`
+        : `Replay seit ${fromDate} gestartet — Fortschritt oben.`);
     } catch (error: unknown) {
       if (!mountedRef.current) return;
       const message = error instanceof Error ? error.message : "replay_failed";
       const alreadyRunning = message.includes("job_already_running") || (error instanceof ApiError && error.code === "job_already_running");
+      const workerGone = error instanceof ApiError && (error.code === "worker_offline" || error.code === "worker_unknown");
       if (alreadyRunning) wasRunningRef.current = true;
       setReplayNote(alreadyRunning
         ? "Es läuft bereits ein Replay — Fortschritt oben."
-        : `Replay-Start nicht bestätigt (${message}). Job-Status prüfen.`);
+        : workerGone
+          ? "Der gewählte Worker ist nicht mehr verbunden — bitte die Auswahl prüfen oder lokal starten."
+          : `Replay-Start nicht bestätigt (${message}). Job-Status prüfen.`);
     } finally {
       if (replayControllerRef.current === controller) replayControllerRef.current = null;
       if (mountedRef.current) {
@@ -464,6 +512,16 @@ export function LabDiagnosis({
   const replayDone = num(replayJob?.done);
   const replayTotal = num(replayJob?.total);
   const replayCursorLabel = replayCursor ? dateLabel(`${replayCursor}T12:00:00Z`) : "—";
+  // Externer Worker: Auswahl gegen die lebende Liste halten (offline → lokal).
+  const workerList = workersResponse?.workers ?? [];
+  const connectedWorkers = onlineWorkers(workerList);
+  const resolvedTargetWorkerId = resolveTargetWorkerId(targetWorkerId, workerList);
+  const targetOptions = workerTargetOptions(workerList);
+  const resolvedTargetLabel =
+    targetOptions.find((option) => option.value === resolvedTargetWorkerId)?.label ?? "Lokal auf NAS";
+  const workerDownloads = workersResponse?.downloads;
+  const windowsWorkerHref = workerDownloads?.windows_local ?? "/api/lab/worker/download/windows";
+  const linuxWorkerHref = workerDownloads?.linux_local ?? "/api/lab/worker/download/linux";
   const replayPausedText = !replayCursor
     ? replayDone != null && replayTotal != null
       ? `Pausiert vor dem ersten Tag · Tag ${replayDone}/${replayTotal}`
@@ -587,23 +645,47 @@ export function LabDiagnosis({
               {/* Start nur, wenn nichts läuft und nichts pausiert ist: Ein
                   pausierter Lauf wird fortgesetzt, nicht neu angefangen —
                   sonst begänne die Rechnung wieder bei Tag 1. */}
-              {!replayRunning &&
-                !replayPaused &&
-                REPLAY_OPTIONS.map((option) => (
-                  <button
-                    key={option.fromDate}
-                    type="button"
-                    className="secondary-action"
-                    disabled={
-                      jobsEnabled !== true ||
-                      replayPending !== null ||
-                      replayControlPending !== null
-                    }
-                    onClick={() => void startReplay(option.fromDate)}
-                  >
-                    {replayPending === option.fromDate ? "Startet …" : option.label}
-                  </button>
-                ))}
+              {!replayRunning && !replayPaused && (
+                <>
+                  {connectedWorkers.length > 0 && (
+                    <label className="lab-worker-target">
+                      Rechner{" "}
+                      <select
+                        aria-label="Rechner für Historie nachrechnen"
+                        value={resolvedTargetWorkerId}
+                        onChange={(event) => setTargetWorkerId(event.target.value)}
+                      >
+                        {targetOptions.map((option) => (
+                          <option key={option.value || "local"} value={option.value}>
+                            {option.label}
+                          </option>
+                        ))}
+                      </select>
+                    </label>
+                  )}
+                  {REPLAY_OPTIONS.map((option) => (
+                    <button
+                      key={option.fromDate}
+                      type="button"
+                      className="secondary-action"
+                      disabled={
+                        jobsEnabled !== true ||
+                        replayPending !== null ||
+                        replayControlPending !== null
+                      }
+                      onClick={() =>
+                        void startReplay(
+                          option.fromDate,
+                          resolvedTargetWorkerId || undefined,
+                          resolvedTargetLabel,
+                        )
+                      }
+                    >
+                      {replayPending === option.fromDate ? "Startet …" : option.label}
+                    </button>
+                  ))}
+                </>
+              )}
               {replayRunning && (
                 <button
                   type="button"
@@ -632,6 +714,28 @@ export function LabDiagnosis({
                   {replayControlPending === "resume" ? "Setzt fort …" : "Fortsetzen"}
                 </button>
               )}
+            </div>
+            <div className="lab-worker-line" role="status">
+              {connectedWorkers.map((worker) => (
+                <p key={worker.worker_id} style={{ margin: "4px 0 0" }}>
+                  <M3Chip tone="go">{workerStatusLine(worker)}</M3Chip>
+                  {String(worker.status ?? "").toLowerCase() === "busy" && (
+                    <span className="muted-line"> · rechnet gerade</span>
+                  )}
+                </p>
+              ))}
+              <p className="muted-line" style={{ margin: "4px 0 0", fontSize: "11px" }}>
+                Rechner einrichten:{" "}
+                <a href={windowsWorkerHref}>Worker für Windows (.exe)</a>
+                {" · "}
+                <a href={linuxWorkerHref}>Worker für Linux</a>
+                {" · "}
+                <a href="/api/lab/worker/config" download>
+                  Einrichtungsdatei (NAS-URL + Token)
+                </a>{" "}
+                — Programm starten, fertig; kein Repo und kein Python nötig.
+                {jobsEnabled === false && " Die Einrichtungsdatei gibt es erst mit Hintergrundjobs."}
+              </p>
             </div>
             {replayPaused && (
               <p

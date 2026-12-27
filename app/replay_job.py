@@ -53,6 +53,7 @@ from __future__ import annotations
 
 import dataclasses
 import datetime as dt
+import json
 import shutil
 import hashlib
 import multiprocessing as mp
@@ -66,6 +67,7 @@ from concurrent.futures import (
 from functools import partial
 import threading
 import time
+from pathlib import Path
 import uuid
 from typing import Any, Callable
 
@@ -797,6 +799,7 @@ def run_replay_job(
     pause_check: Callable[[], bool] | None = None,
     checkpoint: dict[str, Any] | None = None,
     on_checkpoint: Callable[[dict[str, Any]], None] | None = None,
+    n_workers: int | None = None,
 ) -> dict[str, Any]:
     """Replay über die Historie, Evidenz in den Store, Kalibrierung danach.
 
@@ -1238,7 +1241,16 @@ def run_replay_job(
             "degraded": [],
         }
 
-    workers = min(replay_workers(), len(pending))
+    # ``n_workers`` ist der Weg des externen Workers: Der NAS-deckel
+    # (``replay_workers``, RAM-Schutz mit harter Obergrenze 4) gilt für den
+    # NAS-Prozess, nicht für einen dedizierten Rechner mit 16 Kernen. Der
+    # Worker meldet seine empfohlene Zahl selbst (cpu_count - 2); ohne
+    # Vorgabe bleibt es beim bisherigen NAS-Verhalten — kein stiller Wechsel.
+    try:
+        requested = int(n_workers) if n_workers else 0
+    except (TypeError, ValueError):
+        requested = 0
+    workers = min(requested or replay_workers(), len(pending)) if pending else 1
     paused_here = False
     # Custom factories are frequently closures supplied by test/CLI callers;
     # they cannot be pickled and deliberately keep the serial path.
@@ -1683,6 +1695,20 @@ def reclaim_orphaned_replay(settings) -> dict[str, Any]:
     """
     from .progress import reclaim_orphaned_running
 
+    state = _read_job_state(settings)
+    if (
+        str(state.get("execution") or "") == "remote"
+        and str(state.get("state") or "") in REPLAY_LIVE_STATES
+    ):
+        # Ein Remote-Lauf hat keinen Schreiber-Thread und keine PID auf dem
+        # NAS — der generische Weg würde ihn sofort als Geist verbuchen.
+        # Lebendig ist er, solange der zugewiesene (oder Ziel-)Worker einen
+        # frischen Heartbeat/Fortschritt hat; danach ist er ehrlich
+        # ``interrupted`` (der Worker kann sich neu verbinden und der Lauf
+        # wird neu gestellt statt für immer „läuft“ zu zeigen).
+        if _remote_job_alive(settings, state):
+            return state
+        return _interrupt_remote_job(settings, state)
     return reclaim_orphaned_running(
         settings, REPLAY_JOB, thread_alive=_REPLAY_ACTIVE.is_set()
     )
@@ -1740,6 +1766,7 @@ def start_replay(
     to_date: str | None = None,
     wait: bool = False,
     restart: bool = False,
+    target_worker_id: str | None = None,
 ) -> dict[str, Any]:
     """Replay asynchron starten (Labor-Knopf, ``POST /api/lab/replay``).
 
@@ -1758,6 +1785,17 @@ def start_replay(
     from_date = validate_from_date(from_date or REPLAY_FROM_DEFAULT)
     if to_date is not None:
         replay_window(from_date, to_date=to_date)
+    if target_worker_id:
+        # Remote: kein Thread auf dem NAS, derselbe Job-Zustand. ``wait``
+        # gilt nur für den CLI-Weg und wird remote ignoriert (der Aufrufer
+        # pollt den Fortschritt wie die GUI).
+        return start_remote_replay(
+            settings,
+            from_date=from_date,
+            to_date=to_date,
+            target_worker_id=str(target_worker_id),
+            restart=restart,
+        )
     if replay_running(settings):
         from .progress import read_progress
 
@@ -1857,6 +1895,27 @@ def request_pause(settings) -> dict[str, Any]:
                 "total": state.get("total"),
                 "paused_at": state.get("paused_at"),
             }
+        if str(state.get("execution") or "") == "remote" and current == "running":
+            # Remote-Pause: Kein Flag im NAS-Prozess nötig — der Worker liest
+            # den Wunsch aus Heartbeat-/Progress-Antwort (``pausing``) und
+            # hält an seinem Tages-Checkpoint an. Der Zustand ist derselbe,
+            # die GUI zeigt denselben Ablauf (``running → pausing → paused``).
+            requested_at = dt.datetime.now(UTC).isoformat()
+            _write_job_state_locked(
+                settings,
+                state="pausing",
+                pause_requested_at=requested_at,
+            )
+            return {
+                "status": "pausing",
+                "job": REPLAY_JOB,
+                "execution": "remote",
+                "already": False,
+                "pause_requested_at": requested_at,
+                "cursor": state.get("cursor"),
+                "done": state.get("done"),
+                "total": state.get("total"),
+            }
         if not _REPLAY_ACTIVE.is_set():
             return {
                 "status": "not_running",
@@ -1905,6 +1964,24 @@ def resume_replay(settings, *, wait: bool = False) -> dict[str, Any]:
                 "job": REPLAY_JOB,
                 "error_code": "job_already_running",
             }
+        if str(state.get("execution") or "") == "remote":
+            # Remote-Fortsetzen: kein Thread, nur erneut in die Warteschlange.
+            # Der Checkpoint (falls vorhanden) liegt auf dem NAS und geht mit
+            # dem Bundle an den Worker; ohne Checkpoint (Pause vor dem ersten
+            # Tag) beginnt der Worker das Fenster frisch.
+            if str(state.get("state") or "") != "paused":
+                return {
+                    "status": "running",
+                    "job": REPLAY_JOB,
+                    "error_code": "job_already_running",
+                }
+            if not _claim_run_locked():
+                return {
+                    "status": "running",
+                    "job": REPLAY_JOB,
+                    "error_code": "job_already_running",
+                }
+            return _queue_remote_job_locked(settings, state, checkpoint)
         if checkpoint is None:
             return {
                 "status": "nothing_to_resume",
@@ -2023,6 +2100,907 @@ def replay_status(settings) -> dict[str, Any]:
         ),
         "error_code": state.get("error_code"),
         "error_detail": state.get("error_detail"),
+        # Remote (externer Worker): Wo läuft der Lauf? Die GUI zeigt Ziel- und
+        # zugewiesenen Worker; lokal bleibt alles ``None``/``local``.
+        "execution": state.get("execution") or "local",
+        "target_worker_id": state.get("target_worker_id"),
+        "assigned_worker_id": state.get("assigned_worker_id"),
+        "worker_hostname": state.get("worker_hostname"),
+        "job_id": state.get("job_id"),
+        "plan_key": state.get("plan_key"),
+    }
+
+
+# --- Externer Worker (Zero-Repo-Replay-Offloading) ----------------------------
+# Derselbe Job-Zustand (``replay.json``/``replay.progress.json``), ein anderer
+# Schreiber: Der Worker rechnet in einem temporären Ordner und meldet
+# Fortschritt/Evidenz über die Endpunkte in ``app/server.py``. Der GUI sieht
+# keinen Unterschied — ``execution="remote"`` ist ein Zusatzfeld, kein zweiter
+# Statuskanal.
+REMOTE_STALE_SECONDS = 120
+REMOTE_SCHEMA_VERSION = 1
+# Obergrenze einer Import-Lieferung: Ein Segment (bis zur Pause oder bis zum
+# Ende) trägt höchstens so viele Zeilen wie der Store-Deckel des Replays.
+REMOTE_MAX_ENTRIES = 10_000
+
+
+def _canonical_json(payload: Any) -> bytes:
+    return json.dumps(
+        payload, sort_keys=True, separators=(",", ":"), ensure_ascii=False, default=str
+    ).encode("utf-8")
+
+
+def _json_safe(payload: Any) -> Any:
+    """JSON-runde Trip — entfernt Pfade/Timestamps, die nicht serialisieren."""
+    return json.loads(_canonical_json(payload))
+
+
+def replay_schema_hash() -> str:
+    """Identität des Evidenz-Schemas (Feldliste + Settlement-Vertrag)."""
+    from .feedback import REPLAY_SETTLEMENT_CONTRACT
+
+    core = {
+        "schema_version": REMOTE_SCHEMA_VERSION,
+        "snapshot_fields": sorted(REPLAY_SNAPSHOT_FIELDS),
+        "settlement_contract": REPLAY_SETTLEMENT_CONTRACT,
+    }
+    return hashlib.sha256(_canonical_json(core)).hexdigest()[:24]
+
+
+def dataset_hash(records: list[dict[str, Any]]) -> str:
+    """Hash über den Datensatz-Träger (vor der Kompression/Übertragung)."""
+    return hashlib.sha256(_canonical_json(records)).hexdigest()
+
+
+def bundle_hash(core: dict[str, Any], records_digest: str) -> str:
+    """Integrität des Bundles: Manifest-Kern + Datensatz-Hash."""
+    payload = {"core": core, "dataset_hash": records_digest}
+    return hashlib.sha256(_canonical_json(payload)).hexdigest()
+
+
+def result_hash(
+    entries: list[dict[str, Any]],
+    summary: Any,
+    checkpoint: Any,
+    *,
+    job_id: str,
+    plan_key: str,
+    bundle_digest: str,
+) -> str:
+    """Integrität des Ergebnis-Bundles (Evidenz + Bericht + Checkpoint)."""
+    payload = {
+        "job_id": job_id,
+        "plan_key": plan_key,
+        "bundle_hash": bundle_digest,
+        "entries": entries,
+        "summary": summary,
+        "checkpoint": checkpoint,
+    }
+    return hashlib.sha256(_canonical_json(payload)).hexdigest()
+
+
+def compute_plan_key(
+    settings,
+    from_date: str,
+    to_date: str,
+    fuel: str,
+    decision_hours: tuple[float, ...] = REPLAY_DECISION_HOURS,
+) -> str:
+    """Der Plan, den ein Remote-Lauf ausführt — Import vergleicht ihn exakt.
+
+    Bindet Fenster, Kraftstoff, Entscheidungszeiten, Engine-Stand und die
+    wirksame Konfiguration. Ändert sich eine davon zwischen Start und
+    Import, ist der Import ein anderer Plan und wird abgelehnt — sonst
+    könnte ein alter Worker Evidenz eines alten Vertrags in den neuen
+    Lauf mischen.
+    """
+    from .config import effective_regimes
+    from .worker_registry import engine_hash
+
+    core = {
+        "from_date": from_date,
+        "to_date": to_date,
+        "fuel": fuel,
+        "decision_hours": [float(hour) for hour in decision_hours],
+        "engine_hash": engine_hash(),
+        "regimes": _json_safe(list(effective_regimes(settings))),
+        "decision_hour": getattr(settings, "decision_hour", 12),
+        "price_law_local": getattr(settings, "price_law_local", ""),
+        "model_days": getattr(settings, "model_days", 120),
+        "model_kind": getattr(settings, "model_kind", "profile_ar2"),
+        "day_pair": getattr(settings, "day_pair", True),
+        "shared_draws": getattr(settings, "shared_draws", True),
+    }
+    return hashlib.sha256(_canonical_json(core)).hexdigest()[:24]
+
+
+def _stamp(value: Any) -> dt.datetime | None:
+    if not isinstance(value, str) or not value:
+        return None
+    try:
+        stamp = dt.datetime.fromisoformat(value.replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    return stamp if stamp.tzinfo else stamp.replace(tzinfo=UTC)
+
+
+def _write_remote_progress(
+    settings,
+    *,
+    state_value: str,
+    phase: str = "replay_simulate",
+    step: int = 0,
+    total: int = 0,
+    label: str = "",
+    message: str = "",
+    done: bool = False,
+    eta_s: float | None = None,
+    started_at: str | None = None,
+) -> None:
+    """Denselben Fortschritts-Block schreiben, den ``JobProgress`` schreibt.
+
+    Form und Phasen sind identisch zum lokalen Lauf (``replay.progress.json``),
+    damit ``public_job``/GUI unverändert lesen. Der Balken folgt der
+    Replay-Phasenlogik grob: ``replay_export`` 5 %, Simulation 5–95 %.
+    """
+    from polling_plan import atomic_json
+
+    started = _stamp(started_at)
+    now = dt.datetime.now(UTC)
+    elapsed = 0.0
+    if started is not None:
+        elapsed = max(0.0, (now - started).total_seconds())
+    if done:
+        pct = 100.0
+    elif total and step:
+        pct = round(min(95.0, 5.0 + 90.0 * min(1.0, step / total)), 1)
+    elif phase == "replay_export":
+        pct = 5.0
+    else:
+        pct = 5.0
+    payload = {
+        "job": REPLAY_JOB,
+        "state": state_value,
+        "phase": phase,
+        "phase_label": {
+            "replay_export": "Historie exportieren",
+            "replay_simulate": "Tage simulieren",
+            "replay_store": "Evidenz schreiben",
+            "calibration": "Kalibrierung bauen",
+            "done": "Fertig",
+        }.get(phase, phase),
+        "step": int(step or 0),
+        "total": int(total or 0),
+        "label": label or "",
+        "pct": pct,
+        "started_at": started_at or now.isoformat(),
+        "updated_at": now.isoformat(),
+        "elapsed_s": round(elapsed, 1),
+        "eta_s": eta_s,
+        "message": message or "",
+        "done": bool(done),
+        "pid": os.getpid(),
+    }
+    path = settings.runtime / "jobs" / f"{REPLAY_JOB}.progress.json"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    atomic_json(path, payload)
+
+
+def _remote_job_alive(settings, state: dict[str, Any]) -> bool:
+    """Lebt der Remote-Schreiber noch? Heartbeat ODER frischer Fortschritt."""
+    from .worker_registry import get_worker
+
+    now = dt.datetime.now(UTC)
+    for worker_id in (state.get("assigned_worker_id"), state.get("target_worker_id")):
+        if not worker_id:
+            continue
+        record = get_worker(settings, str(worker_id), now=now)
+        if record and record.get("online"):
+            return True
+    for key in ("last_progress_at", "assigned_at", "started_at"):
+        stamp = _stamp(state.get(key))
+        if stamp is not None and (now - stamp).total_seconds() <= REMOTE_STALE_SECONDS:
+            return True
+    return False
+
+
+def _interrupt_remote_job(settings, state: dict[str, Any]) -> dict[str, Any]:
+    """Remote-Lauf ohne lebenden Worker ehrlich als unterbrochen verbuchen."""
+    from .progress import append_log
+
+    finished = dt.datetime.now(UTC).isoformat()
+    runs = list(state.get("runs") or [])
+    runs.append(
+        {
+            "run_id": state.get("run_id") or state.get("job_id"),
+            "status": "interrupted",
+            "started_at": state.get("started_at"),
+            "finished_at": finished,
+            "from_date": state.get("from_date"),
+            "to_date": state.get("to_date"),
+            "error_code": "worker_offline",
+            "error_detail": (
+                "Worker seit über "
+                f"{REMOTE_STALE_SECONDS} s ohne Lebenszeichen — Lauf unterbrochen"
+            ),
+        }
+    )
+    updated = write_job_state(
+        settings,
+        state="interrupted",
+        finished_at=finished,
+        error_code="worker_offline",
+        error_detail=(
+            "Worker nicht mehr erreichbar — der Lauf wurde unterbrochen. "
+            "Er kann neu gestartet werden, sobald ein Worker verbunden ist."
+        ),
+        runs=runs[-20:],
+        pause_requested_at=None,
+    )
+    _write_remote_progress(
+        settings,
+        state_value="interrupted",
+        phase="done",
+        step=int(state.get("done") or 0),
+        total=int(state.get("total") or 0),
+        message="Worker nicht mehr erreichbar — unterbrochen",
+        done=True,
+        started_at=str(state.get("started_at") or finished),
+    )
+    append_log(
+        settings.runtime / "jobs" / f"{REPLAY_JOB}.log",
+        f"{finished.replace('+00:00', 'Z')} replay: Worker offline — Lauf unterbrochen",
+    )
+    with _REPLAY_LOCK:
+        _PAUSE.clear()
+        _REPLAY_ACTIVE.clear()
+    return updated
+
+
+def start_remote_replay(
+    settings,
+    *,
+    from_date: str | None = None,
+    to_date: str | None = None,
+    target_worker_id: str,
+    restart: bool = False,
+) -> dict[str, Any]:
+    """Remote-Lauf stellen: claimen, Zustand schreiben, kein Thread auf dem NAS.
+
+    Gleiche Sperrsemantik wie der lokale Start (Doppelstart → ``running``,
+    pausierter Lauf → ``paused`` bis „Fortsetzen“/bewusster Neustart). Der
+    Lauf wartet ab dann in ``replay.json`` auf den Poll des Ziel-Workers.
+    """
+    from .worker_registry import get_worker
+
+    from_date = validate_from_date(from_date or REPLAY_FROM_DEFAULT)
+    _, window_stop = replay_window(from_date, to_date=to_date)
+    last_day = (dt.date.fromisoformat(window_stop) - dt.timedelta(days=1)).isoformat()
+    worker = get_worker(settings, str(target_worker_id or ""))
+    if worker is None:
+        return {
+            "status": "worker_unknown",
+            "job": REPLAY_JOB,
+            "error_code": "worker_unknown",
+            "target_worker_id": str(target_worker_id or ""),
+        }
+    if not worker.get("online"):
+        return {
+            "status": "worker_offline",
+            "job": REPLAY_JOB,
+            "error_code": "worker_offline",
+            "target_worker_id": worker["worker_id"],
+            "hostname": worker.get("hostname"),
+        }
+    if replay_running(settings):
+        from .progress import read_progress
+
+        return {
+            "status": "running",
+            "job": REPLAY_JOB,
+            "from_date": from_date,
+            "progress": read_progress(settings, REPLAY_JOB),
+        }
+    state = reclaim_orphaned_replay(settings)
+    if str(state.get("state") or "") == "paused" and not restart:
+        return {
+            "status": "paused",
+            "job": REPLAY_JOB,
+            "from_date": from_date,
+            "cursor": state.get("cursor"),
+            "done": state.get("done"),
+            "total": state.get("total"),
+            "paused_at": state.get("paused_at"),
+            "error_code": "job_paused",
+        }
+    if not _claim_run():
+        return {"status": "running", "job": REPLAY_JOB, "from_date": from_date}
+    clear_checkpoint(settings)
+    job_id = uuid.uuid4().hex[:16]
+    started_at = dt.datetime.now(UTC).isoformat()
+    plan_key = compute_plan_key(settings, from_date, last_day, "e10")
+    write_job_state(
+        settings,
+        state="running",
+        started_at=started_at,
+        finished_at=None,
+        error_code=None,
+        error_detail=None,
+        from_date=from_date,
+        to_date=last_day,
+        cursor=None,
+        done=0,
+        total=None,
+        paused_at=None,
+        pause_requested_at=None,
+        resumed_at=None,
+        pid=os.getpid(),
+        execution="remote",
+        assignment="queued",
+        job_id=job_id,
+        run_id=job_id,
+        plan_key=plan_key,
+        target_worker_id=worker["worker_id"],
+        worker_hostname=worker.get("hostname"),
+        assigned_worker_id=None,
+        assigned_at=None,
+        last_progress_at=None,
+        fuel="e10",
+    )
+    _write_remote_progress(
+        settings,
+        state_value="running",
+        phase="replay_export",
+        label=f"Auf {worker.get('hostname') or 'Worker'} warten",
+        message=f"Remote-Lauf an {worker.get('hostname') or 'Worker'} übergeben",
+        started_at=started_at,
+    )
+    return {
+        "status": "started",
+        "job": REPLAY_JOB,
+        "execution": "remote",
+        "job_id": job_id,
+        "plan_key": plan_key,
+        "from_date": from_date,
+        "to_date": last_day,
+        "target_worker_id": worker["worker_id"],
+        "hostname": worker.get("hostname"),
+    }
+
+
+def poll_worker_job(settings, worker_id: str) -> dict[str, Any] | None:
+    """Atomar zuweisen: genau ein Worker bekommt den Job, alle anderen ``None``.
+
+    Der Poll ist der einzige Übergang ``queued → assigned`` und läuft unter
+    dem Job-Lock — zwei Worker (oder ein doppeltes Pollen desselben Workers
+    nach einem Retry) können nie beide denselben Lauf „haben“. Erneutem
+    Pollen des zugewiesenen Workers wird derselbe Deskriptor zurückgegeben
+    (idempotent nach Verbindungsabbruch).
+    """
+    worker_id = str(worker_id or "")
+    if not worker_id:
+        return None
+    with _REPLAY_LOCK:
+        state = _read_job_state(settings)
+        if str(state.get("execution") or "") != "remote":
+            return None
+        if str(state.get("state") or "") not in REPLAY_LIVE_STATES:
+            return None
+        if str(state.get("target_worker_id") or "") != worker_id:
+            return None
+        assigned = state.get("assigned_worker_id")
+        if assigned and str(assigned) != worker_id:
+            return None
+        if not assigned:
+            _write_job_state_locked(
+                settings,
+                assigned_worker_id=worker_id,
+                assignment="assigned",
+                assigned_at=dt.datetime.now(UTC).isoformat(),
+            )
+            state = _read_job_state(settings)
+    return {
+        "job_id": state.get("job_id"),
+        "run_id": state.get("run_id"),
+        "from_date": state.get("from_date"),
+        "to_date": state.get("to_date"),
+        "fuel": state.get("fuel") or "e10",
+        "plan_key": state.get("plan_key"),
+        "pause_requested": str(state.get("state") or "") == "pausing",
+    }
+
+
+def remote_pause_requested(settings, worker_id: str) -> bool:
+    """Soll dieser Worker anhalten? (Heartbeat-Antwort, ``pausing``-Stand)."""
+    state = _read_job_state(settings)
+    if str(state.get("execution") or "") != "remote":
+        return False
+    if str(state.get("state") or "") != "pausing":
+        return False
+    owner = state.get("assigned_worker_id") or state.get("target_worker_id")
+    return bool(owner) and str(owner) == str(worker_id or "")
+
+
+def build_replay_bundle(
+    settings,
+    job_id: str,
+    *,
+    worker_id: str | None = None,
+    dataset=None,
+    export_summary: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    """Snapshot-Bundle für den zugewiesenen Worker (Daten + Config + Stand).
+
+    Enthält die Rohpreis-Zeitreihen inkl. Vorlauf (``load_dataset`` exportiert
+    bereits ``model_days`` Tage davor und zwei Realisierungstage danach),
+    die wirksame Engine-Konfiguration, den Polling-Stand (Stationen), einen
+    ggf. vorhandenen Pause-Checkpoint und die Integritäts-Hashes. Kein
+    Schreibzugriff auf den Live-Store — der Worker rechnet in seinem
+    temporären Ordner und liefert die Evidenz als Ergebnis zurück.
+    """
+    from .config import effective_regimes
+    from .worker_registry import engine_hash
+
+    state = _read_job_state(settings)
+    if str(state.get("execution") or "") != "remote" or not state.get("job_id"):
+        raise ValueError("job_not_remote")
+    if str(job_id) != str(state.get("job_id")):
+        raise ValueError("job_mismatch")
+    assigned = str(state.get("assigned_worker_id") or "")
+    if worker_id is not None and assigned != str(worker_id):
+        raise ValueError("not_assigned")
+    from_date = str(state.get("from_date") or REPLAY_FROM_DEFAULT)
+    last_day = str(state.get("to_date") or from_date)
+    fuel = str(state.get("fuel") or "e10")
+    if dataset is None:
+        dataset, export_summary = load_dataset(settings, from_date, last_day, fuel=fuel)
+    records: list[dict[str, Any]] = []
+    if isinstance(dataset, pd.DataFrame) and not dataset.empty:
+        for row in dataset.to_dict("records"):
+            price = row.get("price")
+            try:
+                price_value = None if price is None or pd.isna(price) else float(price)
+            except (TypeError, ValueError):
+                price_value = None
+            stamp = row.get("timestamp")
+            try:
+                stamp_text = pd.Timestamp(stamp).isoformat()
+            except Exception:
+                stamp_text = str(stamp or "")
+            record: dict[str, Any] = {
+                "timestamp": stamp_text,
+                "station_id": str(row.get("station_id") or ""),
+                "price": price_value,
+            }
+            for key in ("city", "station_name", "fuel", "source", "status"):
+                if row.get(key) is not None:
+                    record[key] = str(row.get(key))
+            records.append(record)
+    records.sort(key=lambda item: (item["timestamp"], item["station_id"]))
+    config = {
+        "decision_hour": getattr(settings, "decision_hour", 12),
+        "price_law_local": getattr(settings, "price_law_local", ""),
+        "law_floor": bool(getattr(settings, "law_floor", True)),
+        "regimes": _json_safe(list(effective_regimes(settings))),
+        "city_subdivs": dict(getattr(settings, "city_subdivs", {}) or {}),
+        "model_days": getattr(settings, "model_days", 120),
+        "model_kind": getattr(settings, "model_kind", "profile_ar2"),
+        "day_pair": bool(getattr(settings, "day_pair", True)),
+        "shared_draws": bool(getattr(settings, "shared_draws", True)),
+        "backtest_cache": bool(getattr(settings, "backtest_cache", True)),
+        "calibration": bool(getattr(settings, "calibration", True)),
+    }
+    polling: Any = None
+    try:
+        import json as _json
+
+        polling = _json.loads(Path(settings.polling).read_text(encoding="utf-8"))
+        if not isinstance(polling, dict):
+            polling = None
+    except Exception:
+        polling = None
+    core = {
+        "schema_version": REMOTE_SCHEMA_VERSION,
+        "job_id": str(state.get("job_id")),
+        "run_id": str(state.get("run_id") or state.get("job_id")),
+        "plan_key": str(state.get("plan_key") or ""),
+        "from_date": from_date,
+        "to_date": last_day,
+        "fuel": fuel,
+        "decision_hours": list(REPLAY_DECISION_HOURS),
+        "engine_hash": engine_hash(),
+        "config": config,
+    }
+    digest = dataset_hash(records)
+    manifest = {
+        **core,
+        "dataset_hash": digest,
+        "bundle_hash": bundle_hash(core, digest),
+        "generated_at": dt.datetime.now(UTC).isoformat(),
+        "export": _json_safe(export_summary or {}),
+    }
+    return {
+        "manifest": manifest,
+        "job": {
+            "job_id": core["job_id"],
+            "from_date": from_date,
+            "to_date": last_day,
+            "fuel": fuel,
+            "decision_hours": list(REPLAY_DECISION_HOURS),
+        },
+        "config": config,
+        "dataset": {"rows": len(records), "records": records},
+        "polling": polling,
+        "checkpoint": read_checkpoint(settings),
+    }
+
+
+def _remote_state_for_worker(settings, worker_id: str, job_id: Any) -> dict[str, Any]:
+    """Job-Zustand + Zuweisungsprüfung — gemeinsame Hürde aller Worker-Posts."""
+    state = _read_job_state(settings)
+    if str(state.get("execution") or "") != "remote":
+        raise ValueError("job_not_remote")
+    if job_id is not None and str(job_id) != str(state.get("job_id")):
+        raise ValueError("job_mismatch")
+    if str(state.get("assigned_worker_id") or "") != str(worker_id or ""):
+        raise ValueError("not_assigned")
+    return state
+
+
+def apply_worker_progress(
+    settings, worker_id: str, payload: dict[str, Any]
+) -> dict[str, Any]:
+    """Fortschritt des Workers in denselben Job-/Progress-Zustand falten.
+
+    Der GUI-Pfad (``public_job``) liest exakt diese Dateien — der Remote-Lauf
+    ist im Labor nicht von einem lokalen zu unterscheiden. Die Antwort trägt
+    ``pause_requested``: derselbe kooperative Vertrag wie lokal
+    (``running → pausing → paused``), nur über die HTTP-Antwort statt über
+    die Statusdatei.
+    """
+    from .progress import append_log
+
+    if not isinstance(payload, dict):
+        raise ValueError("invalid_payload")
+    state = _remote_state_for_worker(settings, worker_id, payload.get("job_id"))
+    now = dt.datetime.now(UTC).isoformat()
+
+    def as_int(value: Any) -> int:
+        try:
+            return max(0, int(value))
+        except (TypeError, ValueError):
+            return 0
+
+    done = as_int(payload.get("done"))
+    total = as_int(payload.get("total")) or int(state.get("total") or 0)
+    cursor = payload.get("cursor") or payload.get("current_date")
+    label = str(payload.get("label") or "")
+    if not label and cursor:
+        label = f"Tag {done}/{total} · {cursor}" if total else f"Tag · {cursor}"
+    eta = payload.get("eta_s", payload.get("eta"))
+    try:
+        eta_value = float(eta) if eta is not None else None
+    except (TypeError, ValueError):
+        eta_value = None
+    write_job_state(
+        settings,
+        done=done,
+        total=total or state.get("total"),
+        cursor=str(cursor) if cursor else state.get("cursor"),
+        last_progress_at=now,
+    )
+    _write_remote_progress(
+        settings,
+        state_value=str(state.get("state") or "running"),
+        phase=str(payload.get("phase") or "replay_simulate"),
+        step=done,
+        total=total,
+        label=label,
+        message=str(payload.get("message") or payload.get("log_line") or "")[:400],
+        eta_s=eta_value,
+        started_at=str(state.get("started_at") or now),
+    )
+    log_line = payload.get("log_line")
+    if log_line:
+        append_log(
+            settings.runtime / "jobs" / f"{REPLAY_JOB}.log",
+            f"{now.replace('+00:00', 'Z')} replay: {str(log_line)[:300]}",
+        )
+    return {
+        "ok": True,
+        "job_id": state.get("job_id"),
+        "state": state.get("state"),
+        "pause_requested": str(state.get("state") or "") == "pausing",
+        "server_time": now,
+    }
+
+
+def _valid_checkpoint_shape(value: Any) -> bool:
+    return (
+        isinstance(value, dict)
+        and isinstance(value.get("from_date"), str)
+        and bool(value.get("from_date"))
+        and isinstance(value.get("processed_days"), list)
+    )
+
+
+def worker_pause_ack(
+    settings, worker_id: str, payload: dict[str, Any]
+) -> dict[str, Any]:
+    """Pause-Bestätigung des Workers entgegennehmen (``pausing → paused``).
+
+    Der eingetragene Checkpoint (falls mitgeliefert) landet vor dem
+    Zustandswechsel auf dem NAS — „Fortsetzen“ findet dann exakt den Stand,
+    den der Worker verlassen hat. Ohne Checkpoint (Pause vor dem ersten
+    Tag) ist der Lauf pausiert-unbegonnen und wird beim Fortsetzen frisch
+    zugewiesen.
+    """
+    if not isinstance(payload, dict):
+        raise ValueError("invalid_payload")
+    state = _remote_state_for_worker(settings, worker_id, payload.get("job_id"))
+    checkpoint = payload.get("checkpoint")
+    if checkpoint is not None:
+        if not _valid_checkpoint_shape(checkpoint):
+            raise ValueError("invalid_checkpoint")
+        write_checkpoint(settings, checkpoint)
+    current = str(state.get("state") or "")
+    if current == "paused":
+        return {"status": "paused", "already": True, "job_id": state.get("job_id")}
+    if current not in REPLAY_LIVE_STATES:
+        raise ValueError("job_not_running")
+    paused_at = dt.datetime.now(UTC).isoformat()
+    cursor = (checkpoint or {}).get("cursor") if isinstance(checkpoint, dict) else None
+    write_job_state(
+        settings,
+        state="paused",
+        paused_at=paused_at,
+        pause_requested_at=None,
+        cursor=cursor or state.get("cursor"),
+        done=(checkpoint or {}).get("done", state.get("done"))
+        if isinstance(checkpoint, dict)
+        else state.get("done"),
+        total=(checkpoint or {}).get("total", state.get("total"))
+        if isinstance(checkpoint, dict)
+        else state.get("total"),
+    )
+    _write_remote_progress(
+        settings,
+        state_value="paused",
+        phase="replay_simulate",
+        step=int(state.get("done") or 0),
+        total=int(state.get("total") or 0),
+        label=str(state.get("cursor") or ""),
+        message="Pausiert — Stand auf dem NAS gespeichert",
+        started_at=str(state.get("started_at") or paused_at),
+    )
+    _release_run(settings, "paused")
+    return {"status": "paused", "already": False, "job_id": state.get("job_id")}
+
+
+def _validate_result_entries(entries: Any) -> list[dict[str, Any]]:
+    """Jede Zeile vor dem Import prüfen — ein Fehler verwirft die ganze Lieferung."""
+    if not isinstance(entries, list):
+        raise ValueError("invalid_entries")
+    if len(entries) > REMOTE_MAX_ENTRIES:
+        raise ValueError("invalid_entries")
+    for entry in entries:
+        if not isinstance(entry, dict) or not entry.get("id"):
+            raise ValueError("invalid_entry")
+        snapshot = entry.get("snapshot")
+        if not isinstance(snapshot, dict) or not snapshot.get("emitted_at"):
+            raise ValueError("invalid_entry")
+        if not snapshot.get("station_id"):
+            raise ValueError("invalid_entry")
+    return entries
+
+
+def import_worker_result(
+    settings, worker_id: str, payload: dict[str, Any]
+) -> dict[str, Any]:
+    """Ergebnis-Bundle übernehmen: prüft Plan/Hash/Schema, schreibt atomar.
+
+    Reihenfolge ist der Vertrag: **erst validieren, dann schreiben**. Die
+    Evidenz geht über dasselbe ``record_evidence`` (Store-Sperre, idempotente
+    Schlüssel) wie ein lokaler Lauf; bei ``paused`` folgt der Checkpoint,
+    bei ``ok`` Kalibrierung und Laufbericht. Ein teilweiser Import ist
+    ausgeschlossen — schlägt die Prüfung fehl, steht der NAS-Stand
+    unverändert da und der Worker kann erneut liefern.
+    """
+    if not isinstance(payload, dict):
+        raise ValueError("invalid_payload")
+    state = _remote_state_for_worker(settings, worker_id, payload.get("job_id"))
+    current = str(state.get("state") or "")
+    if current not in (*REPLAY_LIVE_STATES, "paused"):
+        raise ValueError("job_already_final")
+    if str(payload.get("plan_key") or "") != str(state.get("plan_key") or ""):
+        raise ValueError("plan_mismatch")
+    if str(payload.get("schema_hash") or "") != replay_schema_hash():
+        raise ValueError("schema_mismatch")
+    status = str(payload.get("status") or "")
+    if status not in ("ok", "paused", "failed"):
+        raise ValueError("invalid_status")
+    entries = _validate_result_entries(payload.get("entries") or [])
+    checkpoint = payload.get("checkpoint")
+    if status == "paused" and not _valid_checkpoint_shape(checkpoint):
+        raise ValueError("invalid_checkpoint")
+    expected_hash = result_hash(
+        entries,
+        payload.get("summary"),
+        checkpoint,
+        job_id=str(state.get("job_id")),
+        plan_key=str(state.get("plan_key") or ""),
+        bundle_digest=str(payload.get("bundle_hash") or ""),
+    )
+    if str(payload.get("result_hash") or "") != expected_hash:
+        raise ValueError("result_hash_mismatch")
+    summary = payload.get("summary") if isinstance(payload.get("summary"), dict) else {}
+    finished_at = dt.datetime.now(UTC).isoformat()
+    if status == "paused":
+        stored = record_evidence(settings, entries)
+        write_checkpoint(settings, checkpoint)
+        write_job_state(
+            settings,
+            state="paused",
+            paused_at=finished_at,
+            pause_requested_at=None,
+            cursor=checkpoint.get("cursor"),
+            done=checkpoint.get("done"),
+            total=checkpoint.get("total"),
+            last_result={
+                "status": "paused",
+                "run_id": state.get("job_id"),
+                "from_date": state.get("from_date"),
+                "to_date": state.get("to_date"),
+                "cursor": checkpoint.get("cursor"),
+                "done": checkpoint.get("done"),
+                "total": checkpoint.get("total"),
+                "evidence_written": stored["written"],
+                "evidence_skipped": stored["skipped"],
+            },
+        )
+        _write_remote_progress(
+            settings,
+            state_value="paused",
+            phase="replay_simulate",
+            step=int(checkpoint.get("done") or 0),
+            total=int(checkpoint.get("total") or 0),
+            label=str(checkpoint.get("cursor") or ""),
+            message="Pausiert — Stand auf dem NAS gespeichert",
+            started_at=str(state.get("started_at") or finished_at),
+        )
+        _release_run(settings, "paused")
+        return {
+            "ok": True,
+            "status": "paused",
+            "job_id": state.get("job_id"),
+            "written": stored["written"],
+            "skipped": stored["skipped"],
+        }
+    # ``ok``/``failed``: Laufbericht wie beim lokalen Ende, danach Kalibrierung.
+    run_entry: dict[str, Any] = {
+        "run_id": state.get("job_id"),
+        "started_at": state.get("started_at"),
+        "finished_at": finished_at,
+        "from_date": summary.get("from_date") or state.get("from_date"),
+        "to_date": summary.get("to_date") or state.get("to_date"),
+        "fuel": summary.get("fuel") or state.get("fuel") or "e10",
+        "status": status,
+        "execution": "remote",
+        "worker_hostname": state.get("worker_hostname"),
+        "days_total": summary.get("days_total") or summary.get("days"),
+        "days_ok": summary.get("days_ok") or summary.get("folds_ok"),
+        "days_error": summary.get("days_error") or summary.get("folds_failed"),
+        "actions": summary.get("actions") or {},
+        "skip_reasons": summary.get("skip_reasons") or {},
+        "decline_reasons": summary.get("decline_reasons") or {},
+        "errors": (summary.get("errors") or [])[:20],
+        "duration_s": summary.get("duration_s"),
+    }
+    for key in RUN_BREAKDOWN_FIELDS:
+        if summary.get(key) is not None:
+            run_entry[key] = summary.get(key)
+    stored = record_evidence(settings, entries, run=run_entry)
+    clear_checkpoint(settings)
+    calibration = None
+    if status == "ok":
+        try:
+            from .calibration_job import run_calibration
+
+            calibration = run_calibration(settings, progress=None)
+        except Exception:
+            calibration = {"status": "failed"}
+    gate: dict[str, Any] = {}
+    try:
+        from .feedback import load_store
+
+        gate = replay_gate_summary(load_store(settings))
+    except Exception as exc:
+        gate = {"error": f"{type(exc).__name__}: {exc}"}
+    if status == "failed":
+        final_state = "failed"
+    elif run_entry.get("days_error") or run_entry.get("degraded"):
+        final_state = "partial"
+    else:
+        final_state = "success"
+    runs = [*list(state.get("runs") or []), {**run_entry, "status": final_state}]
+    result_data = {
+        **run_entry,
+        "status": final_state,
+        "evidence": stored,
+        "evidence_written": stored["written"],
+        "evidence_skipped": stored["skipped"],
+        "calibration": calibration,
+        "gate": gate,
+    }
+    write_job_state(
+        settings,
+        state=final_state,
+        finished_at=finished_at,
+        error_code="remote_failed" if status == "failed" else None,
+        error_detail=str(summary.get("detail") or "")[:400] or None,
+        last_result=result_data,
+        runs=runs[-20:],
+        paused_at=None,
+        pause_requested_at=None,
+        assignment="done",
+        done=run_entry.get("days_total") or state.get("total"),
+        total=run_entry.get("days_total") or state.get("total"),
+        cursor=run_entry.get("to_date") or state.get("cursor"),
+    )
+    _write_remote_progress(
+        settings,
+        state_value=final_state,
+        phase="done",
+        step=int(run_entry.get("days_total") or 0),
+        total=int(run_entry.get("days_total") or 0),
+        message=f"{stored['written']} Replay-Zeilen geschrieben (Worker)",
+        done=True,
+        started_at=str(state.get("started_at") or finished_at),
+    )
+    _release_run(settings, final_state)
+    return {
+        "ok": True,
+        "status": final_state,
+        "job_id": state.get("job_id"),
+        "written": stored["written"],
+        "skipped": stored["skipped"],
+        "calibration": calibration,
+    }
+
+
+def _queue_remote_job_locked(
+    settings, state: dict[str, Any], checkpoint: dict[str, Any] | None
+) -> dict[str, Any]:
+    """Pausierten Remote-Lauf erneut in die Warteschlange stellen (Lock gehalten)."""
+    resumed_at = dt.datetime.now(UTC).isoformat()
+    updated = _write_job_state_locked(
+        settings,
+        state="running",
+        assignment="queued",
+        assigned_worker_id=None,
+        assigned_at=None,
+        resumed_at=resumed_at,
+        paused_at=None,
+        pause_requested_at=None,
+        finished_at=None,
+        error_code=None,
+        error_detail=None,
+        cursor=(checkpoint or {}).get("cursor", state.get("cursor")),
+        done=(checkpoint or {}).get("done", state.get("done")),
+        total=(checkpoint or {}).get("total", state.get("total")),
+    )
+    return {
+        "status": "resumed",
+        "job": REPLAY_JOB,
+        "execution": "remote",
+        "job_id": updated.get("job_id"),
+        "target_worker_id": updated.get("target_worker_id"),
+        "from_date": updated.get("from_date"),
+        "to_date": updated.get("to_date"),
+        "cursor": updated.get("cursor"),
+        "done": updated.get("done"),
+        "total": updated.get("total"),
+        "resumed_at": resumed_at,
     }
 
 

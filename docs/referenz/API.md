@@ -36,6 +36,7 @@
 - [Collector Heartbeat (POST, B3.11)](#collector-heartbeat-post-b311)
 - [Jobs Trigger (POST, Issue 50)](#jobs-trigger-post-issue-50)
 - [Job starten (POST, B6 — Startknopf)](#job-starten-post-b6--startknopf)
+  - [Externer Rechen-Worker (seit 0.94.0)](#externer-rechen-worker-seit-0940)
 - [Job-Log (GET, B6)](#job-log-get-b6)
 - [KHPV (Spritpreisdeckel)](#khpv-spritpreisdeckel-deeskalierender-gui-endpunkt)
 - [Route Evaluate (B3.12)](#route-evaluate-b312)
@@ -1955,6 +1956,36 @@ Zustände (`runtime/jobs/replay.json → state`, sichtbar in
   eines Laufs → `409 job_already_running`. Ein **Start** auf einem pausierten
   Lauf antwortet `409 job_paused` (kein stiller Neuanfang bei Tag 1); der
   bewusste Neuanfang ist `POST /api/lab/replay` mit `{"restart": true}`.
+
+### Externer Rechen-Worker (seit 0.94.0)
+
+`POST /api/lab/replay` nimmt zusätzlich `target_worker_id` (optional): ohne
+(oder leer) läuft der Replay lokal auf dem NAS wie bisher, mit Ziel-Worker
+wird er in die Warteschlange gestellt (`execution: "remote"` im selben
+Job-Zustand). Unbekannter Worker → `409 worker_unknown`, offline
+(`> 30 s` ohne Heartbeat) → `409 worker_offline`. Einrichtungs- und
+Betriebsseite stehen in [WORKER.md](../betrieb/WORKER.md); der Client ist
+`worker/tankapp_worker.py` (als eine `.exe`/ein Binary per PyInstaller).
+
+Alle Worker-Endpunkte verlangen `Authorization: Bearer <token>`
+(`401 unauthorized` sonst; Token aus `TANKAPP_WORKER_TOKEN` oder
+`runtime/worker/token`):
+
+| Endpunkt | Bedeutung |
+|---|---|
+| `POST /api/lab/worker/heartbeat` | Anmeldung: `worker_id`, `hostname`, `os`, `cpu_count`, `status`, `active_job_id`, `worker_version`. Antwort mit `recommended_workers` (`cpu_count − 2`), `pause_requested` und `update` (Version-Check). |
+| `GET /api/lab/worker/poll?worker_id=…` | Atomare Zuweisung: `{"job": {job_id, from_date, to_date, plan_key, …} | null}`. |
+| `GET /api/lab/replay/bundle?job_id=…&worker_id=…` | Snapshot: Rohpreise, Config, Polling-Stand, Checkpoint, `manifest` mit `plan_key`/Engine-/Daten-/Bundle-Hash. |
+| `POST /api/lab/worker/progress` | `done`, `total`, `cursor`, `eta_s`, `log_line` → derselbe Progress-Stand wie lokal; Antwort trägt `pause_requested`. |
+| `POST /api/lab/worker/pause-ack` | Pause-Bestätigung (optional mit Checkpoint) → `paused`. |
+| `POST /api/lab/replay/import` | Ergebnis-Bundle (`status`: `ok`/`paused`/`failed`, `entries`, `summary`, `checkpoint`, `result_hash`): prüft Zuweisung, Plan-Key, Schema- und Ergebnis-Hash, schreibt alles oder nichts. |
+| `GET /api/lab/worker/version?version=…` | Soll-Stand: `latest_version`, `min_worker_version`, Download-URLs, Prüfsummen, Engine-Hash. |
+
+Offen (GUI): `GET /api/lab/workers` (Registry ohne Token), `GET
+/api/lab/worker/download/{windows|linux}` (lokale Datei aus
+`runtime/worker-downloads/`, sonst 302 auf das Release-Asset) und
+`GET /api/lab/worker/config` (Einrichtungsdatei mit Token; nur hinter
+demselben Gate wie der Replay-Knopf: Job-Betrieb an).
 
 `POST /api/v1/jobs/{job}/run` — der Startknopf der Job-Karten im System-Tab.
 **Bewusst ohne Passwort**: Er wirkt nur im selben NAS-Webauftritt und nur,

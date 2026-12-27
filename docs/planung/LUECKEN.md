@@ -1,6 +1,6 @@
 # Projektstand und Grenzen
 
-> Stand: 26.12.2026 · App-Version 0.93.1
+> Stand: 27.12.2026 · App-Version 0.94.0
 > Abgleich von Produktkonzept, Konfiguration und Release-Stand.
 > Kein Nachweis eines neuen Hardwaretests oder einer neuen Live-Daten-Messung.
 

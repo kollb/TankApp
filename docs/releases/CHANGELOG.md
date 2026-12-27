@@ -4,6 +4,33 @@ Alle nennenswerten Änderungen ab jetzt. Format lose an
 [Keep a Changelog](https://keepachangelog.com/de/1.1.0/) angelehnt;
 Version folgt [Semantic Versioning](https://semver.org/lang/de/).
 
+## [0.94.0] – 2026-12-27
+
+**„Historie nachrechnen“ darf ein eigener Rechner rechnen (Zero-Repo-Worker)**
+
+- **Neuer externer Worker.** Ein einzelnes Programm (`tankapp-worker.exe`
+  für Windows, `tankapp-worker` für Linux, in GitHub Actions gebaut) meldet
+  sich per Heartbeat beim NAS, holt sich ein Replay-Bundle (Rohpreise,
+  Konfiguration, Pause-Checkpoint) und rechnet die Tage in einem
+  temporären Ordner mit der gebündelten Engine — kein Git-Repo, kein
+  Python, kein Docker auf dem Client. Parallelität: alle Kerne bis auf
+  zwei. Fortschritt, Pause/Resume und Evidenz laufen über denselben
+  Job-Zustand wie der lokale NAS-Lauf; die GUI zeigt keinen Unterschied.
+- **Einrichtung aus der GUI.** Im Labor steht jetzt der verbundene Worker
+  grün („Worker verbunden: <Hostname> · <N> Kerne“), die Auswahl „Lokal
+  auf NAS“ / „Auf <Hostname> rechnen“ beim Start und der Download von
+  Binary + Einrichtungsdatei (NAS-URL + Token). Das Token
+  (`TANKAPP_WORKER_TOKEN` oder automatisch erzeugt unter
+  `runtime/worker/token`) schützt alle Worker-Endpunkte (Bearer).
+- **Integrität.** Bundle und Ergebnis sind gehasht (Plan-Key, Daten-,
+  Ergebnis-Hash, Schema-Hash, Engine-Stand); der NAS-Import prüft alles
+  vor dem Schreiben und übernimmt die Evidenz atomar über dieselbe
+  Ablage wie der lokale Replay. Ein Worker mit veraltetem Engine-Stand
+  wird mit Grund abgewiesen statt fremde Evidenz zu liefern.
+- **Tests.** Neue Suites für Registry/Auth, das Remote-Protokoll
+  (Zuweisung, Bundle, Pause/Resume, Import-Ablehnung), den Worker-Client
+  und die HTTP-Oberfläche sowie GUI-Auswahl/-Status.
+
 ## [0.93.1] – 2026-12-26
 
 **NAS-Update meldet nach dem Pull keinen falschen Versionsfehler mehr**

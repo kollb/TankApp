@@ -771,6 +771,35 @@ export interface JobRunResponse {
   error_code?: string;
 }
 
+/** Externer Rechen-Worker (Zero-Repo-Replay-Offloading), ``GET lab/workers``. */
+export interface WorkerInfo {
+  worker_id: string;
+  hostname: string;
+  os?: string | null;
+  cpu_count?: number | null;
+  recommended_workers?: number | null;
+  status: "idle" | "busy" | "offline" | string;
+  online?: boolean;
+  active_job_id?: string | null;
+  worker_version?: string | null;
+  last_seen_at?: string | null;
+  [key: string]: unknown;
+}
+
+export interface WorkersResponse {
+  generated_at?: string;
+  workers: WorkerInfo[];
+  worker_version?: string;
+  min_worker_version?: string | null;
+  release_url?: string;
+  downloads?: {
+    windows?: string;
+    linux?: string;
+    windows_local?: string;
+    linux_local?: string;
+  };
+}
+
 // --- A5/C1 (0.90.0): Modellstand-Historie -----------------------------------
 
 export interface ModelHistoryEntry {

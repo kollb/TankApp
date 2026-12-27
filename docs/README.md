@@ -1,6 +1,6 @@
 # Dokumentation
 
-> Stand: 26.12.2026 · App-Version **0.93.1**
+> Stand: 27.12.2026 · App-Version **0.94.0**
 > Dieser Index ist kein pauschaler Prüfvermerk für alle verlinkten Dokumente.
 > Technische Einzelreferenzen behalten ihren jeweiligen Prüfstand.
 
@@ -22,6 +22,7 @@
 | [RP2](betrieb/RP2.md) | NAS-Proxy und lesender Fallback |
 | [Speicher](betrieb/SPEICHER.md) | RAM-Puffer, SSD/HDD und Aufbewahrung |
 | [Stationen tauschen](betrieb/STATIONEN-TAUSCH.md) | Kontrollierter Austausch im Polling-Set |
+| [Externer Rechen-Worker](betrieb/WORKER.md) | „Historie nachrechnen“ auf eigenem Rechner (Zero-Repo-Binary) |
 
 ## Produkt und Architektur
 

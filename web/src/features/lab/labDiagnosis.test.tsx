@@ -316,6 +316,60 @@ describe("A21-B5.4 — Historie nachrechnen im Labor", () => {
     expect(host.textContent).toContain("Replay seit 2026-07-01 gestartet");
   });
 
+  it("bietet verbundene Worker als Rechenziel an und startet mit target_worker_id", async () => {
+    vi.spyOn(api, "get").mockImplementation(async <T,>(path: string) => {
+      if (path.includes("workers")) {
+        return {
+          workers: [
+            {
+              worker_id: "w1",
+              hostname: "Ryzen-PC",
+              os: "windows",
+              cpu_count: 16,
+              recommended_workers: 14,
+              status: "idle",
+              online: true,
+            },
+          ],
+        } as T;
+      }
+      return { jobs_enabled: true, jobs: {} } as T;
+    });
+    const post = vi.spyOn(api, "post").mockResolvedValue({ status: "started" });
+    host = document.createElement("div");
+    document.body.append(host);
+    root = createRoot(host);
+    await act(async () => root?.render(<LabDiagnosis stats={stageStats()} />));
+    await settle();
+
+    expect(host.textContent).toContain("Worker verbunden: Ryzen-PC · 14 Kerne");
+    expect(host.textContent).toContain("Worker für Windows (.exe)");
+    const select = host.querySelector(
+      'select[aria-label="Rechner für Historie nachrechnen"]',
+    ) as HTMLSelectElement | null;
+    expect(select).not.toBeNull();
+    expect(select?.textContent).toContain("Lokal auf NAS");
+    expect(select?.textContent).toContain("Auf Ryzen-PC rechnen (14 Kerne)");
+    await act(async () => {
+      select!.value = "w1";
+      select!.dispatchEvent(new Event("change", { bubbles: true }));
+    });
+    const button = Array.from(host.querySelectorAll("button")).find((node) =>
+      (node.textContent ?? "").includes("01.07.2026"),
+    );
+    await act(async () => {
+      button?.dispatchEvent(new MouseEvent("click", { bubbles: true }));
+      await Promise.resolve();
+    });
+    await settle();
+
+    expect(post).toHaveBeenCalledWith(
+      "lab/replay",
+      { from_date: "2026-07-01", target_worker_id: "w1" },
+      expect.any(AbortSignal),
+    );
+  });
+
   it("zeigt ohne Job-Betrieb keinen Startknopf, sondern den Grund", async () => {
     vi.spyOn(api, "get").mockResolvedValue({ jobs_enabled: false, jobs: {} });
     host = document.createElement("div");

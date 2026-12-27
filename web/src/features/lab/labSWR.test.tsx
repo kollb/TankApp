@@ -234,7 +234,10 @@ describe("Job polling ordering", () => {
   it("replay invalidates an older poll, ignores its late result and detects fast completion", async () => {
     const oldPoll = deferred<unknown>();
     let calls = 0;
-    vi.spyOn(api, "get").mockImplementation(<T,>() => {
+    vi.spyOn(api, "get").mockImplementation(<T,>(path: string) => {
+      // Der Worker-Poll (lab/workers) ist ein zweiter, ruhiger Kanal und
+      // zählt für die Jobs-Reihenfolge dieses Tests nicht mit.
+      if (path.includes("workers")) return Promise.resolve({ workers: [] } as T);
       calls++;
       if (calls === 1) return Promise.resolve({ jobs_enabled: true, jobs: {} } as T);
       if (calls === 2) return oldPoll.promise as Promise<T>;
@@ -258,7 +261,14 @@ describe("Job polling ordering", () => {
 
   it("retries an initial idle error and aborts in-flight work on unmount", async () => {
     const pending = deferred<unknown>();
-    const get = vi.spyOn(api, "get").mockRejectedValueOnce(new Error("503")).mockResolvedValueOnce({ jobs_enabled: true, jobs: {} }).mockImplementationOnce(() => pending.promise as Promise<never>);
+    let jobCalls = 0;
+    const get = vi.spyOn(api, "get").mockImplementation(<T,>(path: string) => {
+      if (path.includes("workers")) return Promise.resolve({ workers: [] } as T);
+      jobCalls++;
+      if (jobCalls === 1) return Promise.reject(new Error("503"));
+      if (jobCalls === 2) return Promise.resolve({ jobs_enabled: true, jobs: {} } as T);
+      return pending.promise as Promise<T>;
+    });
     const complete = vi.fn();
     await act(async () => root.render(<LabDiagnosis stats={null} pollingInterval={5000} onJobComplete={complete} />));
     await flush();
@@ -266,7 +276,8 @@ describe("Job polling ordering", () => {
     await tick(5000);
     expect(host.textContent).not.toContain("Jobs nicht lesbar");
     await tick(5000);
-    const signal = get.mock.calls[2][1] as AbortSignal;
+    const jobsSignalCalls = get.mock.calls.filter(([path]) => String(path).includes("jobs"));
+    const signal = jobsSignalCalls[2][1] as AbortSignal;
     act(() => root.unmount());
     expect(signal.aborted).toBe(true);
     await act(async () => pending.resolve({ jobs: { replay: { state: "running" } } }));

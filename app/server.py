@@ -683,6 +683,10 @@ class Handler(SimpleHTTPRequestHandler):
     # Obergrenze für Request-Bodies (Belege, Profile) — unverändert zu vorher,
     # nur benannt: ``_payload`` und ``_discard_body`` teilen sie sich.
     MAX_REQUEST_BODY = 100_000
+    # Worker-Ergebnis-Bundles (Evidenz eines Segments) sind MB-groß — das
+    # allgemeine Limit bleibt, nur die authentifizierten Worker-Endpunkte
+    # bekommen ihr eigenes, großzügiges, aber endliches Budget.
+    MAX_WORKER_BODY = 64_000_000
 
     def setup(self):
         # A21-B2.1: Der Timer darf **nicht** vor dem Warten auf die nächste
@@ -847,7 +851,7 @@ class Handler(SimpleHTTPRequestHandler):
         except (OSError, ValueError):
             self._end_keep_alive()
 
-    def _payload(self) -> dict | None:
+    def _payload(self, limit: int | None = None) -> dict | None:
         """Request-Body als JSON-Dict — oder ``None`` (Antwort ist gesendet).
 
         Liest den Body **immer zuerst**, auch wenn der Request danach
@@ -863,7 +867,7 @@ class Handler(SimpleHTTPRequestHandler):
             self._end_keep_alive()
             self.json({"error_code": "invalid_request"}, 400)
             return None
-        if length < 0 or length > self.MAX_REQUEST_BODY:
+        if length < 0 or length > (limit or self.MAX_REQUEST_BODY):
             self._end_keep_alive()
             self.json({"error_code": "payload_too_large"}, 413)
             return None
@@ -1046,6 +1050,41 @@ class Handler(SimpleHTTPRequestHandler):
         self.wfile.write(body)
         self._send_seconds = time.monotonic() - started
         metrics.observe_send(self._send_seconds)
+
+    # --- Externer Worker: Auth + Auslieferung -------------------------------
+    def _jobs_gate_open(self) -> bool:
+        """Derselbe Gate wie beim Replay-Knopf (Jobs an, GUI-Start erlaubt)."""
+        return bool(
+            getattr(self.data, "jobs_enabled", False)
+            and getattr(self.data.settings, "gui_job_start", True)
+            and getattr(self.data, "scheduler", None) is not None
+        )
+
+    def _worker_authorized(self) -> bool:
+        from .worker_registry import is_authorized
+
+        auth = self.headers.get("Authorization", "") if self.headers else ""
+        return is_authorized(self.data.settings, auth)
+
+    def _worker_reject(self):
+        self.json(
+            {"error_code": "unauthorized"},
+            401,
+            extra_headers={"WWW-Authenticate": 'Bearer realm="tankapp-worker"'},
+        )
+        return _ALREADY_ANSWERED
+
+    def _download_bytes(self, body: bytes, filename: str, content_type: str) -> None:
+        if getattr(self, "_response_started", False):
+            return
+        self.send_response(200)
+        self.send_header("Content-Type", content_type)
+        self.send_header("Content-Disposition", f'attachment; filename="{filename}"')
+        self.send_header("Content-Length", str(len(body)))
+        self.send_header("Cache-Control", "no-store")
+        self.end_headers()
+        if self.command != "HEAD":
+            self._write_body(body)
 
     def api(self, path, query):
         def value(key, default=None):
@@ -1233,6 +1272,79 @@ class Handler(SimpleHTTPRequestHandler):
 
             return replay_status(self.data.settings)
 
+        # --- Externer Worker: GUI-Liste (ohne Token, ohne Geheimnisse) ---
+        # Hostname/Kerne/Status sind LAN-Anzeige wie der Job-Status; das
+        # Token selbst steht hier nie (nur in der Einrichtungsdatei).
+        if norm_path in ("/api/lab/workers", "/api/v1/lab/workers"):
+            from .worker_registry import list_workers, worker_version_info
+
+            info = worker_version_info(self.data.settings)
+            return {
+                "generated_at": dt.datetime.now(dt.timezone.utc).isoformat(),
+                "workers": list_workers(self.data.settings),
+                "worker_version": info["latest_version"],
+                "min_worker_version": info["min_worker_version"],
+                "release_url": info["release_url"],
+                "downloads": {
+                    "windows": info["download_url_windows"],
+                    "linux": info["download_url_linux"],
+                    "windows_local": "/api/lab/worker/download/windows",
+                    "linux_local": "/api/lab/worker/download/linux",
+                },
+            }
+
+        # --- Externer Worker: Version-Check (token-pflichtig) ---------------
+        if norm_path in ("/api/lab/worker/version", "/api/v1/lab/worker/version"):
+            if not self._worker_authorized():
+                return self._worker_reject()
+            from .worker_registry import worker_version_info
+
+            return worker_version_info(self.data.settings, value("version"))
+
+        # --- Externer Worker: Job-Poll (atomare Zuweisung) ------------------
+        if norm_path in ("/api/lab/worker/poll", "/api/v1/lab/worker/poll"):
+            if not self._worker_authorized():
+                return self._worker_reject()
+            worker_id = value("worker_id")
+            if not worker_id:
+                raise ValueError("invalid_query")
+            from .replay_job import poll_worker_job
+
+            return {"job": poll_worker_job(self.data.settings, worker_id)}
+
+        # --- Externer Worker: Snapshot-Bundle abholen -----------------------
+        if norm_path in ("/api/lab/replay/bundle", "/api/v1/lab/replay/bundle"):
+            if not self._worker_authorized():
+                return self._worker_reject()
+            job_id = value("job_id")
+            if not job_id:
+                raise ValueError("invalid_query")
+            from .replay_job import build_replay_bundle
+
+            try:
+                return build_replay_bundle(
+                    self.data.settings,
+                    job_id,
+                    worker_id=value("worker_id"),
+                )
+            except ValueError as exc:
+                code = str(exc) or "invalid_query"
+                status = (
+                    409
+                    if code
+                    in (
+                        "job_not_remote",
+                        "job_mismatch",
+                        "not_assigned",
+                    )
+                    else 400
+                )
+                self.json({"error_code": code}, status)
+                return _ALREADY_ANSWERED
+            except Exception:
+                self.json({"error_code": "bundle_unavailable"}, 503)
+                return _ALREADY_ANSWERED
+
         # --- Job-Log: dieselben Zeilen wie `tail -f runtime/jobs/<job>.log` ---
         # Nur die vier bekannten Jobs, nur deren Logdatei, zeilenweise bereinigt
         # (app/errors.redact). Damit ist „fehlgeschlagen“ im GUI erklärbar,
@@ -1331,6 +1443,72 @@ class Handler(SimpleHTTPRequestHandler):
             if not self._gate_read("/api/v1/fills.csv"):
                 return
             self.csv(self.data.fills_csv(), "tankapp-fills.csv")
+            return
+        # --- Externer Worker: Binary-Download + Einrichtungsdatei ----------
+        # Eigene Antwortformen (Redirect/Datei), deshalb vor dem JSON-Pfad.
+        # Download ohne Token: Der Browser-Klick kann kein Bearer senden, und
+        # das Binary ist öffentlich (GitHub-Release) — Schutz trägt das
+        # Worker-Token an den API-Endpunkten, nicht die Auslieferung.
+        if url.path in (
+            "/api/lab/worker/download/windows",
+            "/api/v1/lab/worker/download/windows",
+            "/api/lab/worker/download/linux",
+            "/api/v1/lab/worker/download/linux",
+        ):
+            platform = url.path.rsplit("/", 1)[-1]
+            from .worker_registry import local_binary, worker_version_info
+
+            local = local_binary(self.data.settings, platform)
+            if local is not None:
+                try:
+                    body = local.read_bytes()
+                except OSError:
+                    self.json({"error_code": "not_found"}, 404)
+                    return
+                filename = (
+                    "tankapp-worker.exe" if platform == "windows" else "tankapp-worker"
+                )
+                self._download_bytes(body, filename, "application/octet-stream")
+                return
+            info = worker_version_info(self.data.settings)
+            target = (
+                info["download_url_windows"]
+                if platform == "windows"
+                else info["download_url_linux"]
+            )
+            self.send_response(302)
+            self.send_header("Location", target)
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+            return
+        if url.path in (
+            "/api/lab/worker/config",
+            "/api/v1/lab/worker/config",
+        ):
+            # Einrichtungsdatei mit Token: nur hinter demselben Gate wie der
+            # Replay-Knopf (GUI-Besitzer holt sie im eigenen LAN). Sie trägt
+            # das Geheimnis — ``no-store`` und nur als Download, nie als
+            # JSON-Antwort im DOM.
+            if not self._jobs_gate_open():
+                self.json({"error_code": "not_found"}, 404)
+                return
+            from .worker_registry import worker_token, worker_version_info
+
+            host = (self.headers.get("Host", "") if self.headers else "").strip()
+            safe_host = (
+                host
+                if host and all(char.isalnum() or char in ".-:[]" for char in host)
+                else ""
+            )
+            config = {
+                "nas_url": f"http://{safe_host}" if safe_host else "",
+                "token": worker_token(self.data.settings),
+                "worker_version": worker_version_info(self.data.settings)[
+                    "latest_version"
+                ],
+            }
+            body = json.dumps(config, ensure_ascii=False, indent=2).encode("utf-8")
+            self._download_bytes(body, "tankapp-worker.json", "application/json")
             return
         if url.path.startswith("/api/") or url.path.startswith("/v1/"):
             try:
@@ -1578,7 +1756,18 @@ class Handler(SimpleHTTPRequestHandler):
 
         # O24: ein Leser für alle POST-Pfade — liest den Body immer, damit die
         # Keep-Alive-Verbindung sauber bleibt (Fehlercodes unverändert).
-        payload = self._payload()
+        # Worker-Ergebnisse sind die einzige Ausnahme beim Limit (s. o.).
+        _worker_post = norm_path in (
+            "/api/lab/worker/heartbeat",
+            "/api/v1/lab/worker/heartbeat",
+            "/api/lab/worker/progress",
+            "/api/v1/lab/worker/progress",
+            "/api/lab/worker/pause-ack",
+            "/api/v1/lab/worker/pause-ack",
+            "/api/lab/replay/import",
+            "/api/v1/lab/replay/import",
+        )
+        payload = self._payload(limit=self.MAX_WORKER_BODY if _worker_post else None)
         if payload is None:
             return
         # --- KHPV: nur deeskalierender Moduswechsel (optional, token-geschützt) ---
@@ -1597,6 +1786,77 @@ class Handler(SimpleHTTPRequestHandler):
             if not self._gate_write():
                 return _ALREADY_ANSWERED
             return self._handle_khpv_deescalate(payload)
+
+        # --- Externer Worker: Heartbeat / Fortschritt / Pause / Import ----
+        # Alle vier verlangen das Worker-Token (Bearer). Fehlercodes sind
+        # die der Fachmodule (``app/worker_registry``, ``app/replay_job``):
+        # 401 ohne/falsches Token, 400 bei ungültigem Payload/Hash, 409 bei
+        # falscher Zuweisung — der Worker unterscheidet „nochmal“ von „nie“.
+        if _worker_post:
+            if not self._worker_authorized():
+                self._worker_reject()
+                return
+            settings = self.data.settings
+            worker_id = str(payload.get("worker_id") or "")
+            try:
+                if norm_path.endswith("/worker/heartbeat"):
+                    from .worker_registry import (
+                        register_heartbeat,
+                        worker_version_info,
+                    )
+
+                    record = register_heartbeat(settings, payload)
+                    from .replay_job import remote_pause_requested
+
+                    self.json(
+                        {
+                            **record,
+                            "server_time": dt.datetime.now(dt.timezone.utc).isoformat(),
+                            "pause_requested": remote_pause_requested(
+                                settings, record["worker_id"]
+                            ),
+                            "update": worker_version_info(
+                                settings, payload.get("worker_version")
+                            ),
+                        },
+                        200,
+                    )
+                    return
+                if norm_path.endswith("/worker/progress"):
+                    from .replay_job import apply_worker_progress
+
+                    self.json(apply_worker_progress(settings, worker_id, payload), 200)
+                    return
+                if norm_path.endswith("/worker/pause-ack"):
+                    from .replay_job import worker_pause_ack
+
+                    self.json(worker_pause_ack(settings, worker_id, payload), 200)
+                    return
+                # /replay/import
+                from .replay_job import import_worker_result
+
+                self.json(import_worker_result(settings, worker_id, payload), 200)
+                return
+            except ValueError as exc:
+                code = str(exc) or "invalid_query"
+                status = (
+                    409
+                    if code
+                    in (
+                        "not_assigned",
+                        "job_mismatch",
+                        "job_not_remote",
+                        "job_not_running",
+                        "job_already_final",
+                        "worker_identity_missing",
+                    )
+                    else 400
+                )
+                self.json({"error_code": code}, status)
+                return
+            except Exception:
+                self.json({"error_code": "server_error"}, 503)
+                return
 
         # --- A21-B5.4: Historie nachrechnen (Labor-Knopf) --------------
         # ``POST /api/lab/replay`` mit ``{"from_date": "2026-07-01"}`` (oder
@@ -1634,6 +1894,12 @@ class Handler(SimpleHTTPRequestHandler):
                     # ``restart`` verwirft einen Pause-Checkpoint bewusst —
                     # ohne den Schalter bleibt ein pausierter Lauf stehen.
                     options["restart"] = True
+                if payload.get("target_worker_id"):
+                    # Remote: der Lauf geht an diesen Worker statt an den
+                    # NAS-Thread (``None``/fehlend = lokal, wie bisher).
+                    options["target_worker_id"] = str(
+                        payload.get("target_worker_id")
+                    ).strip()
                 res = start_replay(self.data.settings, **options)
             except ValueError as exc:
                 self.json({"error_code": "invalid_from_date", "detail": str(exc)}, 400)
@@ -1649,6 +1915,9 @@ class Handler(SimpleHTTPRequestHandler):
                 # Ein pausierter Lauf wird nicht stillschweigend neu gestartet:
                 # Erst „Fortsetzen“ (oder ein bewusster Neustart per API).
                 self.json({**res, "error_code": "job_paused"}, 409)
+                return
+            if res.get("status") in ("worker_offline", "worker_unknown"):
+                self.json({**res, "error_code": res["status"]}, 409)
                 return
             self.json(res, status)
             return
