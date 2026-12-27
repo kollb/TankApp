@@ -1,0 +1,4 @@
+# Einheitliche Zeilenenden in jedem Checkout (Windows-Build inklusive):
+# Der Engine-Hash vergleicht Datei-Bytes zwischen NAS und Worker-Binary —
+# CRLF im Windows-Checkout würde ihn systematisch verfälschen (QA B2).
+* text=auto eol=lf

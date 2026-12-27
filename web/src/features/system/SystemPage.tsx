@@ -8,7 +8,9 @@ import type {
   JobStatus,
   Station,
   StationsResponse,
+  WorkersResponse,
 } from "../../api/types";
+import { parseWorkers } from "../lab/remoteWorker";
 import { useAppContext } from "../../state/AppContext";
 import { M3Card, M3Chip, SegmentedButton, StatTile } from "../../components/ui/index";
 import { ageLabel, clockLabel, countLabel, dateLabel, percentLabel } from "../../utils/format";
@@ -78,6 +80,8 @@ export function SystemPage({
   const { city, fuel } = useAppContext();
   const [tab, setTab] = useState<SystemTab>("status");
   const [jobsState, setJobsState] = useState<JobsResponse | null>(null);
+  const [workersState, setWorkersState] = useState<WorkersResponse | null>(null);
+  const [workersFailed, setWorkersFailed] = useState(false);
   const [triggeringJob, setTriggeringJob] = useState<string | null>(null);
   const [openLogJob, setOpenLogJob] = useState<string | null>(null);
   const [endpoint, setEndpoint] = useState("health");
@@ -101,6 +105,31 @@ export function SystemPage({
     void loadJobs(controller.signal);
     return () => controller.abort();
   }, [loadJobs]);
+
+  // Rechen-Worker (QA U9): Flottenstand auch im System sichtbar — gleiche
+  // Parse-Regel wie im Labor, ruhiger 30-s-Takt.
+  useEffect(() => {
+    let stopped = false;
+    let timer: number | undefined;
+    const load = async () => {
+      try {
+        const res = await api.get<WorkersResponse>("lab/workers");
+        if (!stopped && res) {
+          setWorkersState(res);
+          setWorkersFailed(false);
+        }
+      } catch {
+        if (!stopped) setWorkersFailed(true);
+      } finally {
+        if (!stopped) timer = window.setTimeout(load, 30_000);
+      }
+    };
+    void load();
+    return () => {
+      stopped = true;
+      if (timer !== undefined) window.clearTimeout(timer);
+    };
+  }, []);
 
   const effectiveJobs: Record<string, JobStatus | null> =
     jobsState?.jobs && Object.keys(jobsState.jobs).length > 0
@@ -411,6 +440,64 @@ export function SystemPage({
               <p className="muted-line">
                 Schreibgeschützt. Änderungen nur über <code>python tankapp.py khpv …</code>.
               </p>
+            </M3Card>
+
+            <M3Card eyebrow="Replay-Offloading" title="Rechen-Worker">
+              {workersState === null ? (
+                <p className="muted-line">
+                  {workersFailed
+                    ? "Worker-Liste nicht verfügbar."
+                    : "Worker-Liste wird geladen …"}
+                </p>
+              ) : parseWorkers(workersState).length === 0 ? (
+                <p className="muted-line">
+                  Kein Rechen-PC eingerichtet. Im Labor unter „Gate-Status &amp;
+                  Pipeline“ steht die Einrichtungsdatei zum Herunterladen bereit.
+                </p>
+              ) : (
+                <ul className="alarm-list">
+                  {parseWorkers(workersState).map((worker) => {
+                    const status = String(worker.status ?? "").toLowerCase();
+                    const online = worker.online !== false && status !== "offline";
+                    const label = !online
+                      ? "offline"
+                      : status === "busy"
+                        ? "rechnet"
+                        : "bereit";
+                    const cores =
+                      worker.cpu_count != null ? ` · ${worker.cpu_count} Kerne` : "";
+                    const version = worker.worker_version
+                      ? ` · v${worker.worker_version}`
+                      : "";
+                    const seen = worker.last_seen_at
+                      ? ` · zuletzt gesehen ${ageLabel(worker.last_seen_at)}`
+                      : "";
+                    return (
+                      <li key={worker.worker_id}>
+                        <M3Chip tone={!online ? "neutral" : status === "busy" ? "wait" : "go"}>
+                          {label}
+                        </M3Chip>
+                        <span>
+                          {worker.hostname || "Worker"}
+                          {worker.os ? ` · ${worker.os}` : ""}
+                          {cores}
+                          {version}
+                          {seen}
+                        </span>
+                      </li>
+                    );
+                  })}
+                </ul>
+              )}
+              {workersState?.release_url && (
+                <p className="muted-line">
+                  Downloads &amp; neue Versionen:{" "}
+                  <a href={workersState.release_url} target="_blank" rel="noreferrer">
+                    GitHub-Releases
+                  </a>{" "}
+                  (im Labor unter „Rechner einrichten“).
+                </p>
+              )}
             </M3Card>
 
 

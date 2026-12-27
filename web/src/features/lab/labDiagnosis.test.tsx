@@ -316,6 +316,60 @@ describe("A21-B5.4 — Historie nachrechnen im Labor", () => {
     expect(host.textContent).toContain("Replay seit 2026-07-01 gestartet");
   });
 
+  it("bietet verbundene Worker als Rechenziel an und startet mit target_worker_id", async () => {
+    vi.spyOn(api, "get").mockImplementation(async <T,>(path: string) => {
+      if (path.includes("workers")) {
+        return {
+          workers: [
+            {
+              worker_id: "w1",
+              hostname: "Ryzen-PC",
+              os: "windows",
+              cpu_count: 16,
+              recommended_workers: 14,
+              status: "idle",
+              online: true,
+            },
+          ],
+        } as T;
+      }
+      return { jobs_enabled: true, jobs: {} } as T;
+    });
+    const post = vi.spyOn(api, "post").mockResolvedValue({ status: "started" });
+    host = document.createElement("div");
+    document.body.append(host);
+    root = createRoot(host);
+    await act(async () => root?.render(<LabDiagnosis stats={stageStats()} />));
+    await settle();
+
+    expect(host.textContent).toContain("Worker verbunden: Ryzen-PC · 14 Kerne");
+    expect(host.textContent).toContain("Worker für Windows (.exe)");
+    const select = host.querySelector(
+      'select[aria-label="Rechner für Historie nachrechnen"]',
+    ) as HTMLSelectElement | null;
+    expect(select).not.toBeNull();
+    expect(select?.textContent).toContain("Lokal auf NAS");
+    expect(select?.textContent).toContain("Auf Ryzen-PC rechnen (14 Kerne)");
+    await act(async () => {
+      select!.value = "w1";
+      select!.dispatchEvent(new Event("change", { bubbles: true }));
+    });
+    const button = Array.from(host.querySelectorAll("button")).find((node) =>
+      (node.textContent ?? "").includes("01.07.2026"),
+    );
+    await act(async () => {
+      button?.dispatchEvent(new MouseEvent("click", { bubbles: true }));
+      await Promise.resolve();
+    });
+    await settle();
+
+    expect(post).toHaveBeenCalledWith(
+      "lab/replay",
+      { from_date: "2026-07-01", target_worker_id: "w1" },
+      expect.any(AbortSignal),
+    );
+  });
+
   it("zeigt ohne Job-Betrieb keinen Startknopf, sondern den Grund", async () => {
     vi.spyOn(api, "get").mockResolvedValue({ jobs_enabled: false, jobs: {} });
     host = document.createElement("div");
@@ -897,6 +951,44 @@ describe("A21-B5.5 — Replay pausieren und fortsetzen", () => {
 
     expect(post).toHaveBeenCalledWith("lab/replay/resume", {}, expect.any(AbortSignal));
     expect(host.textContent).toContain("Replay wird ab dem gespeicherten Stand fortgesetzt");
+  });
+
+  it("erklärt unterbrochenen Lauf mit Rechnername und gesichertem Stand (QA U2)", async () => {
+    jobs({
+      replay: {
+        state: "interrupted",
+        from_date: "2026-07-01",
+        cursor: "2026-08-14",
+        done: 45,
+        total: 150,
+        target_worker_id: "w-gone",
+        worker_hostname: "DESKTOP-1",
+      },
+    });
+    host = document.createElement("div");
+    document.body.append(host);
+    root = createRoot(host);
+    await act(async () => root?.render(<LabDiagnosis stats={pauseStats()} />));
+    await settle();
+
+    const text = host.textContent ?? "";
+    expect(text).toContain("Der Rechner DESKTOP-1 ist nicht mehr erreichbar");
+    expect(text).toContain("gesicherter Stand bei 14.08.2026");
+    expect(text).toContain("mit „Fortsetzen“ geht es weiter");
+    expect(buttonWith("Fortsetzen")).toBeDefined();
+    // Kein stiller Neustart-Knopf neben dem Fortsetzen.
+    expect(buttonWith("Historie nachrechnen")).toBeUndefined();
+  });
+
+  it("benennt den Leerzustand, wenn kein Worker verbunden ist (QA U1)", async () => {
+    host = document.createElement("div");
+    document.body.append(host);
+    root = createRoot(host);
+    await act(async () => root?.render(<LabDiagnosis stats={pauseStats()} />));
+    await settle();
+
+    expect(host.textContent).toContain("Kein Rechen-PC verbunden");
+    expect(host.textContent).toContain("läuft lokal");
   });
 
   it("erklärt, wenn ohne gespeicherten Stand nichts fortzusetzen ist", async () => {

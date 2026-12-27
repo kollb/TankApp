@@ -1,0 +1,115 @@
+name: Worker-Binary bauen
+
+# Zero-Repo-Rechenworker: aus worker/tankapp_worker.py entsteht per
+# PyInstaller EIN eigenständiges Binary (.exe auf Windows, Binary auf Linux)
+# mit eingebauter Engine — der Client braucht kein Repo/Python/Docker.
+# Bauen bei jedem einschlägigen PR (Smoke-Test), ausliefern bei Releases/Tags
+# (Assets + .sha256; die GUI verlinkt darauf bzw. leitet dorthin um).
+on:
+  workflow_dispatch:
+  push:
+    tags: ["v*"]
+  release:
+    types: [published]
+  pull_request:
+    paths:
+      - "worker/**"
+      - "app/**"
+      - "engine/**"
+      - ".github/workflows/worker.yml"
+
+# Der Build selbst liest nur — Schreibzugriff (Release-Anhang) bekommt
+# ausschließlich der eigene Release-Job unten (QA B4/B5).
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: Worker (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        # Linux fest auf 22.04 (glibc 2.35): Ein Binary von ubuntu-latest
+        # (24.04+, glibc 2.39) startet auf älteren Distributionen nicht.
+        os: [ubuntu-22.04, windows-latest]
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: |
+            app/requirements.txt
+            engine/requirements.txt
+      - name: Abhängigkeiten + PyInstaller
+        run: |
+          python -m pip install "pyinstaller>=6.11,<7"
+          python -m pip install -r app/requirements.txt -r engine/requirements.txt
+      - name: Binary bauen (onefile, Engine eingebaut)
+        run: python -m PyInstaller --noconfirm worker/tankapp-worker.spec
+      - name: Smoke-Test (--version/--help/--selftest, kein NAS nötig)
+        shell: python
+        run: |
+          import pathlib, re, subprocess, sys
+          exe = pathlib.Path("dist/tankapp-worker.exe" if sys.platform.startswith("win") else "dist/tankapp-worker")
+          assert exe.is_file(), f"Binary fehlt: {exe}"
+          version = subprocess.run([str(exe), "--version"], capture_output=True, text=True, timeout=120)
+          assert version.returncode == 0, version.stderr
+          assert "tankapp-worker" in version.stdout, version.stdout
+          help_out = subprocess.run([str(exe), "--help"], capture_output=True, text=True, timeout=120)
+          assert help_out.returncode == 0 and "--nas-url" in help_out.stdout, help_out.stdout
+          # Gefrorene Umgebung beweisen (QA B3/B4): Zeitzone, Engine-Import,
+          # Spawn-Pool über die .exe — und der Engine-Hash des Binary muss
+          # dem Repo-Stand entsprechen (CRLF im Windows-Checkout inklusive).
+          selftest = subprocess.run([str(exe), "--selftest"], capture_output=True, text=True, timeout=600)
+          print(selftest.stdout)
+          assert selftest.returncode == 0, selftest.stderr
+          match = re.search(r"SELFTEST OK engine_hash=([0-9a-f]{24})", selftest.stdout)
+          assert match, selftest.stdout
+          binary_hash = match.group(1)
+          sys.path.insert(0, ".")
+          from app.worker_registry import engine_hash
+          repo_hash = engine_hash()
+          assert binary_hash == repo_hash, f"Binary-Hash {binary_hash} != Repo-Hash {repo_hash}"
+          print(version.stdout.strip())
+      - name: Prüfsummen schreiben (.sha256 fürs Auto-Update)
+        shell: python
+        run: |
+          import hashlib, pathlib
+          for path in sorted(pathlib.Path("dist").glob("tankapp-worker*")):
+              if path.suffix == ".sha256":
+                  continue
+              digest = hashlib.sha256(path.read_bytes()).hexdigest()
+              out = path.with_suffix(path.suffix + ".sha256") if path.suffix else path.with_name(path.name + ".sha256")
+              out.write_text(f"{digest}  {path.name}\n", encoding="utf-8")
+              print(f"{path.name}: {digest}")
+      - name: Artifact hochladen
+        uses: actions/upload-artifact@v7
+        with:
+          name: tankapp-worker-${{ matrix.os }}
+          path: dist/tankapp-worker*
+          if-no-files-found: error
+
+  release:
+    name: Worker an Release anhängen
+    needs: build
+    if: startsWith(github.ref, 'refs/tags/') || github.event_name == 'release'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v7
+        with:
+          pattern: tankapp-worker-*
+          merge-multiple: true
+          path: dist
+      - name: Assets ans Release hängen (gh statt Drittaktion)
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ github.event.release.tag_name || github.ref_name }}
+        run: |
+          gh release view "$TAG" >/dev/null 2>&1 || gh release create "$TAG" --title "$TAG" --generate-notes
+          gh release upload "$TAG" dist/tankapp-worker* --clobber
+          ls -l dist

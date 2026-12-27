@@ -1122,6 +1122,14 @@ def public_job(settings, name):
             "paused_at",
             "pause_requested_at",
             "resumed_at",
+            # Externer Worker (Remote-Replay): Ziel/Zuweisung erscheinen im
+            # selben Job-Status wie ein lokaler Lauf — kein zweiter Kanal.
+            "execution",
+            "target_worker_id",
+            "assigned_worker_id",
+            "worker_hostname",
+            "job_id",
+            "plan_key",
             # P1-3 (seit 0.89.0): Diagnose der Früh-Kalibrierung. Der
             # Abrechnungslauf bleibt bei einem Kalibrierungsfehler `success`,
             # aber ohne diese beiden Felder wäre die Warnung nur im Log —

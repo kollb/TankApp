@@ -1,12 +1,13 @@
 # Notwendige nächste Schritte
 
-> Stand: 26.12.2026 · App-Version 0.93.1
+> Stand: 27.12.2026 · App-Version 0.94.0
 
 ## Inhaltsverzeichnis
 
 - [A14: Rechts- und Terminbasis klären](#a14-rechts--und-terminbasis-klären)
 - [N1: NAS/Pi-Integrationsfehler beheben](#n1-naspi-integrationsfehler-beheben)
 - [B54: Replay-Evidenz im Betrieb erzeugen](#b54-replay-evidenz-im-betrieb-erzeugen)
+- [B57: Worker-Ausbau nach Review-Härtung](#b57-worker-ausbau-nach-review-härtung)
 - [B55: Modellalter am Abend](#b55-modellalter-am-abend)
 - [B56: Stations-Bias im E10-Replay isolieren](#b56-stations-bias-im-e10-replay-isolieren)
 - [D2: GUI von der als veraltet markierten Stationsroute trennen](#d2-gui-von-der-als-veraltet-markierten-stationsroute-trennen)
@@ -130,6 +131,38 @@ gate_n_replay > 0`, für jeden übersprungenen Tag ein `skip_reason`-Eintrag, un
 `gate_stage` entweder `calibrated_early` mit `early_calibration.status =
 accepted_early` und `picp ≥ 0.90` oder `raw` mit dokumentiertem
 Ablehnungsgrund.
+
+### B57: Worker-Ausbau nach Review-Härtung
+
+**P2 · bewusste Reste aus dem Review von PR #350 (0.94.0).** Die dreizehn
+Blocker sind umgesetzt (siehe CHANGELOG 0.94.0); offen bleiben Ausbau und
+Betrieb:
+
+- [ ] **CI-Lieferkette fertig härten**: `.github/workflows/worker.yml` hat
+  schon getrennte Rechte (Build nur lesend, eigener Release-Job schreibend),
+  lädt Release-Assets per `gh` statt Drittaktion hoch und fährt einen
+  `--selftest`-Smoke im Binary (Engine-Hash gegen Repo-Stand geprüft).
+  Offen bleibt nur das Pinnen der Actions per SHA statt Tag-Version.
+  Abnahme: Workflow läuft grün, alle `uses:` mit vollem Commit-SHA.
+- [ ] **Segment-Teilimporte / Outbox auf dem Client**: Der Worker importiert
+  erst am Segment-Ende; ein hart beendeter Prozess verliert die Rechnung
+  seit dem letzten Import. Optional: Tages-Teilimporte mit persistenter
+  Outbox neben der Config. Abnahme: Kill -9/Test-Abbruch mitten im Segment
+  verliert höchstens einen Tag statt des ganzen Segments.
+- [ ] **HTTPS für den Worker-Pfad prüfen**: Fleet-Token und
+  Selbst-Aktualisierung reisen über HTTP im LAN. Wenn der NAS je über
+  Reverse-Proxy/VPN von außen erreichbar wird, TLS zur Pflicht machen oder
+  Update-Manifest signieren. Abnahme: Entscheidung + Umsetzung dokumentiert
+  in [WORKER.md](../betrieb/WORKER.md).
+- [ ] **Betriebsnachweis Remote-Replay**: Ein echter Lauf über einen
+  Windows-Worker (mit `.exe` aus dem Release) bis `success` fahren und in
+  LUECKEN.md eintragen (Laufzeit, Zeilen, Fortschritts-Takt). Bis dahin ist
+  der Remote-Pfad nur per Tests + CI-Smoke belegt.
+
+**Abnahme:** CI-Workflow gehärtet und grün; ein echter Remote-Lauf (Windows
+`.exe` aus dem Release) endet in `success` mit importierter Evidenz und ist
+in LUECKEN.md nachgewiesen; die übrigen Punkte (Teilimporte/Outbox, HTTPS)
+sind entschieden und dokumentiert — umgesetzt oder begründet verworfen.
 
 ### B55: Modellalter am Abend
 

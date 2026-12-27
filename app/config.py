@@ -40,6 +40,11 @@ class Settings:
     # sie haben ihr eigenes Budget (429), und ein zweites Secret würde gegen
     # die benannte Gefahr (Mitlesen im LAN) nichts ändern.
     read_token: str = ""
+    # Externer Rechen-Worker (Zero-Repo-Replay-Offloading): Bearer-Secret der
+    # Worker-Endpunkte. Leer = automatisch erzeugter Schlüssel unter
+    # runtime/worker/token (app/worker_registry.py). Das Env
+    # TANKAPP_WORKER_TOKEN schlägt beides.
+    worker_token: str = ""
     # B4: Alarm-Zustellung über ntfy. Leer = aus. Die URL (inklusive Topic) ist
     # der einzige Geheimnisträger; sie wird in Logs/Meldungen bereinigt und
     # niemals im Payload oder im GUI angezeigt.
@@ -167,6 +172,7 @@ class Settings:
             model_fuels=fuels,
             webhook_token=os.environ.get("TANKAPP_WEBHOOK_TOKEN", "").strip(),
             read_token=os.environ.get("TANKAPP_READ_TOKEN", "").strip(),
+            worker_token=os.environ.get("TANKAPP_WORKER_TOKEN", "").strip(),
             notify_url=os.environ.get("TANKAPP_NTFY_URL", "").strip(),
             notify_mode=_env_choice("TANKAPP_NTFY_MODE", "public", {"public", "lan"}),
             gui_job_start=os.environ.get("TANKAPP_GUI_JOB_START", "1").strip().lower()
