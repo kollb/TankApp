@@ -311,6 +311,63 @@ def _unpaired_reason_summary(report: dict[str, Any]) -> list[dict[str, Any]]:
     ]
 
 
+def _ablation_coverage(report: dict[str, Any]) -> dict[str, dict[str, Any]]:
+    """Count whether each component received a score, without exposing cases.
+
+    A fully paired baseline is not enough for an ablation conclusion: every
+    advertised component must also have a probability on those identical
+    baseline pairs.  This reports that second coverage dimension explicitly,
+    so a missing Brier score is diagnosable rather than looking like a model
+    result.
+    """
+    labels = {
+        "source_not_instrumented": "Ablation am installierten Modellpfad nicht verfügbar",
+        "score_failed": "Komponenten-Score nicht rekonstruierbar",
+    }
+    output: dict[str, dict[str, Any]] = {}
+    for name in VARIANTS:
+        if name == "baseline":
+            continue
+        eligible = 0
+        scored = 0
+        reasons: dict[str, int] = {}
+        for pair in report.get("cases") or []:
+            if not isinstance(pair, dict):
+                continue
+            before = pair.get("before") or {}
+            after = pair.get("after") or {}
+            if before.get("p") is None or after.get("p") is None:
+                continue
+            eligible += 1
+            before_variant = (before.get("variants") or {}).get(name) or {}
+            after_variant = (after.get("variants") or {}).get(name) or {}
+            if (
+                before_variant.get("p") is not None
+                and after_variant.get("p") is not None
+            ):
+                scored += 1
+                continue
+            error = str(after_variant.get("error") or before_variant.get("error") or "")
+            code = (
+                "source_not_instrumented"
+                if "Ablation im Quellbaum nicht verfügbar" in error
+                else "score_failed"
+            )
+            reasons[code] = reasons.get(code, 0) + 1
+        output[name] = {
+            "eligible_n": eligible,
+            "scored_n": scored,
+            "unscored_n": eligible - scored,
+            "reasons": [
+                {"code": code, "label": labels[code], "count": count}
+                for code, count in sorted(
+                    reasons.items(), key=lambda item: (-item[1], item[0])
+                )
+            ],
+        }
+    return output
+
+
 def _compact(report: dict[str, Any]) -> dict[str, Any]:
     """Expose only aggregate diagnostic evidence; never stations/prices/cases."""
     group_keys = (
@@ -352,6 +409,7 @@ def _compact(report: dict[str, Any]) -> dict[str, Any]:
         "pair": report.get("pair") or {},
         "groups": selected_groups,
         "ablations": compact_ablations,
+        "ablation_coverage": _ablation_coverage(report),
         "interpretation": {
             "not_a_before_after_model_comparison": True,
             "reason": "Vorher und nachher sind absichtlich derselbe installierte Quellstand; gemessen wird nur das Ausschalten einzelner Komponenten auf identischen gespeicherten Fällen.",

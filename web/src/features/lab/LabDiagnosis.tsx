@@ -89,10 +89,30 @@ function causalResultLine(result: CausalDiagnoseResponse["result"]): string | nu
       const brier = num(obj(obj(obj(obj(payload).groups).all).after).brier);
       return { name, brier };
     })
-    .filter((row): row is { name: string; brier: number } => row.brier != null && baselineBrier != null)
+    .filter((row): row is { name: string; brier: number } => row.brier != null)
     .sort((left, right) => left.brier - right.brier);
-  if (baselineBrier == null || candidates.length === 0) {
-    return `${countLabel(selected)} gepaarte Fälle – Komponentenmessung vorhanden, aber ohne vollständigen Brier-Vergleich.`;
+  const componentCoverage = Object.entries(obj(result.ablation_coverage))
+    .map(([name, payload]) => {
+      const coverage = obj(payload);
+      const eligible = num(coverage.eligible_n) ?? selected;
+      const scored = num(coverage.scored_n) ?? 0;
+      const firstReason = Array.isArray(coverage.reasons) ? obj(coverage.reasons[0]) : {};
+      return { name, eligible, scored, reason: text(firstReason.label) };
+    });
+  const incomplete = componentCoverage.filter((row) => row.scored !== row.eligible);
+  const hasCompleteComponentCoverage = componentCoverage.length > 0 && incomplete.length === 0;
+  const hasEveryBrier = hasCompleteComponentCoverage
+    && candidates.length === componentCoverage.length
+    && baselineBrier != null;
+  if (!hasEveryBrier) {
+    const details = incomplete.slice(0, 2).map((row) => {
+      const reason = row.reason ? `, ${row.reason}` : "";
+      return `${row.name} ${countLabel(row.scored)}/${countLabel(row.eligible)}${reason}`;
+    }).join(" · ");
+    const suffix = details
+      ? ` Fehlende Komponentenwerte: ${details}.`
+      : " Der Komponenten-Brier ist im Ergebnis nicht vollständig vorhanden.";
+    return `${countLabel(selected)} gepaarte Fälle – Komponentenmessung vorhanden, aber ohne vollständigen Brier-Vergleich.${suffix} Keine Ursachenbehauptung und kein Modellfix.`;
   }
   const best = candidates[0];
   const delta = best.brier - baselineBrier;

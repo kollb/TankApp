@@ -835,6 +835,12 @@ export interface CausalDiagnoseResponse {
     pair: Record<string, unknown>;
     groups: Record<string, unknown>;
     ablations: Record<string, unknown>;
+    ablation_coverage: Record<string, {
+      eligible_n: number;
+      scored_n: number;
+      unscored_n: number;
+      reasons: Array<{ code: string; label: string; count: number }>;
+    }>;
     interpretation: Record<string, unknown>;
   } | null;
 }

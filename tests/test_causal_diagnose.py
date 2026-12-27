@@ -328,6 +328,52 @@ def test_compact_result_groups_unpaired_cases_by_safe_reconstruction_reason():
     ]
 
 
+def test_ablation_coverage_requires_each_component_on_baseline_pairs():
+    report = {
+        "cases": [
+            {
+                "before": {
+                    "p": 0.4,
+                    "variants": {
+                        "no_level_offsets": {
+                            "p": None,
+                            "error": "Ablation im Quellbaum nicht verfügbar",
+                        },
+                        "no_block_residuals": {"p": 0.3},
+                    },
+                },
+                "after": {
+                    "p": 0.4,
+                    "variants": {
+                        "no_level_offsets": {
+                            "p": None,
+                            "error": "Ablation im Quellbaum nicht verfügbar",
+                        },
+                        "no_block_residuals": {"p": 0.3},
+                    },
+                },
+            },
+        ],
+    }
+
+    coverage = causal_diagnose._ablation_coverage(report)
+
+    assert coverage["no_level_offsets"] == {
+        "eligible_n": 1,
+        "scored_n": 0,
+        "unscored_n": 1,
+        "reasons": [
+            {
+                "code": "source_not_instrumented",
+                "label": "Ablation am installierten Modellpfad nicht verfügbar",
+                "count": 1,
+            }
+        ],
+    }
+    assert coverage["no_block_residuals"]["scored_n"] == 1
+    assert coverage["no_block_residuals"]["unscored_n"] == 0
+
+
 def test_compact_result_exposes_aggregates_not_cases_or_prices():
     report = {
         "selected_n": 3,

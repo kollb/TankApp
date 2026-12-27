@@ -219,6 +219,9 @@ describe("AP4 — Gate-Status & Pipeline im Labor", () => {
           baseline: { groups: { all: { after: { brier: 0.18 } } } },
           no_level_offsets: { groups: { all: { after: { brier: 0.16 } } } },
         },
+        ablation_coverage: {
+          no_level_offsets: { eligible_n: 12, scored_n: 12, unscored_n: 0, reasons: [] },
+        },
         interpretation: {},
       },
     });
@@ -238,6 +241,61 @@ describe("AP4 — Gate-Status & Pipeline im Labor", () => {
     expect(host.textContent).toContain("Liest nur gespeicherte Replay-Evidenz und Historie");
     expect(host.textContent).toContain("Basis-Brier 0.1800");
     expect(host.textContent).toContain("Ablationshinweis, kein Modellfix");
+  });
+
+  it("nennt die fehlende Komponenten-Brier-Abdeckung bei vollständig gepaarten Fällen", async () => {
+    vi.spyOn(api, "get").mockResolvedValue({ jobs_enabled: true, jobs: {} });
+    vi.spyOn(api, "post").mockResolvedValue({
+      status: "complete",
+      read_only: true,
+      writes_runtime: false,
+      inputs: { available: true, missing_inputs: [] },
+      result: {
+        run_kind: "same_source_paired_component_ablation",
+        read_only: true,
+        scope: "Gespeicherte Replay-Fälle",
+        selected_n: 279,
+        paired_n: 279,
+        coverage: { all: { selected_n: 279, unpaired_n: 0 } },
+        coverage_reasons: [],
+        parity: {},
+        pair: { code_identical: true },
+        groups: {},
+        ablations: { baseline: { groups: { all: { after: { brier: 0.1734 } } } } },
+        ablation_coverage: {
+          no_level_offsets: {
+            eligible_n: 279,
+            scored_n: 0,
+            unscored_n: 279,
+            reasons: [
+              {
+                code: "source_not_instrumented",
+                label: "Ablation am installierten Modellpfad nicht verfügbar",
+                count: 279,
+              },
+            ],
+          },
+        },
+        interpretation: {},
+      },
+    });
+    host = document.createElement("div");
+    document.body.append(host);
+    root = createRoot(host);
+    await act(async () => root?.render(<LabDiagnosis stats={stats()} />));
+    await settle();
+
+    const button = Array.from(host.querySelectorAll("button")).find(
+      (node) => node.textContent === "Ursache prüfen",
+    ) as HTMLButtonElement;
+    await act(async () => button.click());
+    await settle();
+
+    expect(host.textContent).toContain("279 gepaarte Fälle");
+    expect(host.textContent).toContain("ohne vollständigen Brier-Vergleich");
+    expect(host.textContent).toContain("no_level_offsets 0/279");
+    expect(host.textContent).toContain("Ablation am installierten Modellpfad nicht verfügbar");
+    expect(host.textContent).toContain("kein Modellfix");
   });
 
   it("nennt aggregierte Rekonstruktionslücken, ohne daraus eine Modellursache abzuleiten", async () => {
