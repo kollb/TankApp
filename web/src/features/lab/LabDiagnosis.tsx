@@ -37,6 +37,42 @@ const num = (value: unknown): number | null =>
 const text = (value: unknown): string | null =>
   typeof value === "string" && value.length > 0 ? value : null;
 
+/**
+ * HTTPS exposes the modern Clipboard API, but TankApp is deliberately also a
+ * LAN HTTP app.  Keep a user-gesture fallback for those NAS installations;
+ * otherwise the diagnosis button would promise a copy operation it cannot do.
+ */
+async function copyText(textToCopy: string): Promise<void> {
+  if (navigator.clipboard?.writeText) {
+    try {
+      await navigator.clipboard.writeText(textToCopy);
+      return;
+    } catch {
+      // HTTP contexts can expose the API but reject its secure-context call.
+      // The synchronous legacy route remains valid inside this click handler.
+    }
+  }
+  const textarea = document.createElement("textarea");
+  textarea.value = textToCopy;
+  textarea.setAttribute("readonly", "");
+  textarea.setAttribute("aria-hidden", "true");
+  textarea.style.position = "fixed";
+  textarea.style.opacity = "0";
+  document.body.append(textarea);
+  let copied = false;
+  try {
+    textarea.focus();
+    textarea.select();
+    textarea.setSelectionRange(0, textarea.value.length);
+    copied = typeof document.execCommand === "function" && document.execCommand("copy");
+  } catch {
+    // Report one clear, browser-neutral error below.
+  } finally {
+    textarea.remove();
+  }
+  if (!copied) throw new Error("Zwischenablage nicht verfügbar");
+}
+
 const JOB_DISPLAY_NAMES: Record<string, string> = {
   models: "Modelle & Prognosen",
   settlement: "Empfehlungs-Abrechnung",
@@ -620,10 +656,7 @@ export function LabDiagnosis({
       if (!payload?.markdown || typeof payload.markdown !== "string") {
         throw new Error("Ungültige Diagnoseantwort");
       }
-      if (!navigator.clipboard?.writeText) {
-        throw new Error("Zwischenablage nicht verfügbar");
-      }
-      await navigator.clipboard.writeText(payload.markdown);
+      await copyText(payload.markdown);
       if (mountedRef.current) setDiagnoseNote("Kopiert");
     } catch (error: unknown) {
       if (!mountedRef.current) return;

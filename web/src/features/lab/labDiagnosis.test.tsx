@@ -198,6 +198,34 @@ describe("AP4 — Gate-Status & Pipeline im Labor", () => {
     expect(host.textContent).toContain("Kopiert");
   });
 
+  it("fällt im LAN-HTTP-Modus auf die Auswahl-Zwischenablage zurück", async () => {
+    Object.defineProperty(navigator, "clipboard", { configurable: true, value: undefined });
+    const execCopy = vi.fn(() => true);
+    Object.defineProperty(document, "execCommand", { configurable: true, value: execCopy });
+    vi.spyOn(api, "get").mockImplementation(async <T,>(path: string) => {
+      if (path === "lab/diagnose/cohort") {
+        return {
+          markdown: "# Kohorten-Diagnose",
+        } as T;
+      }
+      return { jobs_enabled: true, jobs: {} } as T;
+    });
+    host = document.createElement("div");
+    document.body.append(host);
+    root = createRoot(host);
+    await act(async () => root?.render(<LabDiagnosis stats={stats()} />));
+    await settle();
+
+    const button = Array.from(host.querySelectorAll("button")).find(
+      (node) => node.textContent === "Diagnose kopieren",
+    ) as HTMLButtonElement;
+    await act(async () => button.click());
+    await settle();
+
+    expect(execCopy).toHaveBeenCalledWith("copy");
+    expect(host.textContent).toContain("Kopiert");
+  });
+
   it("zeigt beim Diagnose-Kopieren einen knappen Fehler", async () => {
     Object.defineProperty(navigator, "clipboard", {
       configurable: true,
