@@ -90,3 +90,31 @@ export function resolveTargetWorkerId(
     ? selected
     : "";
 }
+
+/**
+ * Download-Ziele der Worker-Auslieferung. Die Einrichtungsdatei trägt das
+ * Fleet-Token; mit gesetztem Read-Token des NAS verlangt der Server dafür
+ * (und für lokal abgelegte Binaries) ein kurzes Ticket oder das Bearer —
+ * Browser-Klicks können kein Bearer senden, darum mintet die GUI vorher
+ * ein Ticket (`POST /api/lab/worker/download-ticket`) und hängt es an die
+ * URL. Ohne Read-Token ist das Ticket wirkungslos, aber harmlos.
+ */
+export type WorkerDownloadKind = "config" | "windows" | "linux";
+
+export function workerDownloadPath(
+  kind: WorkerDownloadKind,
+  downloads?: { windows_local?: string; linux_local?: string } | null,
+): string {
+  if (kind === "config") return "/api/lab/worker/config";
+  if (kind === "windows") {
+    return downloads?.windows_local ?? "/api/lab/worker/download/windows";
+  }
+  return downloads?.linux_local ?? "/api/lab/worker/download/linux";
+}
+
+/** Ticket an eine Download-URL hängen (kein Ticket → URL unverändert). */
+export function withDownloadTicket(path: string, ticket?: string | null): string {
+  if (!ticket) return path;
+  const separator = path.includes("?") ? "&" : "?";
+  return `${path}${separator}ticket=${encodeURIComponent(ticket)}`;
+}

@@ -12,6 +12,7 @@ Stufe nur mit vollständigem Vertragskontext und bestandener Conformal-Abnahme
 from __future__ import annotations
 
 import datetime as dt
+import hashlib
 import json
 from pathlib import Path
 
@@ -143,8 +144,14 @@ def _replay_entry(
         "gate_context": dict(context or CTX),
         "source": source,
     }
+    # Kanonische ID wie ``evidence_entry`` sie bildet (Emit|Station|Fuel|
+    # Kohorte|Vertrag) — der Remote-Import rechnet sie zur Prüfung nach.
+    _key = (
+        f"{stamp}|{station}|e10|{gate_context_key(snap['gate_context'])}|"
+        f"{REPLAY_SETTLEMENT_CONTRACT}"
+    )
     return {
-        "id": f"replay-{day}-{station}",
+        "id": "replay-" + hashlib.sha1(_key.encode("utf-8")).hexdigest()[:16],
         "source": source,
         "settlement_contract": REPLAY_SETTLEMENT_CONTRACT,
         "replay_day": day,

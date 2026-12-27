@@ -7,8 +7,11 @@ import {
   onlineWorkers,
   parseWorkers,
   resolveTargetWorkerId,
+  withDownloadTicket,
+  workerDownloadPath,
   workerStatusLine,
   workerTargetOptions,
+  type WorkerDownloadKind,
 } from "./remoteWorker";
 import { M3Card, M3Chip } from "../../components/ui/index";
 import { clockLabel, countLabel, dateLabel, percentLabel } from "../../utils/format";
@@ -195,6 +198,9 @@ export function LabDiagnosis({
   const [displayPct, setDisplayPct] = useState<number>(0);
   const [workersResponse, setWorkersResponse] = useState<WorkersResponse | null>(null);
   const [targetWorkerId, setTargetWorkerId] = useState("");
+  const [tokenPending, setTokenPending] = useState(false);
+  const [rotateConfirm, setRotateConfirm] = useState(false);
+  const [tokenNote, setTokenNote] = useState<string | null>(null);
   const [replayPending, setReplayPending] = useState<string | null>(null);
   const [replayNote, setReplayNote] = useState<string | null>(null);
   // Pause/Fortsetzen (A21-B5.5): eigener Sperrzustand, damit ein Doppelklick
@@ -388,6 +394,55 @@ export function LabDiagnosis({
     }
   }, []);
 
+  /**
+   * Worker-Downloads mit Ticket öffnen: Die Einrichtungsdatei (und ein lokal
+   * abgelegtes Binary) hängt hinter dem Read-Token des NAS; der Browser-
+   * Klick mintet vorher ein 10-Minuten-Ticket. Schlägt das Minten fehl
+   * (z. B. Hintergrundjobs aus), fällt der Klick ehrlich auf die bloße URL
+   * zurück — der Server antwortet dann mit seinem Fehlerbild.
+   */
+  const openWorkerDownload = useCallback(
+    async (kind: WorkerDownloadKind, downloads?: WorkersResponse["downloads"]) => {
+      const path = workerDownloadPath(kind, downloads);
+      let ticket: string | null = null;
+      try {
+        const minted = await api.post<{ ticket?: string }>(
+          "lab/worker/download-ticket",
+          { kind },
+        );
+        ticket = minted?.ticket ?? null;
+      } catch {
+        ticket = null;
+      }
+      window.location.href = withDownloadTicket(path, ticket);
+    },
+    [],
+  );
+
+  /** Fleet-Token erneuern: bestehende Worker behalten ihr Credential. */
+  const rotateWorkerToken = useCallback(async () => {
+    if (tokenPending) return;
+    setTokenPending(true);
+    setTokenNote(null);
+    try {
+      const res = await api.post<{ token?: string; source?: string }>(
+        "lab/worker/rotate-token",
+        {},
+      );
+      setRotateConfirm(false);
+      setTokenNote(
+        res?.source === "configured"
+          ? "Token steht in der NAS-Konfiguration (TANKAPP_WORKER_TOKEN) — hier wurde nichts geändert. Zum Wechseln dort neu setzen und Dienst neu starten."
+          : "Neues Token gilt ab sofort. Bereits eingerichtete Worker rechnen mit ihrem eigenen Zugang weiter; für neue Rechner die Einrichtungsdatei frisch laden.",
+      );
+    } catch (error: unknown) {
+      const message = error instanceof Error ? error.message : "rotate_failed";
+      setTokenNote(`Token konnte nicht erneuert werden (${message}).`);
+    } finally {
+      setTokenPending(false);
+    }
+  }, [tokenPending]);
+
   const activeJobEntry = useMemo(() => {
     const map = jobs?.jobs;
     if (!map) return null;
@@ -508,6 +563,8 @@ export function LabDiagnosis({
   const replayRunning = replayState === "running" || replayState === "pausing";
   const replayPausing = replayState === "pausing" || (replayState === "running" && pauseRequested);
   const replayPaused = replayState === "paused";
+  // Unterbrochen ist fortsetzbar wie pausiert (Checkpoint auf dem NAS).
+  const replayInterrupted = replayState === "interrupted";
   const replayCursor = text(replayJob?.cursor);
   const replayDone = num(replayJob?.done);
   const replayTotal = num(replayJob?.total);
@@ -645,7 +702,7 @@ export function LabDiagnosis({
               {/* Start nur, wenn nichts läuft und nichts pausiert ist: Ein
                   pausierter Lauf wird fortgesetzt, nicht neu angefangen —
                   sonst begänne die Rechnung wieder bei Tag 1. */}
-              {!replayRunning && !replayPaused && (
+              {!replayRunning && !replayPaused && !replayInterrupted && (
                 <>
                   {connectedWorkers.length > 0 && (
                     <label className="lab-worker-target">
@@ -704,7 +761,7 @@ export function LabDiagnosis({
                       : "Pause"}
                 </button>
               )}
-              {replayPaused && (
+              {(replayPaused || replayInterrupted) && (
                 <button
                   type="button"
                   className="secondary-action lab-replay-primary"
@@ -726,15 +783,73 @@ export function LabDiagnosis({
               ))}
               <p className="muted-line" style={{ margin: "4px 0 0", fontSize: "11px" }}>
                 Rechner einrichten:{" "}
-                <a href={windowsWorkerHref}>Worker für Windows (.exe)</a>
+                <a
+                  href={windowsWorkerHref}
+                  onClick={(event) => {
+                    event.preventDefault();
+                    void openWorkerDownload("windows", workerDownloads);
+                  }}
+                >
+                  Worker für Windows (.exe)
+                </a>
                 {" · "}
-                <a href={linuxWorkerHref}>Worker für Linux</a>
+                <a
+                  href={linuxWorkerHref}
+                  onClick={(event) => {
+                    event.preventDefault();
+                    void openWorkerDownload("linux", workerDownloads);
+                  }}
+                >
+                  Worker für Linux
+                </a>
                 {" · "}
-                <a href="/api/lab/worker/config" download>
+                <a
+                  href="/api/lab/worker/config"
+                  download
+                  onClick={(event) => {
+                    event.preventDefault();
+                    void openWorkerDownload("config", workerDownloads);
+                  }}
+                >
                   Einrichtungsdatei (NAS-URL + Token)
                 </a>{" "}
                 — Programm starten, fertig; kein Repo und kein Python nötig.
                 {jobsEnabled === false && " Die Einrichtungsdatei gibt es erst mit Hintergrundjobs."}
+              </p>
+              <p className="muted-line" style={{ margin: "4px 0 0", fontSize: "11px" }}>
+                {rotateConfirm ? (
+                  <>
+                    Fleet-Token wirklich erneuern? Bereits eingerichtete Worker
+                    behalten ihren eigenen Zugang; neu einzurichtende Rechner
+                    brauchen danach die frische Einrichtungsdatei.{" "}
+                    <button
+                      type="button"
+                      className="secondary-action"
+                      disabled={tokenPending}
+                      onClick={() => void rotateWorkerToken()}
+                    >
+                      {tokenPending ? "Erneuere …" : "Ja, erneuern"}
+                    </button>{" "}
+                    <button
+                      type="button"
+                      className="secondary-action"
+                      disabled={tokenPending}
+                      onClick={() => setRotateConfirm(false)}
+                    >
+                      Abbrechen
+                    </button>
+                  </>
+                ) : (
+                  <button
+                    type="button"
+                    className="secondary-action"
+                    disabled={jobsEnabled !== true || tokenPending}
+                    onClick={() => setRotateConfirm(true)}
+                  >
+                    Worker-Token erneuern
+                  </button>
+                )}{" "}
+                {tokenNote && <span role="status">{tokenNote}</span>}
               </p>
             </div>
             {replayPaused && (

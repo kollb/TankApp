@@ -277,9 +277,26 @@ def test_pause_resume_und_atomarer_import(tmp_path):
     assert done["skipped"] == 1
     assert rj.read_checkpoint(settings) is None
     assert len(load_store(settings)["replay"]["settlements"]) == 1
-    # Zweiter Final-Import ist kein zweiter Abschluss.
+    # Exakt dieselbe Lieferung noch einmal (Antwort verloren gegangen):
+    # idempotent dieselbe Antwort, kein zweiter Abschluss und kein
+    # zweiter Laufbericht.
+    runs_before = len(load_store(settings)["replay"].get("runs") or [])
+    again = rj.import_worker_result(settings, "w1", final)
+    assert again == done
+    assert len(load_store(settings)["replay"]["settlements"]) == 1
+    assert len(load_store(settings)["replay"].get("runs") or []) == runs_before
+    # Eine *andere* Lieferung nach dem Abschluss wird ehrlich abgewiesen.
+    other = {**final, "entries": []}
+    other["result_hash"] = rj.result_hash(
+        other["entries"],
+        other["summary"],
+        None,
+        job_id=res["job_id"],
+        plan_key=res["plan_key"],
+        bundle_digest=other["bundle_hash"],
+    )
     with pytest.raises(ValueError, match="job_already_final"):
-        rj.import_worker_result(settings, "w1", final)
+        rj.import_worker_result(settings, "w1", other)
 
 
 def test_import_lehnt_fremden_plan_und_kaputten_hash_ohne_schreiben_ab(tmp_path):
@@ -298,7 +315,17 @@ def test_import_lehnt_fremden_plan_und_kaputten_hash_ohne_schreiben_ab(tmp_path)
     broken = {**payload, "result_hash": "0" * 64}
     with pytest.raises(ValueError, match="result_hash_mismatch"):
         rj.import_worker_result(settings, "w1", broken)
+    # Kaputte Zeile (Snapshot ohne Pflichtfelder) — mit frisch gerechnetem
+    # Hash, damit die tiefe Prüfung an der Reihe ist.
     broken_entry = {**payload, "entries": [{**entry, "snapshot": {"id": "x"}}]}
+    broken_entry["result_hash"] = rj.result_hash(
+        broken_entry["entries"],
+        broken_entry["summary"],
+        broken_entry["checkpoint"],
+        job_id=res["job_id"],
+        plan_key=res["plan_key"],
+        bundle_digest=broken_entry["bundle_hash"],
+    )
     with pytest.raises(ValueError, match="invalid_entry"):
         rj.import_worker_result(settings, "w1", broken_entry)
     # Nichts davon hat geschrieben — der Lauf steht unverändert auf running.

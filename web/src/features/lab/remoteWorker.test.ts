@@ -3,7 +3,9 @@ import {
   onlineWorkers,
   parseWorkers,
   resolveTargetWorkerId,
+  withDownloadTicket,
   workerCoreCount,
+  workerDownloadPath,
   workerStatusLine,
   workerTargetOptions,
 } from "./remoteWorker";
@@ -57,5 +59,18 @@ describe("externe Replay-Worker (Anzeige- und Auswahl-Logik)", () => {
     expect(parseWorkers(null)).toEqual([]);
     expect(parseWorkers({ jobs: {} })).toEqual([]);
     expect(parseWorkers({ workers: [{ hostname: "x" }, worker(), "kaputt"] })).toHaveLength(1);
+  });
+
+  it("baut Download-Pfade mit Ticket (Read-Token-Gate)", () => {
+    expect(workerDownloadPath("config")).toBe("/api/lab/worker/config");
+    expect(workerDownloadPath("windows")).toBe("/api/lab/worker/download/windows");
+    expect(workerDownloadPath("linux", { linux_local: "/lokal/tankapp" })).toBe("/lokal/tankapp");
+    expect(withDownloadTicket("/api/lab/worker/config", "123.abc")).toBe(
+      "/api/lab/worker/config?ticket=123.abc",
+    );
+    expect(withDownloadTicket("/api/lab/worker/config", null)).toBe(
+      "/api/lab/worker/config",
+    );
+    expect(withDownloadTicket("/x?a=1", "a b")).toBe("/x?a=1&ticket=a%20b");
   });
 });

@@ -33,6 +33,7 @@ import hashlib
 import hmac
 import os
 import secrets
+import tempfile
 import threading
 from pathlib import Path
 from typing import Any
@@ -52,8 +53,16 @@ HEARTBEAT_OFFLINE_SECONDS = 30
 _DEFAULT_REPO = "kollb/TankApp"
 
 _LOCK = threading.Lock()
+_TOKEN_LOCK = threading.Lock()
+_ENGINE_HASH_CACHE: dict[str, tuple[tuple[Any, ...], str]] = {}
 
 _TOKEN_FILENAME = "token"
+# Manuell per Env/Settings gesetzte Token müssen eine Mindestlänge haben —
+# ein kurzes/dummes Secret würde sonst die ganze Worker-API öffnen.
+MIN_CONFIGURED_TOKEN_LENGTH = 16
+# Registry-Hygiene: steinalte Einträge fliegen beim nächsten Heartbeat raus.
+REGISTRY_MAX_WORKERS = 512
+REGISTRY_PRUNE_AFTER_SECONDS = 30 * 24 * 3600
 
 
 def _now(now: dt.datetime | None = None) -> dt.datetime:
@@ -79,32 +88,43 @@ def _parse_stamp(value: Any) -> dt.datetime | None:
 # --- Token --------------------------------------------------------------------
 
 
-def worker_token(settings) -> str:
-    """Das Worker-Token des NAS — Env, Settings oder erzeugte Datei.
+def _check_configured_token(value: str) -> str:
+    if len(value) < MIN_CONFIGURED_TOKEN_LENGTH:
+        raise ValueError("worker_token_too_short")
+    return value
 
-    Reihenfolge: ``TANKAPP_WORKER_TOKEN`` (explizit konfiguriert) →
-    ``Settings.worker_token`` → Datei ``runtime/worker/token`` (einmalig
-    erzeugt, Rechte 0600, ab dann stabil). Ein leerer Rückgabewert kommt
-    nicht vor: Die Worker-Endpunkte sind nie offen — ohne Token gäbe es
-    keinen geschützten Weg, einen Replay an einen fremden Rechner zu geben.
-    """
-    env = os.environ.get("TANKAPP_WORKER_TOKEN", "").strip()
-    if env:
-        return env
-    configured = str(getattr(settings, "worker_token", "") or "").strip()
-    if configured:
-        return configured
-    path = settings.runtime / "worker" / _TOKEN_FILENAME
+
+def _fsync_dir(path: Path) -> None:
     try:
-        value = path.read_text(encoding="utf-8").strip()
-        if value:
-            return value
+        fd = os.open(path, os.O_RDONLY)
+    except OSError:
+        return
+    try:
+        os.fsync(fd)
     except OSError:
         pass
-    value = secrets.token_urlsafe(32)
+    finally:
+        os.close(fd)
+
+
+def _write_token_file(path: Path, value: str) -> None:
+    """Token atomar und von Anfang an mit 0600 schreiben (kein Race-Fenster)."""
     path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_suffix(".tmp")
-    tmp.write_text(value + "\n", encoding="utf-8")
+    handle = tempfile.NamedTemporaryFile(
+        mode="w",
+        encoding="utf-8",
+        dir=path.parent,
+        prefix=".token-",
+        suffix=".tmp",
+        delete=False,
+    )
+    tmp = Path(handle.name)
+    try:
+        handle.write(value + "\n")
+        handle.flush()
+        os.fsync(handle.fileno())
+    finally:
+        handle.close()
     try:
         os.chmod(tmp, 0o600)
     except OSError:
@@ -114,15 +134,91 @@ def worker_token(settings) -> str:
         os.chmod(path, 0o600)
     except OSError:
         pass
-    return value
+    _fsync_dir(path.parent)
 
 
-def is_authorized(settings, authorization: str | None) -> bool:
-    """``Authorization: Bearer <token>`` gegen das Worker-Token (konstant)."""
-    if not authorization:
-        return False
-    expected = worker_token(settings)
-    return hmac.compare_digest(str(authorization), "Bearer " + expected)
+def worker_token(settings) -> str:
+    """Das Fleet-Token des NAS — Env, Settings oder erzeugte Datei.
+
+    Reihenfolge: ``TANKAPP_WORKER_TOKEN`` (explizit konfiguriert) →
+    ``Settings.worker_token`` → Datei ``runtime/worker/token`` (einmalig
+    erzeugt, Rechte 0600, ab dann stabil). Das Fleet-Token dient nur noch
+    der **Einschreibung** (erster Heartbeat): Der NAS stellt jedem Worker
+    danach ein eigenes Credential aus, das an seine `worker_id` gebunden
+    ist — ein geleaktes Fleet-Token kann keine fremde Identität übernehmen.
+    Konfigurierte Token müssen mindestens 16 Zeichen lang sein.
+    """
+    env = os.environ.get("TANKAPP_WORKER_TOKEN", "").strip()
+    if env:
+        return _check_configured_token(env)
+    configured = str(getattr(settings, "worker_token", "") or "").strip()
+    if configured:
+        return _check_configured_token(configured)
+    path = settings.runtime / "worker" / _TOKEN_FILENAME
+    with _TOKEN_LOCK:
+        try:
+            value = path.read_text(encoding="utf-8").strip()
+            if value:
+                return value
+        except OSError:
+            pass
+        value = secrets.token_urlsafe(32)
+        _write_token_file(path, value)
+        return value
+
+
+def bearer_token(authorization: str | None) -> str:
+    """Token aus ``Authorization: Bearer …`` ziehen (Schema egal-groß)."""
+    parts = str(authorization or "").strip().split(None, 1)
+    if len(parts) != 2 or parts[0].lower() != "bearer":
+        return ""
+    return parts[1].strip()
+
+
+def credential_hash(token: str) -> str:
+    """Speicherform eines Worker-Credentials — der NAS hält nie das Klartext."""
+    return hashlib.sha256(str(token or "").encode("utf-8")).hexdigest()
+
+
+def authenticate_bearer(
+    settings, authorization: str | None, worker_id: str | None = None
+) -> tuple[str, str] | None:
+    """Bearer gegen Worker-Credentials oder Fleet-Token prüfen.
+
+    Rückgabe ``("worker", worker_id)`` bei einem gebundenen Credential,
+    ``("fleet", worker_id)`` beim Einschreibe-Token, sonst ``None``. Mit
+    gesetztem ``worker_id`` gilt ein Credential nur für genau diesen Worker.
+    Der Vergleich läuft über Hashes/Bytes, damit Nicht-ASCII im Header
+    kein `TypeError` wird.
+    """
+    token = bearer_token(authorization)
+    if not token:
+        return None
+    digest = credential_hash(token)
+    with _LOCK:
+        workers = _load_registry(settings)
+    for candidate_id, record in workers.items():
+        stored = str(record.get("credential_hash") or "")
+        if stored and hmac.compare_digest(
+            stored.encode("utf-8"), digest.encode("utf-8")
+        ):
+            if worker_id is not None and candidate_id != worker_id:
+                return None
+            return ("worker", candidate_id)
+    try:
+        fleet = worker_token(settings)
+    except ValueError:
+        return None
+    if hmac.compare_digest(token.encode("utf-8"), fleet.encode("utf-8")):
+        return ("fleet", worker_id or "")
+    return None
+
+
+def is_authorized(
+    settings, authorization: str | None, worker_id: str | None = None
+) -> bool:
+    """``Authorization: Bearer <token>`` — Credential oder Fleet-Token."""
+    return authenticate_bearer(settings, authorization, worker_id) is not None
 
 
 def rotate_worker_token(settings) -> str:
@@ -139,16 +235,10 @@ def rotate_worker_token(settings) -> str:
     ):
         return worker_token(settings)
     path = settings.runtime / "worker" / _TOKEN_FILENAME
-    value = secrets.token_urlsafe(32)
-    path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_suffix(".tmp")
-    tmp.write_text(value + "\n", encoding="utf-8")
-    try:
-        os.chmod(tmp, 0o600)
-    except OSError:
-        pass
-    os.replace(tmp, path)
-    return value
+    with _TOKEN_LOCK:
+        value = secrets.token_urlsafe(32)
+        _write_token_file(path, value)
+        return value
 
 
 # --- Versionen ------------------------------------------------------------------
@@ -244,12 +334,19 @@ def download_dir(settings) -> Path:
 
 
 def local_binary(settings, platform: str) -> Path | None:
-    """Lokal abgelegtes Binary — ``windows``/``linux``, sonst ``None``."""
+    """Lokal abgelegtes Binary — ``windows``/``linux``, sonst ``None``.
+
+    Der Pfad wird aufgelöst und muss **innerhalb** des Download-Ordners
+    bleiben — ein Symlink nach draußen wird nicht ausgeliefert.
+    """
     name = {"windows": "tankapp-worker.exe", "linux": "tankapp-worker"}.get(platform)
     if not name:
         return None
-    path = download_dir(settings) / name
-    return path if path.is_file() else None
+    base = download_dir(settings).resolve()
+    path = (base / name).resolve()
+    if not path.is_relative_to(base) or not path.is_file():
+        return None
+    return path
 
 
 # --- Engine-Hash ------------------------------------------------------------------
@@ -277,9 +374,13 @@ def _repo_root() -> Path:
 
 
 def engine_hash(root: Path | None = None) -> str:
-    """SHA-256 (gekürzt) über Engine- und Replay-Quellen — Stand-Identität."""
+    """SHA-256 (gekürzt) über Engine- und Replay-Quellen — Stand-Identität.
+
+    Das Ergebnis wird über einen Fingerabdruck (Pfad, Größe, Änderungszeit)
+    gecacht: Version- und Heartbeat-Endpunkte rufen den Hash häufig auf,
+    Dateien lesen aber nur bei echter Änderung.
+    """
     base = Path(root) if root else _repo_root()
-    digest = hashlib.sha256()
     paths: list[Path] = []
     engine_dir = base / "engine"
     if engine_dir.is_dir():
@@ -288,6 +389,30 @@ def engine_hash(root: Path | None = None) -> str:
         candidate = base / relative
         if candidate.is_file():
             paths.append(candidate)
+    fingerprint_parts: list[tuple[str, int, int, str]] = []
+    for path in paths:
+        try:
+            stat = path.stat()
+            # Kopf+Ende-Schnellprobe: mtime-Auflösung ist auf manchen
+            # Dateisystemen grob — eine gleich große Änderung im selben
+            # Tick darf den Cache nicht blind machen.
+            with open(path, "rb") as handle:
+                head = handle.read(2048)
+                if stat.st_size > 2048:
+                    handle.seek(max(0, stat.st_size - 2048))
+                    tail = handle.read(2048)
+                else:
+                    tail = b""
+            probe = hashlib.sha256(head + b"\0" + tail).hexdigest()[:16]
+            fingerprint_parts.append((str(path), stat.st_size, stat.st_mtime_ns, probe))
+        except OSError:
+            fingerprint_parts.append((str(path), -1, -1, ""))
+    fingerprint = tuple(fingerprint_parts)
+    cache_key = str(base)
+    cached = _ENGINE_HASH_CACHE.get(cache_key)
+    if cached is not None and cached[0] == fingerprint:
+        return cached[1]
+    digest = hashlib.sha256()
     for path in paths:
         try:
             relative = path.relative_to(base).as_posix()
@@ -297,7 +422,9 @@ def engine_hash(root: Path | None = None) -> str:
         digest.update(b"\0")
         digest.update(path.read_bytes())
         digest.update(b"\0")
-    return digest.hexdigest()[:24]
+    value = digest.hexdigest()[:24]
+    _ENGINE_HASH_CACHE[cache_key] = (fingerprint, value)
+    return value
 
 
 # --- Registry ---------------------------------------------------------------------
@@ -380,8 +507,55 @@ def _public_record(record: dict[str, Any], now: dt.datetime) -> dict[str, Any]:
     }
 
 
+def candidate_worker_id(payload: dict[str, Any]) -> str:
+    """Worker-ID, die `register_heartbeat` aus diesem Payload ableiten würde."""
+    worker_id = _clean_text(payload.get("worker_id"), 64)
+    if worker_id:
+        return worker_id
+    hostname = _clean_text(payload.get("hostname"), 80)
+    if not hostname:
+        return ""
+    digest = hashlib.sha256(hostname.encode("utf-8")).hexdigest()[:16]
+    return f"host-{digest}"
+
+
+def worker_has_credential(settings, worker_id: str) -> bool:
+    """Hat dieser Worker bereits ein gebundenes Credential? (nur Hash im NAS)"""
+    with _LOCK:
+        record = _load_registry(settings).get(str(worker_id or ""))
+    return bool(record and record.get("credential_hash"))
+
+
+def _prune_workers(
+    workers: dict[str, dict[str, Any]], now: dt.datetime
+) -> dict[str, dict[str, Any]]:
+    """Steinalte Registry-Einträge verwerfen und die Zahl deckeln."""
+    cutoff = now.timestamp() - REGISTRY_PRUNE_AFTER_SECONDS
+    kept: dict[str, dict[str, Any]] = {}
+    for worker_id, record in workers.items():
+        seen = _parse_stamp(record.get("last_seen_at"))
+        if seen is not None and seen.timestamp() < cutoff:
+            continue
+        kept[worker_id] = record
+    if len(kept) > REGISTRY_MAX_WORKERS:
+
+        def _stamp_of(item: tuple[str, dict[str, Any]]) -> float:
+            seen = _parse_stamp(item[1].get("last_seen_at"))
+            return seen.timestamp() if seen is not None else 0.0
+
+        newest = sorted(kept.items(), key=_stamp_of, reverse=True)[
+            :REGISTRY_MAX_WORKERS
+        ]
+        kept = dict(newest)
+    return kept
+
+
 def register_heartbeat(
-    settings, payload: dict[str, Any], *, now: dt.datetime | None = None
+    settings,
+    payload: dict[str, Any],
+    *,
+    now: dt.datetime | None = None,
+    credential_hash_value: str | None = None,
 ) -> dict[str, Any]:
     """Worker anmelden/aktualisieren; Rückgabe = öffentlicher Registry-Eintrag.
 
@@ -425,7 +599,14 @@ def register_heartbeat(
     }
     with _LOCK:
         workers = _load_registry(settings)
+        existing = workers.get(worker_id) or {}
+        # Credential-Hash bleibt über Heartbeats erhalten; neu gesetzt wird
+        # er nur bei der Einschreibung (Server übergibt den Hash).
+        record["credential_hash"] = (
+            credential_hash_value or existing.get("credential_hash") or None
+        )
         workers[worker_id] = record
+        workers = _prune_workers(workers, stamp)
         _save_registry(settings, workers)
     return _public_record(record, stamp)
 

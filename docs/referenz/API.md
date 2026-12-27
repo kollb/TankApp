@@ -1968,24 +1968,41 @@ Betriebsseite stehen in [WORKER.md](../betrieb/WORKER.md); der Client ist
 `worker/tankapp_worker.py` (als eine `.exe`/ein Binary per PyInstaller).
 
 Alle Worker-Endpunkte verlangen `Authorization: Bearer <token>`
-(`401 unauthorized` sonst; Token aus `TANKAPP_WORKER_TOKEN` oder
-`runtime/worker/token`):
+(`401 unauthorized` sonst) — geprüft **vor** dem Lesen des Bodys. Das
+Fleet-Token (`TANKAPP_WORKER_TOKEN` oder `runtime/worker/token`) gilt nur
+für den ersten Heartbeat (Einschreibung): Er stellt ein an die
+`worker_id` gebundenes Per-Worker-Credential aus (NAS speichert nur den
+Hash; der Klartext kommt einmal als `worker_credential` in der Antwort).
+Poll/Bundle/Fortschritt/Import verlangen dieses Credential; die
+`worker_id` wird daraus abgeleitet, nie aus Payload/Query geglaubt.
+Der Poll stellt außerdem ein Sitzungs-Token (`assignment_token`) aus,
+das Bundle/Fortschritt/Import dieses Versuchs mitsenden müssen
+(`403 assignment_mismatch` sonst). Limits je Endpunkt: Heartbeat 64 KB,
+Fortschritt/Pause-Ack 256 KB, Import 64 MB.
 
 | Endpunkt | Bedeutung |
 |---|---|
-| `POST /api/lab/worker/heartbeat` | Anmeldung: `worker_id`, `hostname`, `os`, `cpu_count`, `status`, `active_job_id`, `worker_version`. Antwort mit `recommended_workers` (`cpu_count − 2`), `pause_requested` und `update` (Version-Check). |
-| `GET /api/lab/worker/poll?worker_id=…` | Atomare Zuweisung: `{"job": {job_id, from_date, to_date, plan_key, …} | null}`. |
-| `GET /api/lab/replay/bundle?job_id=…&worker_id=…` | Snapshot: Rohpreise, Config, Polling-Stand, Checkpoint, `manifest` mit `plan_key`/Engine-/Daten-/Bundle-Hash. |
-| `POST /api/lab/worker/progress` | `done`, `total`, `cursor`, `eta_s`, `log_line` → derselbe Progress-Stand wie lokal; Antwort trägt `pause_requested`. |
-| `POST /api/lab/worker/pause-ack` | Pause-Bestätigung (optional mit Checkpoint) → `paused`. |
-| `POST /api/lab/replay/import` | Ergebnis-Bundle (`status`: `ok`/`paused`/`failed`, `entries`, `summary`, `checkpoint`, `result_hash`): prüft Zuweisung, Plan-Key, Schema- und Ergebnis-Hash, schreibt alles oder nichts. |
+| `POST /api/lab/worker/heartbeat` | Anmeldung: `worker_id`, `hostname`, `os`, `cpu_count`, `status`, `active_job_id`, `worker_version`. Antwort mit `recommended_workers` (`cpu_count − 2`), `pause_requested` und `update` (Version-Check); beim ersten Kontakt mit Fleet-Token einmalig `worker_credential`. Für bereits eingeschriebene Worker ist das Fleet-Token allein `401`. |
+| `GET /api/lab/worker/poll?worker_id=…` | Atomare Zuweisung: `{"job": {job_id, from_date, to_date, plan_key, assignment_token, …} \| null}`. Zu alte/fehlende Worker-Version → `409 worker_version_too_old` (serverseitig). |
+| `GET /api/lab/replay/bundle?job_id=…&worker_id=…&session=…` | Snapshot: Rohpreise, Config, Polling-Stand, Checkpoint, `manifest` (u. a. `polling_hash`) mit `plan_key`/Engine-/Daten-/Bundle-Hash. `worker_id` Pflicht (`400 worker_id_required`), fremder Worker `409 not_assigned`; erster Abruf eines Versuchs fixiert die Soll-Hashes im Job-Zustand, Wiederholungen kommen aus dem gz-Cache. |
+| `POST /api/lab/worker/progress` | `done`, `total`, `cursor`, `eta_s`, `log_line` → derselbe Progress-Stand wie lokal; Antwort trägt `pause_requested`. Nur aus `running`/`pausing` (`409 job_not_running` sonst); Zähler/ETA/Cursor werden plausibilisiert (`400 invalid_progress`), Log-Zeilen einzeilig sanitized. |
+| `POST /api/lab/worker/pause-ack` | Pause-Bestätigung (optional mit Checkpoint) → `paused`; der Checkpoint wird vollständig gegen den Job geprüft, bevor geschrieben wird. |
+| `POST /api/lab/replay/import` | Ergebnis-Bundle (`status`: `ok`/`paused`/`failed`, `entries`, `summary`, `checkpoint`, `result_hash`): eine Transaktion unter Sperre — Zuweisung/Session, Plan-Key, Schema-, Bundle-Bindung gegen die vom NAS ausgestellten Hashes (`400 bundle_hash_mismatch`), Ergebnis-Hash, tiefe Eintrags-/Checkpoint-Prüfung, dann alles oder nichts. Dieselbe Lieferung (gleicher Hash + Session) antwortet idempotent mit der gespeicherten Antwort. `store_locked` → `503` (wiederholbar). |
 | `GET /api/lab/worker/version?version=…` | Soll-Stand: `latest_version`, `min_worker_version`, Download-URLs, Prüfsummen, Engine-Hash. |
 
-Offen (GUI): `GET /api/lab/workers` (Registry ohne Token), `GET
+GUI-Seiten: `GET /api/lab/workers` (Registry), `GET
 /api/lab/worker/download/{windows|linux}` (lokale Datei aus
-`runtime/worker-downloads/`, sonst 302 auf das Release-Asset) und
-`GET /api/lab/worker/config` (Einrichtungsdatei mit Token; nur hinter
-demselben Gate wie der Replay-Knopf: Job-Betrieb an).
+`runtime/worker-downloads/` — gestreamt —, sonst 302 auf das
+Release-Asset) und `GET /api/lab/worker/config` (Einrichtungsdatei mit
+dem Fleet-Token; nur hinter demselben Gate wie der Replay-Knopf:
+Job-Betrieb an). Mit gesetztem `TANKAPP_READ_TOKEN` verlangen alle drei
+zusätzlich das Read-Bearer **oder** ein 10-Minuten-Ticket aus
+`POST /api/lab/worker/download-ticket` (`{"kind": "config"|"windows"|"linux"}`
+→ `{"ticket": …}`, statt `?ticket=…`); ohne Read-Token bleiben sie wie
+bisher offen. `POST /api/lab/worker/rotate-token` (Jobs-Gate, read-gated)
+erneuert das Fleet-Token und meldet `source: "file" | "configured"` —
+bei Env-/Settings-Token heißt das ehrlich: dort ändern und neu starten;
+eingeschriebene Worker-Credentials bleiben gültig.
 
 `POST /api/v1/jobs/{job}/run` — der Startknopf der Job-Karten im System-Tab.
 **Bewusst ohne Passwort**: Er wirkt nur im selben NAS-Webauftritt und nur,

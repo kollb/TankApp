@@ -30,6 +30,28 @@ Version folgt [Semantic Versioning](https://semver.org/lang/de/).
 - **Tests.** Neue Suites für Registry/Auth, das Remote-Protokoll
   (Zuweisung, Bundle, Pause/Resume, Import-Ablehnung), den Worker-Client
   und die HTTP-Oberfläche sowie GUI-Auswahl/-Status.
+- **Review-Härtung (vor Release).** Unabhängiges Review mit dreizehn
+  Blocker-Befunden, umgesetzt: Per-Worker-Credential statt nur
+  Fleet-Token (Einschreibung per erstem Heartbeat, NAS speichert nur
+  Hashes); Sitzungs-Token je Laufversuch gegen Doppel-Schreiber;
+  Auth-Prüfung **vor** Body-Lektüre mit Limits je Endpunkt; NAS fixiert
+  die Soll-Hashes (Bundle/Daten/Config/Polling/Engine) beim ersten
+  Bundle und vergleicht den Import dagegen; Mindestversion
+  serverseitig in Poll **und** Bundle; Import als gesperrte Transaktion
+  mit idempotenter Wiederholung und gespeicherter Antwort,
+  Kalibrierung als nachholbarer Folgeschritt; tiefe Validierung von
+  Einträgen (ID wird nachgerechnet), Checkpoint und Fortschritt vor
+  jedem Schreiben; Zustandsmatrix für alle Worker-Posts; Stale-Pfade
+  ohne Deadlock; `interrupted` ist per „Fortsetzen“ fortsetzbar;
+  Lebendigkeit zählt Fortschritt statt Heartbeat (plus Scheduler-
+  Watchdog); Bundle-Export einmal je Versuch (gz-Cache statt
+  Influx-Neulauf je Retry). Kleinere Punkte: Token-Erzeugung
+  parallel-sicher, Mindestlänge konfigurierter Token, Byte-Vergleiche
+  ohne Nicht-ASCII-Crash, Download-Tickets + Token-Rotation in der GUI,
+  gestreamte Binary-Auslieferung, Client mit Import-Retry (dieselben
+  Bytes), verdeckter Token-Eingabe und sauberem SIGTERM-/Konsolen-Stopp.
+  Ausgenommen bleibt bewusst nur die Härtung der CI-Workflow-Datei
+  selbst (Permissions/Pinning) — sie folgt separat.
 
 ## [0.93.1] – 2026-12-26
 

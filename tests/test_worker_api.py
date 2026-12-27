@@ -138,6 +138,15 @@ def test_heartbeat_und_version_verlangen_das_token(server):
     assert status == 200, payload
     assert payload["recommended_workers"] == 6
     assert payload["update"]["update_available"] is True
+    # Erster Heartbeat mit dem Fleet-Token schreibt ein eigenes Credential
+    # (einmalig in der Antwort) — ab dann genügt das Fleet-Token nicht mehr.
+    assert payload.get("worker_credential")
+    status, payload, _ = request(
+        "POST",
+        "/api/lab/worker/heartbeat",
+        {"worker_id": "w2", "hostname": "Laptop", "cpu_count": 8},
+    )
+    assert status == 401 and payload["error_code"] == "unauthorized"
     status, payload, _ = request(
         "GET", "/api/lab/worker/version?version=0.1.0", auth=False
     )
@@ -176,26 +185,71 @@ def test_remote_lauf_ueber_http_komplett(server, monkeypatch):
     assert payload["execution"] == "remote"
     job_id = payload["job_id"]
 
-    # Poll: fremder/falscher Worker sieht nichts, w1 sieht den Job.
+    # Einschreibung: erster Heartbeat mit Fleet-Token → eigenes Credential.
+    status, payload, _ = request(
+        "POST",
+        "/api/lab/worker/heartbeat",
+        {
+            "worker_id": "w1",
+            "hostname": "Ryzen-PC",
+            "os": "windows",
+            "cpu_count": 16,
+            "worker_version": "0.94.0",
+        },
+    )
+    assert status == 200, payload
+    cred1 = payload["worker_credential"]
+    status, payload, _ = request(
+        "POST",
+        "/api/lab/worker/heartbeat",
+        {
+            "worker_id": "w2",
+            "hostname": "Laptop",
+            "os": "linux",
+            "cpu_count": 8,
+            "worker_version": "0.94.0",
+        },
+    )
+    cred2 = payload["worker_credential"]
+
+    # Poll: ohne Credential gar nicht (Fleet-Token allein reicht nicht),
+    # fremder Worker sieht nichts, w1 bekommt Job + Sitzungs-Token.
     status, payload, _ = request(
         "GET", "/api/lab/worker/poll?worker_id=fremd", auth=False
     )
     assert status == 401
     status, payload, _ = request("GET", "/api/lab/worker/poll?worker_id=w2")
-    assert payload["job"] is None
-    status, payload, _ = request("GET", "/api/lab/worker/poll?worker_id=w1")
-    assert payload["job"]["job_id"] == job_id
-
-    # Bundle nur mit Token und nur für den Zugewiesenen.
+    assert status == 401
     status, payload, _ = request(
-        "GET", f"/api/lab/replay/bundle?job_id={job_id}&worker_id=w2"
+        "GET", "/api/lab/worker/poll?worker_id=w2", raw_token=cred2
+    )
+    assert payload["job"] is None
+    status, payload, _ = request(
+        "GET", "/api/lab/worker/poll?worker_id=w1", raw_token=cred1
+    )
+    assert payload["job"]["job_id"] == job_id
+    session1 = payload["job"]["assignment_token"]
+    assert session1
+
+    # Bundle nur mit Credential, Sitzungs-Token und nur für Zugewiesene.
+    status, payload, _ = request(
+        "GET",
+        f"/api/lab/replay/bundle?job_id={job_id}&worker_id=w2&session={session1}",
+        raw_token=cred2,
     )
     assert status == 409 and payload["error_code"] == "not_assigned"
+    status, payload, _ = request(
+        "GET", f"/api/lab/replay/bundle?job_id={job_id}&worker_id=w1", raw_token=cred1
+    )
+    assert status == 403 and payload["error_code"] == "assignment_mismatch"
     status, bundle, _ = request(
-        "GET", f"/api/lab/replay/bundle?job_id={job_id}&worker_id=w1"
+        "GET",
+        f"/api/lab/replay/bundle?job_id={job_id}&worker_id=w1&session={session1}",
+        raw_token=cred1,
     )
     assert status == 200, bundle
     assert bundle["manifest"]["job_id"] == job_id
+    assert bundle["assignment_token"] == session1
 
     # Fortschritt + Pause über denselben GUI-Knopf wie lokal.
     status, _, _ = request(
@@ -204,10 +258,12 @@ def test_remote_lauf_ueber_http_komplett(server, monkeypatch):
         {
             "worker_id": "w1",
             "job_id": job_id,
+            "assignment_token": session1,
             "done": 1,
             "total": 3,
             "cursor": "2026-07-01",
         },
+        raw_token=cred1,
     )
     assert status == 200
     status, payload, _ = request("POST", "/api/lab/replay/pause", {})
@@ -217,11 +273,13 @@ def test_remote_lauf_ueber_http_komplett(server, monkeypatch):
         "/api/lab/worker/progress",
         {
             "worker_id": "w1",
+            "assignment_token": session1,
             "job_id": job_id,
             "done": 2,
             "total": 3,
             "cursor": "2026-07-02",
         },
+        raw_token=cred1,
     )
     assert payload["pause_requested"] is True
     status, payload, _ = request("GET", "/api/lab/replay/status", auth=False)
@@ -241,6 +299,7 @@ def test_remote_lauf_ueber_http_komplett(server, monkeypatch):
     paused = {
         "worker_id": "w1",
         "job_id": job_id,
+        "assignment_token": session1,
         "plan_key": bundle["manifest"]["plan_key"],
         "bundle_hash": bundle["manifest"]["bundle_hash"],
         "schema_hash": rj.replay_schema_hash(),
@@ -257,16 +316,23 @@ def test_remote_lauf_ueber_http_komplett(server, monkeypatch):
         plan_key=paused["plan_key"],
         bundle_digest=paused["bundle_hash"],
     )
-    status, payload, _ = request("POST", "/api/lab/replay/import", paused)
+    status, payload, _ = request(
+        "POST", "/api/lab/replay/import", paused, raw_token=cred1
+    )
     assert status == 200, payload
     status, payload, _ = request("POST", "/api/lab/replay/resume", {})
     assert status == 202 and payload["status"] == "resumed"
     # Fortsetzen stellt den Lauf neu in die Warteschlange — der Worker holt
-    # ihn sich per Poll (Zuweisung), erst dann darf er wieder liefern.
-    status, payload, _ = request("GET", "/api/lab/worker/poll?worker_id=w1")
+    # ihn sich per Poll (Zuweisung mit frischem Sitzungs-Token), erst dann
+    # darf er wieder liefern.
+    status, payload, _ = request(
+        "GET", "/api/lab/worker/poll?worker_id=w1", raw_token=cred1
+    )
     assert payload["job"]["job_id"] == job_id
+    session2 = payload["job"]["assignment_token"]
+    assert session2 and session2 != session1
 
-    final = {**paused, "status": "ok", "checkpoint": None}
+    final = {**paused, "status": "ok", "checkpoint": None, "assignment_token": session2}
     final["summary"] = {"status": "ok", "days_total": 3, "days_ok": 3, "days_error": 0}
     final["result_hash"] = rj.result_hash(
         final["entries"],
@@ -280,7 +346,9 @@ def test_remote_lauf_ueber_http_komplett(server, monkeypatch):
         "POST", "/api/lab/replay/import", final, raw_token="falsch"
     )
     assert status == 401
-    status, payload, _ = request("POST", "/api/lab/replay/import", final)
+    status, payload, _ = request(
+        "POST", "/api/lab/replay/import", final, raw_token=cred1
+    )
     assert status == 200 and payload["status"] == "success", payload
 
 

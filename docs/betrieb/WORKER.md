@@ -38,11 +38,23 @@ oder Docker nötig wäre. Grundlage:
    (N = Kerne − 2, mindestens 1 — zwei Kerne bleiben für den Menschen vor
    der Maschine).
 
-Token: `TANKAPP_WORKER_TOKEN` auf dem NAS setzen, sonst erzeugt der NAS
-beim ersten Worker-Kontakt einen Schlüssel unter
-`runtime/worker/token` (Dateirechte 0600). Alle Worker-Endpunkte
-verlangen `Authorization: Bearer <token>`; die GUI-Liste und die
-Downloads sind die einzigen offenen Seiten und enthalten kein Geheimnis.
+Token: `TANKAPP_WORKER_TOKEN` auf dem NAS setzen (mindestens 16 Zeichen),
+sonst erzeugt der NAS beim ersten Worker-Kontakt einen Schlüssel unter
+`runtime/worker/token` (Dateirechte 0600, parallel-sicher). Dieses
+Fleet-Token dient nur der **Einschreibung**: Beim ersten Heartbeat stellt
+der NAS dem Worker ein eigenes Credential aus (auf dem NAS nur der
+SHA-256-Hash gespeichert; der Klartext steht einmal in der Heartbeat-
+Antwort und der Worker speichert ihn in seiner Config). Danach verlangen
+Poll, Bundle, Fortschritt und Import das **gebundene** Credential — die
+`worker_id` leitet der NAS daraus ab, eine geleakte Einrichtungsdatei
+allein kann also keine fremde Identität übernehmen. Ist ein `TANKAPP_READ_TOKEN`
+gesetzt, hängen auch die Worker-Liste, die Einrichtungsdatei und lokal
+abgelegte Binaries hinter diesem Schutz (GUI lädt dafür ein kurzlebiges
+10-Minuten-Download-Ticket); die öffentlichen GitHub-Release-Assets
+bleiben offen. Das Fleet-Token erneuert die GUI per „Worker-Token
+erneuern“ (bestehende Worker behalten ihr Credential). Transport ist
+HTTP im Heimnetz — wer den Pfad zum NAS über ein VPN/einen Reverse-Proxy
+mit TLS führt, sollte das nutzen; Token und Updates reisen sonst im Klartext.
 
 ## Starten und Protokoll
 
@@ -51,21 +63,34 @@ Im Labor beim „Historie nachrechnen“ den Rechner wählen: „Lokal auf NAS�
 Lauf in dieselbe Job-Datei wie einen lokalen Lauf; der Worker:
 
 1. pollt (`GET /api/lab/worker/poll`) — die Zuweisung ist atomar, genau
-   ein Worker bekommt einen Lauf;
+   ein Worker bekommt einen Lauf; der NAS prüft dabei serverseitig die
+   Worker-Version und stellt ein Sitzungs-Token aus, das alle weiteren
+   Aufrufe dieses Versuchs vorlegen müssen (eine kopierte Config allein
+   bekommt keinen zweiten Schreiber auf den Lauf);
 2. lädt das Bundle (`GET /api/lab/replay/bundle`): Rohpreis-Zeitreihen
    inkl. Vorlauf, Engine-Konfiguration (`regimes` u. a.), Polling-Stand,
-   ggf. Pause-Checkpoint, dazu Plan-Key und Hashes;
+   ggf. Pause-Checkpoint, dazu Plan-Key und Hashes. Der Export entsteht
+   einmal je Versuch und liegt als gz-Cache auf dem NAS — Wiederholungen
+   (gleicher Versuch) lesen von dort, statt Influx erneut zu befragen;
 3. rechnet in einem temporären Ordner mit der Prozesspool-Parallelität
    `cpu_count - 2` und meldet Fortschritt (`POST /api/lab/worker/progress`)
    in denselben Fortschritts-Stand, den die GUI liest;
 4. lädt das Ergebnis (`POST /api/lab/replay/import`): Evidenz-Zeilen,
    Laufbericht und ggf. Checkpoint.
 
-Der NAS prüft vor jedem Schreiben: Zuweisung (dieser Worker?), `job_id`,
-Plan-Key, Schema-Hash, Engine-Stand und Ergebnis-Hash. Erst dann geht die
-Evidenz über dieselbe idempotente Ablage wie beim lokalen Replay in den
-Ledger; ein ungültiges Bundle wird komplett abgelehnt (kein Teilimport).
-Die Kalibrierung danach bleibt NAS-Arbeit.
+Der NAS fixiert beim ersten Bundle eines Versuchs die Soll-Hashes
+(Bundle, Datensatz, Config, Polling-Stand, Engine) im Job-Zustand und
+prüft den Import gegen **diese** Werte — nicht gegen Angaben des Workers.
+Vor jedem Schreiben validiert er tief: Zuweisung + Sitzungs-Token,
+`job_id`, Plan-Key, Schema-Hash, Bundle-Bindung, Ergebnis-Hash, jede
+Evidenz-Zeile (Vertrag, Fenster, ID wird aus dem Inhalt nachgerechnet),
+Checkpoint-Typen und -Fenster sowie den Laufbericht. Erst dann geht die
+Evidenz als eine Transaktion unter Sperre in dieselbe idempotente Ablage
+wie beim lokalen Replay; ein ungültiges Bundle wird komplett abgelehnt
+(kein Teilimport). Dieselbe Lieferung darf der Worker nach einer
+verlorenen Antwort unverändert wiederholen und bekommt die gespeicherte
+Antwort zurück (kein Doppelabschluss). Die Kalibrierung danach bleibt
+NAS-Arbeit; scheitert sie direkt am Import, holt sie der Scheduler nach.
 
 ## Pause, Fortsetzen, Versionen
 
@@ -75,14 +100,31 @@ zu Ende und liefert Checkpoint + Evidenz als pausierten Import. Auf dem
 NAS steht `paused`; „Fortsetzen“ stellt denselben Lauf erneut in die
 Warteschlange, das Bundle trägt den Checkpoint mit, und der Worker setzt
 ab dem Cursor fort. `Strg+C` am Worker heißt dasselbe (zweites `Strg+C`
-beendet sofort; höchstens der laufende Tag geht dann verloren, der NAS
-verbucht den Lauf nach 120 s ohne Lebenszeichen ehrlich als unterbrochen).
+beendet sofort). `SIGTERM` (Dienst-Stopp) und das Schließen des
+Windows-Konsolenfensters übergeben den Stand ebenfalls noch an den NAS
+und enden dann sauber.
+
+Zählt ein Worker gar nicht mehr (Rechner aus, Prozess weg), verbucht der
+NAS den Lauf nach 120 s ohne **Fortschritt** als `interrupted` — der
+Heartbeat allein hält ihn nicht am Leben, weil er in einem eigenen Thread
+läuft und eine hängende Rechnung sonst verdecken würde; ein Watchdog im
+Scheduler schließt solche Läufe auch ohne GUI-Leser. `interrupted` ist
+keine Sackgasse: „Fortsetzen“ greift den Checkpoint wie bei `paused`
+auf (ohne Checkpoint beginnt der Lauf als frischer Versuch mit neuer
+Identität). Ehrliche Grenze: Der Worker rechnet im temporären Ordner und
+importiert erst am Segment-Ende (Tag-Checkpoint bei Pause oder Laufende).
+Wird er mitten im Segment hart beendet, geht die Rechnung **seit dem
+letzten Import** verloren und wird beim Fortsetzen wiederholt — die
+bereits importierte Evidenz dedupliziert der NAS per Zeilen-ID.
 
 Versionen: Beim Start und per Heartbeat prüft der Worker
-`GET /api/lab/worker/version`. Ist er älter als `min_worker_version`
-(Env `TANKAPP_WORKER_MIN_VERSION`), verweigert der NAS die Vergabe. Die
-feinere Sicherung ist der Engine-Hash im Bundle: Stimmen NAS- und
-Worker-Engine nicht überein, rechnet der Worker nicht, sondern meldet
+`GET /api/lab/worker/version`. Die Untergrenze (`min_worker_version`,
+Env `TANKAPP_WORKER_MIN_VERSION`) erzwingt aber der **NAS**: Poll und
+Bundle verweigern einen zu alten (oder gar nicht gemeldeten) Worker mit
+409 `worker_version_too_old`, statt sich auf dessen Selbstprüfung zu
+verlassen. Die feinere Sicherung ist der Engine-Hash: Der NAS fixiert
+ihn mit den übrigen Soll-Hashes im Job-Zustand, der Worker vergleicht
+ihn mit seiner Engine und rechnet bei Abweichung nicht, sondern meldet
 den Lauf als fehlgeschlagen (mit `--auto-update` lädt er vorher eine
 neuere, prüfsummen-geprüfte Binary und startet neu). Download-Adressen
 und Prüfsummen kommen aus `TANKAPP_WORKER_{DOWNLOAD_URL,REPO,SHA256}_*`
@@ -97,8 +139,11 @@ bzw. den `latest/download`-Release-Assets des Repos.
   `tankapp-worker.json` neben dem Programm.
 - Ein abgebrochener Worker (Rechner aus, Programm zu) unterbricht den
   Lauf nach der Stale-Frist; bereits importierte Segmente (Pause) sind
-  idempotent und werden beim Fortsetzen nicht doppelt gezählt, ein hart
-  beendeter Tag ist verloren und wird nachgerechnet.
+  idempotent und werden beim Fortsetzen nicht doppelt gezählt. Harte
+  Beendigung **innerhalb** eines Segments verliert dessen Rechnung seit
+  dem letzten Import (kein Teil-Import-Zwischenspeicher auf dem Client);
+  sie wird beim Fortsetzen wiederholt. Segment-Teilimporte mit Outbox
+  wären ein Ausbau, sind aber nicht gebaut.
 - Das Binary ist nicht signiert (kein Code-Signing-Zertifikat im Heimnetz
   verfügbar): Die Prüfsumme (`.sha256` neben dem Release-Asset) ist der
   Integritätsanker, Windows SmartScreen kann einmalig nachfragen.

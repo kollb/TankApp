@@ -53,11 +53,15 @@ from __future__ import annotations
 
 import dataclasses
 import datetime as dt
+import gzip
 import json
+import math
+import secrets
 import shutil
 import hashlib
 import multiprocessing as mp
 import os
+import unicodedata
 from concurrent.futures import (
     FIRST_COMPLETED,
     BrokenExecutor,
@@ -1468,7 +1472,19 @@ RUN_BREAKDOWN_FIELDS = (
     "decision_errors",
     "degraded",
 )
-_REPLAY_LOCK = threading.Lock()
+# RLock statt Lock: ``reclaim_orphaned_replay`` läuft auch *innerhalb*
+# gesperrter Abschnitte (Pause/Fortsetzen/Status) und schreibt dabei über
+# ``write_job_state`` denselben Lock — mit einem plain Lock war genau das
+# ein Deadlock (Review B10). Rekursion ist hier ehrlich: derselbe Thread
+# hält die Sperre bereits.
+_REPLAY_LOCK = threading.RLock()
+# Eine Import-Transaktion zu einer Zeit: Evidence-Commit, Checkpoint und
+# Job-Ende sind eine CAS-Einheit (Review B7) — parallele Importe desselben
+# oder zweier Worker dürfen einander nicht mit halben Ständen überholen.
+_IMPORT_LOCK = threading.RLock()
+# Bundle-Aufbau serialisieren (Singleflight): Der Export aus Influx ist der
+# teure Teil; parallele Bundle-Abrufe warten und lesen danach den Cache.
+_BUNDLE_BUILD_LOCK = threading.Lock()
 _REPLAY_ACTIVE = threading.Event()
 # Kooperativer Pause-Wunsch (A21-B5.5). Das Event wirkt im laufenden Thread;
 # der ``pausing``-Stand in ``replay.json`` ist derselbe Wunsch für alle, die
@@ -1872,8 +1888,11 @@ def request_pause(settings) -> dict[str, Any]:
     ``paused`` (war schon angehalten) oder ``not_running`` (nichts zu
     pausieren). ``already=True`` unterscheidet den wiederholten Aufruf.
     """
+    # Aufräumen vor der Sperre (s. ``resume_replay``): Der Stale-Remote-Fall
+    # darf nicht unter gehaltener Sperre in denselben Lock zurücklaufen.
+    reclaim_orphaned_replay(settings)
     with _REPLAY_LOCK:
-        state = reclaim_orphaned_replay(settings)
+        state = _read_job_state(settings)
         current = str(state.get("state") or "idle")
         if current == "pausing":
             return {
@@ -1953,11 +1972,12 @@ def resume_replay(settings, *, wait: bool = False) -> dict[str, Any]:
     berechnet.
     """
     checkpoint = read_checkpoint(settings)
+    # Aufräumen **vor** der Sperre: Ein verwaister Stand (Prozess tot,
+    # Worker weg) fällt sonst unter der Sperre auf — mit RLock wäre das
+    # zwar kein Deadlock mehr, aber die Reihenfolge bleibt die lesbare.
+    reclaim_orphaned_replay(settings)
     with _REPLAY_LOCK:
-        # Ein verwaister ``running``/``pausing``-Stand (Prozess tot) wäre sonst
-        # ein zweiter Schreiber im Job-Zustand; derselbe Aufräumweg wie beim
-        # Lesen des Status.
-        state = reclaim_orphaned_replay(settings)
+        state = _read_job_state(settings)
         if _REPLAY_ACTIVE.is_set():
             return {
                 "status": "running",
@@ -1966,10 +1986,12 @@ def resume_replay(settings, *, wait: bool = False) -> dict[str, Any]:
             }
         if str(state.get("execution") or "") == "remote":
             # Remote-Fortsetzen: kein Thread, nur erneut in die Warteschlange.
-            # Der Checkpoint (falls vorhanden) liegt auf dem NAS und geht mit
-            # dem Bundle an den Worker; ohne Checkpoint (Pause vor dem ersten
-            # Tag) beginnt der Worker das Fenster frisch.
-            if str(state.get("state") or "") != "paused":
+            # ``paused`` **und** ``interrupted`` sind fortsetzbar — der
+            # Status meldet ``resumable`` für beide, und der Checkpoint
+            # (falls vorhanden) geht mit dem Bundle an den Worker. Ohne
+            # Checkpoint (Pause/ Abbruch vor dem ersten Tag) beginnt der
+            # Lauf als frischer Versuch mit neuer Identität.
+            if str(state.get("state") or "") not in ("paused", "interrupted"):
                 return {
                     "status": "running",
                     "job": REPLAY_JOB,
@@ -1981,7 +2003,10 @@ def resume_replay(settings, *, wait: bool = False) -> dict[str, Any]:
                     "job": REPLAY_JOB,
                     "error_code": "job_already_running",
                 }
-            return _queue_remote_job_locked(settings, state, checkpoint)
+            fresh = (
+                checkpoint is None and str(state.get("state") or "") == "interrupted"
+            )
+            return _queue_remote_job_locked(settings, state, checkpoint, fresh=fresh)
         if checkpoint is None:
             return {
                 "status": "nothing_to_resume",
@@ -2108,6 +2133,7 @@ def replay_status(settings) -> dict[str, Any]:
         "worker_hostname": state.get("worker_hostname"),
         "job_id": state.get("job_id"),
         "plan_key": state.get("plan_key"),
+        "calibration_pending": bool(state.get("calibration_pending")),
     }
 
 
@@ -2179,6 +2205,19 @@ def result_hash(
     return hashlib.sha256(_canonical_json(payload)).hexdigest()
 
 
+def _polling_hash(settings) -> str:
+    """Hash über den Polling-Stand (Stationen/Zeitreihen-Katalog des NAS)."""
+    try:
+        raw = Path(settings.polling).read_bytes()
+    except (OSError, TypeError, ValueError):
+        return ""
+    return hashlib.sha256(raw).hexdigest()[:24]
+
+
+def _config_hash(config: Any) -> str:
+    return hashlib.sha256(_canonical_json(config)).hexdigest()[:24]
+
+
 def compute_plan_key(
     settings,
     from_date: str,
@@ -2203,6 +2242,10 @@ def compute_plan_key(
         "fuel": fuel,
         "decision_hours": [float(hour) for hour in decision_hours],
         "engine_hash": engine_hash(),
+        # Der Polling-Plan (welche Stationen wann pollten) gehört zum Plan:
+        # Ändert er sich zwischen Start und Import, rechnet der Worker mit
+        # einem anderen Stations-Universum als der NAS beim Start annahm.
+        "polling_hash": _polling_hash(settings),
         "regimes": _json_safe(list(effective_regimes(settings))),
         "decision_hour": getattr(settings, "decision_hour", 12),
         "price_law_local": getattr(settings, "price_law_local", ""),
@@ -2287,21 +2330,29 @@ def _write_remote_progress(
 
 
 def _remote_job_alive(settings, state: dict[str, Any]) -> bool:
-    """Lebt der Remote-Schreiber noch? Heartbeat ODER frischer Fortschritt."""
-    from .worker_registry import get_worker
+    """Lebt der Remote-Schreiber noch? Entscheidend ist der **Fortschritt**.
 
+    Der Heartbeat läuft in einem eigenen Thread des Workers — ein Worker
+    mit hängender Rechnung meldet sich trotzdem brav als online. Lebendig
+    ist ein zugewiesener Lauf darum nur, wenn der Worker Fortschritt
+    liefert (``last_progress_at`` frisch). Zwei Gnadenfristen bleiben:
+    ein noch nicht zugewiesener Lauf zählt über ``started_at`` (der Worker
+    pollt alle paar Sekunden) und frisch Zugewiesenes über ``assigned_at``
+    (erster Fortschritt kommt nach Bundle + erstem Tag).
+    """
     now = dt.datetime.now(UTC)
-    for worker_id in (state.get("assigned_worker_id"), state.get("target_worker_id")):
-        if not worker_id:
-            continue
-        record = get_worker(settings, str(worker_id), now=now)
-        if record and record.get("online"):
-            return True
-    for key in ("last_progress_at", "assigned_at", "started_at"):
+
+    def fresh(key: str) -> bool:
         stamp = _stamp(state.get(key))
-        if stamp is not None and (now - stamp).total_seconds() <= REMOTE_STALE_SECONDS:
-            return True
-    return False
+        return (
+            stamp is not None and (now - stamp).total_seconds() <= REMOTE_STALE_SECONDS
+        )
+
+    if fresh("last_progress_at"):
+        return True
+    if not state.get("assigned_worker_id"):
+        return fresh("started_at")
+    return fresh("assigned_at")
 
 
 def _interrupt_remote_job(settings, state: dict[str, Any]) -> dict[str, Any]:
@@ -2332,10 +2383,14 @@ def _interrupt_remote_job(settings, state: dict[str, Any]) -> dict[str, Any]:
         error_code="worker_offline",
         error_detail=(
             "Worker nicht mehr erreichbar — der Lauf wurde unterbrochen. "
-            "Er kann neu gestartet werden, sobald ein Worker verbunden ist."
+            "Mit „Fortsetzen“ geht es am gespeicherten Stand weiter, sobald "
+            "ein Worker verbunden ist."
         ),
         runs=runs[-20:],
         pause_requested_at=None,
+        # Die Sitzung des toten Versuchs ist vorbei: Ein neuer Versuch
+        # bekommt beim nächsten Poll ein frisches Zuweisungs-Token.
+        assignment_token=None,
     )
     _write_remote_progress(
         settings,
@@ -2355,6 +2410,46 @@ def _interrupt_remote_job(settings, state: dict[str, Any]) -> dict[str, Any]:
         _PAUSE.clear()
         _REPLAY_ACTIVE.clear()
     return updated
+
+
+def reclaim_stale_remote_jobs(settings) -> dict[str, Any] | None:
+    """Watchdog: hängender Remote-Lauf → ``interrupted`` (Scheduler-Takt).
+
+    Bisher passierte die Unterbrechung nur auf Lesepfaden — hing der
+    Worker, ohne dass jemand den Status las, blieb der Lauf für immer
+    „running“. Der Scheduler ruft das periodisch auf; der GUI-Status liest
+    denselben Weg über :func:`reclaim_orphaned_replay`.
+    """
+    state = _read_job_state(settings)
+    if str(state.get("execution") or "") != "remote":
+        return None
+    if str(state.get("state") or "") not in REPLAY_LIVE_STATES:
+        return None
+    if _remote_job_alive(settings, state):
+        return None
+    return _interrupt_remote_job(settings, state)
+
+
+def run_pending_calibration(settings) -> dict[str, Any] | None:
+    """Nachholen, was ein Import nicht geschafft hat (Scheduler-Takt).
+
+    Schlägt die Kalibrierung direkt nach dem Import fehl, steht sie als
+    ``calibration_pending`` im Job-Zustand — der Import selbst ist längst
+    committed und wird nie wiederholt; nur die Kalibrierung wird es.
+    """
+    state = _read_job_state(settings)
+    if str(state.get("execution") or "") != "remote" or not state.get(
+        "calibration_pending"
+    ):
+        return None
+    try:
+        from .calibration_job import run_calibration
+
+        result = run_calibration(settings, progress=None)
+    except Exception:
+        return {"status": "failed"}
+    write_job_state(settings, calibration_pending=None)
+    return result if isinstance(result, dict) else {"status": "ok"}
 
 
 def start_remote_replay(
@@ -2392,6 +2487,9 @@ def start_remote_replay(
             "target_worker_id": worker["worker_id"],
             "hostname": worker.get("hostname"),
         }
+    # Hängender Remote-Lauf ehrlich schließen, bevor über einen Start
+    # entschieden wird (sonst blockiert ein Geist den Knopf für immer).
+    reclaim_stale_remote_jobs(settings)
     if replay_running(settings):
         from .progress import read_progress
 
@@ -2412,6 +2510,19 @@ def start_remote_replay(
             "total": state.get("total"),
             "paused_at": state.get("paused_at"),
             "error_code": "job_paused",
+        }
+    if str(state.get("state") or "") == "interrupted" and not restart:
+        # Unterbrochen mit Checkpoint heißt „Fortsetzen“ (derselbe Stand
+        # wie pausiert) — ein stiller Neustart würde den Server-Checkpoint
+        # verwerfen und Tage doppelt rechnen.
+        return {
+            "status": "interrupted",
+            "job": REPLAY_JOB,
+            "from_date": from_date,
+            "cursor": state.get("cursor"),
+            "done": state.get("done"),
+            "total": state.get("total"),
+            "error_code": "job_interrupted",
         }
     if not _claim_run():
         return {"status": "running", "job": REPLAY_JOB, "from_date": from_date}
@@ -2446,6 +2557,19 @@ def start_remote_replay(
         assigned_at=None,
         last_progress_at=None,
         fuel="e10",
+        # Neue Lauf-Identität: Hashes der Bundle-Ausstellung, Sitzungs-Token
+        # und Import-Idempotenz des alten Laufs werden verworfen (``None``
+        # löscht den Schlüssel — ``_write_job_state_locked``).
+        assignment_token=None,
+        bundle_hash=None,
+        dataset_hash=None,
+        config_hash=None,
+        polling_hash=None,
+        engine_hash=None,
+        last_import_result_hash=None,
+        last_import_response=None,
+        last_import_session=None,
+        calibration_pending=None,
     )
     _write_remote_progress(
         settings,
@@ -2476,6 +2600,13 @@ def poll_worker_job(settings, worker_id: str) -> dict[str, Any] | None:
     nach einem Retry) können nie beide denselben Lauf „haben“. Erneutem
     Pollen des zugewiesenen Workers wird derselbe Deskriptor zurückgegeben
     (idempotent nach Verbindungsabbruch).
+
+    Mit der Zuweisung stellt der NAS ein Sitzungs-Token aus: Alle weiteren
+    Aufrufe (Bundle, Fortschritt, Import) müssen es vorlegen — eine kopierte
+    Config allein (gleiche ``worker_id``, fremder Prozess) bekommt damit
+    keinen zweiten Schreiber auf denselben Lauf. Die Worker-Version wird
+    **serverseitig** gegen das Mindestmaß geprüft: Ein zu alter Worker
+    bekommt gar keinen Deskriptor, statt dass nur er selbst es merkt.
     """
     worker_id = str(worker_id or "")
     if not worker_id:
@@ -2491,12 +2622,20 @@ def poll_worker_job(settings, worker_id: str) -> dict[str, Any] | None:
         assigned = state.get("assigned_worker_id")
         if assigned and str(assigned) != worker_id:
             return None
+        from .worker_registry import get_worker, version_tuple, worker_version_info
+
+        record = get_worker(settings, worker_id)
+        version = str((record or {}).get("worker_version") or "")
+        minimum = str(worker_version_info(settings).get("min_worker_version") or "")
+        if not version or version_tuple(version) < version_tuple(minimum):
+            raise ValueError("worker_version_too_old")
         if not assigned:
             _write_job_state_locked(
                 settings,
                 assigned_worker_id=worker_id,
                 assignment="assigned",
                 assigned_at=dt.datetime.now(UTC).isoformat(),
+                assignment_token=secrets.token_urlsafe(24),
             )
             state = _read_job_state(settings)
     return {
@@ -2506,6 +2645,7 @@ def poll_worker_job(settings, worker_id: str) -> dict[str, Any] | None:
         "to_date": state.get("to_date"),
         "fuel": state.get("fuel") or "e10",
         "plan_key": state.get("plan_key"),
+        "assignment_token": state.get("assignment_token"),
         "pause_requested": str(state.get("state") or "") == "pausing",
     }
 
@@ -2521,11 +2661,46 @@ def remote_pause_requested(settings, worker_id: str) -> bool:
     return bool(owner) and str(owner) == str(worker_id or "")
 
 
+def _bundle_cache_path(settings, job_id: str, token: str) -> Path:
+    safe = "".join(ch for ch in str(token) if ch.isalnum() or ch in "-_")[:48]
+    return settings.runtime / "worker-bundles" / f"{job_id}-{safe or 'x'}.json.gz"
+
+
+def _load_cached_bundle(settings, job_id: str, token: str) -> dict[str, Any] | None:
+    path = _bundle_cache_path(settings, job_id, token)
+    try:
+        raw = gzip.decompress(path.read_bytes())
+        value = json.loads(raw.decode("utf-8"))
+    except Exception:
+        return None
+    return value if isinstance(value, dict) else None
+
+
+def _store_cached_bundle(
+    settings, job_id: str, token: str, bundle: dict[str, Any]
+) -> None:
+    """Bundle einmal je Versuch auf die Platte — Wiederholung ohne Influx."""
+    path = _bundle_cache_path(settings, job_id, token)
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        tmp = path.with_suffix(".tmp")
+        tmp.write_bytes(
+            gzip.compress(
+                json.dumps(bundle, ensure_ascii=False, default=str).encode("utf-8"),
+                compresslevel=6,
+            )
+        )
+        os.replace(tmp, path)
+    except OSError:
+        pass
+
+
 def build_replay_bundle(
     settings,
     job_id: str,
     *,
     worker_id: str | None = None,
+    session_id: str | None = None,
     dataset=None,
     export_summary: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
@@ -2537,118 +2712,439 @@ def build_replay_bundle(
     ggf. vorhandenen Pause-Checkpoint und die Integritäts-Hashes. Kein
     Schreibzugriff auf den Live-Store — der Worker rechnet in seinem
     temporären Ordner und liefert die Evidenz als Ergebnis zurück.
+
+    **Zugriff:** ``worker_id`` ist Pflicht und muss der zugewiesene (oder
+    noch unzugewiesene Ziel-)Worker sein; liegt ein Sitzungs-Token vor,
+    muss ``session_id`` passen. Der erste Aufbau eines Versuchs persistiert
+    die Hashes (Bundle/Datensatz/Config/Polling/Engine) im Job-Zustand —
+    der Import vergleicht gegen **diese** Werte, nicht gegen das, was der
+    Worker im Ergebnis behauptet (Review B2/B5). Wiederholte Abrufe desselben
+    Versuchs kommen aus dem gz-Cache (ein Export je Versuch, kein
+    Influx-Neulauf je Retry).
     """
     from .config import effective_regimes
     from .worker_registry import engine_hash
 
+    if not worker_id:
+        raise ValueError("worker_id_required")
+    worker_id = str(worker_id)
     state = _read_job_state(settings)
     if str(state.get("execution") or "") != "remote" or not state.get("job_id"):
         raise ValueError("job_not_remote")
     if str(job_id) != str(state.get("job_id")):
         raise ValueError("job_mismatch")
+    if str(state.get("state") or "") not in REPLAY_LIVE_STATES:
+        raise ValueError("job_not_running")
+    # Versions-Untergrenze serverseitig (B6) — vor jeder Bindung, damit ein
+    # zu alter Worker gar nicht erst zugewiesen wird.
+    from .worker_registry import get_worker, version_tuple, worker_version_info
+
+    record = get_worker(settings, worker_id)
+    version = str((record or {}).get("worker_version") or "")
+    minimum = str(worker_version_info(settings).get("min_worker_version") or "")
+    if not version or version_tuple(version) < version_tuple(minimum):
+        raise ValueError("worker_version_too_old")
     assigned = str(state.get("assigned_worker_id") or "")
-    if worker_id is not None and assigned != str(worker_id):
-        raise ValueError("not_assigned")
+    token = str(state.get("assignment_token") or "")
+    # Das Token muss schon vor diesem Abruf existiert haben — prägt dieser
+    # Abruf es erst (Erstkontakt), gibt es keinen Vergleichsmaßstab.
+    had_token = bool(token)
+    if assigned != worker_id:
+        if assigned or str(state.get("target_worker_id") or "") != worker_id:
+            raise ValueError("not_assigned")
+        # Noch unzugewiesen, aber Ziel-Worker: wie ein Poll zuweisen (der
+        # direkte Bundle-Abruf ist der zweite legitime Bindungs-Weg).
+        with _REPLAY_LOCK:
+            current = _read_job_state(settings)
+            if str(current.get("job_id")) != str(job_id):
+                raise ValueError("job_mismatch")
+            if str(current.get("assigned_worker_id") or ""):
+                assigned = str(current.get("assigned_worker_id"))
+                token = str(current.get("assignment_token") or "")
+                if assigned != worker_id:
+                    raise ValueError("not_assigned")
+            else:
+                token = secrets.token_urlsafe(24)
+                _write_job_state_locked(
+                    settings,
+                    assigned_worker_id=worker_id,
+                    assignment="assigned",
+                    assigned_at=dt.datetime.now(UTC).isoformat(),
+                    assignment_token=token,
+                )
+                assigned = worker_id
+            state = current
+    if had_token and token and session_id is not None and str(session_id) != token:
+        raise ValueError("assignment_mismatch")
     from_date = str(state.get("from_date") or REPLAY_FROM_DEFAULT)
     last_day = str(state.get("to_date") or from_date)
     fuel = str(state.get("fuel") or "e10")
-    if dataset is None:
-        dataset, export_summary = load_dataset(settings, from_date, last_day, fuel=fuel)
-    records: list[dict[str, Any]] = []
-    if isinstance(dataset, pd.DataFrame) and not dataset.empty:
-        for row in dataset.to_dict("records"):
-            price = row.get("price")
-            try:
-                price_value = None if price is None or pd.isna(price) else float(price)
-            except (TypeError, ValueError):
-                price_value = None
-            stamp = row.get("timestamp")
-            try:
-                stamp_text = pd.Timestamp(stamp).isoformat()
-            except Exception:
-                stamp_text = str(stamp or "")
-            record: dict[str, Any] = {
-                "timestamp": stamp_text,
-                "station_id": str(row.get("station_id") or ""),
-                "price": price_value,
-            }
-            for key in ("city", "station_name", "fuel", "source", "status"):
-                if row.get(key) is not None:
-                    record[key] = str(row.get(key))
-            records.append(record)
-    records.sort(key=lambda item: (item["timestamp"], item["station_id"]))
-    config = {
-        "decision_hour": getattr(settings, "decision_hour", 12),
-        "price_law_local": getattr(settings, "price_law_local", ""),
-        "law_floor": bool(getattr(settings, "law_floor", True)),
-        "regimes": _json_safe(list(effective_regimes(settings))),
-        "city_subdivs": dict(getattr(settings, "city_subdivs", {}) or {}),
-        "model_days": getattr(settings, "model_days", 120),
-        "model_kind": getattr(settings, "model_kind", "profile_ar2"),
-        "day_pair": bool(getattr(settings, "day_pair", True)),
-        "shared_draws": bool(getattr(settings, "shared_draws", True)),
-        "backtest_cache": bool(getattr(settings, "backtest_cache", True)),
-        "calibration": bool(getattr(settings, "calibration", True)),
-    }
-    polling: Any = None
-    try:
-        import json as _json
+    if dataset is None and token:
+        cached = _load_cached_bundle(settings, str(job_id), token)
+        expected = str(_read_job_state(settings).get("bundle_hash") or "")
+        if (
+            cached is not None
+            and expected
+            and str((cached.get("manifest") or {}).get("bundle_hash") or "") == expected
+        ):
+            return {**cached, "assignment_token": token}
 
-        polling = _json.loads(Path(settings.polling).read_text(encoding="utf-8"))
-        if not isinstance(polling, dict):
+    def _assemble() -> dict[str, Any]:
+        records: list[dict[str, Any]] = []
+        if isinstance(dataset, pd.DataFrame) and not dataset.empty:
+            for row in dataset.to_dict("records"):
+                price = row.get("price")
+                try:
+                    price_value = (
+                        None if price is None or pd.isna(price) else float(price)
+                    )
+                except (TypeError, ValueError):
+                    price_value = None
+                stamp = row.get("timestamp")
+                try:
+                    stamp_text = pd.Timestamp(stamp).isoformat()
+                except Exception:
+                    stamp_text = str(stamp or "")
+                record: dict[str, Any] = {
+                    "timestamp": stamp_text,
+                    "station_id": str(row.get("station_id") or ""),
+                    "price": price_value,
+                }
+                for key in ("city", "station_name", "fuel", "source", "status"):
+                    if row.get(key) is not None:
+                        record[key] = str(row.get(key))
+                records.append(record)
+        records.sort(key=lambda item: (item["timestamp"], item["station_id"]))
+        config = {
+            "decision_hour": getattr(settings, "decision_hour", 12),
+            "price_law_local": getattr(settings, "price_law_local", ""),
+            "law_floor": bool(getattr(settings, "law_floor", True)),
+            "regimes": _json_safe(list(effective_regimes(settings))),
+            "city_subdivs": dict(getattr(settings, "city_subdivs", {}) or {}),
+            "model_days": getattr(settings, "model_days", 120),
+            "model_kind": getattr(settings, "model_kind", "profile_ar2"),
+            "day_pair": bool(getattr(settings, "day_pair", True)),
+            "shared_draws": bool(getattr(settings, "shared_draws", True)),
+            "backtest_cache": bool(getattr(settings, "backtest_cache", True)),
+            "calibration": bool(getattr(settings, "calibration", True)),
+        }
+        polling: Any = None
+        try:
+            polling = json.loads(Path(settings.polling).read_text(encoding="utf-8"))
+            if not isinstance(polling, dict):
+                polling = None
+        except Exception:
             polling = None
-    except Exception:
-        polling = None
-    core = {
-        "schema_version": REMOTE_SCHEMA_VERSION,
-        "job_id": str(state.get("job_id")),
-        "run_id": str(state.get("run_id") or state.get("job_id")),
-        "plan_key": str(state.get("plan_key") or ""),
-        "from_date": from_date,
-        "to_date": last_day,
-        "fuel": fuel,
-        "decision_hours": list(REPLAY_DECISION_HOURS),
-        "engine_hash": engine_hash(),
-        "config": config,
-    }
-    digest = dataset_hash(records)
-    manifest = {
-        **core,
-        "dataset_hash": digest,
-        "bundle_hash": bundle_hash(core, digest),
-        "generated_at": dt.datetime.now(UTC).isoformat(),
-        "export": _json_safe(export_summary or {}),
-    }
-    return {
-        "manifest": manifest,
-        "job": {
-            "job_id": core["job_id"],
+        core = {
+            "schema_version": REMOTE_SCHEMA_VERSION,
+            "job_id": str(state.get("job_id")),
+            "run_id": str(state.get("run_id") or state.get("job_id")),
+            "plan_key": str(state.get("plan_key") or ""),
             "from_date": from_date,
             "to_date": last_day,
             "fuel": fuel,
             "decision_hours": list(REPLAY_DECISION_HOURS),
-        },
-        "config": config,
-        "dataset": {"rows": len(records), "records": records},
-        "polling": polling,
-        "checkpoint": read_checkpoint(settings),
-    }
+            "engine_hash": engine_hash(),
+            # Kanonischer Hash des mitgelieferten Polling-Standes — der
+            # Client prüft sein Top-Level-``polling`` dagegen (Review B5).
+            "polling_hash": (
+                hashlib.sha256(_canonical_json(polling)).hexdigest()[:24]
+                if isinstance(polling, dict)
+                else ""
+            ),
+            "config": config,
+        }
+        digest = dataset_hash(records)
+        manifest = {
+            **core,
+            "dataset_hash": digest,
+            "bundle_hash": bundle_hash(core, digest),
+            "generated_at": dt.datetime.now(UTC).isoformat(),
+            "export": _json_safe(export_summary or {}),
+        }
+        return {
+            "manifest": manifest,
+            "job": {
+                "job_id": core["job_id"],
+                "from_date": from_date,
+                "to_date": last_day,
+                "fuel": fuel,
+                "decision_hours": list(REPLAY_DECISION_HOURS),
+            },
+            "config": config,
+            "dataset": {"rows": len(records), "records": records},
+            "polling": polling,
+            "checkpoint": read_checkpoint(settings),
+        }
+
+    def _persist_hashes(bundle: dict[str, Any]) -> None:
+        """Erste Ausstellung dieses Versuchs: Soll-Hashes im Job-Zustand fixieren.
+
+        Nur wenn der Versuch noch der aktuelle ist (Token unverändert) und
+        noch keine Hashes stehen — der Import vergleicht später gegen diese
+        Werte, nie gegen die Behauptung des Workers.
+        """
+        with _REPLAY_LOCK:
+            current = _read_job_state(settings)
+            if (
+                str(current.get("job_id") or "") == str(job_id)
+                and str(current.get("assignment_token") or "") == token
+                and not current.get("bundle_hash")
+            ):
+                manifest = bundle.get("manifest") or {}
+                _write_job_state_locked(
+                    settings,
+                    bundle_hash=str(manifest.get("bundle_hash") or ""),
+                    dataset_hash=str(manifest.get("dataset_hash") or ""),
+                    config_hash=_config_hash(manifest.get("config")),
+                    polling_hash=str(manifest.get("polling_hash") or ""),
+                    engine_hash=str(manifest.get("engine_hash") or ""),
+                )
+
+    if dataset is None:
+        # Echter Weg: ein Export je Versuch (Singleflight + gz-Cache). Wer
+        # parallel wartete, findet seinen Cache nach dem Sperr-Ende.
+        with _BUNDLE_BUILD_LOCK:
+            current = _read_job_state(settings)
+            expected = str(current.get("bundle_hash") or "")
+            if token and expected:
+                cached = _load_cached_bundle(settings, str(job_id), token)
+                if (
+                    cached is not None
+                    and str((cached.get("manifest") or {}).get("bundle_hash") or "")
+                    == expected
+                ):
+                    return {**cached, "assignment_token": token}
+            dataset, export_summary = load_dataset(
+                settings, from_date, last_day, fuel=fuel
+            )
+            built = _assemble()
+            _persist_hashes(built)
+            if token:
+                _store_cached_bundle(settings, str(job_id), token, built)
+            return {**built, "assignment_token": token}
+    built = _assemble()
+    _persist_hashes(built)
+    return {**built, "assignment_token": token}
 
 
-def _remote_state_for_worker(settings, worker_id: str, job_id: Any) -> dict[str, Any]:
-    """Job-Zustand + Zuweisungsprüfung — gemeinsame Hürde aller Worker-Posts."""
+def _parse_day(value: Any) -> dt.date | None:
+    if not isinstance(value, str) or not value.strip():
+        return None
+    try:
+        return dt.date.fromisoformat(value.strip()[:10])
+    except ValueError:
+        return None
+
+
+def _job_window(state: dict[str, Any]) -> tuple[dt.date | None, dt.date | None]:
+    return _parse_day(state.get("from_date")), _parse_day(state.get("to_date"))
+
+
+def _window_days(state: dict[str, Any]) -> int:
+    start, end = _job_window(state)
+    if start is not None and end is not None and end >= start:
+        return (end - start).days + 1
+    return 0
+
+
+def _strict_json_ok(value: Any) -> bool:
+    """Streng JSON-fähig (kein NaN/Infinity, keine fremden Objekte)."""
+    try:
+        json.dumps(value, ensure_ascii=False, allow_nan=False)
+    except (TypeError, ValueError):
+        return False
+    return True
+
+
+def _clean_log_text(value: Any, limit: int) -> str:
+    """Log-Zeile auf eine Zeile ziehen: Steuerzeichen raus, Länge deckeln.
+
+    Was der Worker als Log meldet, landet in der Logdatei des NAS — eine
+    Zeile mit Zeilenumbrüchen könnte dort fremde „Einträge“ vortäuschen
+    (Log-Injection). Kanonische Form: ein Text, ein Absatz.
+    """
+    text = str(value or "")
+    cleaned = "".join(
+        char if char == "\t" or unicodedata.category(char) != "Cc" else " "
+        for char in text
+    )
+    return " ".join(cleaned.split())[:limit]
+
+
+def _finite_float(value: Any) -> float | None:
+    if isinstance(value, bool) or value is None:
+        return None
+    try:
+        number = float(value)
+    except (TypeError, ValueError):
+        return None
+    return number if math.isfinite(number) else None
+
+
+def _remote_state_for_worker(
+    settings, worker_id: str, job_id: Any, session_id: str | None = None
+) -> dict[str, Any]:
+    """Job-Zustand + Zuweisungsprüfung — gemeinsame Hürde aller Worker-Posts.
+
+    Pflichten: ``job_id`` muss vorhanden sein und passen (kein „irgendein
+    laufender Job“), der Aufrufer muss der zugewiesene Worker sein, und —
+    sobald der NAS ein Sitzungs-Token ausgestellt hat — muss ``session_id``
+    passen (HTTP-Schicht gibt ``""`` durch, wenn keins kam; ``None`` heißt
+    „in-prozess“, nur Tests und interne Aufrufer).
+    """
     state = _read_job_state(settings)
     if str(state.get("execution") or "") != "remote":
         raise ValueError("job_not_remote")
-    if job_id is not None and str(job_id) != str(state.get("job_id")):
+    if not job_id or str(job_id) != str(state.get("job_id") or ""):
         raise ValueError("job_mismatch")
     if str(state.get("assigned_worker_id") or "") != str(worker_id or ""):
         raise ValueError("not_assigned")
+    expected_token = str(state.get("assignment_token") or "")
+    if session_id is not None and expected_token and str(session_id) != expected_token:
+        raise ValueError("assignment_mismatch")
     return state
 
 
+def _validate_checkpoint(checkpoint: Any, state: dict[str, Any]) -> dict[str, Any]:
+    """Checkpoint vollständig typ- und bindungsprüfen — vor jedem Schreiben.
+
+    Der alte Shape-Check (``from_date`` + Liste) ließ ``done="kaputt"`` durch
+    und der Import schrieb erst halb, dann crashte er (Review B8). Jetzt
+    gilt: Typen, Fensterbindung an **diesen** Job, Zähler plausibel, streng
+    JSON. Jede Verletzung → ``invalid_checkpoint``, null Schreibzugriffe.
+    """
+    if not isinstance(checkpoint, dict):
+        raise ValueError("invalid_checkpoint")
+    if not _strict_json_ok(checkpoint):
+        raise ValueError("invalid_checkpoint")
+    start, end = _job_window(state)
+    window = _window_days(state)
+    fuel = str(state.get("fuel") or "e10")
+    if _parse_day(checkpoint.get("from_date")) != start:
+        raise ValueError("invalid_checkpoint")
+    if _parse_day(checkpoint.get("to_date")) != end:
+        raise ValueError("invalid_checkpoint")
+    if str(checkpoint.get("fuel") or "") != fuel:
+        raise ValueError("invalid_checkpoint")
+    processed = checkpoint.get("processed_days")
+    if not isinstance(processed, list) or len(processed) > window + 2:
+        raise ValueError("invalid_checkpoint")
+    seen: set[str] = set()
+    for day in processed:
+        parsed = _parse_day(day)
+        if parsed is None or parsed in seen:
+            raise ValueError("invalid_checkpoint")
+        if start is not None and end is not None and not (start <= parsed <= end):
+            raise ValueError("invalid_checkpoint")
+        seen.add(parsed)
+    done_raw, total_raw = checkpoint.get("done"), checkpoint.get("total")
+    for counter in (done_raw, total_raw):
+        if counter is None:
+            continue
+        if isinstance(counter, bool) or not isinstance(counter, int):
+            raise ValueError("invalid_checkpoint")
+        if counter < 0 or counter > window + 2:
+            raise ValueError("invalid_checkpoint")
+    if (
+        isinstance(done_raw, int)
+        and isinstance(total_raw, int)
+        and done_raw > total_raw
+    ):
+        raise ValueError("invalid_checkpoint")
+    cursor = checkpoint.get("cursor")
+    if cursor is not None:
+        parsed_cursor = _parse_day(cursor)
+        if parsed_cursor is None:
+            raise ValueError("invalid_checkpoint")
+        if (
+            start is not None
+            and end is not None
+            and not (start <= parsed_cursor <= end)
+        ):
+            raise ValueError("invalid_checkpoint")
+    for key in (
+        "actions",
+        "reasons",
+        "declines",
+        "saved",
+        "calibration_notes",
+        "entries_by_mode",
+    ):
+        value = checkpoint.get(key)
+        if value is None:
+            continue
+        if not isinstance(value, dict):
+            raise ValueError("invalid_checkpoint")
+        for item in value.values():
+            if isinstance(item, bool) or not isinstance(item, (int, float)):
+                raise ValueError("invalid_checkpoint")
+            if isinstance(item, float) and not math.isfinite(item):
+                raise ValueError("invalid_checkpoint")
+    for key in (
+        "errors",
+        "skipped_days",
+        "calibrated_errors",
+        "decision_errors",
+        "shadow_rows",
+    ):
+        value = checkpoint.get(key)
+        if value is not None and not isinstance(value, list):
+            raise ValueError("invalid_checkpoint")
+    run_id = checkpoint.get("run_id")
+    if run_id is not None and (not isinstance(run_id, str) or len(run_id) > 64):
+        raise ValueError("invalid_checkpoint")
+    active = checkpoint.get("active_seconds")
+    if active is not None:
+        active_value = _finite_float(active)
+        if active_value is None or active_value < 0:
+            raise ValueError("invalid_checkpoint")
+    return checkpoint
+
+
+def _validate_summary(summary: Any) -> dict[str, Any]:
+    """Laufbericht typprüfen, bevor er in den Job-Zustand geschrieben wird."""
+    if summary is None:
+        return {}
+    if not isinstance(summary, dict) or not _strict_json_ok(summary):
+        raise ValueError("invalid_summary")
+    for key in (
+        "days_total",
+        "days",
+        "days_ok",
+        "days_error",
+        "folds_ok",
+        "folds_failed",
+        "duration_s",
+        "evidence_written",
+        "evidence_skipped",
+    ):
+        value = summary.get(key)
+        if value is None:
+            continue
+        number = _finite_float(value)
+        if number is None or number < 0:
+            raise ValueError("invalid_summary")
+    for key in (
+        "actions",
+        "skip_reasons",
+        "decline_reasons",
+        "decisions_by_hour",
+        "evidence_by_mode",
+        "calibration_by_hour",
+    ):
+        value = summary.get(key)
+        if value is not None and not isinstance(value, dict):
+            raise ValueError("invalid_summary")
+    for key in ("errors", "skipped_days", "gray_zone_shadow"):
+        value = summary.get(key)
+        if value is not None and not isinstance(value, list):
+            raise ValueError("invalid_summary")
+    return summary
+
+
 def apply_worker_progress(
-    settings, worker_id: str, payload: dict[str, Any]
+    settings, worker_id: str, payload: dict[str, Any], session_id: str | None = None
 ) -> dict[str, Any]:
     """Fortschritt des Workers in denselben Job-/Progress-Zustand falten.
 
@@ -2657,97 +3153,150 @@ def apply_worker_progress(
     ``pause_requested``: derselbe kooperative Vertrag wie lokal
     (``running → pausing → paused``), nur über die HTTP-Antwort statt über
     die Statusdatei.
+
+    Vor jedem Schreiben geprüft: Job läuft (``running``/``pausing`` —
+    Fortschritt nach ``paused``/Ende wird ehrlich abgewiesen statt den
+    Endstand zu überschreiben), Zähler/Type konsistent mit dem Fenster,
+    ETA endlich, Log-Zeile einzeilig. Innerhalb von zwei Sekunden bei
+    gleichem Zählerstand wird das Schreiben übersprungen (Schreib-
+    Amplifikation runter; die 120-s-Lebensregel bleibt locker erfüllt).
     """
     from .progress import append_log
 
     if not isinstance(payload, dict):
         raise ValueError("invalid_payload")
-    state = _remote_state_for_worker(settings, worker_id, payload.get("job_id"))
-    now = dt.datetime.now(UTC).isoformat()
+    state = _remote_state_for_worker(
+        settings, worker_id, payload.get("job_id"), session_id
+    )
+    current = str(state.get("state") or "")
+    if current not in REPLAY_LIVE_STATES:
+        raise ValueError("job_not_running")
+    window = _window_days(state)
 
-    def as_int(value: Any) -> int:
+    def as_int(value: Any, *, default: int = 0) -> int:
+        if isinstance(value, bool):
+            raise ValueError("invalid_progress")
         try:
             return max(0, int(value))
         except (TypeError, ValueError):
-            return 0
+            return default
 
     done = as_int(payload.get("done"))
     total = as_int(payload.get("total")) or int(state.get("total") or 0)
+    if window and total > window + 2:
+        raise ValueError("invalid_progress")
+    if total and done > total:
+        raise ValueError("invalid_progress")
+    if not total and window and done > window + 2:
+        raise ValueError("invalid_progress")
     cursor = payload.get("cursor") or payload.get("current_date")
-    label = str(payload.get("label") or "")
-    if not label and cursor:
-        label = f"Tag {done}/{total} · {cursor}" if total else f"Tag · {cursor}"
-    eta = payload.get("eta_s", payload.get("eta"))
-    try:
-        eta_value = float(eta) if eta is not None else None
-    except (TypeError, ValueError):
-        eta_value = None
+    cursor_text = ""
+    if cursor:
+        parsed_cursor = _parse_day(cursor if isinstance(cursor, str) else "")
+        start, end = _job_window(state)
+        if parsed_cursor is None or (
+            start is not None
+            and end is not None
+            and not (start <= parsed_cursor <= end)
+        ):
+            raise ValueError("invalid_progress")
+        cursor_text = parsed_cursor.isoformat()
+    eta_raw = payload.get("eta_s", payload.get("eta"))
+    eta_value = _finite_float(eta_raw) if eta_raw is not None else None
+    if eta_raw is not None and eta_value is None:
+        # NaN/Infinity/garbage wird nicht still zu „kein ETA“ — wer so
+        # liefert, liefert falsch (und schrieb früher den Zustand kaputt).
+        raise ValueError("invalid_progress")
+    if eta_value is not None and not (0 <= eta_value <= 30 * 24 * 3600):
+        raise ValueError("invalid_progress")
+    phase_raw = payload.get("phase")
+    phase = _clean_log_text(phase_raw, 32) if phase_raw else "replay_simulate"
+    label = _clean_log_text(payload.get("label"), 200)
+    if not label and cursor_text:
+        label = (
+            f"Tag {done}/{total} · {cursor_text}" if total else f"Tag · {cursor_text}"
+        )
+    message = _clean_log_text(
+        payload.get("message") or payload.get("log_line") or "", 400
+    )
+    now_dt = dt.datetime.now(UTC)
+    now = now_dt.isoformat()
+    # Schreib-Drossel: keine neue Sekunde, gleicher Stand → nur antworten.
+    last_stamp = _stamp(state.get("last_progress_at"))
+    if (
+        last_stamp is not None
+        and (now_dt - last_stamp).total_seconds() < 2.0
+        and int(state.get("done") or 0) == done
+        and int(state.get("total") or 0) == total
+    ):
+        return {
+            "ok": True,
+            "job_id": state.get("job_id"),
+            "state": current,
+            "pause_requested": current == "pausing",
+            "server_time": now,
+        }
     write_job_state(
         settings,
         done=done,
         total=total or state.get("total"),
-        cursor=str(cursor) if cursor else state.get("cursor"),
+        cursor=cursor_text or state.get("cursor"),
         last_progress_at=now,
     )
     _write_remote_progress(
         settings,
-        state_value=str(state.get("state") or "running"),
-        phase=str(payload.get("phase") or "replay_simulate"),
+        state_value=current,
+        phase=phase or "replay_simulate",
         step=done,
         total=total,
         label=label,
-        message=str(payload.get("message") or payload.get("log_line") or "")[:400],
+        message=message,
         eta_s=eta_value,
         started_at=str(state.get("started_at") or now),
     )
-    log_line = payload.get("log_line")
+    log_line = _clean_log_text(payload.get("log_line"), 300)
     if log_line:
         append_log(
             settings.runtime / "jobs" / f"{REPLAY_JOB}.log",
-            f"{now.replace('+00:00', 'Z')} replay: {str(log_line)[:300]}",
+            f"{now.replace('+00:00', 'Z')} replay: {log_line}",
         )
     return {
         "ok": True,
         "job_id": state.get("job_id"),
-        "state": state.get("state"),
-        "pause_requested": str(state.get("state") or "") == "pausing",
+        "state": current,
+        "pause_requested": current == "pausing",
         "server_time": now,
     }
 
 
-def _valid_checkpoint_shape(value: Any) -> bool:
-    return (
-        isinstance(value, dict)
-        and isinstance(value.get("from_date"), str)
-        and bool(value.get("from_date"))
-        and isinstance(value.get("processed_days"), list)
-    )
-
-
 def worker_pause_ack(
-    settings, worker_id: str, payload: dict[str, Any]
+    settings, worker_id: str, payload: dict[str, Any], session_id: str | None = None
 ) -> dict[str, Any]:
     """Pause-Bestätigung des Workers entgegennehmen (``pausing → paused``).
 
-    Der eingetragene Checkpoint (falls mitgeliefert) landet vor dem
-    Zustandswechsel auf dem NAS — „Fortsetzen“ findet dann exakt den Stand,
-    den der Worker verlassen hat. Ohne Checkpoint (Pause vor dem ersten
-    Tag) ist der Lauf pausiert-unbegonnen und wird beim Fortsetzen frisch
-    zugewiesen.
+    Der eingetragene Checkpoint (falls mitgeliefert) wird **vollständig**
+    gegen diesen Job geprüft und erst dann — zusammen mit dem Zustands-
+    wechsel — geschrieben: „Fortsetzen“ findet exakt den Stand, den der
+    Worker verlassen hat, nie einen halben. Ohne Checkpoint (Pause vor dem
+    ersten Tag) ist der Lauf pausiert-unbegonnen und wird beim Fortsetzen
+    frisch zugewiesen. Ein bereits pausierter Lauf antwortet idempotent,
+    ohne den Checkpoint erneut zu schreiben.
     """
     if not isinstance(payload, dict):
         raise ValueError("invalid_payload")
-    state = _remote_state_for_worker(settings, worker_id, payload.get("job_id"))
+    state = _remote_state_for_worker(
+        settings, worker_id, payload.get("job_id"), session_id
+    )
     checkpoint = payload.get("checkpoint")
     if checkpoint is not None:
-        if not _valid_checkpoint_shape(checkpoint):
-            raise ValueError("invalid_checkpoint")
-        write_checkpoint(settings, checkpoint)
+        _validate_checkpoint(checkpoint, state)
     current = str(state.get("state") or "")
     if current == "paused":
         return {"status": "paused", "already": True, "job_id": state.get("job_id")}
     if current not in REPLAY_LIVE_STATES:
         raise ValueError("job_not_running")
+    if checkpoint is not None:
+        write_checkpoint(settings, checkpoint)
     paused_at = dt.datetime.now(UTC).isoformat()
     cursor = (checkpoint or {}).get("cursor") if isinstance(checkpoint, dict) else None
     write_job_state(
@@ -2777,218 +3326,418 @@ def worker_pause_ack(
     return {"status": "paused", "already": False, "job_id": state.get("job_id")}
 
 
-def _validate_result_entries(entries: Any) -> list[dict[str, Any]]:
-    """Jede Zeile vor dem Import prüfen — ein Fehler verwirft die ganze Lieferung."""
+# Kanonische Felder einer Evidenz-Zeile (``evidence_entry`` plus das von
+# ``run_replay_job`` nachträglich gesetzte ``price_basis``). Alles andere ist
+# kein Feld, das ein ehrlicher Worker je liefert.
+_ENTRY_FIELDS = frozenset(
+    {
+        "id",
+        "source",
+        "settlement_contract",
+        "replay_day",
+        "replay_origin",
+        "fuel",
+        "decided_at",
+        "snapshot_id",
+        "snapshot",
+        "episode_id",
+        "settled_at",
+        "p_emit",
+        "p_realized",
+        "saving_ct",
+        "outcome",
+        "regret_eur",
+        "gate_context",
+        "data_quality",
+        "model_contract",
+        "price_basis",
+    }
+)
+_OUTCOME_VALUES = frozenset({"win", "loss", "tie"})
+
+
+def _validate_result_entries(
+    entries: Any, state: dict[str, Any]
+) -> list[dict[str, Any]]:
+    """Jede Zeile vor dem Import tief prüfen — ein Fehler verwirft die Lieferung.
+
+    Geprüft wird, was ``evidence_entry`` auf dem Worker erzeugt hätte:
+    Vertrag/Source/Kraftstoff, Replay-Tag im Job-Fenster, Snapshot nur mit
+    bekannten Feldern und endlichem ``p_besser`` — und die **ID wird aus
+    Emit-Zeitpunkt, Station, Kraftstoff, Kohorte und Vertrag neu berechnet**
+    und verglichen. Eine Zeile, deren ID nicht zu ihrem Inhalt passt, ist
+    entweder verbastelt oder von einem fremden Vertrag; beides landet nicht
+    im Ledger.
+    """
+    from .feedback import REPLAY_SETTLEMENT_CONTRACT
+    from .gate_context import gate_context_key
+
     if not isinstance(entries, list):
         raise ValueError("invalid_entries")
     if len(entries) > REMOTE_MAX_ENTRIES:
         raise ValueError("invalid_entries")
+    start, end = _job_window(state)
+    fuel = str(state.get("fuel") or "e10")
     for entry in entries:
-        if not isinstance(entry, dict) or not entry.get("id"):
+        if not isinstance(entry, dict) or not _strict_json_ok(entry):
+            raise ValueError("invalid_entry")
+        if not set(entry) <= _ENTRY_FIELDS:
+            raise ValueError("invalid_entry")
+        if entry.get("source") != REPLAY_SOURCE:
+            raise ValueError("invalid_entry")
+        if entry.get("settlement_contract") != REPLAY_SETTLEMENT_CONTRACT:
+            raise ValueError("invalid_entry")
+        if entry.get("fuel") != fuel:
+            raise ValueError("invalid_entry")
+        replay_day = _parse_day(entry.get("replay_day"))
+        if replay_day is None:
+            raise ValueError("invalid_entry")
+        if start is not None and end is not None and not (start <= replay_day <= end):
             raise ValueError("invalid_entry")
         snapshot = entry.get("snapshot")
-        if not isinstance(snapshot, dict) or not snapshot.get("emitted_at"):
+        if (
+            not isinstance(snapshot, dict)
+            or not set(snapshot) <= REPLAY_SNAPSHOT_FIELDS
+        ):
             raise ValueError("invalid_entry")
-        if not snapshot.get("station_id"):
+        emitted_at = snapshot.get("emitted_at")
+        station_id = snapshot.get("station_id")
+        if not isinstance(emitted_at, str) or not emitted_at:
+            raise ValueError("invalid_entry")
+        try:
+            dt.datetime.fromisoformat(emitted_at.replace("Z", "+00:00"))
+        except ValueError:
+            raise ValueError("invalid_entry") from None
+        if not isinstance(station_id, str) or not station_id or len(station_id) > 64:
+            raise ValueError("invalid_entry")
+        if snapshot.get("id") is not None and entry.get("snapshot_id") is not None:
+            if str(snapshot.get("id")) != str(entry.get("snapshot_id")):
+                raise ValueError("invalid_entry")
+        p_besser = snapshot.get("p_besser")
+        if p_besser is not None:
+            probability = _finite_float(p_besser)
+            if probability is None or not (0.0 <= probability <= 1.0):
+                raise ValueError("invalid_entry")
+        outcome = entry.get("outcome")
+        if outcome is not None:
+            if isinstance(outcome, str):
+                if outcome not in _OUTCOME_VALUES:
+                    raise ValueError("invalid_entry")
+            elif isinstance(outcome, dict):
+                marker = outcome.get("outcome", outcome.get("status"))
+                if marker not in _OUTCOME_VALUES:
+                    raise ValueError("invalid_entry")
+            else:
+                raise ValueError("invalid_entry")
+        try:
+            key = (
+                f"{emitted_at}|{station_id}|{fuel}|"
+                f"{gate_context_key(snapshot.get('gate_context'))}|"
+                f"{REPLAY_SETTLEMENT_CONTRACT}"
+            )
+        except Exception:
+            raise ValueError("invalid_entry") from None
+        expected_id = "replay-" + hashlib.sha1(key.encode("utf-8")).hexdigest()[:16]
+        if entry.get("id") != expected_id:
             raise ValueError("invalid_entry")
     return entries
 
 
 def import_worker_result(
-    settings, worker_id: str, payload: dict[str, Any]
+    settings, worker_id: str, payload: dict[str, Any], session_id: str | None = None
 ) -> dict[str, Any]:
     """Ergebnis-Bundle übernehmen: prüft Plan/Hash/Schema, schreibt atomar.
 
-    Reihenfolge ist der Vertrag: **erst validieren, dann schreiben**. Die
-    Evidenz geht über dasselbe ``record_evidence`` (Store-Sperre, idempotente
-    Schlüssel) wie ein lokaler Lauf; bei ``paused`` folgt der Checkpoint,
-    bei ``ok`` Kalibrierung und Laufbericht. Ein teilweiser Import ist
-    ausgeschlossen — schlägt die Prüfung fehl, steht der NAS-Stand
-    unverändert da und der Worker kann erneut liefern.
+    Reihenfolge ist der Vertrag: **erst validieren, dann schreiben** — und
+    das alles als eine Transaktion unter ``_IMPORT_LOCK``:
+
+    1. Identität (Zuweisung + Sitzungs-Token), Plan, Schema.
+    2. Bundle-Bindung gegen die **vom NAS ausgestellten** Hashes
+       (``bundle_hash`` im Job-Zustand) — eine vom Worker erfundene
+       Bundle-Identität zählt nicht, auch mit frisch gerechnetem
+       ``result_hash`` nicht.
+    3. ``result_hash`` über die gelieferten Bytes nachrechnen.
+    4. Idempotenz: derselbe Hash dieser Sitzung → gespeicherte Antwort
+       zurück (der Client darf nach einer verlorenen Antwort gefahrlos
+       exakt dieselbe Lieferung wiederholen).
+    5. Zustandsmatrix: ``paused``/``ok``/``failed`` nur aus einem lebenden
+       Lauf heraus.
+    6. Tiefe Validierung von Einträgen, Checkpoint und Bericht.
+
+    Erst dann wird geschrieben (Evidenz idempotent über ``record_evidence``,
+    Checkpoint, Endzustand, gespeicherte Import-Antwort). Scheitert ein
+    Schreiben halbwegs, bleibt die Spur (``last_import_error``) sichtbar und
+    derselbe Import kann wiederholt werden — Evidence-Zeilen deduplizieren
+    per ID, der Endzustand wird nie doppelt verbucht. Die Kalibrierung ist
+    kein Teil der Transaktion: Scheitert sie, merkt sich der Job
+    ``calibration_pending`` und der Scheduler holt sie nach.
     """
     if not isinstance(payload, dict):
         raise ValueError("invalid_payload")
-    state = _remote_state_for_worker(settings, worker_id, payload.get("job_id"))
-    current = str(state.get("state") or "")
-    if current not in (*REPLAY_LIVE_STATES, "paused"):
-        raise ValueError("job_already_final")
-    if str(payload.get("plan_key") or "") != str(state.get("plan_key") or ""):
-        raise ValueError("plan_mismatch")
-    if str(payload.get("schema_hash") or "") != replay_schema_hash():
-        raise ValueError("schema_mismatch")
-    status = str(payload.get("status") or "")
-    if status not in ("ok", "paused", "failed"):
-        raise ValueError("invalid_status")
-    entries = _validate_result_entries(payload.get("entries") or [])
-    checkpoint = payload.get("checkpoint")
-    if status == "paused" and not _valid_checkpoint_shape(checkpoint):
-        raise ValueError("invalid_checkpoint")
-    expected_hash = result_hash(
-        entries,
-        payload.get("summary"),
-        checkpoint,
-        job_id=str(state.get("job_id")),
-        plan_key=str(state.get("plan_key") or ""),
-        bundle_digest=str(payload.get("bundle_hash") or ""),
-    )
-    if str(payload.get("result_hash") or "") != expected_hash:
-        raise ValueError("result_hash_mismatch")
-    summary = payload.get("summary") if isinstance(payload.get("summary"), dict) else {}
-    finished_at = dt.datetime.now(UTC).isoformat()
-    if status == "paused":
-        stored = record_evidence(settings, entries)
-        write_checkpoint(settings, checkpoint)
-        write_job_state(
-            settings,
-            state="paused",
-            paused_at=finished_at,
-            pause_requested_at=None,
-            cursor=checkpoint.get("cursor"),
-            done=checkpoint.get("done"),
-            total=checkpoint.get("total"),
-            last_result={
-                "status": "paused",
+    with _IMPORT_LOCK:
+        state = _remote_state_for_worker(
+            settings, worker_id, payload.get("job_id"), session_id
+        )
+        status = str(payload.get("status") or "")
+        if status not in ("ok", "paused", "failed"):
+            raise ValueError("invalid_status")
+        if str(payload.get("plan_key") or "") != str(state.get("plan_key") or ""):
+            raise ValueError("plan_mismatch")
+        if str(payload.get("schema_hash") or "") != replay_schema_hash():
+            raise ValueError("schema_mismatch")
+        expected_bundle = str(state.get("bundle_hash") or "")
+        claimed_bundle = str(payload.get("bundle_hash") or "")
+        if expected_bundle and claimed_bundle != expected_bundle:
+            raise ValueError("bundle_hash_mismatch")
+        entries_raw = payload.get("entries") or []
+        if not isinstance(entries_raw, list) or len(entries_raw) > REMOTE_MAX_ENTRIES:
+            raise ValueError("invalid_entries")
+        checkpoint_raw = payload.get("checkpoint")
+        expected_hash = result_hash(
+            entries_raw,
+            payload.get("summary"),
+            checkpoint_raw,
+            job_id=str(state.get("job_id")),
+            plan_key=str(state.get("plan_key") or ""),
+            bundle_digest=claimed_bundle or expected_bundle,
+        )
+        if str(payload.get("result_hash") or "") != expected_hash:
+            raise ValueError("result_hash_mismatch")
+        # Idempotente Wiederholung (Antwort verloren): dieselbe Lieferung,
+        # dieselbe Antwort — kein zweiter Abschluss, kein zweiter Bericht.
+        if str(state.get("last_import_result_hash") or "") == expected_hash and (
+            session_id is None
+            or str(state.get("last_import_session") or "") in ("", str(session_id))
+        ):
+            stored_response = state.get("last_import_response")
+            if isinstance(stored_response, dict):
+                return dict(stored_response)
+        if str(state.get("state") or "") not in REPLAY_LIVE_STATES:
+            raise ValueError("job_already_final")
+        entries = _validate_result_entries(entries_raw, state)
+        summary = _validate_summary(payload.get("summary"))
+        checkpoint = (
+            _validate_checkpoint(checkpoint_raw, state) if status == "paused" else None
+        )
+        finished_at = dt.datetime.now(UTC).isoformat()
+        try:
+            if status == "paused":
+                stored = record_evidence(settings, entries)
+                write_checkpoint(settings, checkpoint)
+                response = {
+                    "ok": True,
+                    "status": "paused",
+                    "job_id": state.get("job_id"),
+                    "written": stored["written"],
+                    "skipped": stored["skipped"],
+                }
+                write_job_state(
+                    settings,
+                    state="paused",
+                    paused_at=finished_at,
+                    pause_requested_at=None,
+                    cursor=checkpoint.get("cursor"),
+                    done=checkpoint.get("done"),
+                    total=checkpoint.get("total"),
+                    last_result={
+                        "status": "paused",
+                        "run_id": state.get("job_id"),
+                        "from_date": state.get("from_date"),
+                        "to_date": state.get("to_date"),
+                        "cursor": checkpoint.get("cursor"),
+                        "done": checkpoint.get("done"),
+                        "total": checkpoint.get("total"),
+                        "evidence_written": stored["written"],
+                        "evidence_skipped": stored["skipped"],
+                    },
+                    last_import_result_hash=expected_hash,
+                    last_import_session=str(session_id or ""),
+                    last_import_response=response,
+                )
+                _write_remote_progress(
+                    settings,
+                    state_value="paused",
+                    phase="replay_simulate",
+                    step=int(checkpoint.get("done") or 0),
+                    total=int(checkpoint.get("total") or 0),
+                    label=str(checkpoint.get("cursor") or ""),
+                    message="Pausiert — Stand auf dem NAS gespeichert",
+                    started_at=str(state.get("started_at") or finished_at),
+                )
+                _release_run(settings, "paused")
+                return response
+            # ``ok``/``failed``: Laufbericht wie beim lokalen Ende, danach
+            # Kalibrierung (als nachholbarer Folgeschritt, s. o.).
+            run_entry: dict[str, Any] = {
                 "run_id": state.get("job_id"),
-                "from_date": state.get("from_date"),
-                "to_date": state.get("to_date"),
-                "cursor": checkpoint.get("cursor"),
-                "done": checkpoint.get("done"),
-                "total": checkpoint.get("total"),
+                "started_at": state.get("started_at"),
+                "finished_at": finished_at,
+                "from_date": summary.get("from_date") or state.get("from_date"),
+                "to_date": summary.get("to_date") or state.get("to_date"),
+                "fuel": summary.get("fuel") or state.get("fuel") or "e10",
+                "status": status,
+                "execution": "remote",
+                "worker_hostname": state.get("worker_hostname"),
+                "days_total": summary.get("days_total") or summary.get("days"),
+                "days_ok": summary.get("days_ok") or summary.get("folds_ok"),
+                "days_error": summary.get("days_error") or summary.get("folds_failed"),
+                "actions": summary.get("actions") or {},
+                "skip_reasons": summary.get("skip_reasons") or {},
+                "decline_reasons": summary.get("decline_reasons") or {},
+                "errors": (summary.get("errors") or [])[:20],
+                "duration_s": summary.get("duration_s"),
+            }
+            for key in RUN_BREAKDOWN_FIELDS:
+                if summary.get(key) is not None:
+                    run_entry[key] = summary.get(key)
+            stored = record_evidence(settings, entries, run=run_entry)
+            clear_checkpoint(settings)
+            calibration = None
+            calibration_pending = False
+            if status == "ok":
+                try:
+                    from .calibration_job import run_calibration
+
+                    calibration = run_calibration(settings, progress=None)
+                except Exception:
+                    calibration = {"status": "failed"}
+                    calibration_pending = True
+            gate: dict[str, Any] = {}
+            try:
+                from .feedback import load_store
+
+                gate = replay_gate_summary(load_store(settings))
+            except Exception as exc:
+                gate = {"error": f"{type(exc).__name__}: {exc}"}
+            if status == "failed":
+                final_state = "failed"
+            elif run_entry.get("days_error") or run_entry.get("degraded"):
+                final_state = "partial"
+            else:
+                final_state = "success"
+            runs = [
+                *list(state.get("runs") or []),
+                {**run_entry, "status": final_state},
+            ]
+            result_data = {
+                **run_entry,
+                "status": final_state,
+                "evidence": stored,
                 "evidence_written": stored["written"],
                 "evidence_skipped": stored["skipped"],
-            },
-        )
-        _write_remote_progress(
-            settings,
-            state_value="paused",
-            phase="replay_simulate",
-            step=int(checkpoint.get("done") or 0),
-            total=int(checkpoint.get("total") or 0),
-            label=str(checkpoint.get("cursor") or ""),
-            message="Pausiert — Stand auf dem NAS gespeichert",
-            started_at=str(state.get("started_at") or finished_at),
-        )
-        _release_run(settings, "paused")
-        return {
-            "ok": True,
-            "status": "paused",
-            "job_id": state.get("job_id"),
-            "written": stored["written"],
-            "skipped": stored["skipped"],
-        }
-    # ``ok``/``failed``: Laufbericht wie beim lokalen Ende, danach Kalibrierung.
-    run_entry: dict[str, Any] = {
-        "run_id": state.get("job_id"),
-        "started_at": state.get("started_at"),
-        "finished_at": finished_at,
-        "from_date": summary.get("from_date") or state.get("from_date"),
-        "to_date": summary.get("to_date") or state.get("to_date"),
-        "fuel": summary.get("fuel") or state.get("fuel") or "e10",
-        "status": status,
-        "execution": "remote",
-        "worker_hostname": state.get("worker_hostname"),
-        "days_total": summary.get("days_total") or summary.get("days"),
-        "days_ok": summary.get("days_ok") or summary.get("folds_ok"),
-        "days_error": summary.get("days_error") or summary.get("folds_failed"),
-        "actions": summary.get("actions") or {},
-        "skip_reasons": summary.get("skip_reasons") or {},
-        "decline_reasons": summary.get("decline_reasons") or {},
-        "errors": (summary.get("errors") or [])[:20],
-        "duration_s": summary.get("duration_s"),
-    }
-    for key in RUN_BREAKDOWN_FIELDS:
-        if summary.get(key) is not None:
-            run_entry[key] = summary.get(key)
-    stored = record_evidence(settings, entries, run=run_entry)
-    clear_checkpoint(settings)
-    calibration = None
-    if status == "ok":
-        try:
-            from .calibration_job import run_calibration
-
-            calibration = run_calibration(settings, progress=None)
-        except Exception:
-            calibration = {"status": "failed"}
-    gate: dict[str, Any] = {}
-    try:
-        from .feedback import load_store
-
-        gate = replay_gate_summary(load_store(settings))
-    except Exception as exc:
-        gate = {"error": f"{type(exc).__name__}: {exc}"}
-    if status == "failed":
-        final_state = "failed"
-    elif run_entry.get("days_error") or run_entry.get("degraded"):
-        final_state = "partial"
-    else:
-        final_state = "success"
-    runs = [*list(state.get("runs") or []), {**run_entry, "status": final_state}]
-    result_data = {
-        **run_entry,
-        "status": final_state,
-        "evidence": stored,
-        "evidence_written": stored["written"],
-        "evidence_skipped": stored["skipped"],
-        "calibration": calibration,
-        "gate": gate,
-    }
-    write_job_state(
-        settings,
-        state=final_state,
-        finished_at=finished_at,
-        error_code="remote_failed" if status == "failed" else None,
-        error_detail=str(summary.get("detail") or "")[:400] or None,
-        last_result=result_data,
-        runs=runs[-20:],
-        paused_at=None,
-        pause_requested_at=None,
-        assignment="done",
-        done=run_entry.get("days_total") or state.get("total"),
-        total=run_entry.get("days_total") or state.get("total"),
-        cursor=run_entry.get("to_date") or state.get("cursor"),
-    )
-    _write_remote_progress(
-        settings,
-        state_value=final_state,
-        phase="done",
-        step=int(run_entry.get("days_total") or 0),
-        total=int(run_entry.get("days_total") or 0),
-        message=f"{stored['written']} Replay-Zeilen geschrieben (Worker)",
-        done=True,
-        started_at=str(state.get("started_at") or finished_at),
-    )
-    _release_run(settings, final_state)
-    return {
-        "ok": True,
-        "status": final_state,
-        "job_id": state.get("job_id"),
-        "written": stored["written"],
-        "skipped": stored["skipped"],
-        "calibration": calibration,
-    }
+                "calibration": calibration,
+                "gate": gate,
+            }
+            response = {
+                "ok": True,
+                "status": final_state,
+                "job_id": state.get("job_id"),
+                "written": stored["written"],
+                "skipped": stored["skipped"],
+                "calibration": calibration,
+            }
+            write_job_state(
+                settings,
+                state=final_state,
+                finished_at=finished_at,
+                error_code="remote_failed" if status == "failed" else None,
+                error_detail=str(summary.get("detail") or "")[:400] or None,
+                last_result=result_data,
+                runs=runs[-20:],
+                paused_at=None,
+                pause_requested_at=None,
+                assignment="done",
+                done=run_entry.get("days_total") or state.get("total"),
+                total=run_entry.get("days_total") or state.get("total"),
+                cursor=run_entry.get("to_date") or state.get("cursor"),
+                calibration_pending=True if calibration_pending else None,
+                last_import_result_hash=expected_hash,
+                last_import_session=str(session_id or ""),
+                last_import_response=response,
+            )
+            _write_remote_progress(
+                settings,
+                state_value=final_state,
+                phase="done",
+                step=int(run_entry.get("days_total") or 0),
+                total=int(run_entry.get("days_total") or 0),
+                message=f"{stored['written']} Replay-Zeilen geschrieben (Worker)",
+                done=True,
+                started_at=str(state.get("started_at") or finished_at),
+            )
+            _release_run(settings, final_state)
+            return response
+        except Exception as exc:
+            # Halb geschriebene Transaktion sichtbar machen, nie still
+            # klemmen: Der Lauf bleibt lebendig (gleicher Import ist
+            # wiederholbar, Evidence dedupliziert), die Spur sagt warum.
+            try:
+                write_job_state(
+                    settings,
+                    last_import_error=f"{type(exc).__name__}: {exc}"[:300],
+                )
+            except Exception:
+                pass
+            raise
 
 
 def _queue_remote_job_locked(
-    settings, state: dict[str, Any], checkpoint: dict[str, Any] | None
+    settings,
+    state: dict[str, Any],
+    checkpoint: dict[str, Any] | None,
+    *,
+    fresh: bool = False,
 ) -> dict[str, Any]:
-    """Pausierten Remote-Lauf erneut in die Warteschlange stellen (Lock gehalten)."""
+    """Remote-Lauf erneut in die Warteschlange stellen (Lock gehalten).
+
+    ``fresh=True`` (unterbrochen **ohne** Checkpoint): neuer ``job_id`` und
+    neuer Plan-Key — der alte Versuch ist Geschichte, seine Hashes und
+    Import-Idempotenz dürfen nicht in den neuen Lauf ragen. Mit Checkpoint
+    bleibt die Identität (derselbe Lauf, gleicher Plan, neuer Versuch:
+    Sitzungs-Token und ausgestellte Hashes werden verwerfen, das Bundle
+    wird mit dem Checkpoint neu aufgebaut).
+    """
     resumed_at = dt.datetime.now(UTC).isoformat()
-    updated = _write_job_state_locked(
-        settings,
-        state="running",
-        assignment="queued",
-        assigned_worker_id=None,
-        assigned_at=None,
-        resumed_at=resumed_at,
-        paused_at=None,
-        pause_requested_at=None,
-        finished_at=None,
-        error_code=None,
-        error_detail=None,
-        cursor=(checkpoint or {}).get("cursor", state.get("cursor")),
-        done=(checkpoint or {}).get("done", state.get("done")),
-        total=(checkpoint or {}).get("total", state.get("total")),
-    )
+    fields: dict[str, Any] = {
+        "state": "running",
+        "assignment": "queued",
+        "assigned_worker_id": None,
+        "assigned_at": None,
+        "assignment_token": None,
+        "resumed_at": resumed_at,
+        "paused_at": None,
+        "pause_requested_at": None,
+        "finished_at": None,
+        "error_code": None,
+        "error_detail": None,
+        "bundle_hash": None,
+        "dataset_hash": None,
+        "config_hash": None,
+        "polling_hash": None,
+        "engine_hash": None,
+        "last_import_result_hash": None,
+        "last_import_response": None,
+        "last_import_session": None,
+        "last_progress_at": None,
+        "cursor": (checkpoint or {}).get("cursor", state.get("cursor")),
+        "done": (checkpoint or {}).get("done", state.get("done")),
+        "total": (checkpoint or {}).get("total", state.get("total")),
+    }
+    if fresh:
+        job_id = uuid.uuid4().hex[:16]
+        from_date = str(state.get("from_date") or REPLAY_FROM_DEFAULT)
+        last_day = str(state.get("to_date") or from_date)
+        fuel = str(state.get("fuel") or "e10")
+        fields.update(
+            job_id=job_id,
+            run_id=job_id,
+            plan_key=compute_plan_key(settings, from_date, last_day, fuel),
+            cursor=None,
+            done=0,
+            total=None,
+        )
+        clear_checkpoint(settings)
+    updated = _write_job_state_locked(settings, **fields)
     return {
         "status": "resumed",
         "job": REPLAY_JOB,

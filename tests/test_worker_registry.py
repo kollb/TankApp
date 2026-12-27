@@ -32,10 +32,10 @@ def _heartbeat(worker_id="w1", **extra):
 
 
 def test_token_aus_env_schlaegt_datei(tmp_path, monkeypatch):
-    monkeypatch.setenv("TANKAPP_WORKER_TOKEN", "env-token")
+    monkeypatch.setenv("TANKAPP_WORKER_TOKEN", "env-token-1234567890")
     settings = b5._settings(tmp_path)
-    assert wr.worker_token(settings) == "env-token"
-    assert wr.is_authorized(settings, "Bearer env-token")
+    assert wr.worker_token(settings) == "env-token-1234567890"
+    assert wr.is_authorized(settings, "Bearer env-token-1234567890")
     assert not wr.is_authorized(settings, "Bearer falsch")
     assert not wr.is_authorized(settings, None)
     assert not wr.is_authorized(settings, "")

@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import argparse
 import dataclasses
+import getpass
 import hashlib
 import json
 import multiprocessing
@@ -100,6 +101,7 @@ def load_config(
     token: str | None = None,
     interactive: bool = True,
     input_fn: Callable[[str], str] = input,
+    secret_fn: Callable[[str], str] | None = None,
     output: Callable[[str], None] = log,
 ) -> tuple[WorkerConfig, bool]:
     """Config lesen; fehlende Werte interaktiv erfragen (Ersteinrichtung).
@@ -148,7 +150,10 @@ def load_config(
                 .rstrip("/")
             )
         if not config.token:
-            config.token = input_fn("Worker-Token: ").strip()
+            # Token nie ins Terminal echoen (Schulterblick/Logs) — getpass,
+            # wo interaktiv; Rückfrage bleibt für URL/Tests.
+            ask_secret = secret_fn or input_fn
+            config.token = ask_secret("Worker-Token: ").strip()
         created = True
     if created:
         save_config(path, config)
@@ -187,6 +192,11 @@ class HttpClient:
         self.token = token
         self.timeout = timeout
         self._opener = opener or urllib.request.urlopen
+
+    def set_token(self, token: str) -> None:
+        """Eigenes Credential nach der Einschreibung übernehmen."""
+        if token:
+            self.token = token
 
     def request(
         self,
@@ -248,8 +258,13 @@ class HttpClient:
         payload = self.call("GET", f"/api/lab/worker/poll?{query}") or {}
         return payload.get("job") if isinstance(payload, dict) else None
 
-    def bundle(self, job_id: str, worker_id: str) -> dict[str, Any]:
-        query = urllib.parse.urlencode({"job_id": job_id, "worker_id": worker_id})
+    def bundle(
+        self, job_id: str, worker_id: str, session_id: str = ""
+    ) -> dict[str, Any]:
+        params = {"job_id": job_id, "worker_id": worker_id}
+        if session_id:
+            params["session"] = session_id
+        query = urllib.parse.urlencode(params)
         # Der NAS-Export kann dauern (Influx) — großzügiges Timeout.
         return self.call("GET", f"/api/lab/replay/bundle?{query}", timeout=600) or {}
 
@@ -342,18 +357,24 @@ class RemoteProgress:
         pause_event: threading.Event,
         *,
         output: Callable[[str], None] = log,
+        assignment_token: str = "",
     ) -> None:
         self.client = client
         self.config = config
         self.job_id = job_id
         self.pause_event = pause_event
         self.output = output
+        self.assignment_token = assignment_token
         self.done = 0
         self.total = 0
         self.cursor: str | None = None
         self.phase_key = "replay_simulate"
         self.started = time.monotonic()
         self._last_post = 0.0
+        # NAS hat den Lauf terminal abgewiesen (401/403/409) — weiter
+        # rechnen und importieren wäre gegen eine Wand; ``run_job`` bricht
+        # danach ohne Import ab und meldet den Abbruch ehrlich.
+        self.aborted = False
 
     def _eta(self) -> float | None:
         if not self.total or not self.done or self.done >= self.total:
@@ -362,6 +383,8 @@ class RemoteProgress:
         return round(per_day * (self.total - self.done), 1)
 
     def _post(self, *, force: bool = False, log_line: str = "") -> None:
+        if self.aborted:
+            return
         now = time.monotonic()
         if not force and now - self._last_post < 2.0:
             return
@@ -371,6 +394,7 @@ class RemoteProgress:
                 {
                     "worker_id": self.config.worker_id,
                     "job_id": self.job_id,
+                    "assignment_token": self.assignment_token,
                     "done": self.done,
                     "total": self.total,
                     "cursor": self.cursor,
@@ -380,7 +404,20 @@ class RemoteProgress:
                     "log_line": log_line,
                 }
             )
-        except (WorkerUnavailable, WorkerApiError) as exc:
+        except WorkerApiError as exc:
+            if exc.status in (401, 403, 409):
+                # Terminal: Der NAS kennt diesen Lauf für uns nicht mehr
+                # (abgelaufen/anderweitig beendet). Nicht weiterrechnen —
+                # der Import danach wäre ohnehin abgelehnt worden.
+                self.aborted = True
+                self.output(
+                    f"[Abbruch] NAS hat den Lauf beendet ({exc}) — "
+                    "Rechnung wird verworfen, kein Import."
+                )
+                return
+            self.output(f"[Hinweis] Fortschritt nicht gemeldet: {exc}")
+            return
+        except WorkerUnavailable as exc:
             self.output(f"[Hinweis] Fortschritt nicht gemeldet: {exc}")
             return
         if isinstance(answer, dict) and answer.get("pause_requested"):
@@ -444,6 +481,7 @@ class HeartbeatThread(threading.Thread):
         *,
         job_ref: dict[str, Any] | None = None,
         output: Callable[[str], None] = log,
+        on_credential: Callable[[str], None] | None = None,
     ) -> None:
         super().__init__(name="tankapp-worker-heartbeat", daemon=True)
         self.client = client
@@ -451,8 +489,14 @@ class HeartbeatThread(threading.Thread):
         self.pause_event = pause_event
         self.job_ref = job_ref if job_ref is not None else {}
         self.output = output
+        self.on_credential = on_credential
         self.stop_event = threading.Event()
         self._was_down = False
+        # NAS sagt: Version zu alt. Läuft ein Job, wird er zu Ende
+        # gerechnet (Abbruch wäre schlimmer) — die Hauptschleife beendet
+        # danach den Prozess, damit die neue Version geladen werden kann.
+        self.too_old = False
+        self._too_old_logged = False
 
     def stop(self) -> None:
         self.stop_event.set()
@@ -468,6 +512,22 @@ class HeartbeatThread(threading.Thread):
         if self._was_down:
             self._was_down = False
             self.output("[Verbunden] NAS wieder erreichbar")
+        if isinstance(answer, dict):
+            credential = answer.get("worker_credential")
+            if credential and self.on_credential is not None:
+                self.on_credential(str(credential))
+            update = answer.get("update") or {}
+            if isinstance(update, dict) and update.get("too_old"):
+                self.too_old = True
+                if not self._too_old_logged:
+                    self._too_old_logged = True
+                    self.output(
+                        f"[Update] Worker-Version {WORKER_VERSION} ist zu alt "
+                        f"(mindestens {update.get('min_worker_version')}) — "
+                        "bitte neue Version aus der TankApp-GUI laden und "
+                        "neu starten. Ein laufender Job wird noch zu Ende "
+                        "gerechnet."
+                    )
         if isinstance(answer, dict) and answer.get("pause_requested"):
             if not self.pause_event.is_set():
                 self.output(
@@ -491,13 +551,27 @@ class HeartbeatThread(threading.Thread):
 # --- Bundle-Prüfung --------------------------------------------------------------------
 
 
-def verify_bundle(bundle: dict[str, Any]) -> None:
+def _canonical_bytes(payload: Any) -> bytes:
+    return json.dumps(
+        payload, sort_keys=True, separators=(",", ":"), ensure_ascii=False, default=str
+    ).encode("utf-8")
+
+
+def verify_bundle(
+    bundle: dict[str, Any], assignment: dict[str, Any] | None = None
+) -> None:
     """Integrität des Bundles nachrechnen — bei Abweichung kein Rechnen.
 
-    Der Hash bindet Manifest-Kern (Fenster, Plan-Key, Engine-Stand, Config)
-    und den Datensatz aneinander. Ein vertauschter oder beschädigter
-    Transport wird hier sichtbar, nicht erst als falsche Evidenz auf dem NAS.
+    Der Hash bindet Manifest-Kern (Fenster, Plan-Key, Engine-Stand, Config,
+    Polling-Stand) und den Datensatz aneinander. Zusätzlich stimmen
+    Top-Level-``job``/``config``/``polling``/``checkpoint`` mit dem Manifest
+    überein und das Manifest mit der Zuweisung, die der Poll gegeben hat —
+    ein vertauschter oder beschädigter Transport (oder ein Bundle für
+    einen anderen Lauf) wird hier sichtbar, nicht erst als falsche
+    Evidenz auf dem NAS.
     """
+    import hashlib as _hashlib
+
     from app.replay_job import bundle_hash, dataset_hash
 
     manifest = bundle.get("manifest") or {}
@@ -517,11 +591,41 @@ def verify_bundle(bundle: dict[str, Any]) -> None:
             "fuel",
             "decision_hours",
             "engine_hash",
+            "polling_hash",
             "config",
         )
     }
     if bundle_hash(core, digest) != manifest.get("bundle_hash"):
         raise ValueError("bundle_hash_mismatch")
+    # Top-Level gegen Manifest: gerechnet wird mit ``job``/``config``/
+    # ``polling`` von oben — sie müssen dieselben sein wie im Hash.
+    job = bundle.get("job") or {}
+    for key in ("job_id", "from_date", "to_date", "fuel"):
+        if str(job.get(key) or "") != str(manifest.get(key) or ""):
+            raise ValueError(f"bundle_job_mismatch:{key}")
+    if _canonical_bytes(bundle.get("config")) != _canonical_bytes(
+        manifest.get("config")
+    ):
+        raise ValueError("bundle_config_mismatch")
+    polling = bundle.get("polling")
+    expected_polling = (
+        _hashlib.sha256(_canonical_bytes(polling)).hexdigest()[:24]
+        if isinstance(polling, dict)
+        else ""
+    )
+    if expected_polling != str(manifest.get("polling_hash") or ""):
+        raise ValueError("bundle_polling_mismatch")
+    checkpoint = bundle.get("checkpoint")
+    if isinstance(checkpoint, dict) and checkpoint:
+        for key in ("from_date", "to_date", "fuel"):
+            value = checkpoint.get(key)
+            if value is not None and str(value) != str(manifest.get(key) or ""):
+                raise ValueError(f"bundle_checkpoint_mismatch:{key}")
+    if assignment:
+        for key in ("job_id", "plan_key", "from_date", "to_date", "fuel"):
+            expected = assignment.get(key)
+            if expected is not None and str(expected) != str(manifest.get(key) or ""):
+                raise ValueError(f"bundle_assignment_mismatch:{key}")
 
 
 def local_engine_hash() -> str:
@@ -535,6 +639,52 @@ def local_engine_hash() -> str:
 
 def _json_safe(payload: Any) -> Any:
     return json.loads(json.dumps(payload, ensure_ascii=False, default=str))
+
+
+class ImportFailed(RuntimeError):
+    """Der Import ist nach allen Versuchen nicht beim NAS angekommen.
+
+    Bewusst **kein** ``_report_failed`` danach: Ob der NAS die Lieferung
+    schon committed hat (Antwort verloren), weiß nur der NAS — ein
+    konkurrierendes „failed“ würde den echten Abschluss bedrohen. Der NAS
+    schließt den Lauf über seine Stale-Regel ehrlich als unterbrochen.
+    """
+
+
+def _import_with_retry(
+    client: HttpClient,
+    payload: dict[str, Any],
+    *,
+    output: Callable[[str], None] = log,
+    attempts: int = 5,
+) -> dict[str, Any]:
+    """Dieselbe Lieferung so lange wiederholen, bis der NAS sie bestätigt.
+
+    Der Import ist serverseitig idempotent (gleicher Hash → gespeicherte
+    Antwort): Ein Retry mit **exakt denselben Bytes** ist immer sicher —
+    auch wenn der erste Versuch committed wurde und nur die Antwort
+    verloren ging. Endgültige Ablehnungen (4xx) werden nicht wiederholt:
+    Sie sind kein transienter Fehler, sondern ein Urteil.
+    """
+    delays = (2.0, 5.0, 10.0, 20.0)
+    last_exc: Exception | None = None
+    for attempt in range(attempts):
+        try:
+            return client.import_result(payload)
+        except WorkerUnavailable as exc:
+            last_exc = exc
+        except WorkerApiError as exc:
+            if exc.status < 500:
+                raise
+            last_exc = exc
+        if attempt < attempts - 1:
+            wait = delays[min(attempt, len(delays) - 1)]
+            output(
+                f"[Warten] Import-Versuch {attempt + 1} gescheitert ({last_exc}) "
+                f"— neuer Versuch in {wait:g} s (gleiche Lieferung)"
+            )
+            time.sleep(wait)
+    raise ImportFailed(f"import_not_delivered: {last_exc}") from last_exc
 
 
 def run_job(
@@ -570,6 +720,9 @@ def run_job(
     job_id = str(assignment.get("job_id") or manifest.get("job_id") or "")
     plan_key = str(manifest.get("plan_key") or assignment.get("plan_key") or "")
     bundle_digest = str(manifest.get("bundle_hash") or "")
+    session_id = str(
+        bundle.get("assignment_token") or assignment.get("assignment_token") or ""
+    )
     from_date = str(job.get("from_date") or manifest.get("from_date") or "")
     to_date = str(job.get("to_date") or manifest.get("to_date") or "")
     fuel = str(job.get("fuel") or manifest.get("fuel") or "e10")
@@ -588,7 +741,14 @@ def run_job(
         )
         dataset["price"] = pd.to_numeric(dataset["price"], errors="coerce")
         dataset = dataset.dropna(subset=["timestamp", "station_id"])
-    progress = RemoteProgress(client, config, job_id, pause_event, output=output)
+    progress = RemoteProgress(
+        client,
+        config,
+        job_id,
+        pause_event,
+        output=output,
+        assignment_token=session_id,
+    )
     with tempfile.TemporaryDirectory(prefix="tankapp-worker-") as tmp:
         root = Path(tmp)
         polling_path = root / "polling.json"
@@ -633,16 +793,28 @@ def run_job(
             n_workers=recommended_workers(),
         )
         entries: list[dict[str, Any]] = []
+        load_error: Exception | None = None
         try:
             store = load_store(settings)
             entries = list((store.get("replay") or {}).get("settlements") or [])
-        except Exception:
-            entries = []
+        except Exception as exc:  # nur ehrlich sein: kein stilles Leeren
+            load_error = exc
         checkpoint = (
             read_checkpoint(settings) if result.get("status") == "paused" else None
         )
+    if progress.aborted:
+        # Der NAS hat den Lauf unterwegs beendet — importieren ist zwecklos
+        # und würde als fremder Abschluss nur stören.
+        return {"status": "aborted", "result": result}
     status_map = {"ok": "ok", "paused": "paused"}
     status = status_map.get(str(result.get("status") or ""), "failed")
+    if load_error is not None and status in ("ok", "paused"):
+        # Erfolg/ Pause behaupten, aber die Evidenz nicht lesen können:
+        # Das ist ein lokaler Fehler, kein leerer Lauf. ``ImportFailed``
+        # signalisiert „nichts Sinnvolles liefern“ — der NAS schließt den
+        # Lauf über seine Stale-Regel als unterbrochen, statt eine falsche
+        # Null-Lieferung zu verbuchen.
+        raise ImportFailed(f"store_unreadable: {load_error}")
     summary_keys = (
         "status",
         "detail",
@@ -692,6 +864,7 @@ def run_job(
     payload = {
         "worker_id": config.worker_id,
         "job_id": job_id,
+        "assignment_token": session_id,
         "plan_key": plan_key,
         "bundle_hash": bundle_digest,
         "schema_hash": replay_schema_hash(),
@@ -708,7 +881,7 @@ def run_job(
         plan_key=plan_key,
         bundle_digest=bundle_digest,
     )
-    answer = client.import_result(payload)
+    answer = _import_with_retry(client, payload, output=output)
     if status == "paused":
         output(
             f"[Pause] Stand bei {result.get('cursor') or '—'} an den NAS übergeben "
@@ -751,15 +924,31 @@ def attempt_self_update(version_info: dict[str, Any]) -> bool:
             "[Update] Keine Prüfsumme bekannt — kein automatisches Ersetzen (bitte aus der GUI neu laden)."
         )
         return False
+    if not str(url).lower().startswith("https://"):
+        # Hash und URL kommen aus derselben NAS-Antwort — ohne TLS trägt
+        # die Prüfsumme den Download nicht selbst. Ehrlich warnen, aber
+        # das (LAN-)Update nicht still verweigern.
+        log(
+            "[Update] Hinweis: Download-URL ohne HTTPS — die Prüfsumme "
+            "stammt aus derselben Antwort; im Zweifel aus der GUI laden."
+        )
     exe = Path(sys.executable).resolve()
     tmp = exe.with_name(exe.name + ".new")
+    max_bytes = 256 * 1024 * 1024
     try:
         digest = hashlib.sha256()
+        downloaded = 0
         with (
             urllib.request.urlopen(url, timeout=300) as response,
             open(tmp, "wb") as handle,
         ):
             while chunk := response.read(1024 * 1024):
+                downloaded += len(chunk)
+                if downloaded > max_bytes:
+                    log("[Update] Download über der Größengrenze — verworfen.")
+                    handle.close()
+                    tmp.unlink(missing_ok=True)
+                    return False
                 digest.update(chunk)
                 handle.write(chunk)
         if digest.hexdigest().lower() != str(expected).lower():
@@ -770,15 +959,25 @@ def attempt_self_update(version_info: dict[str, Any]) -> bool:
             os.chmod(tmp, 0o755)
         except OSError:
             pass
+        old = exe.with_name(exe.name + ".old")
         if platform_name == "windows":
-            old = exe.with_name(exe.name + ".old")
             os.replace(exe, old)
             os.replace(tmp, exe)
         else:
             os.replace(tmp, exe)
         import subprocess
 
-        subprocess.Popen([str(exe), *sys.argv[1:]])
+        try:
+            subprocess.Popen([str(exe), *sys.argv[1:]])
+        except OSError:
+            # Neue Version startet gar nicht erst → alte zurückstellen
+            # (Windows hält die laufende .exe gesperrt, darum .old).
+            if platform_name == "windows" and old.is_file():
+                try:
+                    os.replace(old, exe)
+                except OSError:
+                    pass
+            raise
         log("[Update] Neue Version gestartet — dieser Prozess endet jetzt.")
         return True
     except (OSError, urllib.error.URLError) as exc:
@@ -819,11 +1018,17 @@ def initial_heartbeat(
     config: WorkerConfig,
     pause_event: threading.Event,
     stop_event: threading.Event,
+    *,
+    on_credential: Callable[[str], None] | None = None,
 ) -> dict[str, Any]:
     """Bis zur ersten Verbindung warten (NAS startet evtl. gerade)."""
     while not stop_event.is_set():
         try:
             answer = client.heartbeat(heartbeat_payload(config))
+            if isinstance(answer, dict):
+                credential = answer.get("worker_credential")
+                if credential and on_credential is not None:
+                    on_credential(str(credential))
             log(
                 f"[Verbunden] NAS erreichbar · Bereit "
                 f"({recommended_workers()} Kerne) · {socket.gethostname()}"
@@ -854,6 +1059,7 @@ def _report_failed(
     *,
     error_code: str = "worker_failed",
     output: Callable[[str], None] = log,
+    session_id: str = "",
 ) -> None:
     """Dem NAS einen ehrlichen Fehlschlag melden (best effort).
 
@@ -868,6 +1074,7 @@ def _report_failed(
     payload = {
         "worker_id": config.worker_id,
         "job_id": job_id,
+        "assignment_token": session_id,
         "plan_key": str(manifest.get("plan_key") or ""),
         "bundle_hash": str(manifest.get("bundle_hash") or ""),
         "schema_hash": replay_schema_hash(),
@@ -885,8 +1092,8 @@ def _report_failed(
         bundle_digest=payload["bundle_hash"],
     )
     try:
-        client.import_result(payload)
-    except (WorkerUnavailable, WorkerApiError) as exc:
+        _import_with_retry(client, payload, output=output, attempts=3)
+    except (WorkerUnavailable, WorkerApiError, ImportFailed) as exc:
         output(f"[Fehler] Fehlmeldung nicht übermittelt: {exc}")
 
 
@@ -899,24 +1106,41 @@ def process_assignment(
     *,
     output: Callable[[str], None] = log,
 ) -> str:
-    """Bundle holen, prüfen, rechnen. Rückgabe: ``done`` | ``updated`` | ``failed`` | ``retry``."""
+    """Bundle holen, prüfen, rechnen.
+
+    Rückgabe: ``done`` | ``updated`` | ``failed`` | ``retry`` | ``fatal``.
+    ``fatal`` heißt: Das Credential wird abgelehnt — weiter pollen wäre
+    sinnlos, die Hauptschleife beendet den Prozess mit Prüfanweisung.
+    """
     job_id = str(assignment.get("job_id") or "")
+    session_id = str(assignment.get("assignment_token") or "")
     job_ref["active_job_id"] = job_id
+    job_ref["assignment_token"] = session_id
     try:
         output(
             f"[Job] Zugewiesen {assignment.get('from_date')} .. {assignment.get('to_date')} — Bundle laden …"
         )
         try:
-            bundle = client.bundle(job_id, config.worker_id)
+            bundle = client.bundle(job_id, config.worker_id, session_id)
         except WorkerUnavailable as exc:
             output(f"[Warten] Bundle nicht erreichbar ({exc}) — neuer Versuch folgt")
             return "retry"
         except WorkerApiError as exc:
+            if exc.status == 401:
+                output(
+                    "[Fehler] Credential abgelehnt (401) — "
+                    "Worker-Token in der Config prüfen und neu starten."
+                )
+                return "fatal"
             output(f"[Fehler] Bundle abgelehnt ({exc})")
             return "retry"
+        # Das Bundle trägt nach der Bindung dasselbe Sitzungs-Token sicher
+        # mit — ab hier gilt die frischeste Fassung.
+        session_id = str(bundle.get("assignment_token") or session_id)
+        job_ref["assignment_token"] = session_id
         manifest = bundle.get("manifest") or {}
         try:
-            verify_bundle(bundle)
+            verify_bundle(bundle, assignment)
         except ValueError as exc:
             output(
                 f"[Fehler] Bundle ungültig ({exc}) — nicht gerechnet, NAS wird informiert."
@@ -928,6 +1152,7 @@ def process_assignment(
                 manifest,
                 f"Bundle-Integrität verletzt: {exc}",
                 output=output,
+                session_id=session_id,
             )
             return "failed"
         engine_local = local_engine_hash()
@@ -953,10 +1178,11 @@ def process_assignment(
                 "Engine-Stand des Workers veraltet — bitte aus der GUI neu laden.",
                 error_code="engine_outdated",
                 output=output,
+                session_id=session_id,
             )
             return "failed"
         try:
-            run_job(
+            outcome = run_job(
                 client,
                 config,
                 assignment,
@@ -965,6 +1191,16 @@ def process_assignment(
                 job_ref=job_ref,
                 output=output,
             )
+        except ImportFailed as exc:
+            # Lieferung nicht angekommen (oder lokal keine Evidenz lesbar):
+            # **kein** konkurrierendes „failed“ an den NAS — er schließt
+            # den Lauf ehrlich über seine Stale-Regel.
+            output(
+                f"[Fehler] Ergebnis nicht übermittelt ({exc}) — "
+                "der NAS wird den Lauf als unterbrochen schließen; "
+                "mit „Fortsetzen“ geht es weiter."
+            )
+            return "failed"
         except Exception as exc:  # ein kaputter Lauf darf den Worker nicht umwerfen
             output(f"[Fehler] Lauf abgestürzt: {type(exc).__name__}: {exc}")
             _report_failed(
@@ -974,11 +1210,49 @@ def process_assignment(
                 manifest,
                 f"{type(exc).__name__}: {exc}"[:400],
                 output=output,
+                session_id=session_id,
+            )
+            return "failed"
+        if outcome.get("status") == "aborted":
+            output(
+                "[Abbruch] Lauf vom NAS beendet — Ergebnis verworfen, "
+                "nichts importiert."
             )
             return "failed"
         return "done"
     finally:
         job_ref["active_job_id"] = None
+        job_ref["assignment_token"] = ""
+
+
+def _install_windows_console_handler(
+    pause_event: threading.Event, stop_event: threading.Event
+) -> bool:
+    """Konsole schließen/Fenster-X unter Windows als Stopp führen.
+
+    Ohne Handler stirbt der Prozess beim Schließen des Konsolenfensters
+    mitten im Tag — der NAS-Import des Segments entfällt. Mit Handler
+    heißt es: Pause setzen, Stand übergeben, dann enden (wie SIGTERM).
+    """
+    try:
+        import ctypes
+
+        handler_type = ctypes.WINFUNCTYPE(ctypes.c_bool, ctypes.c_ulong)
+
+        def handler(event_type: int) -> bool:
+            # CTRL_CLOSE_EVENT=2, CTRL_SHUTDOWN_EVENT=5, CTRL_LOGOFF/SHUTDOWN.
+            if event_type in (2, 5, 6):
+                pause_event.set()
+                stop_event.set()
+            return False
+
+        callback = handler_type(handler)
+        # Referenz am Leben halten (sonst GC vorzeitig).
+        stop_event._console_handler = callback  # type: ignore[attr-defined]
+        kernel32 = ctypes.windll.kernel32
+        return bool(kernel32.SetConsoleCtrlHandler(callback, True))
+    except Exception:
+        return False
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -990,7 +1264,12 @@ def main(argv: list[str] | None = None) -> int:
         "--nas-url", default=None, help="NAS-Basis-URL, z. B. http://192.168.1.10:1355"
     )
     parser.add_argument(
-        "--token", default=None, help="Worker-Token (aus der GUI-Einrichtungsdatei)"
+        "--token",
+        default=None,
+        help=(
+            "Worker-Token (aus der GUI-Einrichtungsdatei). Besser ohne "
+            "Prozessliste: Umgebungsvariable TANKAPP_WORKER_TOKEN_CLI."
+        ),
     )
     parser.add_argument(
         "--config",
@@ -1016,12 +1295,14 @@ def main(argv: list[str] | None = None) -> int:
         return 0
     config_path = Path(args.config) if args.config else default_config_path()
     interactive = sys.stdin.isatty() if hasattr(sys.stdin, "isatty") else False
+    env_token = os.environ.get("TANKAPP_WORKER_TOKEN_CLI", "").strip()
     try:
         config, created = load_config(
             config_path,
             nas_url=args.nas_url,
-            token=args.token,
+            token=args.token or env_token or None,
             interactive=interactive,
+            secret_fn=getpass.getpass if interactive else None,
         )
     except ValueError as exc:
         log(f"[Fehler] Einrichtung unvollständig ({exc}).")
@@ -1036,9 +1317,23 @@ def main(argv: list[str] | None = None) -> int:
     stop_event = threading.Event()
     job_ref: dict[str, Any] = {}
 
+    def adopt_credential(credential: str) -> None:
+        """Eigenes Worker-Credential (1. Heartbeat) übernehmen + speichern."""
+        if credential and credential != config.token:
+            config.token = credential
+            client.set_token(credential)
+            try:
+                save_config(config_path, config)
+            except OSError:
+                pass
+            log(
+                "[Verbunden] Eigenes Worker-Credential vom NAS übernommen "
+                "und in der Config gespeichert."
+            )
+
     def _interrupt(_signum: int, _frame: Any) -> None:
-        # Erstes Strg+C/SIGTERM: kooperativ pausieren (der Tag wird fertig,
-        # der Stand geht an den NAS). Zweites Signal: hart raus.
+        # Strg+C: erstes Signal kooperativ pausieren (der Tag wird fertig,
+        # der Stand geht an den NAS), zweites hart raus.
         if pause_event.is_set():
             raise KeyboardInterrupt
         pause_event.set()
@@ -1046,11 +1341,23 @@ def main(argv: list[str] | None = None) -> int:
             "[Pause] Wunsch notiert — haltiere am nächsten Tages-Checkpoint (erneutes Strg+C beendet sofort)"
         )
 
+    def _terminate(_signum: int, _frame: Any) -> None:
+        # SIGTERM (Dienst-Stopp): Pause **und** Stopp nach dem Segment —
+        # der Stand geht noch an den NAS, dann endet der Prozess sauber.
+        # Zweites Signal: hart raus.
+        if stop_event.is_set():
+            raise KeyboardInterrupt
+        pause_event.set()
+        stop_event.set()
+        log("[Beendet] Stopp gewünscht — übergebe den Stand an den NAS und ende dann.")
+
     try:
         previous_int = signal.signal(signal.SIGINT, _interrupt)
-        previous_term = signal.signal(signal.SIGTERM, _interrupt)
+        previous_term = signal.signal(signal.SIGTERM, _terminate)
     except ValueError:  # nicht im Haupt-Thread (z. B. eingebettet/testweise)
         previous_int = previous_term = None
+    if sys.platform.startswith("win"):
+        _install_windows_console_handler(pause_event, stop_event)
     heartbeat_thread: HeartbeatThread | None = None
     try:
         try:
@@ -1059,12 +1366,20 @@ def main(argv: list[str] | None = None) -> int:
             # NAS startet evtl. gerade — ``initial_heartbeat`` wartet geduldig;
             # der Version-Check läuft danach noch einmal.
             log(f"[Warten] NAS noch nicht erreichbar ({exc})")
-        initial_heartbeat(client, config, pause_event, stop_event)
+        initial_heartbeat(
+            client, config, pause_event, stop_event, on_credential=adopt_credential
+        )
         try:
             check_version(client, config)
         except WorkerUnavailable:
             pass
-        heartbeat_thread = HeartbeatThread(client, config, pause_event, job_ref=job_ref)
+        heartbeat_thread = HeartbeatThread(
+            client,
+            config,
+            pause_event,
+            job_ref=job_ref,
+            on_credential=adopt_credential,
+        )
         heartbeat_thread.start()
         while not stop_event.is_set():
             try:
@@ -1076,6 +1391,17 @@ def main(argv: list[str] | None = None) -> int:
                 if exc.status == 401:
                     log(
                         "[Fehler] Token abgelehnt (401) — bitte Token prüfen und neu starten."
+                    )
+                    return 2
+                code = (
+                    exc.payload.get("error_code")
+                    if isinstance(exc.payload, dict)
+                    else None
+                )
+                if code == "worker_version_too_old":
+                    log(
+                        "[Update] Version zu alt — der NAS vergibt keine Jobs "
+                        "mehr. Bitte neue Version aus der GUI laden und neu starten."
                     )
                     return 2
                 log(f"[Warten] Poll fehlgeschlagen ({exc}) — neuer Versuch folgt")
@@ -1095,6 +1421,14 @@ def main(argv: list[str] | None = None) -> int:
             pause_event.clear()
             if outcome == "updated":
                 return 0
+            if outcome == "fatal":
+                return 2
+            if heartbeat_thread is not None and heartbeat_thread.too_old:
+                log(
+                    "[Update] Version zu alt — bitte die neue Version aus der "
+                    "TankApp-GUI laden und neu starten. Dieser Worker endet jetzt."
+                )
+                return 2
             if args.once:
                 return 0
             if outcome in ("failed", "retry"):
