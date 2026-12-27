@@ -27,6 +27,9 @@ from .gate_context import gate_context_key, normalize_gate_context
 UTC = dt.timezone.utc
 BOOTSTRAP_SAMPLES = 1_000
 BOOTSTRAP_SEED = 20261227
+# A day-block interval with fewer blocks has no defensible scenario verdict.
+# This matches the existing full gate's minimum for block-based uncertainty.
+MIN_OOF_DAY_BLOCKS = 10
 _ACTIONS = ("refuel_now", "wait", "refuel_elsewhere")
 _SOURCES = ("replay", "live")
 _HOUR_BLOCKS = (
@@ -135,7 +138,10 @@ def _read_archive(path: Path) -> tuple[dict[str, list[dict[str, Any]]], str | No
         KeyError,
         feedback.StoreSchemaTooNew,
     ) as exc:
-        return collections, type(exc).__name__
+        # Do not turn a broken JSONL tail into a deceptively partial historic
+        # cohort.  The normal reader quarantines it, but the diagnosis is
+        # intentionally write-free; therefore it fails closed in memory.
+        return {"episodes": [], "fills": [], "settlements": []}, type(exc).__name__
 
 
 def _merge_by_id(hot: list[Any], archived: list[Any], key: str) -> list[dict[str, Any]]:
@@ -188,11 +194,17 @@ def _ledger_readonly(settings: Any) -> tuple[dict[str, Any], list[str]]:
 
 
 def _saving_ct(snapshot: dict[str, Any], settlement: dict[str, Any]) -> float | None:
-    now = _number(snapshot.get("price_now"))
+    """Use the settled benefit contract; only legacy rows need reconstruction."""
+    settled = _number(settlement.get("saving_ct"))
+    if settled is not None:
+        return settled
+    emitted = _number(settlement.get("p_emit"))
     realized = _number(settlement.get("p_realized"))
-    if now is None or realized is None:
+    if emitted is None:
+        emitted = _number(snapshot.get("price_now"))
+    if emitted is None or realized is None:
         return None
-    return (now - realized) * 100.0
+    return (emitted - realized) * 100.0
 
 
 def _record(
@@ -637,31 +649,52 @@ def _oof(records: list[dict[str, Any]]) -> dict[str, Any]:
             isinstance(ci, list)
             and len(ci) == 2
             and ci[1] < 0
+            and method["brier"] is not None
+            and raw_same_days["brier"] is not None
+            and method["brier"] < raw_same_days["brier"]
             and method["bias"] is not None
             and raw_same_days["bias"] is not None
-            and abs(method["bias"]) < abs(raw_same_days["bias"])
+            and abs(method["bias"]) <= abs(raw_same_days["bias"])
             and method["slope"] is not None
             and raw_same_days["slope"] is not None
-            and abs(method["slope"] - 1.0) < abs(raw_same_days["slope"] - 1.0)
+            and abs(method["slope"] - 1.0) <= abs(raw_same_days["slope"] - 1.0)
         ):
             helps.append(method["method"])
+    raw_rows = predicted["raw"]["rows"]
+    oof_day_blocks = len({str(row["day"]) for row in raw_rows})
     split_info.update(
         {
-            "n_test_days": max(0, len(unique_days) - 2),
-            "n_test": len(predicted["raw"]["rows"]),
+            "n_test_days": oof_day_blocks,
+            "n_test": len(raw_rows),
         }
     )
+    candidate_intervals = [
+        method["delta_brier_ci95"]
+        for method in methods[1:3]
+        if isinstance(method["delta_brier_ci95"], list)
+        and len(method["delta_brier_ci95"]) == 2
+    ]
+    if not raw_rows:
+        status, verdict = "insufficient_temporal_rows", "scenario_inconclusive"
+    elif oof_day_blocks < MIN_OOF_DAY_BLOCKS:
+        status, verdict = "insufficient_oof_day_blocks", "scenario_inconclusive"
+    elif helps:
+        status, verdict = "ok", "scenario_a_calibration_helps"
+    elif len(candidate_intervals) == 2 and all(
+        interval[0] >= 0 for interval in candidate_intervals
+    ):
+        # Neither correction beats the earlier-only base; a mapping is not the
+        # remedy, so this is the actionable model-signal scenario B.
+        status, verdict = "ok", "scenario_b_signal_problem"
+    else:
+        # An interval crossing zero, or an unavailable fit, is evidence of
+        # uncertainty — not evidence that the signal itself is broken.
+        status, verdict = "inconclusive_oof", "scenario_inconclusive"
     return {
-        "status": "ok" if predicted["raw"]["rows"] else "insufficient_temporal_rows",
+        "status": status,
         "split": split_info,
-        "methods": methods if predicted["raw"]["rows"] else [],
-        "verdict": (
-            "scenario_a_calibration_helps"
-            if helps
-            else "scenario_b_signal_problem"
-            if predicted["raw"]["rows"]
-            else "scenario_inconclusive"
-        ),
+        "methods": methods if raw_rows else [],
+        "verdict": verdict,
         "helpful_methods": helps,
     }
 

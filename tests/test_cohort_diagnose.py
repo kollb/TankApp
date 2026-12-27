@@ -62,8 +62,10 @@ def _entry(day: dt.date, index: int, *, source: str = "replay") -> dict:
     settlement = {
         "snapshot_id": snapshot["id"],
         "settled_at": stamp,
-        # Exact zero ct/L is explicitly observed for the wait breakout.
-        "p_realized": 1.80 if action == "wait" and index % 6 == 0 else 1.78,
+        # Exact zero ct/L is the settlement contract, rather than a value
+        # reconstructed from an incidental snapshot price.
+        "p_realized": 1.78,
+        "saving_ct": 0.0 if action == "wait" and index % 6 == 0 else 2.0,
         "outcome": "win" if p > 0.5 else "loss",
     }
     if source == "live":
@@ -185,6 +187,76 @@ def test_corrupt_store_is_reported_without_quarantine_or_write(tmp_path):
     assert report["summary"]["n"] == 0
     assert path.read_bytes() == before
     assert not (path.parent / "quarantine").exists()
+
+
+def test_corrupt_archive_fails_closed_without_a_quarantine_write(tmp_path):
+    settings = _settings(tmp_path)
+    _write_store(settings)
+    archived = _entry(dt.date(2026, 6, 1), 100, source="live")
+    archive_path = settings.runtime / "feedback" / "archive.jsonl"
+    archive_path.write_text(
+        "\n".join(
+            (
+                json.dumps(
+                    {
+                        "collection": "episodes",
+                        "id": "archived-episode",
+                        "snapshots": [archived["snapshot"]],
+                    }
+                ),
+                json.dumps({"collection": "settlements", **archived["settlement"]}),
+                "not-json",
+            )
+        ),
+        encoding="utf-8",
+    )
+    before = archive_path.read_bytes()
+
+    report = diagnose_cohort(settings)
+
+    assert report["status"] == "partial"
+    assert report["errors"] == ["JSONDecodeError"]
+    assert report["summary"]["n"] == 38, (
+        "a corrupt archive may not leak a partial cohort"
+    )
+    assert archive_path.read_bytes() == before
+    assert not (archive_path.parent / "quarantine").exists()
+
+
+def test_oof_verdict_stays_inconclusive_with_too_few_day_blocks(tmp_path):
+    settings = _settings(tmp_path)
+    _write_store(settings)
+    path = settings.runtime / "feedback" / "store.json"
+    store = json.loads(path.read_text(encoding="utf-8"))
+    store["episodes"] = []
+    store["settlements"] = []
+    store["replay"]["settlements"] = store["replay"]["settlements"][:6]
+    path.write_text(json.dumps(store), encoding="utf-8")
+
+    report = diagnose_cohort(settings)
+
+    assert report["out_of_fold"]["status"] == "insufficient_oof_day_blocks"
+    assert report["out_of_fold"]["verdict"] == "scenario_inconclusive"
+    assert report["out_of_fold"]["methods"]
+
+
+def test_oof_never_calls_single_available_calibration_a_model_problem(tmp_path):
+    settings = _settings(tmp_path)
+    _write_store(settings)
+    path = settings.runtime / "feedback" / "store.json"
+    store = json.loads(path.read_text(encoding="utf-8"))
+    store["episodes"] = []
+    store["settlements"] = []
+    for settlement in store["replay"]["settlements"]:
+        settlement["outcome"] = "win"
+    path.write_text(json.dumps(store), encoding="utf-8")
+
+    report = diagnose_cohort(settings)
+
+    # Platt cannot fit a one-class historical target.  Isotonic alone is not
+    # enough to diagnose a broken model signal, even with many day blocks.
+    assert report["out_of_fold"]["status"] == "inconclusive_oof"
+    assert report["out_of_fold"]["verdict"] == "scenario_inconclusive"
 
 
 def test_diagnosis_respects_the_existing_read_token(tmp_path):
