@@ -255,8 +255,17 @@ def test_components_switch_only_their_own_part(synthetic):
         is False
     )
     assert results["no_adaptive_drift"][1]["level_drift"]["applied"] is False
+    # Für h < 1 h ist das Niveau bereits am Cutoff gemessen: ``level_offsets``
+    # skaliert mit ``_level_drift_scale`` und wirkt dort noch nicht.
+    np.testing.assert_allclose(
+        results["no_level_offsets"][0][:, :11],
+        baseline[:, :11],
+        rtol=0,
+        atol=1e-12,
+        equal_nan=True,
+    )
     # Die Offsets bleiben ein gezogener Baustein: ohne sie ist dieselbe
-    # Ziehung enger, der Punktpfad selbst aber unverändert.
+    # Ziehung ab +6 h enger, der Punktpfad selbst aber unverändert.
     assert np.nanstd(results["no_level_offsets"][0][:, 72]) < np.nanstd(baseline[:, 72])
     assert np.nanstd(results["no_adaptive_drift"][0][:, 72]) < np.nanstd(
         baseline[:, 72]
