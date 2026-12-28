@@ -371,11 +371,7 @@ class Ablation:
     """
 
     level_anchor: bool = True
-    # Auf 279 gepaarten E10-Fällen (NAS-Ablation) verschlechtert
-    # ``level_offsets`` den Brier-Score selbst mit ``_level_drift_scale``
-    # noch von 0.1481 auf 0.1729 (Δ = +0.0248). Deshalb per Default aus;
-    # der Ablationsschalter bleibt für explizite Diagnoseläufe erhalten.
-    level_offsets: bool = False
+    level_offsets: bool = True
     block_residuals: bool = True
     adaptive_drift: bool = True
     drift_floor: bool = True
