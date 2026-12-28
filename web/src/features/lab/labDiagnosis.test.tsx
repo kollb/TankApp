@@ -160,6 +160,324 @@ describe("AP4 — Gate-Status & Pipeline im Labor", () => {
     expect(host.textContent).toContain("Statistik freigegeben · Stichprobe erreicht (115 / 100)");
   });
 
+  it("lädt und kopiert die Kohorten-Diagnose auf Nachfrage", async () => {
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    Object.defineProperty(navigator, "clipboard", {
+      configurable: true,
+      value: { writeText },
+    });
+    vi.spyOn(api, "get").mockImplementation(async <T,>(path: string) => {
+      if (path === "lab/diagnose/cohort") {
+        return {
+          generated_at: "2026-12-27T12:00:00Z",
+          status: "ok",
+          errors: [],
+          read_only: true,
+          markdown: "# Kohorten-Diagnose\n\nZeitliches Out-of-Fold-Experiment",
+          cohort: { context_key: "ctx", label: "e10 · raw", context: {} },
+          summary: { n: 36, brier: 0.12 },
+          cluster: {},
+          out_of_fold: { status: "ok", verdict: "scenario_b_signal_problem", methods: [] },
+        } as T;
+      }
+      return { jobs_enabled: true, jobs: {} } as T;
+    });
+    host = document.createElement("div");
+    document.body.append(host);
+    root = createRoot(host);
+    await act(async () => root?.render(<LabDiagnosis stats={stats()} />));
+    await settle();
+
+    const button = Array.from(host.querySelectorAll("button")).find(
+      (node) => node.textContent === "Diagnose kopieren",
+    ) as HTMLButtonElement;
+    await act(async () => button.click());
+    await settle();
+
+    expect(writeText).toHaveBeenCalledWith("# Kohorten-Diagnose\n\nZeitliches Out-of-Fold-Experiment");
+    expect(host.textContent).toContain("Kopiert");
+  });
+
+  it("startet den read-only Ursachenlauf ohne den Replay-Knopf zu verwenden", async () => {
+    vi.spyOn(api, "get").mockResolvedValue({ jobs_enabled: true, jobs: {} });
+    vi.spyOn(api, "post").mockResolvedValue({
+      status: "complete",
+      read_only: true,
+      writes_runtime: false,
+      inputs: { available: true, missing_inputs: [] },
+      result: {
+        run_kind: "same_source_paired_component_ablation",
+        read_only: true,
+        scope: "Gespeicherte Replay-Fälle",
+        selected_n: 12,
+        paired_n: 12,
+        coverage: { all: { selected_n: 12, unpaired_n: 0 } },
+        parity: {},
+        pair: { code_identical: true },
+        groups: {},
+        ablations: {
+          baseline: { groups: { all: { after: { brier: 0.18 } } } },
+          no_level_offsets: { groups: { all: { after: { brier: 0.16 } } } },
+        },
+        ablation_coverage: {
+          no_level_offsets: {
+            eligible_n: 12,
+            scored_n: 12,
+            unscored_n: 0,
+            brier_available: true,
+            reasons: [],
+          },
+        },
+        execution: { mode: "parallel", workers: 2, groups_total: 12 },
+        interpretation: {},
+      },
+    });
+    host = document.createElement("div");
+    document.body.append(host);
+    root = createRoot(host);
+    await act(async () => root?.render(<LabDiagnosis stats={stats()} />));
+    await settle();
+
+    const button = Array.from(host.querySelectorAll("button")).find(
+      (node) => node.textContent === "Ursache prüfen",
+    ) as HTMLButtonElement;
+    await act(async () => button.click());
+    await settle();
+
+    expect(api.post).toHaveBeenCalledWith("lab/diagnose/causes", {});
+    expect(host.textContent).toContain("Liest nur gespeicherte Replay-Evidenz und Historie");
+    expect(host.textContent).toContain("Basis-Brier 0.1800");
+    expect(host.textContent).toContain("Ablationshinweis, kein Modellfix");
+  });
+
+  it("nennt die fehlende Komponenten-Brier-Abdeckung bei vollständig gepaarten Fällen", async () => {
+    vi.spyOn(api, "get").mockResolvedValue({ jobs_enabled: true, jobs: {} });
+    vi.spyOn(api, "post").mockResolvedValue({
+      status: "complete",
+      read_only: true,
+      writes_runtime: false,
+      inputs: { available: true, missing_inputs: [] },
+      result: {
+        run_kind: "same_source_paired_component_ablation",
+        read_only: true,
+        scope: "Gespeicherte Replay-Fälle",
+        selected_n: 279,
+        paired_n: 279,
+        coverage: { all: { selected_n: 279, unpaired_n: 0 } },
+        coverage_reasons: [],
+        parity: {},
+        pair: { code_identical: true },
+        groups: {},
+        ablations: { baseline: { groups: { all: { after: { brier: 0.1734 } } } } },
+        ablation_coverage: {
+          no_level_offsets: {
+            eligible_n: 279,
+            scored_n: 0,
+            unscored_n: 279,
+            brier_available: false,
+            reasons: [
+              {
+                code: "source_not_instrumented",
+                label: "Ablation am installierten Modellpfad nicht verfügbar",
+                count: 279,
+              },
+            ],
+          },
+        },
+        execution: { mode: "parallel", workers: 4, groups_total: 279 },
+        interpretation: {},
+      },
+    });
+    host = document.createElement("div");
+    document.body.append(host);
+    root = createRoot(host);
+    await act(async () => root?.render(<LabDiagnosis stats={stats()} />));
+    await settle();
+
+    const button = Array.from(host.querySelectorAll("button")).find(
+      (node) => node.textContent === "Ursache prüfen",
+    ) as HTMLButtonElement;
+    await act(async () => button.click());
+    await settle();
+
+    expect(host.textContent).toContain("279 gepaarte Fälle");
+    expect(host.textContent).toContain("ohne vollständigen Brier-Vergleich");
+    expect(host.textContent).toContain("no_level_offsets 0/279");
+    expect(host.textContent).toContain("Ablation am installierten Modellpfad nicht verfügbar");
+    expect(host.textContent).toContain("kein Modellfix");
+  });
+
+  it("erkennt eine fehlende Komponentenabdeckung als Versionsabweichung statt als Modellbefund", async () => {
+    vi.spyOn(api, "get").mockResolvedValue({ jobs_enabled: true, jobs: {} });
+    vi.spyOn(api, "post").mockResolvedValue({
+      status: "complete",
+      read_only: true,
+      writes_runtime: false,
+      inputs: { available: true, missing_inputs: [] },
+      result: {
+        run_kind: "same_source_paired_component_ablation",
+        read_only: true,
+        scope: "Gespeicherte Replay-Fälle",
+        selected_n: 279,
+        paired_n: 279,
+        coverage: { all: { selected_n: 279, unpaired_n: 0 } },
+        coverage_reasons: [],
+        parity: {},
+        pair: { code_identical: true },
+        groups: {},
+        ablations: { baseline: { groups: { all: { after: { brier: 0.1734 } } } } },
+        ablation_coverage: {},
+        execution: { mode: "unknown", workers: null, groups_total: null },
+        interpretation: {},
+      },
+    });
+    host = document.createElement("div");
+    document.body.append(host);
+    root = createRoot(host);
+    await act(async () => root?.render(<LabDiagnosis stats={stats()} />));
+    await settle();
+
+    const button = Array.from(host.querySelectorAll("button")).find(
+      (node) => node.textContent === "Ursache prüfen",
+    ) as HTMLButtonElement;
+    await act(async () => button.click());
+    await settle();
+
+    expect(host.textContent).toContain("Komponentenabdeckung wurde nicht übertragen");
+    expect(host.textContent).toContain("App- und Diagnoseversion stimmen nicht überein");
+    expect(host.textContent).toContain("kein Modellfix");
+  });
+
+  it("nennt aggregierte Rekonstruktionslücken, ohne daraus eine Modellursache abzuleiten", async () => {
+    vi.spyOn(api, "get").mockResolvedValue({ jobs_enabled: true, jobs: {} });
+    vi.spyOn(api, "post").mockResolvedValue({
+      status: "complete",
+      read_only: true,
+      writes_runtime: false,
+      inputs: { available: true, missing_inputs: [] },
+      result: {
+        run_kind: "same_source_paired_component_ablation",
+        read_only: true,
+        scope: "Gespeicherte Replay-Fälle",
+        selected_n: 279,
+        paired_n: 265,
+        coverage: { all: { selected_n: 279, unpaired_n: 14 } },
+        coverage_reasons: [
+          { code: "missing_before_cutoff", label: "kein Preis vor dem gespeicherten Fit-Cutoff", count: 9 },
+          { code: "insufficient_training", label: "historische Trainingsabdeckung fehlt", count: 5 },
+        ],
+        parity: {},
+        pair: { code_identical: true },
+        groups: {},
+        ablations: {},
+        interpretation: {},
+      },
+    });
+    host = document.createElement("div");
+    document.body.append(host);
+    root = createRoot(host);
+    await act(async () => root?.render(<LabDiagnosis stats={stats()} />));
+    await settle();
+
+    const button = Array.from(host.querySelectorAll("button")).find(
+      (node) => node.textContent === "Ursache prüfen",
+    ) as HTMLButtonElement;
+    await act(async () => button.click());
+    await settle();
+
+    expect(host.textContent).toContain("265 von 279 Fällen sind gepaart");
+    expect(host.textContent).toContain("keine Ursachenbehauptung");
+    expect(host.textContent).toContain("kein Preis vor dem gespeicherten Fit-Cutoff (9)");
+    expect(host.textContent).toContain("historische Trainingsabdeckung fehlt (5)");
+  });
+
+  it("zeigt Gruppenfortschritt und vorsichtige Restzeit im laufenden Ursachenlauf", async () => {
+    vi.spyOn(api, "get").mockResolvedValue({ jobs_enabled: true, jobs: {} });
+    vi.spyOn(api, "post").mockResolvedValue({
+      status: "running",
+      read_only: true,
+      writes_runtime: false,
+      inputs: { available: true, missing_inputs: [] },
+      progress: {
+        phase: "score",
+        message: "Modellpfade und Komponenten werden berechnet",
+        completed: 3,
+        total: 12,
+        percent: 25,
+        elapsed_seconds: 120,
+        estimated_remaining_seconds: 360,
+      },
+    });
+    host = document.createElement("div");
+    document.body.append(host);
+    root = createRoot(host);
+    await act(async () => root?.render(<LabDiagnosis stats={stats()} />));
+    await settle();
+
+    const button = Array.from(host.querySelectorAll("button")).find(
+      (node) => node.textContent === "Ursache prüfen",
+    ) as HTMLButtonElement;
+    await act(async () => button.click());
+    await settle();
+
+    expect(host.textContent).toContain("3 von 12 Fit-Gruppen");
+    expect(host.textContent).toContain("25 %");
+    expect(host.textContent).toContain("bisher 2 Min.");
+    expect(host.textContent).toContain("ungefähr noch 6 Min.");
+  });
+
+  it("fällt im LAN-HTTP-Modus auf die Auswahl-Zwischenablage zurück", async () => {
+    Object.defineProperty(navigator, "clipboard", { configurable: true, value: undefined });
+    const execCopy = vi.fn(() => true);
+    Object.defineProperty(document, "execCommand", { configurable: true, value: execCopy });
+    vi.spyOn(api, "get").mockImplementation(async <T,>(path: string) => {
+      if (path === "lab/diagnose/cohort") {
+        return {
+          markdown: "# Kohorten-Diagnose",
+        } as T;
+      }
+      return { jobs_enabled: true, jobs: {} } as T;
+    });
+    host = document.createElement("div");
+    document.body.append(host);
+    root = createRoot(host);
+    await act(async () => root?.render(<LabDiagnosis stats={stats()} />));
+    await settle();
+
+    const button = Array.from(host.querySelectorAll("button")).find(
+      (node) => node.textContent === "Diagnose kopieren",
+    ) as HTMLButtonElement;
+    await act(async () => button.click());
+    await settle();
+
+    expect(execCopy).toHaveBeenCalledWith("copy");
+    expect(host.textContent).toContain("Kopiert");
+  });
+
+  it("zeigt beim Diagnose-Kopieren einen knappen Fehler", async () => {
+    Object.defineProperty(navigator, "clipboard", {
+      configurable: true,
+      value: { writeText: vi.fn() },
+    });
+    vi.spyOn(api, "get").mockImplementation(async <T,>(path: string) => {
+      if (path === "lab/diagnose/cohort") throw new Error("Backend nicht erreichbar");
+      return { jobs_enabled: true, jobs: {} } as T;
+    });
+    host = document.createElement("div");
+    document.body.append(host);
+    root = createRoot(host);
+    await act(async () => root?.render(<LabDiagnosis stats={stats()} />));
+    await settle();
+
+    const button = Array.from(host.querySelectorAll("button")).find(
+      (node) => node.textContent === "Diagnose kopieren",
+    ) as HTMLButtonElement;
+    await act(async () => button.click());
+    await settle();
+
+    expect(host.textContent).toContain("Diagnose nicht kopiert: Backend nicht erreichbar");
+  });
+
   it("zeigt ohne Jobs-Zugriff einen lesbaren Hinweis statt zu schweigen", async () => {
     vi.spyOn(api, "get").mockRejectedValue(new Error("jobs_unavailable"));
     host = document.createElement("div");

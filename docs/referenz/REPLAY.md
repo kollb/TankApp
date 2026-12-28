@@ -17,6 +17,7 @@
 - [Grenzen](#grenzen)
 - [Verifikation der numerischen Pfade](#verifikation-der-numerischen-pfade)
 - [Varianten-Ablation und A/B: Identität erkennen, nicht deuten](#varianten-ablation-und-ab-identität-erkennen-nicht-deuten)
+  - [Labor: read-only Ursachenlauf](#labor-read-only-ursachenlauf)
 
 ## Zweck
 
@@ -544,10 +545,39 @@ stehen `mean_p`, signierter Bias und Brier für gespeichertes P, VORHER und
 NACHHER, `delta_p` zwischen den Quellbäumen (bei zwei identischen Bäumen 0)
 sowie `delta_vs_baseline` **innerhalb** von NACHHER — das ist der eigentliche
 Ablationsbefund —, `share_wait_changed_n` und `drift_floor_active_n`.
+
+Für die Ursachenprüfung einer flachen Reliabilität ergänzt der gepaarte Bericht
+seit `frozen.schema_version = 2` **feste, gespeicherte** Strata; keine neue P
+ordnet einen Fall um:
+
+* `emitted_local_06_11` — die Emission lag lokal zwischen 06:00 (inklusive)
+  und 12:00 Uhr (exklusive),
+* `rest_horizon_0_1h`, `rest_horizon_1_6h`, `rest_horizon_6_12h` und
+  `rest_horizon_12_24h` — Abstand von der gespeicherten Emission bis zum
+  gespeicherten Fensterbeginn; 1 h und 6 h sind die vorab feststehenden
+  Aktivierungs-/Sättigungsgrenzen der Niveau-Drift, **keine** nachträglich
+  optimierten Policy-Schwellen,
+* `stored_p_30_40` bis `stored_p_60_70` — vier 10-Prozentpunkt-Schnitte der
+  gespeicherten P für den problematischen 30–70-%-Bereich.
+
+`groups[STRATUM].case_structure` fasst dazu lokale Emissionsstunde,
+Modellalter zur Emission, Rest- und Forecasthorizont sowie tatsächliche
+Fensterlänge zusammen. Es zeigt außerdem unter
+`q50_vs_path_minimum[before|after]` die Differenz in ct/L zwischen dem
+**Median der Punkt-q50 im Fenster** (der `expected_price`-Preisanteil von
+`_overlapping_windows`) und dem **Median der pfadweisen Fensterminima**
+(Grundlage von P und Settlement). Die Größen sind reine
+Vorhersage-Geometrie; sie verändern weder P, Policy, Gate noch den Store.
+Der Fit-Cutoff ist nun Teil der eingefrorenen Fallliste, weil er die
+Resthorizont-Gruppe bestimmt.
+
 Per Fall liefert `variants[NAME]` P, Quantile der simulierten Minima,
 `share_wait`/`share_refuel_now` (derselbe Zählcode wie P und Abrechnung, ohne
 Rundung), Anker und Schwelle, die Produktionszuordnung und den Driftzustand
 (`sigma_eur`, `raw_eur`, `floor_eur`, `floor_active`, `clipped`, `applied`).
+`variants.baseline.q50_vs_path_minimum` enthält die beiden unaggregierten
+Rang-/Minimum-Größen; sie sind auch dann sichtbar, wenn eine Ablation keine P
+verändert.
 Gruppenweit (`groups_diagnostics`) kommen Punktpfad vor/nach Niveau und Drift
 (`level_stages.point_projected`/`point_raw`/`point`), der Niveau-Versatz
 getrennt nach Trend und Anker (`level_shift_drift`/`level_shift_anchor`),
@@ -601,6 +631,57 @@ Spannweite und nutzbare Tage des vorliegenden Ausschnitts. Ein flacher
 Teilausschnitt belegt kein konstantes vollständiges Trainingsfenster.
 
 ## Varianten-Ablation und A/B: Identität erkennen, nicht deuten
+
+### Labor: read-only Ursachenlauf
+
+Im Labor startet **„Ursache prüfen“** den einfachsten verfügbaren
+Komponentenlauf: kein Shell-Aufruf, keine Exportdatei und kein
+„Historie nachrechnen“. Die App liest ausschließlich den vorhandenen
+Feedback-Store, `runtime/replay/history_e10.csv.gz`, einen bereits vorhandenen
+Replay-Archivcache und die aktuelle Engine-Konfiguration. Der Ursachenlauf
+**baut keinen kalten Archivcache nach**: nur ein vollständiger, gültiger
+bestehender Cache wird in einen flüchtigen `/tmp`-Bereich kopiert und dort
+lesend ergänzt. Fehlt er, rechnet die Diagnose mit der gespeicherten
+Replay-Historie weiter und weist die engere Abdeckung aus, statt minutenlang
+nationale Archivdateien umzuwandeln. Weder Store, Gate, Jobstatus noch Produktions-Volumes werden verändert. Der
+Lauf hält Status und Aggregat ausschließlich im Speicher; ein Neustart verwirft
+beides statt ein Artefakt im Runtime-Verzeichnis zu hinterlassen.
+
+Unabhängige Station-/Fit-Cutoff-Gruppen rechnet der Ursachenlauf
+**prozessparallel**. Die Zahl folgt der cgroup-/Konfigurationsgrenze des
+Modelllaufs, ist zum Schutz des Live-NAS zusätzlich auf vier niedrig
+priorisierte Prozesse begrenzt und setzt je Prozess eine einzelne BLAS-Spur.
+Der Fortschritt nennt dabei „Mehrkern“ und die tatsächlich fertiggestellten
+Fit-Gruppen. Kann ein eingeschränktes System keine Kindprozesse starten oder
+keine Historie übertragen, rechnet es die noch offenen Gruppen seriell weiter;
+dieser Fallback steht im kompakten Ergebnis. Beim Zeitbudget-Abbruch beendet
+der Elternprozess die gesamte private Prozessgruppe, damit kein Fit-Worker
+weiterläuft.
+
+Der Status enthält beim Rechnen Phase, fertiggestellte/gesamte Fit-Gruppen,
+bisherige Laufzeit und – erst nach der ersten Fit-Gruppe – eine vorsichtige
+Restzeitschätzung. Die gleiche Quelle wird nur **einmal** rekonstruiert; der
+same-source Vergleich fasst diesen unveränderten Bericht gegen sich selbst
+zusammen. Das spart die zuvor doppelte NAS-Rechenzeit, ohne die
+Komponentenablation zu verändern.
+
+Der Laborlauf rechnet den installierten Quellstand bewusst als **gleiches
+Vorher/Nachher-Paar** und schaltet auf den unveränderten, gespeicherten Fällen
+jeweils genau eine Komponente aus: Niveau-Anker, Niveau-Offsets,
+Residualblöcke, adaptive Drift und Drift-Boden sowie `point_only`. Dadurch ist
+er ein Komponenten-Ablationslauf, **kein** Modell-Vorher/Nachher-Nachweis.
+Die UI benennt das ausdrücklich und zeigt bei fehlender Replay-Historie,
+fehlenden Ledger-Fit-Cutoffs oder ungepaarten Fällen keinen Ursachenbefund.
+Auch **vollständig gepaarte Basisfälle** genügen nicht allein: Für jede
+angekündigte Ablation muss auf allen identischen Basisfällen eine Wahrscheinlichkeit
+und ein aggregierter Brier vorliegen. `ablation_coverage` weist deshalb je
+Komponente `scored_n/eligible_n`, `brier_available` und ausschließlich
+aggregierte Ursachen aus (nicht instrumentierter Modellpfad,
+Komponenten-Score nicht rekonstruierbar oder fehlende Brier-Aggregation).
+Fehlt dieser Block ganz, meldet die UI eine App-/Diagnoseversionsabweichung,
+statt das Ergebnis als Modellursache zu deuten. Der spätere Fix-Nachweis
+benötigt weiterhin zwei isolierte Quellbäume über `--pair VORHER NACHHER` und
+eine eingefrorene Fallliste.
 
 `data-tools/replay_station_probability.py` beantwortet seit 0.92.4 zwei Fragen,
 die vorher stillschweigend dieselbe Antwort bekamen: **Warum sehen alle

@@ -58,6 +58,12 @@ PERSONAL_READ_ROUTES = (
     "/api/v1/overview",
     "/api/v1/stats/summary",
     "/api/v1/decide",
+    # Read-only cohort report aggregates the personal advice ledger.
+    "/api/lab/diagnose/cohort",
+    "/api/v1/lab/diagnose/cohort",
+    # In-memory, read-only component-ablation result for the same ledger.
+    "/api/lab/diagnose/causes",
+    "/api/v1/lab/diagnose/causes",
     # Worker-Flotte (Hostnamen/Job-IDs) und die Ticket-/Rotate-Endpunkte:
     # Mit gesetztem Read-Token gehören sie zum geschützten Bestand — die
     # GUI hängt das Bearer ohnehin an jede API-Anfrage.
@@ -1352,6 +1358,24 @@ class Handler(SimpleHTTPRequestHandler):
         if norm_path == "/api/v1/collector/status":
             return self.data.collector_status()
 
+        # --- A21-B5.6: Kohorten-Diagnose (nur Lesen, keine Jobs/Locks) ---
+        # Der Bericht liest Store und Archiv direkt, ohne ``load_store()``:
+        # Das Labor kann ihn deshalb auch während eines Live-Jobs gefahrlos
+        # kopieren; bei leerem Store liefert er eine ehrliche leere Kohorte.
+        if norm_path in ("/api/lab/diagnose/cohort", "/api/v1/lab/diagnose/cohort"):
+            from .cohort_diagnose import diagnose_cohort
+
+            return diagnose_cohort(self.data.settings)
+
+        # --- A21-B5.7: Komponenten-Ablation (read-only, in-memory) ------
+        # Unlike ``/api/lab/replay`` this endpoint never starts a replay
+        # backfill and never writes job/evidence state.  It only reports the
+        # status/result of the explicitly requested, low-priority diagnostic.
+        if norm_path in ("/api/lab/diagnose/causes", "/api/v1/lab/diagnose/causes"):
+            from .causal_diagnose import causal_diagnosis_status
+
+            return causal_diagnosis_status(self.data.settings)
+
         # --- A21-B5.5: Status des Replay-Laufs (Pause/Fortsetzen) ---
         # Knappe, autoritative Sicht auf ``status``, ``progress``, ``cursor``
         # und ``paused_at``. Ohne Job-Betrieb existiert der Endpunkt nicht —
@@ -2084,6 +2108,16 @@ class Handler(SimpleHTTPRequestHandler):
         payload = self._payload()
         if payload is None:
             return
+        # --- A21-B5.7: read-only Ursachenlauf, kein Replay-Job ---------
+        if norm_path in ("/api/lab/diagnose/causes", "/api/v1/lab/diagnose/causes"):
+            if not self._gate_read(norm_path):
+                return
+            from .causal_diagnose import start_causal_diagnosis
+
+            result = start_causal_diagnosis(self.data.settings)
+            self.json(result, 202 if result.get("status") == "running" else 200)
+            return
+
         # --- Externer Worker: Download-Ticket + Token-Rotation (GUI) ---
         if norm_path in (
             "/api/lab/worker/download-ticket",

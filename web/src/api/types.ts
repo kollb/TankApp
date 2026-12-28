@@ -789,6 +789,68 @@ export interface WorkerInfo {
   [key: string]: unknown;
 }
 
+export interface CohortDiagnoseResponse {
+  generated_at: string;
+  status: "ok" | "partial";
+  errors: string[];
+  read_only: true;
+  markdown: string;
+  cohort: { context_key: string; label: string; context: Record<string, unknown> };
+  summary: { n: number; brier: number | null };
+  cluster: Record<string, unknown>;
+  out_of_fold: { status: string; verdict: string; methods: unknown[] };
+}
+
+export interface CausalDiagnoseResponse {
+  status: "ready" | "running" | "complete" | "failed" | "unavailable";
+  read_only: true;
+  writes_runtime: false;
+  started_at?: string | null;
+  finished_at?: string | null;
+  error_code?: string | null;
+  detail?: string | null;
+  progress?: {
+    phase: "ready" | "starting" | "inputs" | "archive" | "score" | "compare" | "complete" | string;
+    message: string;
+    completed: number | null;
+    total: number | null;
+    percent: number | null;
+    elapsed_seconds: number;
+    estimated_remaining_seconds: number | null;
+  };
+  inputs: {
+    available: boolean;
+    error_code?: string;
+    missing_inputs: string[];
+  };
+  result?: {
+    run_kind: "same_source_paired_component_ablation";
+    read_only: true;
+    scope: string;
+    selected_n: number | null;
+    paired_n: number | null;
+    coverage: Record<string, unknown>;
+    coverage_reasons: Array<{ code: string; label: string; count: number }>;
+    parity: Record<string, unknown>;
+    pair: Record<string, unknown>;
+    groups: Record<string, unknown>;
+    ablations: Record<string, unknown>;
+    ablation_coverage: Record<string, {
+      eligible_n: number;
+      scored_n: number;
+      unscored_n: number;
+      brier_available: boolean;
+      reasons: Array<{ code: string; label: string; count: number }>;
+    }>;
+    execution: {
+      mode: "parallel" | "serial" | "serial_fallback" | "unknown" | string;
+      workers: number | null;
+      groups_total: number | null;
+    };
+    interpretation: Record<string, unknown>;
+  } | null;
+}
+
 export interface WorkersResponse {
   generated_at?: string;
   workers: WorkerInfo[];

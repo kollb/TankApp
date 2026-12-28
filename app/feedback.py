@@ -3450,49 +3450,34 @@ def _gate_stats_for_rows(
             "Verteilungs-P)"
         )
     calibrated = statistical_verdict and provenance_complete
-    # A21-B5.4: Vorläufige Stufe (30 ≤ n < 100). Sie öffnet nur, wenn
-    # (a) der Vertragskontext vollständig ist, (b) für **diese** Kohorte eine
-    # zeitgetrennt abgenommene Früh-Kalibrierung vorliegt (Isotonic +
-    # Conformal, ``app/calibration_job.py``) und (c) der Punkt-Brier die
-    # bessere naive Referenz schlägt sowie der Mittel-Bias unter 10 pp
-    # bleibt. Die Block-Intervalle sind bei n < 100 zu breit, um allein zu
-    # tragen — deshalb diese drei sichtbaren Bedingungen statt eines
-    # weichgespülten Gesamturteils.
+    # A21-B5.6: Die beobachtbare Frühstufe ist ausdrücklich vom rohen
+    # In-Sample-Brier/Bias entkoppelt. Sonst entsteht ein Henne-Ei-Problem:
+    # dieselben Rohwerte, die eine zeitlich OOF-validierte Isotonic-/Conformal-
+    # Abnahme überhaupt erst verbessern soll, sperren deren Sichtbarkeit.
+    # ``accepted_early`` ist deshalb das einzig statistische Früh-Artefakt. Es
+    # stammt aus ``run_calibration`` und enthält die zeitgetrennte Abnahme;
+    # Kontext-Herkunft und die Mindestmenge bleiben harte Vertragsgrenzen.
+    #
+    # Wichtig: Die *volle* Freigabe bleibt oben strikt
+    # ``statistical_verdict and provenance_complete``. Ein Früh-Artefakt kann
+    # diesen nachgelagerten kalibrierten Outcome-Pfad niemals öffnen.
     early_entry = calibration if isinstance(calibration, dict) else {}
     early_calibration_ready = early_entry.get("status") == "accepted_early"
-    early_statistics_ok = bool(
-        gate_skill_diff is not None
-        and gate_skill_diff < 0
-        and (gate_bias is None or abs(gate_bias) <= GATE_EARLY_MAX_BIAS)
-    )
-    # Über n = 100 trägt die vorläufige Stufe nur, solange der Vollnachweis
-    # **offen** ist. Schließt das Intervall Bias 0 aus oder liegt die Steigung
-    # sicher unter 1 (zu extreme P), ist die Kalibrierung widerlegt, und mehr
-    # Evidenz muss die Freigabe wegnehmen. Eine Steigung über 1 heißt: zu
-    # vorsichtig. Das verspricht niemandem zu viel.
-    refuted = (gate_bias_ci_hi is not None and not gate_bias_ok) or (
-        gate_slope_ci_hi is not None
-        and gate_slope_ci_hi < GATE_RELIABILITY_SLOPE_TARGET
-    )
-    recalibrated = (context or {}).get("calibration_mode") == "pit_24h"
     calibrated_early = bool(
         not calibrated
         and gate_n >= GATE_EARLY_MIN_N
-        and (gate_n < M7_MIN_RECOMMENDATIONS or (recalibrated and not refuted))
         and provenance_complete
         and early_calibration_ready
-        and early_statistics_ok
     )
     stage = gate_stage(gate_n, calibrated=calibrated, calibrated_early=calibrated_early)
     if calibrated_early:
         gate_status = (
             f"{gate_stage_label(stage, gate_n)} — vorläufig kalibriert: "
-            f"n={gate_n} (voll ab {M7_MIN_RECOMMENDATIONS}), "
-            f"Brier {_de(gate_brier)} < Basis {_de(gate_ref_base)} "
-            f"/ Klima {_de(gate_ref_climate)}, Bias {_de(gate_bias)}; "
+            f"n={gate_n} (voll ab {M7_MIN_RECOMMENDATIONS}); "
             "die Wahrscheinlichkeit ist zeitgetrennt abgenommen "
-            "(PICP ≥ 90 %). Ausgespielt wird weiter die Verteilungs-P — "
-            "eine Kurve ändert das Urteil, nicht die Zahl. "
+            "(PICP ≥ 90 %). Die beobachtbare Frühstufe ist bewusst nicht an "
+            "Raw-Brier/Bias gekoppelt. Ausgespielt wird weiter die "
+            "Verteilungs-P — eine Kurve ändert das Urteil, nicht die Zahl. "
             "Das gilt bis zur vollen Stufe."
         )
     brier_score = gate_brier if gate_n >= PROVISIONAL_MIN_RECOMMENDATIONS else None

@@ -581,11 +581,14 @@ def test_latest_calibration_without_artifact_is_none(tmp_path):
     assert calibration_job.latest_calibration_at(b5._write_store(tmp_path, [])) is None
 
 
-@pytest.mark.parametrize(("context", "early"), [(PIT, True), (b5.CTX, False)])
-def test_more_evidence_does_not_take_the_early_stage_away(
-    tmp_path, monkeypatch, context, early
-):
-    """n ≥ 100 ohne Vollnachweis: ``pit_24h`` bleibt vorläufig, ``raw`` nicht."""
+@pytest.mark.parametrize("context", [PIT, b5.CTX])
+def test_more_evidence_does_not_take_the_artifact_back(tmp_path, monkeypatch, context):
+    """OOF-Artifact remains observable while the stricter full proof is open.
+
+    The early state intentionally no longer re-gates itself on raw diagnostics:
+    that would make a validated correction invisible exactly for the cohort it
+    was accepted to correct.  ``calibrated`` below remains false.
+    """
     from app import feedback
 
     settings = b5._write_store(tmp_path, _entries(110, context))
@@ -597,8 +600,8 @@ def test_more_evidence_does_not_take_the_early_stage_away(
     stats = compute_advice_stats(load_store(settings))
     assert stats["gate_n"] == 110
     assert stats["calibrated"] is False
-    assert stats["calibrated_early"] is early
-    assert stats["gate_stage"] == ("calibrated_early" if early else "raw")
+    assert stats["calibrated_early"] is True
+    assert stats["gate_stage"] == "calibrated_early"
 
 
 def test_repeated_snapshots_of_one_evening_do_not_count_as_days(tmp_path):
@@ -1651,9 +1654,9 @@ def test_skill_interval_surrounds_the_measured_difference():
     assert by_luck == 0
 
 
-@pytest.mark.parametrize(("bias", "early"), [(0.0, True), (-0.09, False)])
-def test_refuted_calibration_loses_the_early_stage(monkeypatch, bias, early):
-    """Ab n = 100 beendet ein widerlegter Bias die vorläufige Freigabe."""
+@pytest.mark.parametrize("bias", [0.0, -0.09])
+def test_raw_bias_does_not_reject_an_oof_accepted_early_artifact(monkeypatch, bias):
+    """Raw bias remains diagnostic; it cannot revoke the accepted OOF artifact."""
     from app import feedback
 
     monkeypatch.setattr(feedback, "gate_provenance_complete", lambda _context: True)
@@ -1665,8 +1668,9 @@ def test_refuted_calibration_loses_the_early_stage(monkeypatch, bias, early):
         PIT, _gate_rows(400, bias, seed=2), calibration={"status": "accepted_early"}
     )
     assert abs(stats["gate_bias"]) <= feedback.GATE_EARLY_MAX_BIAS
-    assert stats["gate_bias_ok"] is early
-    assert stats["calibrated_early"] is early
+    assert stats["gate_bias_ok"] is (bias == 0.0)
+    assert stats["calibrated_early"] is True
+    assert stats["calibrated"] is False
 
 
 def test_isotonic_curve_does_not_depend_on_row_order():
@@ -1763,8 +1767,8 @@ def test_cohort_without_full_provenance_gets_no_early_artifact():
     assert calibration_job._early_cohort_keys(rows) == ["k"]
 
 
-def test_overconfident_slope_refutes_the_early_stage(monkeypatch):
-    """Zu extreme P ohne Versatz im Mittel: Der Bias allein merkt das nicht."""
+def test_raw_overconfident_slope_does_not_hide_the_accepted_artifact(monkeypatch):
+    """The raw slope stays visible, but an OOF artifact controls early visibility."""
     from app import feedback
 
     monkeypatch.setattr(feedback, "gate_provenance_complete", lambda _context: True)
@@ -1784,7 +1788,8 @@ def test_overconfident_slope_refutes_the_early_stage(monkeypatch):
     assert stats["gate_bias_ok"] is True
     assert stats["gate_skill_diff"] < 0
     assert stats["gate_reliability_slope_ci"][1] < 1
-    assert stats["calibrated_early"] is False
+    assert stats["calibrated_early"] is True
+    assert stats["calibrated"] is False
 
 
 def test_alignment_never_reads_prices_after_the_origin():

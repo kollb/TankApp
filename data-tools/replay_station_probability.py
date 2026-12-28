@@ -64,6 +64,16 @@ DECISION_CONTRACT = "decision-v2-sliding-60m"
 #: Fall durch ein neues P die Gruppe wechselt.
 P_BIN_EDGES = (0.0, 0.2, 0.4, 0.6, 0.8, 1.0000001)
 P_BIN_LABELS = ("0-20", "20-40", "40-60", "60-80", "80-100")
+# Strata for the specific morning/drift check.  The 1 h and 6 h edges are not
+# fitted to a cohort: +1 h is the first possible drift contribution and +6 h
+# is where ``engine.models._level_drift_scale`` saturates.  The groups therefore
+# make the mechanism inspectable without relabelling cases after a model change.
+REST_HORIZON_GROUPS = (
+    (0.0, 1.0, "rest_horizon_0_1h"),
+    (1.0, 6.0, "rest_horizon_1_6h"),
+    (6.0, 12.0, "rest_horizon_6_12h"),
+    (12.0, 24.0000001, "rest_horizon_12_24h"),
+)
 FROZEN_FIELDS = (
     "entry_id",
     "snapshot_id",
@@ -75,6 +85,9 @@ FROZEN_FIELDS = (
     "stored_p",
     "y",
     "stored_bin",
+    # Fit cutoff controls the forecast horizon strata and must be frozen just
+    # like an event window.  It is saved replay metadata, not a new result.
+    "cutoff",
 )
 #: Varianten der gepaarten Ablation. Leere Schalterliste = Produktivpfad.
 VARIANTS = {
@@ -256,7 +269,7 @@ def frozen_payload(provenance: dict, cases: list[dict]) -> dict:
     frozen = [{field: case.get(field) for field in FROZEN_FIELDS} for case in cases]
     canonical = json.dumps(frozen, sort_keys=True, ensure_ascii=True, default=str)
     return {
-        "schema_version": 1,
+        "schema_version": 2,
         "created_at": dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds"),
         "case_set_sha256": hashlib.sha256(canonical.encode("utf-8")).hexdigest(),
         "provenance": provenance,
@@ -485,7 +498,7 @@ def load_tree(source: Path) -> dict:
     from engine import models as models_module
     from engine import probabilities as probabilities_module
     from engine.config import Config
-    from engine.data import load_observations, prepare_series
+    from engine.data import load_observations, normalize_observations, prepare_series
 
     try:  # 2-h-Kalenderblock wie ``app/decide.py`` (DST-sichere UTC-Identität)
         from engine.timeblocks import block_key_utc
@@ -538,6 +551,7 @@ def load_tree(source: Path) -> dict:
         "action_p_better": action_p_better,
         "Config": Config,
         "load_observations": load_observations,
+        "normalize_observations": normalize_observations,
         "prepare_series": prepare_series,
         "align_training": align_training,
         "calendar_before": calendar_before,
@@ -783,12 +797,25 @@ def collect_cohort(
 
 
 def score_cases(args, source: Path) -> dict:
-    """Rechnet alle gewählten Fälle im Quellbaum ``source`` nach."""
+    """Rechnet alle gewählten Fälle im Quellbaum ``source`` nach.
+
+    The CLI supplies a JSON ``config`` and CSV ``history`` path.  The NAS GUI
+    bridge may instead pass the same Config mapping and an archive-enriched
+    observations frame in memory.  That alternative is intentionally
+    read-only: it avoids creating a copied export merely to call this shared
+    scoring implementation.
+    """
     source = source.resolve()
     tree = load_tree(source)
     probabilities = tree["probabilities"]
-    cfg = tree["Config"](**json.loads(args.config.read_text()))
+    config_values = getattr(args, "config_values", None)
+    if config_values is None:
+        config_values = json.loads(args.config.read_text())
+    if not isinstance(config_values, dict):
+        raise ValueError("Engine-Config ist kein JSON-Objekt")
+    cfg = tree["Config"](**config_values)
     variants = list(dict.fromkeys(args.variant or ["baseline"]))
+    progress = getattr(args, "progress", None)
     unknown = [name for name in variants if name not in tree["plans"]]
     if unknown:
         raise ValueError(
@@ -827,9 +854,34 @@ def score_cases(args, source: Path) -> dict:
             )
         )
     station_ids = {row["station_id"] for row in selected if row.get("station_id")}
-    observations, quality = tree["load_observations"](
-        [args.history], cfg, station_ids=station_ids
-    )
+    history_frame = getattr(args, "history_frame", None)
+    if history_frame is None:
+        observations, quality = tree["load_observations"](
+            [args.history], cfg, station_ids=station_ids
+        )
+        history_provenance = {
+            "file": args.history.name,
+            "sha256": sha256(args.history),
+            "size_bytes": args.history.stat().st_size,
+        }
+    else:
+        # The caller has already built the frame from existing read-only NAS
+        # inputs (live replay export plus archive).  Apply the exact same
+        # normalizer as CSV input, after narrowing to the frozen stations.
+        if not hasattr(history_frame, "loc") or "station_id" not in history_frame:
+            raise ValueError("In-memory-Replay-Historie ist ungültig")
+        narrowed = history_frame.loc[
+            history_frame["station_id"].astype(str).isin(station_ids)
+        ].copy()
+        if narrowed.empty:
+            raise ValueError("Keine Daten für die gewählten Stationen gefunden.")
+        observations, quality = tree["normalize_observations"](narrowed, cfg)
+        supplied = getattr(args, "history_provenance", None)
+        history_provenance = (
+            supplied
+            if isinstance(supplied, dict)
+            else {"source": "in_memory_observations"}
+        )
     frames = {sid: group for sid, group in observations.groupby("station_id")}
     provenance = {
         "tool": "replay_station_probability",
@@ -852,11 +904,7 @@ def score_cases(args, source: Path) -> dict:
         "support": tree["support"],
         "seed": cfg.seed,
         "decision_draws": probabilities.DECISION_DRAWS,
-        "history": {
-            "file": args.history.name,
-            "sha256": sha256(args.history),
-            "size_bytes": args.history.stat().st_size,
-        },
+        "history": history_provenance,
         "store": {
             "file": args.store.name,
             "sha256": sha256(args.store),
@@ -900,23 +948,70 @@ def score_cases(args, source: Path) -> dict:
             (row, result, snapshot)
         )
     notes: dict[str, dict] = {}
-    for (station, cutoff), cases in groups.items():
-        try:
-            score_group(
-                cases,
-                station=station,
-                cutoff=cutoff,
-                cfg=cfg,
-                frames=frames,
-                quality=quality,
-                variants=variants,
-                tree=tree,
-                notes=notes,
-                calibration=calibration_envelope,
-            )
-        except ValueError as exc:
-            for _, result, _snapshot in cases:
-                result.update(cutoff=cutoff, error=str(exc))
+    grouped_cases = list(groups.items())
+    total_groups = len(grouped_cases)
+    if callable(progress):
+        progress(
+            "score",
+            0,
+            total_groups,
+            "Modellpfade und Komponenten werden berechnet",
+        )
+    # The NAS bridge supplies a process-safe runner.  The command line and
+    # every other caller keep the deliberately simple serial implementation;
+    # both paths mutate the same case/result shape and therefore compare
+    # identically.  A runner returns execution provenance rather than a score.
+    group_runner = getattr(args, "group_runner", None)
+    if callable(group_runner):
+        execution = group_runner(
+            grouped_cases=grouped_cases,
+            cfg=cfg,
+            frames=frames,
+            quality=quality,
+            variants=variants,
+            tree=tree,
+            notes=notes,
+            calibration=calibration_envelope,
+            progress=progress,
+        )
+        if not isinstance(execution, dict):
+            execution = {"mode": "serial", "workers": 1}
+    else:
+        execution = {"mode": "serial", "workers": 1}
+        # Do not flood the process queue: twenty aggregate updates are enough
+        # for an honest ETA while a single group can take noticeably longer.
+        for position, ((station, cutoff), cases) in enumerate(grouped_cases, start=1):
+            try:
+                score_group(
+                    cases,
+                    station=station,
+                    cutoff=cutoff,
+                    cfg=cfg,
+                    frames=frames,
+                    quality=quality,
+                    variants=variants,
+                    tree=tree,
+                    notes=notes,
+                    calibration=calibration_envelope,
+                )
+            except ValueError as exc:
+                for _, result, _snapshot in cases:
+                    result.update(cutoff=cutoff, error=str(exc))
+            if callable(progress) and (
+                position == total_groups
+                or position * 20 // total_groups > (position - 1) * 20 // total_groups
+            ):
+                progress(
+                    "score",
+                    position,
+                    total_groups,
+                    "Modellpfade und Komponenten werden berechnet",
+                )
+    provenance["execution"] = {
+        "mode": str(execution.get("mode") or "serial"),
+        "workers": max(1, int(execution.get("workers") or 1)),
+        "groups_total": total_groups,
+    }
     return {
         "cohort_n": len(cohort),
         "config": asdict(cfg),
@@ -949,6 +1044,47 @@ def anchor_of(snapshot: dict, row: dict) -> tuple[float | None, str]:
     return None, "missing"
 
 
+def case_timing(result: dict, origin: pd.Timestamp, cfg) -> dict:
+    """Read-only temporal geometry of one saved decision case.
+
+    The saved action time, not a reconstructed policy decision, is the
+    reference.  ``emission_to_window_start_hours`` is consequently the
+    remaining horizon visible to the person at emission.  It is deliberately
+    distinct from ``forecast_to_window_start_hours``: a model can be older
+    than the recommendation.  The latter identifies such a mismatch without
+    silently treating it as a longer decision horizon.
+    """
+    try:
+        emitted = stamp(result["emitted_at"])
+        start = stamp(result["window_start"])
+        end = stamp(result["window_end"])
+    except (KeyError, TypeError, ValueError) as exc:
+        return {"available": False, "reason": str(exc)}
+    local = emitted.tz_convert(cfg.timezone)
+    emitted_hour = local.hour + local.minute / 60.0 + local.second / 3600.0
+    remaining_start = (start - emitted).total_seconds() / 3600.0
+    remaining_end = (end - emitted).total_seconds() / 3600.0
+    forecast_start = (start - origin).total_seconds() / 3600.0
+    elapsed_minutes = (end - start).total_seconds() / 60.0
+    # Decision windows include both grid endpoints.  At a 5-min grid the
+    # regular 2-h block thus has 115 elapsed but 120 covered minutes.
+    covered_minutes = elapsed_minutes + float(cfg.step_minutes)
+    return {
+        "available": True,
+        "timezone": cfg.timezone,
+        "emitted_local_hour": round(emitted_hour, 6),
+        "emission_daypart": "06_11" if 6.0 <= emitted_hour < 12.0 else "outside_06_11",
+        "origin_to_emission_hours": round(
+            (emitted - origin).total_seconds() / 3600.0, 6
+        ),
+        "emission_to_window_start_hours": round(remaining_start, 6),
+        "emission_to_window_end_hours": round(remaining_end, 6),
+        "forecast_to_window_start_hours": round(forecast_start, 6),
+        "window_elapsed_minutes": round(elapsed_minutes, 6),
+        "window_covered_minutes": round(covered_minutes, 6),
+    }
+
+
 def score_group(
     cases,
     *,
@@ -973,6 +1109,7 @@ def score_group(
     for _, result, _snapshot in cases:
         result.update(
             cutoff=cutoff,
+            timing=case_timing(result, origin, cfg),
             training_start=lower.isoformat(),
             train_days_required=cfg.min_train_days,
             training_points_required=cfg.min_train_days * 24,
@@ -1205,6 +1342,41 @@ def score_variant(
             )
         )
         finite = minima[np.isfinite(minima)]
+        # The sliding window is *ranked* by the median of its point-q50 values
+        # (``app.decide._overlapping_windows``), while P and settlement use a
+        # minimum per complete bootstrap path.  Report both objects on exactly
+        # the saved window.  This is not a new score and never feeds a policy;
+        # it exposes the potential rank-versus-event selection gap for each
+        # fixed case.
+        q50_mask = (forecast.index >= start) & (forecast.index <= end)
+        q50_values = forecast.loc[q50_mask, "q50"].to_numpy(dtype=float)
+        q50_values = q50_values[np.isfinite(q50_values)]
+        q50_median = state(np.median(q50_values))
+        q50_minimum = state(np.min(q50_values)) if q50_values.size else None
+        path_min_median = state(np.median(finite))
+
+        def ct_delta(left, right):
+            if left is None or right is None:
+                return None
+            return round((left - right) * 100.0, 6)
+
+        out["q50_vs_path_minimum"] = {
+            "q50_points_n": int(q50_values.size),
+            # This is the exact value used as ``expected_price`` for a
+            # non-profile-weighted sliding window before its display rounding.
+            "rank_q50_median_eur": q50_median,
+            "rank_q50_median_rounded_eur": (
+                round(q50_median, 3) if q50_median is not None else None
+            ),
+            "q50_point_minimum_eur": q50_minimum,
+            "path_minimum_median_eur": path_min_median,
+            "rank_q50_median_minus_path_minimum_median_ct": ct_delta(
+                q50_median, path_min_median
+            ),
+            "q50_point_minimum_minus_path_minimum_median_ct": ct_delta(
+                q50_minimum, path_min_median
+            ),
+        }
         shares = {
             action: float(
                 np.mean(
@@ -1304,7 +1476,9 @@ def compare(before, after):
             "stored_p",
             "y",
         )
-        if any(left[key] != right[key] for key in fields):
+        if any(left[key] != right[key] for key in fields) or left.get(
+            "cutoff"
+        ) != right.get("cutoff"):
             raise ValueError("Unterschiedliche Fälle in beiden Läufen")
         row = {key: left[key] for key in fields}
         row.update(before=left, after=right)
@@ -1334,23 +1508,28 @@ def compare(before, after):
                     for key, group in variant_groups.items()
                 }
             }
+    coverage_groups: dict[str, list[dict]] = {}
+    for row in rows:
+        for key in case_groups(row):
+            coverage_groups.setdefault(key, []).append(row)
     coverage = {}
-    high_wait = [r for r in rows if r["action"] == "wait" and r["stored_p"] >= 0.8]
-    for key, subset in (("all", rows), ("wait_stored_80_100", high_wait)):
+    for key, subset in coverage_groups.items():
         unpaired = [
-            r for r in subset if r["before"]["p"] is None or r["after"]["p"] is None
+            row
+            for row in subset
+            if row["before"]["p"] is None or row["after"]["p"] is None
         ]
         coverage[key] = {
             "selected_n": len(subset),
             "unpaired_n": len(unpaired),
             "unpaired_flat_observed_n": sum(
-                r["after"].get("training_unique_prices") == 1 for r in unpaired
+                row["after"].get("training_unique_prices") == 1 for row in unpaired
             ),
             "unpaired_variable_observed_n": sum(
-                r["after"].get("training_unique_prices", 0) > 1 for r in unpaired
+                row["after"].get("training_unique_prices", 0) > 1 for row in unpaired
             ),
             "unpaired_without_training_prices_n": sum(
-                not r["after"].get("training_points") for r in unpaired
+                not row["after"].get("training_points") for row in unpaired
             ),
         }
     code_before = (before.get("provenance") or {}).get("code") or {}
@@ -1408,9 +1587,35 @@ def compare(before, after):
 
 
 def case_groups(row) -> list[str]:
+    """Stable, pre-declared strata for the paired diagnosis.
+
+    Assignment uses saved P, timestamps and replay fit cutoff only.  A changed
+    model cannot move a case between a reliability, morning or remaining-horizon
+    group.
+    The 1 h/6 h horizon cuts map directly to the documented adaptive-drift
+    activation/saturation points; they are diagnostic cuts, not new policy
+    thresholds.
+    """
     keys = ["all", row["action"]]
-    if row["action"] == "wait" and row["stored_p"] >= 0.8:
+    stored_p = state(row.get("stored_p"))
+    if row["action"] == "wait" and stored_p is not None and stored_p >= 0.8:
         keys.append("wait_stored_80_100")
+    # The original broad bins remain in the frozen case payload.  These four
+    # 10-pp groups make the reported 30–70 % reliability plateau inspectable
+    # without changing its membership after reconstruction.
+    if stored_p is not None and 0.3 <= stored_p < 0.7:
+        lower = int(stored_p * 10) * 10
+        keys.append(f"stored_p_{lower}_{lower + 10}")
+    timing = (row.get("after") or {}).get("timing") or {}
+    if timing.get("available"):
+        if timing.get("emission_daypart") == "06_11":
+            keys.append("emitted_local_06_11")
+        remaining = state(timing.get("emission_to_window_start_hours"))
+        if remaining is not None:
+            for low, high, label in REST_HORIZON_GROUPS:
+                if low <= remaining < high:
+                    keys.append(label)
+                    break
     return keys
 
 
@@ -1420,6 +1625,85 @@ def _scores(pairs: list[tuple[float, float]]) -> dict:
         "mean_p": sum(p for p, _ in pairs) / len(pairs),
         "bias_y_minus_p": -sum(errors) / len(pairs),
         "brier": sum(error * error for error in errors) / len(pairs),
+    }
+
+
+def _numeric_summary(values) -> dict | None:
+    """Distribution summary for a reported structural scalar, never a score."""
+    finite = [value for value in (state(item) for item in values) if value is not None]
+    return quantile_summary(finite) if finite else None
+
+
+def _case_structure_summary(group: list[dict]) -> dict:
+    """Timing and q50/minimum geometry alongside the reliability scores.
+
+    The timing is identical in a pair and comes from the saved case.  Spread
+    values are separate for both reconstructed source trees, because a model
+    change may intentionally change the gap while leaving case membership
+    untouched.  All spread values are forecast-derived ct/L differences; raw
+    observed prices are not copied into the report.
+    """
+    timings = [
+        (row.get("after") or {}).get("timing") or {}
+        for row in group
+        if ((row.get("after") or {}).get("timing") or {}).get("available")
+    ]
+
+    def timing_values(field):
+        return _numeric_summary([item.get(field) for item in timings])
+
+    def spread_values(mode: str, field: str):
+        values = []
+        for row in group:
+            baseline = ((row.get(mode) or {}).get("variants") or {}).get(
+                "baseline"
+            ) or {}
+            spread = baseline.get("q50_vs_path_minimum") or {}
+            values.append(spread.get(field))
+        return _numeric_summary(values)
+
+    return {
+        "timing": {
+            "available_n": len(timings),
+            "emitted_local_hour": timing_values("emitted_local_hour"),
+            "origin_to_emission_hours": timing_values("origin_to_emission_hours"),
+            "emission_to_window_start_hours": timing_values(
+                "emission_to_window_start_hours"
+            ),
+            "emission_to_window_end_hours": timing_values(
+                "emission_to_window_end_hours"
+            ),
+            "forecast_to_window_start_hours": timing_values(
+                "forecast_to_window_start_hours"
+            ),
+            "window_elapsed_minutes": timing_values("window_elapsed_minutes"),
+            "window_covered_minutes": timing_values("window_covered_minutes"),
+            "emitted_local_06_11_n": sum(
+                item.get("emission_daypart") == "06_11" for item in timings
+            ),
+        },
+        "q50_vs_path_minimum": {
+            mode: {
+                "available_n": sum(
+                    bool(
+                        (
+                            ((row.get(mode) or {}).get("variants") or {}).get(
+                                "baseline"
+                            )
+                            or {}
+                        ).get("q50_vs_path_minimum")
+                    )
+                    for row in group
+                ),
+                "rank_q50_median_minus_path_minimum_median_ct": spread_values(
+                    mode, "rank_q50_median_minus_path_minimum_median_ct"
+                ),
+                "q50_point_minimum_minus_path_minimum_median_ct": spread_values(
+                    mode, "q50_point_minimum_minus_path_minimum_median_ct"
+                ),
+            }
+            for mode in ("before", "after")
+        },
     }
 
 
@@ -1433,6 +1717,7 @@ def group_summary(group: list[dict]) -> dict:
         "stored": _scores([(r["stored_p"], r["y"]) for r in group]),
         "before": _scores([(r["before"]["p"], r["y"]) for r in group]),
         "after": _scores([(r["after"]["p"], r["y"]) for r in group]),
+        "case_structure": _case_structure_summary(group),
     }
     return summary
 
