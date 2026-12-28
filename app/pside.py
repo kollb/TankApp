@@ -22,6 +22,7 @@ ungestützten Block im Umfeld eines Fensters trug.
 
 from __future__ import annotations
 
+import math
 import statistics
 
 # Signifikanzschwelle gegen Rauschen (§4.1: θ = 1 ct/L) — P und Abrechnung
@@ -105,6 +106,60 @@ def p_better(minima, block_idx: int, anchor: float, theta_ct: float = THETA_CT):
     liegt.
     """
     return action_p_better(minima, block_idx, anchor, "wait", theta_ct)
+
+
+def calibrate_platt_probability(
+    raw_p: float | None,
+    *,
+    intercept: float,
+    slope: float,
+    eps: float = 1e-6,
+) -> float | None:
+    """Kalibriert eine rohe Entscheidungswahrscheinlichkeit per Platt/Logistic.
+
+    Entkoppelt ``p_wait`` / ``p_refuel_now`` von unkonditionierter
+    Pfad-Streuung (``level_offsets``, ``block_residuals``), ohne die
+    veröffentlichten Preisbänder (``q025…q975``) oder ``THETA_CT = 1.0``
+    zu verändern. ``None`` bleibt ``None``.
+    """
+    if raw_p is None:
+        return None
+    p = float(raw_p)
+    if not math.isfinite(p):
+        return None
+    clipped = min(max(p, eps), 1.0 - eps)
+    logit = math.log(clipped / (1.0 - clipped))
+    z = float(intercept) + float(slope) * logit
+    if z >= 0.0:
+        prob = 1.0 / (1.0 + math.exp(-z))
+    else:
+        exp_z = math.exp(z)
+        prob = exp_z / (1.0 + exp_z)
+    return round(min(max(prob, 0.0), 1.0), 4)
+
+
+def apply_decision_calibration(
+    raw_p: float | None,
+    calibration: dict | None = None,
+) -> float | None:
+    """Wendet eine optionale Kalibrierung auf ``raw_p`` an (Default: unverändert).
+
+    Unterstützt aktuell ``{"method": "platt_logistic", "intercept": ..., "slope": ...}``.
+    Ohne Kalibrierung oder bei unbekannter Methode wird ``raw_p`` bitgleich
+    zurückgegeben.
+    """
+    if raw_p is None or not calibration:
+        return raw_p
+    method = str(calibration.get("method") or "").strip().lower()
+    if method != "platt_logistic":
+        return raw_p
+    intercept = calibration.get("intercept")
+    slope = calibration.get("slope")
+    if intercept is None or slope is None:
+        return raw_p
+    return calibrate_platt_probability(
+        raw_p, intercept=float(intercept), slope=float(slope)
+    )
 
 
 def expected_window_min_price(minima, block_idx: int) -> float | None:
