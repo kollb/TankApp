@@ -255,15 +255,27 @@ def test_components_switch_only_their_own_part(synthetic):
         is False
     )
     assert results["no_adaptive_drift"][1]["level_drift"]["applied"] is False
-    # Für h < 1 h ist das Niveau bereits am Cutoff gemessen: ``level_offsets``
-    # skaliert mit ``_level_drift_scale`` und wirkt dort noch nicht.
-    np.testing.assert_allclose(
-        results["no_level_offsets"][0][:, :11],
-        baseline[:, :11],
-        rtol=0,
-        atol=1e-12,
-        equal_nan=True,
+    # Für einen 1-h-Horizont ist das Niveau bereits am Cutoff gemessen:
+    # ``level_offsets`` skaliert mit ``_level_drift_scale`` und wirkt dort
+    # noch nicht (ohne Rückwirkung einer 12-Uhr-Projektion aus späteren h).
+    _, base_1h = predict(
+        model,
+        hours=1,
+        kind="profile_ar2",
+        day_pair=True,
+        shared_draws=True,
+        return_paths=True,
     )
+    _, no_off_1h = predict(
+        model,
+        hours=1,
+        kind="profile_ar2",
+        day_pair=True,
+        shared_draws=True,
+        return_paths=True,
+        ablation=Ablation(level_offsets=False),
+    )
+    np.testing.assert_allclose(no_off_1h, base_1h, rtol=0, atol=1e-12, equal_nan=True)
     # Die Offsets bleiben ein gezogener Baustein: ohne sie ist dieselbe
     # Ziehung ab +6 h enger, der Punktpfad selbst aber unverändert.
     assert np.nanstd(results["no_level_offsets"][0][:, 72]) < np.nanstd(baseline[:, 72])
