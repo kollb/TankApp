@@ -366,6 +366,9 @@ _ENGINE_HASH_FILES = (
     "app/law.py",
     "app/khpv.py",
     "app/worker_registry.py",
+    # 0.95.0 Entkopplung: Der Entscheidungs-Modus (und damit die P-Definition
+    # der Replays) hängt an diesem Modul — Änderungen invalidieren den Plan.
+    "app/decision_probability.py",
 )
 
 

@@ -193,6 +193,14 @@ def _ledger_readonly(settings: Any) -> tuple[dict[str, Any], list[str]]:
     )
 
 
+def _decision_mode(snapshot: dict[str, Any]) -> str | None:
+    """Effektiver Entscheidungs-Modus einer Zeile — oder ``None`` (Altbestand)."""
+    from .decision_probability import DECISION_PROBABILITY_MODES
+
+    text = str(snapshot.get("decision_probability_mode") or "").strip().lower()
+    return text if text in DECISION_PROBABILITY_MODES else None
+
+
 def _saving_ct(snapshot: dict[str, Any], settlement: dict[str, Any]) -> float | None:
     """Use the settled benefit contract; only legacy rows need reconstruction."""
     settled = _number(settlement.get("saving_ct"))
@@ -237,6 +245,17 @@ def _record(
         "context": row["context"],
         "context_key": row["context_key"],
         "saving_ct": _saving_ct(snapshot, settlement),
+        # 0.95.0 Entkopplung: die drei getrennt gespeicherten P-Definitionen
+        # (Vollpfad ``raw``, entkoppelt, Platt-kalibriert). Alt-Zeilen tragen
+        # nur ``raw`` (bzw. gar nichts) — die Diagnose rechnet damit fehlerfrei.
+        "decision_probability_raw": _number(snapshot.get("decision_probability_raw")),
+        "decision_probability_decoupled": _number(
+            snapshot.get("decision_probability_decoupled")
+        ),
+        "decision_probability_calibrated": _number(
+            snapshot.get("decision_probability_calibrated")
+        ),
+        "decision_probability_mode": _decision_mode(snapshot),
     }
 
 
@@ -266,6 +285,77 @@ def _all_records(ledger: dict[str, Any]) -> list[dict[str, Any]]:
             if record is not None:
                 records.append(record)
     return records
+
+
+def decision_calibration_rows(
+    settings: Any, *, fuel: str | None = None
+) -> list[dict[str, Any]]:
+    """Trainingszeilen der entkoppelten Platt-Kalibrierung (0.95.0).
+
+    Liest Ledger (hot + Archiv) **nur** — es wird nichts geschrieben und
+    keine Gate-Statistik verändert (die Henne-Ei-Entkopplung bleibt
+    unberührt). Je abgerechneter Verteilungs-Zeile kommt die **explizit
+    gespeicherte** Entscheidungspfad-P (``decision_probability_decoupled``)
+    als Fit-Eingabe zurück — nicht die effektive Kohorten-P und nicht die
+    historische Vollpfad-P: Nur so stimmen Fit-Domäne und Serving-Domäne
+    überein. Zeilen ohne dieses Feld (Altbestand vor der Entkopplung) sind
+    nicht rekonstruierbar und werden ausgelassen — sie werden nie still
+    auf eine andere P-Definition umgedeutet.
+
+    Rückgabe: Dicts mit ``p`` (Entscheidungspfad-P ∈ [0,1]), ``y``
+    (Settlement-Credit, 0,5 = Gleichstand), ``day``/``hour`` (Emit-
+    zeitpunkt), ``decision_saving_ct`` (Fenster-Ersparnis in ct/L,
+    vorzeichenbehalten) und ``action``. Der Zeitvorlauf („nur frühere
+    Tage") wird nicht hier, sondern im Fit gefiltert
+    (``app/decision_probability.build_decision_calibration``) — dieselbe
+    Wahrheit für Lauf-Kalibrierung und OOF-Prüfung.
+    """
+    ledger, _errors = _ledger_readonly(settings)
+    wanted = str(fuel or "").strip().lower() or None
+    snapshots = {
+        snap.get("id"): snap
+        for episode in ledger.get("episodes") or []
+        if isinstance(episode, dict)
+        for snap in episode.get("snapshots") or []
+        if isinstance(snap, dict) and snap.get("id")
+    }
+    rows: list[dict[str, Any]] = []
+
+    def _collect(snapshot: Any, settlement: Any) -> None:
+        if not isinstance(snapshot, dict):
+            return
+        record = _record(snapshot, settlement)
+        if record is None:
+            return
+        context = record.get("context") or {}
+        if (
+            wanted is not None
+            and str(context.get("fuel") or "").strip().lower() != wanted
+        ):
+            return
+        decoupled = _number(snapshot.get("decision_probability_decoupled"))
+        if decoupled is None or not 0.0 <= decoupled <= 1.0:
+            return
+        rows.append(
+            {
+                "p": decoupled,
+                "y": record["y"],
+                "day": record.get("day"),
+                "hour": record.get("hour"),
+                "decision_saving_ct": record.get("saving_ct"),
+                "action": record.get("action"),
+            }
+        )
+
+    for settlement in ledger.get("settlements") or []:
+        if not isinstance(settlement, dict):
+            continue
+        _collect(snapshots.get(settlement.get("snapshot_id")), settlement)
+    for settlement in (ledger.get("replay") or {}).get("settlements") or []:
+        if not isinstance(settlement, dict):
+            continue
+        _collect(settlement.get("snapshot"), settlement)
+    return rows
 
 
 def _metric(records: list[dict[str, Any]], total_sq: float) -> dict[str, Any]:
@@ -823,6 +913,31 @@ def _markdown(report: dict[str, Any]) -> str:
                 ],
             ),
             "",
+            "## Entscheidungswahrscheinlichkeit (getrennte Definitionen)",
+            _markdown_table(
+                [
+                    "Definition",
+                    "n",
+                    "mean p",
+                    "mean y",
+                    "Bias y−p",
+                    "Brier",
+                    "Brier-Anteil",
+                ],
+                [
+                    [
+                        row["group"],
+                        row["n"],
+                        row["mean_p"],
+                        row["mean_y"],
+                        row["bias_y_minus_p"],
+                        row["brier"],
+                        row["brier_share"],
+                    ]
+                    for row in report["decision_probability"]["definitions"]
+                ],
+            ),
+            "",
             "## Zeitliches Out-of-Fold-Experiment",
         ]
     )
@@ -921,6 +1036,43 @@ def diagnose_cohort(settings: Any) -> dict[str, Any]:
             for name in _SOURCES
         ],
     )
+
+    # 0.95.0 Entkopplung: dieselben abgerechneten Zeilen, drei getrennte
+    # P-Definitionen gegen dasselbe Settlement — ``raw`` (Vollpfad-Minima,
+    # historische Definition), ``decoupled`` (Entscheidungspfad) und
+    # ``platt_logistic`` (kalibriert). Zeilen ohne den jeweiligen Wert (vor
+    # der Entkopplung) zählen in der Gruppe nicht; der Modus je Zeile steht
+    # getrennt. Alte Kohorten (nur ``raw``) zeigen hier nur die raw-Zeile.
+    def _decision_metric(key: str) -> dict[str, Any]:
+        pseudo: list[dict[str, Any]] = []
+        for row in records:
+            value = row.get(key)
+            if value is None and key == "decision_probability_raw":
+                # Altbestand: die historische Vollpfad-P steht in ``p`` —
+                # dieselbe Definition, nur ohne separates Feld.
+                value = row.get("p")
+            if value is None:
+                continue
+            pseudo.append({"p": value, "y": row["y"], "sq": (value - row["y"]) ** 2})
+        return _metric(pseudo, total_sq)
+
+    mode_counts: dict[str, int] = defaultdict(int)
+    for row in records:
+        mode_counts[str(row.get("decision_probability_mode") or "legacy")] += 1
+    decision_probability = {
+        "modes": dict(sorted(mode_counts.items())),
+        "definitions": [
+            {"group": "raw (Vollpfad)", **_decision_metric("decision_probability_raw")},
+            {
+                "group": "decoupled (Entscheidungspfad)",
+                **_decision_metric("decision_probability_decoupled"),
+            },
+            {
+                "group": "platt_logistic (kalibriert)",
+                **_decision_metric("decision_probability_calibrated"),
+            },
+        ],
+    }
     report: dict[str, Any] = {
         "generated_at": dt.datetime.now(UTC).isoformat(),
         "status": "ok" if not errors else "partial",
@@ -943,6 +1095,7 @@ def diagnose_cohort(settings: Any) -> dict[str, Any]:
         "reliability": _reliability(records, total_sq),
         "cluster": _cluster(records),
         "out_of_fold": _oof(records),
+        "decision_probability": decision_probability,
         "read_only": True,
     }
     report["markdown"] = _markdown(report)

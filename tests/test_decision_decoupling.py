@@ -1,0 +1,1110 @@
+"""0.95.0 — Entkopplung der Entscheidungswahrscheinlichkeit von den Preisbändern.
+
+Befund (NAS-Diagnose 28.12.2026, n = 300): Die Event-P wurde aus den
+Fensterminima der vollen Bootstrap-Pfade gezählt. Zentrierte Null-Median-
+Störungen (``level_offsets``, ``block_residuals``) drücken das Horizont-
+Minimum systematisch nach unten (Jensen: ``E[min(X+ε)] < min(E[X])``) —
+``p_correct(refuel_now)`` lag ~24 pp zu niedrig, während die Bänder korrekt
+waren. Der Fix trennt die Aufgaben:
+
+* Bänder (``q025…q975``) bleiben bit-/wertgleich aus dem Vollpfad —
+  inklusive ``level_offsets`` + ``block_residuals`` (PICP-Verträge).
+* Die Event-P kommt aus dem Entscheidungspfad
+  (``predict_decision_paths``: Punktpfad + Drift, ohne beide Streuungs-
+  komponenten) und optional aus einer direkten Platt-Kalibrierung, die
+  **ausschließlich** auf Zeilen früherer Tage gefittet wird.
+
+Geprüft wird hier: die Ablation-Definition, die Bit-Invarianz des
+Vollpfads, der Jensen-Schutz am synthetischen Markt, die Leck-Freiheit
+des OOF-Fits, die Vertrag-/Plan-Key-Invalidierung und die Robustheit der
+Kohorten-Diagnose auf alten (nur ``raw``) und neuen Einträgen.
+"""
+
+from __future__ import annotations
+
+import datetime as dt
+import json
+from pathlib import Path
+
+import numpy as np
+import pandas as pd
+import pytest
+
+from app.decision_probability import (
+    DEFAULT_DECISION_PROBABILITY_MODE,
+    MODE_DECOUPLED,
+    MODE_PLATT,
+    MODE_RAW,
+    apply_platt,
+    assess_platt_fit,
+    build_decision_calibration,
+    decision_artifact_for,
+    forecast_decision_mode,
+    hour_block,
+    normalize_mode,
+    oof_predictions,
+    resolve_decision_probability,
+    validate_decision_calibration,
+)
+from app.feedback import REPLAY_SETTLEMENT_CONTRACT
+from app.gate_context import model_contract_id
+from app.pside import action_p_better
+from app.decision_event import THETA_CT
+from engine.config import Config
+from engine.data import normalize_observations, prepare_series
+from engine.models import (
+    Ablation,
+    DECISION_ABLATION,
+    fit,
+    predict,
+    predict_decision_paths,
+)
+from engine.probabilities import block_ids, block_minima
+
+
+# --- Synthetischer Markt (dieselbe Idee wie tests/test_level_decoupling) ---
+
+
+def _frame(
+    days: int,
+    level_ct: np.ndarray,
+    *,
+    start: str = "2026-06-01",
+    amplitude: float = 0.01,
+):
+    """Konstantes Tagesprofil (±amplitude ct) plus vorgegebenes Tagesniveau in ct."""
+    index = pd.date_range(start, periods=days * 288, freq="5min", tz="Europe/Berlin")
+    hour = np.asarray(index.hour + index.minute / 60, dtype=float)
+    day = np.arange(len(index)) // 288
+    price = (
+        1.70
+        + amplitude * np.cos(hour * 2 * np.pi / 24)
+        + np.asarray(level_ct, dtype=float)[day] / 100.0
+    )
+    return pd.DataFrame(
+        {
+            "timestamp": index.astype(str),
+            "city": "Testmarkt",
+            "station_id": "station-1",
+            "station_name": "Teststation",
+            "fuel": "E10",
+            "price": price,
+            "status": "open",
+            "source": "influxdb",
+        }
+    )
+
+
+def _series(frame, cfg):
+    normalized, _ = normalize_observations(frame, cfg)
+    return prepare_series(normalized, cfg)[0]
+
+
+@pytest.fixture
+def cfg():
+    return Config(
+        train_days=14,
+        min_train_days=7,
+        min_slot_days=2,
+        bootstrap_samples=300,
+    )
+
+
+@pytest.fixture
+def noisy_model(cfg):
+    """Fit auf einem Markt mit starkem, symmetrischem Tages-Niveaurauschen.
+
+    Alternierende Tagesniveaus (±5 ct) — zentrierte Null-Median-Störung,
+    wie die gemessenen ``level_offsets``/``block_residuals`` des NAS-Befunds.
+    """
+    levels = np.array([5.0 if day % 2 == 0 else -5.0 for day in range(20)])
+    series = _series(_frame(20, levels), cfg)
+    origin = pd.Timestamp("2026-06-18 08:30", tz="Europe/Berlin")
+    return fit(series, origin, cfg)
+
+
+def _band_width(frame) -> float:
+    low = np.asarray(frame["q025"], dtype=float)
+    high = np.asarray(frame["q975"], dtype=float)
+    both = np.isfinite(low) & np.isfinite(high)
+    return float(np.mean(high[both] - low[both]))
+
+
+def _event_ps(paths, index, cfg, anchor: float) -> tuple[float | None, float | None]:
+    """(p_wait, p_refuel_now) aus den 2-h-Block-Minima eines Pfadmatrizen-Laufs."""
+    ids = block_ids(index, cfg.timezone, 120)
+    minima = block_minima(paths, ids)
+    return (
+        action_p_better(minima.tolist(), 0, anchor, "wait", THETA_CT),
+        action_p_better(minima.tolist(), 0, anchor, "refuel_now", THETA_CT),
+    )
+
+
+# --- Schritt 1: Definition und Invarianz -----------------------------------
+
+
+def test_decision_ablation_locks_the_excluded_components():
+    """Der Entscheidungspfad ist exakt die Kombination beider Ablations­schalter."""
+    assert DECISION_ABLATION.to_dict() == {
+        "level_anchor": True,
+        "level_offsets": False,
+        "block_residuals": False,
+        "adaptive_drift": True,
+        "drift_floor": True,
+    }
+    # Beide Einzelschalter der Diagnose bleiben einzeln schaltbar.
+    assert Ablation(level_offsets=False).to_dict()["block_residuals"] is True
+    assert Ablation(block_residuals=False).to_dict()["level_offsets"] is True
+
+
+def test_full_path_predict_is_bit_identical_with_and_without_explicit_ablation(
+    noisy_model,
+):
+    """Der Standardruf ``predict`` ist von der Entkopplung unberührt.
+
+    Ohne ``ablation`` läuft exakt der produktive Vollpfad — die Preisbänder
+    (und damit alle PICP-/Band-Verträge) sehen dieselben Pfade wie vor 0.95.0.
+    """
+    first, paths_first = predict(noisy_model, 24, return_paths=True, kind="profile_ar2")
+    second, paths_second = predict(
+        noisy_model,
+        24,
+        return_paths=True,
+        kind="profile_ar2",
+        ablation=Ablation(),
+    )
+    # NaN („nicht gestützt“) ist gleich zu behandeln — der Rest ist bitgleich.
+    assert np.array_equal(
+        np.asarray(paths_first), np.asarray(paths_second), equal_nan=True
+    )
+    for column in ("q025", "q50", "q975"):
+        assert np.array_equal(
+            np.asarray(first[column], dtype=float),
+            np.asarray(second[column], dtype=float),
+            equal_nan=True,
+        )
+
+
+def test_decision_paths_match_the_combined_ablation_call_and_differ_from_bands(
+    noisy_model, cfg
+):
+    """Der Wrapper ist ein reiner Umbau — und die Bänder bleiben breiter."""
+    _, full_paths = predict(noisy_model, 24, return_paths=True, kind="profile_ar2")
+    _, explicit = predict(
+        noisy_model,
+        24,
+        return_paths=True,
+        kind="profile_ar2",
+        ablation=DECISION_ABLATION,
+    )
+    decision_paths = predict_decision_paths(noisy_model, 24, kind="profile_ar2")
+    assert np.array_equal(
+        np.asarray(decision_paths), np.asarray(explicit), equal_nan=True
+    )
+    assert not np.array_equal(
+        np.asarray(decision_paths), np.asarray(full_paths), equal_nan=True
+    )
+
+    full_frame, _ = predict(noisy_model, 24, return_paths=True, kind="profile_ar2")
+    decision_frame, _ = predict(
+        noisy_model,
+        24,
+        return_paths=True,
+        kind="profile_ar2",
+        ablation=DECISION_ABLATION,
+    )
+    # Bänder: volle Unsicherheit nur im Vollpfad.
+    assert _band_width(decision_frame) < _band_width(full_frame)
+
+
+def test_decision_bands_carry_the_uncertainty_the_decision_paths_drop(noisy_model):
+    """Die ausgeschlossenen Komponenten sind im Entscheidungspfad wirklich aus."""
+    _, full_paths = predict(noisy_model, 24, return_paths=True, kind="profile_ar2")
+    decision_paths = predict_decision_paths(noisy_model, 24, kind="profile_ar2")
+    full = np.asarray(full_paths, dtype=float)
+    dec = np.asarray(decision_paths, dtype=float)
+    supported = np.isfinite(full).any(axis=0)
+    spread_full = float(np.nanstd(full[:, supported], axis=0).mean())
+    spread_decision = float(np.nanstd(dec[:, supported], axis=0).mean())
+    # Ohne Tagesniveau-Offsets und Residuenblöcke bleibt nur die (kleine)
+    # median-zentrierte Drift-Störung.
+    assert spread_decision < spread_full
+
+
+@pytest.fixture
+def rising_market_model(cfg):
+    """Steigender Markt: das Fenster liegt klar über dem jetzigen Preis.
+
+    Flaches intraday-Profil (keine cos-Delle) — der Punktpfad des
+    Empfehlungsfensters liegt ~2 ct **über** dem Anker. Das ist die
+    Situation des NAS-Befunds: „jetzt tanken“ ist nach dem Punktpfad
+    richtig, und die symmetrische Streuung drückt die Vollpfad-Minima
+    über die θ-Grenze (Jensen), die P von ``refuel_now`` mit.
+    """
+    levels = np.array([5.0 if day % 2 == 0 else -5.0 for day in range(20)])
+    series = _series(_frame(20, levels, amplitude=0.0), cfg)
+    origin = pd.Timestamp("2026-06-18 08:30", tz="Europe/Berlin")
+    return fit(series, origin, cfg)
+
+
+def test_jensen_bias_is_gone_for_the_decision_probability(rising_market_model, cfg):
+    """Symmetrische Null-Median-Störung (±9 ct) drückt nur noch die Vollpfad-P.
+
+    Synthetisches Äquivalent zum NAS-Befund („level_offsets bis ±9 ct/L“):
+    Die Tagesniveau-Offsets werden deterministisch auf eine **zentrierte
+    Null-Median-Verteilung** gesetzt (halb +9 ct, halb −9 ct). Dieselbe
+    Zählregel (θ = 1 ct), dieselben Blöcke — der Vollpfad macht „warten“
+    künstlich attraktiv und ``refuel_now`` zu unsicher, der
+    Entscheidungspfad zählt weiter die Wahrheit des Punktpfads.
+    """
+    model = rising_market_model
+    offsets = model["market_drift"]["level_offsets_eur"]["profile_ar2"]
+    assert len(offsets) >= 8
+    half = len(offsets) // 2
+    model["market_drift"]["level_offsets_eur"]["profile_ar2"] = [0.09] * half + [
+        -0.09
+    ] * (len(offsets) - half)
+    frame, full_paths = predict(model, 24, return_paths=True, kind="profile_ar2")
+    decision_paths = predict_decision_paths(model, 24, kind="profile_ar2")
+    index = frame.index
+    # Anker 2 ct unter der Punktpfad-Ebene des Empfehlungsfensters: Die
+    # entkoppelten Minima liegen oberhalb von Anker + θ — „jetzt tanken“
+    # ist nach dem Punktpfad richtig, „warten“ falsch. Genau dort hat der
+    # NAS-Befund die ~24 pp-Lücke gemessen.
+    ids_probe = block_ids(index, cfg.timezone, 120)
+    probe = block_minima(decision_paths, ids_probe)
+    finite_probe = probe[:, 0][np.isfinite(probe[:, 0])]
+    anchor = round(float(np.median(finite_probe)) - 0.02, 3)
+    assert anchor > 1.0  # ein echter Preis, kein Degenerat
+
+    p_wait_full, p_now_full = _event_ps(full_paths, index, cfg, anchor)
+    p_wait_dec, p_now_dec = _event_ps(decision_paths, index, cfg, anchor)
+    assert p_wait_full is not None and p_now_full is not None
+    assert p_wait_dec is not None and p_now_dec is not None
+    # Jensen: die gestörten Minima sind stochastisch niedriger —
+    # der Vollpfad überschätzt „warten“ und unterschätzt „jetzt tanken“.
+    assert p_wait_full > p_wait_dec
+    assert p_now_full < p_now_dec
+    # Und der Effekt ist groß genug, um die ~24 pp-Klasse zu zeigen:
+    assert (p_wait_full - p_wait_dec) > 0.02
+    assert (p_now_dec - p_now_full) > 0.02
+
+
+# --- Platt-Kalibrierung: Domäne, Fallbacks, kein Leck -----------------------
+
+
+def _calibration_rows(
+    seed: int = 7,
+    days: int = 20,
+    rows_per_day: int = 3,
+    start: str = "2026-10-01",
+):
+    """Flache Reliability (echte Trefferquote ~0.8 egal welche p) wie im Befund."""
+    rng = np.random.default_rng(seed)
+    rows = []
+    start_date = dt.date.fromisoformat(start)
+    for day_index in range(days):
+        day = (start_date + dt.timedelta(days=day_index)).isoformat()
+        for row_index in range(rows_per_day):
+            p = float(rng.uniform(0.30, 0.90))
+            rows.append(
+                {
+                    "day": day,
+                    "p": p,
+                    "y": 1.0 if rng.uniform() < 0.8 else 0.0,
+                    "decision_saving_ct": float(rng.uniform(-4.0, 6.0)),
+                    "hour": float(rng.integers(6, 20)),
+                }
+            )
+    return rows
+
+
+def test_normalize_and_contract_mode_fallbacks():
+    assert normalize_mode(None) == MODE_RAW
+    assert normalize_mode("Platt_Logistic") == MODE_PLATT
+    assert normalize_mode("murks") == MODE_RAW
+    assert forecast_decision_mode({}) == MODE_RAW
+    assert forecast_decision_mode({"decision_probability_mode": "decoupled"}) == (
+        MODE_DECOUPLED
+    )
+    assert hour_block(7) == "06-11"
+    assert hour_block(14) == "12-17"
+    assert hour_block(23) == "18-23"
+    assert hour_block(3) == "00-05"
+
+
+def test_resolve_keeps_raw_decoupled_and_calibrated_strictly_separate():
+    artifact = {
+        "coefficients": {
+            "intercept": 1.2,
+            "logit_p": 0.9,
+            "saving_ct_per_10ct": 0.05,
+            "hour_06_11": 0.0,
+            "hour_12_17": 0.0,
+            "hour_18_23": 0.0,
+        },
+        "n_days": 20,
+        "n_train": 60,
+        "trained_through_day": "2026-12-20",
+        "base_rate": 0.8,
+    }
+    # raw: exakt die historische Zahl, keine Kalibrierung.
+    raw = resolve_decision_probability(
+        requested_mode=MODE_RAW, p_raw=0.61, p_decoupled=0.83, artifact=artifact
+    )
+    assert raw["mode"] == MODE_RAW and raw["p"] == 0.61
+    assert raw["p_decoupled_raw"] == 0.83 and raw["p_calibrated"] is None
+    # decoupled: die entkoppelte Zahl, das Artefakt bleibt unbenutzt.
+    dec = resolve_decision_probability(
+        requested_mode=MODE_DECOUPLED, p_raw=0.61, p_decoupled=0.83, artifact=artifact
+    )
+    assert dec["mode"] == MODE_DECOUPLED and dec["p"] == 0.83
+    assert dec["fallback_reason"] is None
+    # platt: kalibriert, alle Komponenten getrennt nachvollziehbar.
+    platt = resolve_decision_probability(
+        requested_mode=MODE_PLATT,
+        p_raw=0.61,
+        p_decoupled=0.83,
+        artifact=artifact,
+        saving_ct=2.0,
+        hour=7.0,
+    )
+    assert platt["mode"] == MODE_PLATT
+    assert platt["p"] == platt["p_calibrated"]
+    assert platt["p_raw"] == 0.61 and platt["p_decoupled_raw"] == 0.83
+    # Fallback 1: kein entkoppelter Wert → ehrlich zurück auf raw.
+    fallback_dec = resolve_decision_probability(
+        requested_mode=MODE_PLATT, p_raw=0.61, p_decoupled=None, artifact=artifact
+    )
+    assert fallback_dec["mode"] == MODE_RAW
+    assert fallback_dec["p"] == 0.61
+    assert fallback_dec["fallback_reason"] == "decoupled_unavailable"
+    # Fallback 2: Artefakt unbrauchbar → decoupled, nie still raw.
+    fallback_platt = resolve_decision_probability(
+        requested_mode=MODE_PLATT, p_raw=0.61, p_decoupled=0.83, artifact=None
+    )
+    assert fallback_platt["mode"] == MODE_DECOUPLED
+    assert fallback_platt["p"] == 0.83
+    assert fallback_platt["fallback_reason"] == "calibration_unavailable"
+
+
+def test_platt_collapses_flat_reliability_to_the_base_rate():
+    """Synthetischer Jensen-Nachweis auf Zeilenebene: flache Bins → Basisrate.
+
+    Die echten Trefferquote liegt bei ~0,8 unabhängig von der Vorhersage
+    (NAS: 77,8–79,6 % in allen Bins). Der Fit muss das lernen und die
+    Bias von ~-0,2 auf ~0 bringen — ohne zukünftige Tage zu sehen.
+    """
+    rows = _calibration_rows()
+    artifact, reason = build_decision_calibration(
+        rows,
+        before_day="2026-10-21",
+        identity={
+            "fuel": "e10",
+            "base_model_contract": "x",
+            "calibration_mode": "raw",
+            "decision_contract": "d",
+            "regime_ref": None,
+        },
+    )
+    assert artifact is not None, reason
+    assert artifact["trained_through_day"] == "2026-10-20"
+    assert artifact["n_days"] == 20
+
+    holdout = _calibration_rows(seed=99)
+    raw_bias = sum(row["y"] - row["p"] for row in holdout) / len(holdout)
+    calibrated = [
+        apply_platt(
+            artifact, row["p"], saving_ct=row["decision_saving_ct"], hour=row["hour"]
+        )
+        for row in holdout
+    ]
+    calibrated_bias = sum(
+        row["y"] - value for row, value in zip(holdout, calibrated)
+    ) / len(holdout)
+    assert abs(calibrated_bias) < abs(raw_bias)
+    assert abs(calibrated_bias) < 0.05
+    # Ungültiges p ist „keine Aussage“, nicht 0.
+    assert apply_platt(artifact, None) is None
+    assert apply_platt({"coefficients": {"logit_p": 1.0}}, 0.5) is None
+
+
+def test_build_refuses_small_or_degenerate_histories():
+    rows = _calibration_rows(days=8)
+    artifact, reason = build_decision_calibration(
+        rows, before_day="2026-10-30", identity={}
+    )
+    assert artifact is None and reason == "insufficient_prior_days"
+    rows = _calibration_rows(days=20)
+    artifact, reason = build_decision_calibration(
+        rows, before_day="2026-10-09", identity={}
+    )
+    assert artifact is None and reason == "insufficient_prior_days"
+    one_class = [
+        {"day": f"2026-10-{day:02d}", "p": 0.5, "y": 1.0, "hour": 12.0}
+        for day in range(1, 21)
+    ]
+    artifact, reason = build_decision_calibration(
+        one_class, before_day="2026-10-21", identity={}
+    )
+    assert artifact is None and reason == "insufficient_classes"
+    assert assess_platt_fit([]) == (None, "insufficient_prior_days")
+
+
+def test_oof_fit_never_sees_future_days():
+    """Zukünftige Tage dürfen die Parameter eines früheren Tages nicht ändern.
+
+    Strenger Test: Die OOF-Vorhersagen für die frühen Tage sind bitgleich,
+    ob die Zeilen der späteren Tage im Eingabestapel stehen oder nicht.
+    """
+    rows = _calibration_rows(days=24)
+    early = [row for row in rows if row["day"] < "2026-10-15"]
+    with_future = oof_predictions(
+        early + _calibration_rows(seed=123, days=40, start="2026-10-20")
+    )
+    without_future = oof_predictions(early)
+    assert [row for row in with_future if row["day"] < "2026-10-15"] == without_future
+    # Und die Vorhersage für einen Tag nutzt nur die Tage davor.
+    days_predicted = {row["day"] for row in without_future}
+    assert days_predicted and max(days_predicted) <= "2026-10-14"
+
+
+def test_validation_rejects_foreign_or_future_artifacts():
+    rows = _calibration_rows()
+    artifact, reason = build_decision_calibration(
+        rows,
+        before_day="2026-10-21",
+        identity={
+            "fuel": "e10",
+            "base_model_contract": "profile_ar2+day_pair=1",
+            "calibration_mode": "raw",
+            "decision_contract": "decision-v2-sliding-60m",
+            "regime_ref": None,
+        },
+    )
+    assert artifact is not None, reason
+    identity = artifact["calibration_identity"]
+    assert validate_decision_calibration(artifact, identity=identity)
+    assert not validate_decision_calibration(
+        artifact, identity="e10|other|raw|decision-v2-sliding-60m|none"
+    )
+    assert not validate_decision_calibration(
+        artifact, identity=identity, before_day="2026-10-20"
+    )
+    assert validate_decision_calibration(
+        artifact, identity=identity, before_day="2026-10-21"
+    )
+    assert not validate_decision_calibration(None)
+    assert not validate_decision_calibration({"coefficients": {"intercept": 1.0}})
+
+
+def test_resolve_prefers_valid_artifact_and_falls_back_cleanly():
+    rows = _calibration_rows()
+    artifact, reason = build_decision_calibration(
+        rows,
+        before_day="2026-10-21",
+        identity={
+            "fuel": "e10",
+            "base_model_contract": "c",
+            "calibration_mode": "raw",
+            "decision_contract": "d",
+            "regime_ref": None,
+        },
+    )
+    assert artifact is not None, reason
+    assert DEFAULT_DECISION_PROBABILITY_MODE == MODE_PLATT
+    resolved = resolve_decision_probability(
+        requested_mode=MODE_PLATT,
+        p_raw=0.5,
+        p_decoupled=0.7,
+        artifact=artifact,
+    )
+    assert resolved["mode"] == MODE_PLATT
+
+
+# --- Entscheidungspfad-Artefakt der Veröffentlichung ------------------------
+
+
+def test_decision_draws_artifact_is_compact_and_sliding_capable(noisy_model, cfg):
+    """Band-Payloads bleiben draußen; das Sliding-Minima-Feld bleibt drin."""
+    frame, paths = predict(noisy_model, 24, return_paths=True, kind="profile_ar2")
+    decision_paths = predict_decision_paths(noisy_model, 24, kind="profile_ar2")
+    from app.model_jobs import _draws
+
+    full = _draws(frame.index, paths, cfg, shared=True, sliding=True)
+    decision = _draws(
+        frame.index, decision_paths, cfg, shared=True, sliding=True, decision=True
+    )
+    assert decision["decision"] is True and "decision" not in full
+    for key in ("quantile_25", "quantile_50", "sliding_q25", "sliding_q50"):
+        assert key not in decision and key in full
+    for key in ("n", "blocks", "minima", "nowcast", "suffix_minima", "shared"):
+        assert key in decision
+    assert isinstance(decision.get("sliding"), dict)
+    assert decision["sliding"]["rows"] == decision["n"]
+    # Kompakt: das Entscheidungspfad-Artefakt bleibt deutlich unter dem
+    # Band-Artefakt (O22-Budget muss unangetastet bleiben).
+    assert len(json.dumps(decision)) < len(json.dumps(full))
+
+
+# --- Verträge: Modellvertrag, Plan-Key, Publikationsfelder ------------------
+
+
+def _contract_row(**overrides):
+    row = {
+        "model_kind": "profile_ar2",
+        "day_pair": True,
+        "shared_draws": True,
+        "bootstrap_mode": "default",
+        "level_anchor": "adaptive",
+        "draws_24h": {"shared": True, "sliding": {"version": 1}},
+    }
+    row.update(overrides)
+    return row
+
+
+def test_model_contract_carries_the_decision_mode_and_old_rows_keep_their_id():
+    base = model_contract_id(_contract_row())
+    assert "+decision_probability=" not in base
+    # Altbestand (Feld fehlt): historische ID — keine Umdeutung.
+    assert model_contract_id(_contract_row()) == base
+    # Explizit raw: auch ohne Suffix (identisches Verhalten zum Altbestand).
+    assert model_contract_id(_contract_row(decision_probability_mode="raw")) == base
+    dec = model_contract_id(_contract_row(decision_probability_mode="decoupled"))
+    platt = model_contract_id(_contract_row(decision_probability_mode="platt_logistic"))
+    assert dec == f"{base}+decision_probability=decoupled"
+    assert platt == f"{base}+decision_probability=platt_logistic"
+    assert len({base, dec, platt}) == 3
+
+
+def test_plan_key_changes_with_the_decision_mode(monkeypatch, tmp_path):
+    from app.config import Settings
+    from app.replay_job import compute_plan_key
+
+    polling = tmp_path / "polling.json"
+    polling.write_text(json.dumps({"sets": {}}))
+    settings = Settings(
+        data=tmp_path / "data",
+        archive=tmp_path / "archive",
+        polling=polling,
+        influx_env=tmp_path / "influx.env",
+        netrc=tmp_path / "netrc",
+    )
+    key = compute_plan_key(settings, "2026-10-01", "2026-10-20", "e10")
+    import app.refresh as refresh_module
+
+    monkeypatch.setattr(refresh_module, "DECISION_PROBABILITY_PRODUCT_MODE", "raw")
+    changed = compute_plan_key(settings, "2026-10-01", "2026-10-20", "e10")
+    assert changed != key
+    monkeypatch.setattr(
+        refresh_module, "DECISION_PROBABILITY_PRODUCT_MODE", "decoupled"
+    )
+    assert compute_plan_key(settings, "2026-10-01", "2026-10-20", "e10") not in (
+        key,
+        changed,
+    )
+
+
+def test_publication_fields_fall_back_honestly(tmp_path):
+    """Ohne Entscheidungspfad-Artefakt bleibt die Zeile ehrlich ``raw``."""
+    import app.refresh as refresh_module
+
+    cfg = Config()
+    origin = pd.Timestamp("2026-12-28 10:00", tz="UTC")
+    row = _contract_row()
+    row["draws_24h"] = {"shared": True, "sliding": {"version": 1}}
+    fields = refresh_module.decision_probability_fields(
+        row,
+        fuel="e10",
+        cfg=cfg,
+        origin=origin,
+        settings=None,
+        decision_draws=None,
+    )
+    assert fields["decision_probability_mode"] == MODE_RAW
+    assert fields["decision_calibration_skip"] == "decision_path_unavailable"
+    assert fields["decision_calibration"] is None
+    # Die Bänder der Zeile bleiben unangetastet.
+    assert row["draws_24h"] == {"shared": True, "sliding": {"version": 1}}
+
+    decision_draws = {"n": 4, "minima": [[1.8, 1.75]], "blocks": []}
+    fields = refresh_module.decision_probability_fields(
+        row,
+        fuel="e10",
+        cfg=cfg,
+        origin=origin,
+        settings=_decide_settings(tmp_path),
+        decision_draws=decision_draws,
+    )
+    assert fields["decision_probability_mode"] == MODE_DECOUPLED
+    assert fields["decision_calibration_skip"] == "insufficient_prior_days"
+    assert fields["decision_calibration_before_day"] == "2026-12-28"
+    assert fields["decision_draws_24h"] is decision_draws
+
+
+def test_decision_artifact_for_requires_same_cohort_and_prior_days(tmp_path):
+    """Fremde Kohorte oder zukünftiger Trainingstag → ehrlich ``decoupled``."""
+    rows = _calibration_rows()
+    artifact, reason = build_decision_calibration(
+        rows,
+        before_day="2026-10-21",
+        identity={
+            "fuel": "e10",
+            "base_model_contract": "profile_ar2+day_pair=1+shared=1+bootstrap=default+level_anchor=adaptive",
+            "calibration_mode": "raw",
+            "decision_contract": "decision-v2-sliding-60m",
+            "regime_ref": None,
+        },
+    )
+    assert artifact is not None, reason
+    row = _contract_row(
+        decision_probability_mode=MODE_PLATT,
+        decision_calibration=artifact,
+        decision_calibration_before_day="2026-10-21",
+        decision_regime_ref=None,
+    )
+    resolved, mode = decision_artifact_for(row, "e10", decision_day="2026-10-21")
+    assert mode == MODE_PLATT and resolved is artifact
+    # Einen Tag **vor** dem Trainingsschluss als Entscheidungstag: Die Kurve
+    # wäre Zukunftswissen → abgelehnt.
+    _resolved, mode = decision_artifact_for(row, "e10", decision_day="2026-10-20")
+    assert mode == MODE_DECOUPLED
+    # Ohne Emit-Tag (Alter Pfad): keine belegte Kalibrierung.
+    _resolved, mode = decision_artifact_for(row, "e10", decision_day=None)
+    assert mode == MODE_DECOUPLED
+    # Alte Veröffentlichung (kein Modus-Feld): historisch raw.
+    _resolved, mode = decision_artifact_for(
+        _contract_row(), "e10", decision_day="2026-10-21"
+    )
+    assert mode == MODE_RAW
+
+
+# --- Live-Pfad: decide/End-to-End und Ledger -------------------------------
+
+UID = "00000000-0000-0000-0000-000000000001"
+NOW = dt.datetime(2026, 12, 28, 9, 0, tzinfo=dt.timezone.utc)  # 10:00 Berlin
+
+POINTS = [
+    {
+        "timestamp": f"2026-12-28T{hour:02d}:00:00+01:00",
+        "q50": 1.85 + 0.01 * (hour - 10),
+    }
+    for hour in range(10, 15)
+]
+BLOCKS = [
+    {"start": "2026-12-28T09:00:00+00:00", "end": "2026-12-28T11:00:00+00:00"},
+    {"start": "2026-12-28T11:00:00+00:00", "end": "2026-12-28T13:00:00+00:00"},
+    {"start": "2026-12-28T13:00:00+00:00", "end": "2026-12-28T15:00:00+00:00"},
+]
+MINIMA_FULL = [[1.86, 1.88, 1.90], [1.85, 1.87, 1.89], [1.87, 1.89, 1.91]]
+# Entkoppelt: dieselbe Struktur, aber die Minima sind **höher** (keine
+# Jensen-Störung im Weg) — für „jetzt tanken“ zählt das mehr Treffer.
+MINIMA_DEC = [[1.87, 1.89, 1.91], [1.86, 1.88, 1.90], [1.88, 1.90, 1.92]]
+
+
+def _decide_settings(tmp_path: Path):
+    from app.config import Settings
+
+    polling = tmp_path / "polling.json"
+    polling.write_text(
+        json.dumps(
+            {
+                "sets": {
+                    "Frankfurt": {
+                        "label": "Frankfurt",
+                        "batch": [UID],
+                        "stations": [{"uuid": UID, "name": "Station Alpha"}],
+                    }
+                }
+            }
+        )
+    )
+    env = tmp_path / "influx.env"
+    env.write_text(
+        "TANKAPP_INFLUX_URL=http://nas:8086\nTANKAPP_INFLUX_ORG=local\n"
+        "TANKAPP_INFLUX_BUCKET=tankapp\nTANKAPP_INFLUX_TOKEN=dummy\n"
+    )
+    static = tmp_path / "web"
+    static.mkdir()
+    (static / "index.html").write_text("<html>test</html>")
+    return Settings(
+        data=tmp_path / "data",
+        archive=tmp_path / "archive",
+        polling=polling,
+        influx_env=env,
+        netrc=tmp_path / "netrc",
+        static=static,
+    )
+
+
+def _decide_row(**overrides):
+    row = {
+        "station_id": UID,
+        "city": "Frankfurt",
+        "fuel": "e10",
+        "origin": NOW.isoformat(),
+        "points": POINTS,
+        "model_kind": "profile_ar2",
+        "day_pair": True,
+        "shared_draws": True,
+        "level_anchor": "adaptive",
+        "bootstrap_mode": "default",
+        "draws_24h": {
+            "n": 3,
+            "block_minutes": 120,
+            "blocks": BLOCKS,
+            "minima": MINIMA_FULL,
+            "nowcast": [1.85, 1.86, 1.87],
+            "shared": True,
+        },
+        "rolling_picp_7d": {
+            "current": {"badge": "green", "picp_pct": 95.0, "points": 144, "n_days": 7}
+        },
+        "stale_data_at_origin": False,
+        "calibrated": False,
+        "calibration": None,
+        "law_rise_outside_noon": 0,
+    }
+    row.update(overrides)
+    return row
+
+
+def _decide_live(settings):
+    from app.data import LiveData
+
+    def query(cfg, flux):
+        return [
+            {
+                "_time": (NOW - dt.timedelta(minutes=5)).isoformat(),
+                "city": "Frankfurt",
+                "station_id": UID,
+                "station": "Station Alpha",
+                "status": "open",
+                "e10": "1.859",
+            }
+        ]
+
+    return LiveData(settings, query=query, clock=lambda: NOW)
+
+
+def _publish(settings, row):
+    path = settings.runtime / "engine/current.json"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(
+        json.dumps({"published_at": NOW.isoformat(), "forecasts": [row]}),
+        encoding="utf-8",
+    )
+
+
+def _decide(settings):
+    from app.decide import evaluate_decide
+
+    return evaluate_decide(
+        _decide_live(settings),
+        {"city": "Frankfurt", "fuel": "e10", "liters": 40, "station_id": UID},
+    )
+
+
+def test_decide_raw_publication_keeps_the_historical_event_p(tmp_path):
+    """Alt-Veröffentlichung (ohne Entscheidungsfelder): exakt das alte Verhalten."""
+    settings = _decide_settings(tmp_path)
+    _publish(settings, _decide_row())
+    body = _decide(settings)
+    decision_p = body["primary"]["decision_p"]
+    assert decision_p["mode"] == MODE_RAW
+    assert decision_p["requested_mode"] == MODE_RAW
+    assert decision_p["fallback_reason"] is None
+    # Die angezeigte P ist die historische Vollpfad-P (bitgleich dem alten Wert).
+    action = body["primary"]["action"]
+    if action in ("wait", "refuel_now"):
+        expected = action_p_better(MINIMA_FULL, 0, 1.859, action, THETA_CT)
+        assert body["primary"]["p_correct"] == expected
+        assert decision_p["p"] == expected
+
+
+def test_decide_decoupled_publication_counts_the_decision_path(tmp_path):
+    """Entkoppelte Veröffentlichung: die P zählt den Entscheidungspfad."""
+    settings = _decide_settings(tmp_path)
+    _publish(
+        settings,
+        _decide_row(
+            decision_probability_mode=MODE_DECOUPLED,
+            decision_draws_24h={
+                "n": 3,
+                "block_minutes": 120,
+                "blocks": BLOCKS,
+                "minima": MINIMA_DEC,
+                "nowcast": [1.85, 1.86, 1.87],
+                "shared": True,
+                "decision": True,
+            },
+        ),
+    )
+    body = _decide(settings)
+    decision_p = body["primary"]["decision_p"]
+    assert decision_p["requested_mode"] == MODE_DECOUPLED
+    assert decision_p["mode"] == MODE_DECOUPLED
+    action = body["primary"]["action"]
+    if action in ("wait", "refuel_now"):
+        expected_dec = action_p_better(MINIMA_DEC, 0, 1.859, action, THETA_CT)
+        expected_full = action_p_better(MINIMA_FULL, 0, 1.859, action, THETA_CT)
+        assert body["primary"]["p_correct"] == expected_dec
+        assert decision_p["p"] == expected_dec
+        assert decision_p["p_raw"] == expected_full
+        assert decision_p["p_decoupled_raw"] == expected_dec
+
+
+def test_decide_platt_publication_calibrates_and_records_all_components(tmp_path):
+    """Platt-Veröffentlichung: kalibrierte P, Rohwerte bleiben nachvollziehbar."""
+    from app.gate_context import decision_contract_id, forecast_calibration_mode
+
+    row = _decide_row()
+    rows = _calibration_rows(days=20)
+    artifact, reason = build_decision_calibration(
+        rows,
+        before_day="2026-12-28",
+        identity={
+            "fuel": "e10",
+            "base_model_contract": model_contract_id(row),
+            "calibration_mode": forecast_calibration_mode(row),
+            "decision_contract": decision_contract_id(row),
+            "regime_ref": None,
+        },
+    )
+    assert artifact is not None, reason
+    settings = _decide_settings(tmp_path)
+    _publish(
+        settings,
+        _decide_row(
+            decision_probability_mode=MODE_PLATT,
+            decision_calibration=artifact,
+            decision_calibration_before_day="2026-12-28",
+            decision_regime_ref=None,
+            decision_draws_24h={
+                "n": 3,
+                "block_minutes": 120,
+                "blocks": BLOCKS,
+                "minima": MINIMA_DEC,
+                "nowcast": [1.85, 1.86, 1.87],
+                "shared": True,
+                "decision": True,
+            },
+        ),
+    )
+    body = _decide(settings)
+    decision_p = body["primary"]["decision_p"]
+    assert decision_p["requested_mode"] == MODE_PLATT
+    assert decision_p["mode"] == MODE_PLATT
+    action = body["primary"]["action"]
+    if action in ("wait", "refuel_now"):
+        dec = action_p_better(MINIMA_DEC, 0, 1.859, action, THETA_CT)
+        calibrated = apply_platt(artifact, dec)
+        assert decision_p["p"] == calibrated
+        assert body["primary"]["p_correct"] == calibrated
+        assert decision_p["p_decoupled_raw"] == dec
+        # Der Snapshot im Ledger trägt alle Komponenten getrennt.
+        store = json.loads(
+            (settings.runtime / "feedback" / "store.json").read_text(encoding="utf-8")
+        )
+        snaps = [snap for episode in store["episodes"] for snap in episode["snapshots"]]
+        assert snaps, "Snapshot fehlt im Ledger"
+        snap = snaps[-1]
+        assert snap["decision_probability_mode"] == MODE_PLATT
+        assert snap["decision_probability_calibrated"] == calibrated
+        assert snap["decision_probability_decoupled"] == dec
+        assert snap["decision_probability_raw"] == decision_p["p_raw"]
+        assert snap["decision_saving_ct"] is not None
+
+
+def test_snapshot_without_decision_fields_stays_legacy(tmp_path):
+    """Alt-Client ohne Entscheidungsfelder: Zeile bleibt ohne Modus (None)."""
+    from app.feedback import record_snapshot
+
+    settings = _decide_settings(tmp_path)
+    _store, episode = record_snapshot(
+        settings,
+        {
+            "clock_hour": 10.5,
+            "action": "wait",
+            "city": "Frankfurt",
+            "station_id": UID,
+            "price_now": 1.859,
+            "p_besser": 0.7,
+            "fuel": "e10",
+        },
+        clock=lambda: NOW,
+    )
+    snap = episode["last_snapshot"]
+    assert snap["p_source"] == "verteilung"
+    assert snap["decision_probability_mode"] is None
+    assert snap["decision_probability_decoupled"] is None
+    assert snap["decision_probability_calibrated"] is None
+
+
+# --- Diagnose: alte und neue Einträge ---------------------------------------
+
+
+def _diagnose_entry(day, index, *, with_decision: bool, mode=MODE_DECOUPLED):
+    stamp = f"{day.isoformat()}T{8 + index % 12:02d}:00:00+00:00"
+    p = 0.85 if index % 2 == 0 else 0.15
+    action = ("wait", "refuel_now", "refuel_elsewhere")[index % 3]
+    snapshot = {
+        "id": f"snapshot-{day}-{index}",
+        "emitted_at": stamp,
+        "action": action,
+        "station_id": f"station-{index % 3}",
+        "price_now": 1.80,
+        "expected_min_price": 1.78,
+        "window_start": f"{day.isoformat()}T12:00:00+00:00",
+        "window_end": f"{day.isoformat()}T18:00:00+00:00",
+        "p_correct": p,
+        "p_source": "verteilung",
+        "forecast_calibration_state": "raw",
+        "fuel": "e10",
+        "gate_context": {
+            "fuel": "e10",
+            "model_contract": "profile_ar2+day_pair=1+shared=1+bootstrap=default+level_anchor=adaptive",
+            "calibration_mode": "raw",
+            "decision_contract": "decision-v2-sliding-60m",
+            "regime_ref": None,
+        },
+    }
+    if with_decision:
+        dec = min(1.0, p + 0.1)
+        snapshot.update(
+            {
+                "decision_probability_mode": mode,
+                "decision_probability_raw": p,
+                "decision_probability_decoupled": dec,
+                "decision_probability_calibrated": max(0.0, dec - 0.15),
+                "decision_saving_ct": 2.0,
+            }
+        )
+    settlement = {
+        "snapshot_id": snapshot["id"],
+        "settled_at": stamp,
+        "p_realized": 1.78,
+        "saving_ct": 2.0,
+        "outcome": "win" if p > 0.5 else "loss",
+    }
+    return {
+        "id": f"replay-{day}-{index}",
+        "source": "replay",
+        "settlement_contract": REPLAY_SETTLEMENT_CONTRACT,
+        "snapshot": snapshot,
+        **settlement,
+    }
+
+
+def _write_diagnose_store(settings, entries):
+    path = settings.runtime / "feedback" / "store.json"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(
+        json.dumps(
+            {
+                "schema_version": 9,
+                "episodes": [],
+                "fills": [],
+                "settlements": [],
+                "audit": [],
+                "replay": {"schema_version": 1, "settlements": entries, "runs": []},
+                "calibration": {},
+            }
+        ),
+        encoding="utf-8",
+    )
+
+
+def test_diagnose_runs_on_legacy_and_decision_entries(tmp_path):
+    """Nur-``raw``-Altbestand und neue Einträge laufen fehlerfrei gemischt."""
+    from app.cohort_diagnose import decision_calibration_rows, diagnose_cohort
+
+    settings = _decide_settings(tmp_path)
+    start = dt.date(2026, 12, 1)
+    entries = [
+        _diagnose_entry(
+            start + dt.timedelta(days=index // 2), index, with_decision=False
+        )
+        for index in range(6)
+    ] + [
+        _diagnose_entry(
+            start + dt.timedelta(days=10 + index // 2),
+            10 + index,
+            with_decision=True,
+            mode=MODE_DECOUPLED,
+        )
+        for index in range(6)
+    ]
+    _write_diagnose_store(settings, entries)
+    report = diagnose_cohort(settings)
+    assert report["status"] == "ok"
+    section = report["decision_probability"]
+    assert section["modes"]["legacy"] == 6
+    assert section["modes"][MODE_DECOUPLED] == 6
+    definitions = {row["group"]: row for row in section["definitions"]}
+    raw = definitions["raw (Vollpfad)"]
+    dec = definitions["decoupled (Entscheidungspfad)"]
+    cal = definitions["platt_logistic (kalibriert)"]
+    assert raw["n"] == 12  # Alt-Zeilen tragen die historische P (p_correct)
+    assert dec["n"] == 6
+    assert cal["n"] == 6
+    assert "Entscheidungswahrscheinlichkeit" in report["markdown"]
+    # Trainingszeilen: nur Zeilen mit explizit gespeicherter entkoppelter P.
+    rows = decision_calibration_rows(settings, fuel="e10")
+    assert len(rows) == 6
+    assert all(0.0 <= row["p"] <= 1.0 for row in rows)
+    assert all(row["day"] is not None for row in rows)
+
+
+def test_diagnose_runs_on_a_pure_legacy_store(tmp_path):
+    """Nur Alt-Einträge: Diagnose und Trainingszeilen bleiben fehlerfrei."""
+    from app.cohort_diagnose import decision_calibration_rows, diagnose_cohort
+
+    settings = _decide_settings(tmp_path)
+    start = dt.date(2026, 11, 1)
+    entries = [
+        _diagnose_entry(
+            start + dt.timedelta(days=index // 2), index, with_decision=False
+        )
+        for index in range(8)
+    ]
+    _write_diagnose_store(settings, entries)
+    report = diagnose_cohort(settings)
+    assert report["status"] == "ok"
+    assert report["decision_probability"]["modes"].get("legacy") == 8
+    assert all(
+        row["n"] == 0 for row in report["decision_probability"]["definitions"][1:]
+    )
+    assert decision_calibration_rows(settings, fuel="e10") == []
+
+
+def test_diagnose_and_calibration_share_the_same_readonly_path(tmp_path):
+    """Der Platt-Fit liest nur — der Store bleibt bytegleich."""
+    from app.cohort_diagnose import decision_calibration_rows
+
+    settings = _decide_settings(tmp_path)
+    start = dt.date(2026, 12, 1)
+    entries = [
+        _diagnose_entry(
+            start + dt.timedelta(days=index), index, with_decision=True, mode=MODE_PLATT
+        )
+        for index in range(30)
+    ]
+    _write_diagnose_store(settings, entries)
+    path = settings.runtime / "feedback" / "store.json"
+    before = path.read_bytes()
+    rows = decision_calibration_rows(settings, fuel="e10")
+    assert len(rows) == 30
+    artifact, reason = build_decision_calibration(
+        rows,
+        before_day="2027-01-01",
+        identity={
+            "fuel": "e10",
+            "base_model_contract": "profile_ar2+day_pair=1+shared=1+bootstrap=default+level_anchor=adaptive",
+            "calibration_mode": "raw",
+            "decision_contract": "decision-v2-sliding-60m",
+            "regime_ref": None,
+        },
+    )
+    assert artifact is not None, reason
+    assert path.read_bytes() == before

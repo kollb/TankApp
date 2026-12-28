@@ -73,6 +73,10 @@ from .pside import (
     p_lohnt,
     window_p_details,
 )
+from .decision_probability import (
+    decision_artifact_for,
+    resolve_decision_probability,
+)
 from .route import (
     AUTO_TIME_VALUE_RULE,
     CIRCUITY,
@@ -1921,6 +1925,33 @@ def _forecast_calibration_state(forecast: dict[str, Any]) -> str:
     return forecast_calibration_mode(forecast)
 
 
+def _saving_ct_for_calibration(
+    minima: list[list[Any]] | None, block_idx: int | None, anchor: float | None
+) -> float | None:
+    """Median-Ersparnis des Empfehlungsfensters in **ct/L** — ohne Kappung.
+
+    Feature der Platt-Kalibrierung: Vorzeichen bleibt erhalten (negativ =
+    Fenster median teurer als jetzt). Das Display-Saving wird weiter bei
+    null abgeschnitten (``app/pside.expected_saving``); hier zählt die
+    ehrliche Zielgröße.
+    """
+    if not minima or block_idx is None or anchor is None:
+        return None
+    column = [
+        row[block_idx]
+        for row in minima
+        if isinstance(row, list) and block_idx < len(row)
+    ]
+    finite = [
+        float(value)
+        for value in column
+        if isinstance(value, (int, float)) and math.isfinite(float(value))
+    ]
+    if not finite:
+        return None
+    return round((anchor - statistics.median(finite)) * 100.0, 2)
+
+
 def _calendar_subdiv(settings, city: str | None) -> str:
     """Bundesland für Feiertagshinweise: Stadt-Konfiguration, sonst Hessen."""
     configured = dict(getattr(settings, "city_subdivs", {}) or {})
@@ -2277,6 +2308,11 @@ def _evaluate_decide(
     points_7d = forecast_data.get("points_7d") or []
     draws_24h = forecast_data.get("draws_24h") or {}
     draws_7d = forecast_data.get("draws_7d") or {}
+    # 0.95.0 Entkopplung: separates Entscheidungspfad-Artefakt der
+    # Veröffentlichung (Punktpfad + Drift, ohne ``level_offsets``/
+    # ``block_residuals``). Altbestände ohne dieses Feld haben **keine**
+    # entkoppelte P — sie laufen weiter vollständig als ``raw``.
+    decision_draws_24h = forecast_data.get("decision_draws_24h") or {}
     nowcasts: dict[str, list[float]] = {
         row.get("station_id"): (row.get("draws_24h") or {}).get("nowcast")
         for row in forecasts
@@ -2555,6 +2591,47 @@ def _evaluate_decide(
         if windows_today and windows_today[0].get("_sliding")
         else rec_start
     )
+    # 0.95.0: dieselbe Fenster-Logik auf dem Entscheidungspfad — nur für die
+    # Event-P (``p_besser``/``p_correct``). KHPV-Regeln greifen identisch,
+    # damit auch die entkoppelte P nie aus ungeclippten Minima stammt.
+    rec_decision_draws, _rec_decision_idx, _rec_decision_scope = (
+        _draws_for_window(
+            windows_today[0],
+            decision_draws_24h,
+            latest_by,
+            quantile=reachable_quantile,
+        )
+        if windows_today and decision_draws_24h
+        else (None, None, "unavailable")
+    )
+    rec_decision_minima, _rec_decision_min_idx = (
+        _scoped_minima(
+            windows_today[0],
+            rec_decision_draws,
+            _rec_decision_idx,
+            _rec_decision_scope,
+        )
+        if windows_today and rec_decision_draws is not None
+        else (None, None)
+    )
+    if windows_today and rec_decision_minima is not None:
+        try:
+            _khpv_dp = _khpv_window_args(khpv_config, fuel, windows_today[0], clock_now)
+            if _khpv_dp.get("khpv_suppress_draws"):
+                rec_decision_minima = None
+            elif _khpv_dp.get("khpv_cap_floor") is not None:
+                from .khpv import clip_minima as _khpv_clip_decision_minima
+
+                rec_decision_minima = _khpv_clip_decision_minima(
+                    rec_decision_minima, _khpv_dp["khpv_cap_floor"]
+                )
+        except Exception:
+            pass
+    rec_decision_view = (
+        {**rec_decision_draws, "minima": rec_decision_minima}
+        if rec_decision_draws and rec_decision_minima is not None
+        else None
+    )
     p_better_own = _p_besser_value(rec_draw_view, rec_block_key, anchor)
     no_window_reason = (
         "Kein Fenster mehr vor deinem spätesten Tankzeitpunkt "
@@ -2692,6 +2769,44 @@ def _evaluate_decide(
     else:
         p_decision = None
 
+    # 0.95.0 — Entkoppelte Entscheidungswahrscheinlichkeit (Jensen-Befund):
+    # Die Event-P kommt aus dem Entscheidungspfad (Punktpfad + Drift, ohne
+    # ``level_offsets``/``block_residuals``), nicht aus den Vollpfad-Minima.
+    # Die Preisbänder und das Fenster-Saving bleiben **unverändert** aus dem
+    # Vollpfad (reale Preisunsicherheit, PICP-Verträge, Saving-Vertrag).
+    # Historische Snapshots (``raw``) bleiben unverändert gültig — keine
+    # Umdeutung, die Kohorten trennen sich über ``decision_probability_mode``.
+    decision_artifact, decision_mode_requested = decision_artifact_for(
+        forecast_data,
+        fuel,
+        # Lokaler Kalendertag des Emit-Zeitpunkts — dieselbe Tagesgrenze wie
+        # beim Fit. Im Replay ist das der Fold-Tag: Eine später gefittete
+        # Kurve darf nie in die Vergangenheit zurückwirken (kein Datenleck).
+        decision_day=(
+            clock_now.astimezone(BERLIN_TZ).date().isoformat()
+            if clock_now is not None
+            else None
+        ),
+    )
+    p_decision_decoupled = (
+        _p_besser_value(rec_decision_view, rec_block_key, anchor, action=action_base)
+        if action_base in ("wait", "refuel_now")
+        and windows_today
+        and rec_decision_view is not None
+        else None
+    )
+    saving_ct_for_calibration = _saving_ct_for_calibration(
+        rec_decision_minima, _rec_decision_idx, anchor
+    )
+    decision_probability = resolve_decision_probability(
+        requested_mode=decision_mode_requested,
+        p_raw=p_decision,
+        p_decoupled=p_decision_decoupled,
+        artifact=decision_artifact,
+        saving_ct=saving_ct_for_calibration,
+        hour=hour,
+    )
+
     # A21-B1.4: Freigabekette (Issue 201) — ein bestandenes, historisches
     # M7-Gate ersetzt keine aktuelle Evidenz. Die zentrale Verwendbarkeits-
     # prüfung geht **jeder** Handlungsausgabe voran; erst wenn die Kette frei
@@ -2772,7 +2887,14 @@ def _evaluate_decide(
             reason_short = _BLOCK_REASON_TEXT["m7_pending"]
     else:
         action = action_base
-        p_correct = p_decision
+        # 0.95.0: Angezeigt wird die Event-P des publizierten Modus
+        # (``decision_probability["p"]``); ``raw``-Veröffentlichungen zählen
+        # exakt den historischen Wert weiter.
+        p_correct = (
+            decision_probability["p"]
+            if decision_probability["p"] is not None
+            else p_decision
+        )
         confidence_badge = badge
         reason_short = reason
     # Bereitschaft ↔ Handlung: genau die freigegebene Aktion ist „ready“ —
@@ -2896,7 +3018,23 @@ def _evaluate_decide(
         # Handlung wegen des roten Güte-Gates nicht.
         "shadow_quality_gate": quality_gate is not None,
         "profile_id": profile_id,
-        "p_besser": p_decision,
+        # 0.95.0: Die gemessene Event-P folgt dem publizierten Modus —
+        # ``raw`` zählt exakt den historischen Wert (gleiche Zahl, gleiche
+        # Kohorte), ``decoupled``/``platt_logistic`` zählen die entkoppelte
+        # bzw. kalibrierte P in ihrer eigenen (Vertragssuffix-)Kohorte.
+        # Alle Komponenten stehen zusätzlich getrennt in den Feldern unten;
+        # historische Snapshots bleiben unverändert.
+        "p_besser": decision_probability["p"]
+        if decision_probability["p"] is not None
+        else p_decision,
+        "decision_probability_mode": decision_probability["mode"],
+        "decision_probability_requested_mode": decision_mode_requested,
+        "decision_probability": decision_probability["p"],
+        "decision_probability_raw": decision_probability["p_raw"],
+        "decision_probability_decoupled": decision_probability["p_decoupled_raw"],
+        "decision_probability_calibrated": decision_probability["p_calibrated"],
+        "decision_probability_fallback": decision_probability["fallback_reason"],
+        "decision_saving_ct": saving_ct_for_calibration,
         # B2 A/B: Der Advice-Snapshot hält die beim Emit wirklich veröffentlichte
         # 24-h-Verteilung fest. Ohne Forecast bleibt die Messgruppe unbekannt,
         # statt einen alten Ledger-Eintrag nachträglich „roh\" zu nennen.
@@ -3064,6 +3202,10 @@ def _evaluate_decide(
             "expected_saving_median_eur": expected_saving_median_eur,
             "expected_net_saving_eur": expected_net_saving_eur,
             "p_correct": p_correct,
+            # 0.95.0: Entscheidungswahrscheinlichkeit der freigegebenen
+            # P-Kette (entsprechend dem publizierten Modus: ``raw``/
+            # ``decoupled``/``platt_logistic``). Details in ``decision_p``.
+            "decision_p": decision_probability,
             "confidence_badge": confidence_badge,
             "reason_short": reason_short,
         },

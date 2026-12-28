@@ -7,6 +7,7 @@ import uuid
 
 from .config import Settings, engine_config
 from .data import metadata, publication, write_split_publication
+from .decision_probability import DEFAULT_DECISION_PROBABILITY_MODE
 from .worker import JobAborted
 
 
@@ -107,6 +108,111 @@ def calibration_fingerprint(calibration: object) -> str | None:
     if isinstance(provenance, dict) and provenance.get("fingerprint"):
         return str(provenance["fingerprint"])
     return None
+
+
+# 0.95.0 Entkopplung: Zielmodus der Entscheidungswahrscheinlichkeit in der
+# Veröffentlichung. ``platt_logistic`` kalibriert direkt auf der
+# entkoppelten Kohorte; ohne valides Artefakt fällt die Zeile ehrlich auf
+# ``decoupled`` zurück — nie still auf ``raw`` (Altbestände ohne Feld sind
+# definitionsgemäß ``raw`` und bleiben es). Eine Quelle mit
+# ``app/decision_probability.py``; der Modus geht in den Replay-Plan-Key
+# (``app/replay_job.compute_plan_key``) und die Modellvertrags-ID ein.
+DECISION_PROBABILITY_PRODUCT_MODE = DEFAULT_DECISION_PROBABILITY_MODE
+
+
+def decision_probability_fields(
+    row: dict,
+    *,
+    fuel: str,
+    cfg,
+    origin,
+    settings,
+    decision_draws: dict | None,
+    decision_detail: str | None = None,
+) -> dict:
+    """Publikationsfelder der entkoppelten Entscheidungswahrscheinlichkeit.
+
+    * ``decision_probability_mode`` — tatsächlich wirksamer Modus; geht in
+      die Modellvertrags-ID ein (eigene Kohorte, Cache-Invalidierung).
+    * ``decision_draws_24h`` — Fenster-Minima des Entscheidungspfads
+      (Punktpfad + Drift, ohne ``level_offsets``/``block_residuals``).
+      Die Preisbänder (``draws_24h``) bleiben unverändert aus dem Vollpfad.
+    * ``decision_calibration`` — Platt-Artefakt (``platt_logistic``),
+      gefittet ausschließlich auf Ledger-Zeilen **strikt vor** dem lokalen
+      Ursprungstag (``decision_calibration_before_day``) — kein Datenleck.
+      Der Modus fällt ohne belastbaren Fit auf ``decoupled`` zurück und
+      veröffentlicht den Grund (``decision_calibration_skip``) mit.
+
+    ``row`` ist die bereits aufgebaute Stations-Zeile: Die Kohorten-
+    Identität des Artefakts (Basis-Modellvertrag, PIT-Modus,
+    Entscheidungsvertrag, Regime) wird aus genau den Feldern gelesen, die
+    auch der Live-Pfad (``app/decide.py``) liest.
+    """
+    from .cohort_diagnose import decision_calibration_rows
+    from .decision_probability import (
+        MODE_DECOUPLED,
+        MODE_PLATT,
+        MODE_RAW,
+        build_decision_calibration,
+        validate_decision_calibration,
+    )
+    from .gate_context import (
+        decision_contract_id,
+        forecast_calibration_mode,
+        model_contract_id,
+        regime_ref_for,
+    )
+
+    regime_ref, _pending = regime_ref_for(
+        fuel, origin.to_pydatetime(), getattr(cfg, "regimes", None)
+    )
+    before_day = origin.tz_convert(cfg.timezone).date().isoformat()
+    fields: dict = {
+        "decision_probability_mode": DECISION_PROBABILITY_PRODUCT_MODE,
+        "decision_draws_24h": decision_draws
+        if isinstance(decision_draws, dict)
+        else {},
+        "decision_calibration": None,
+        "decision_calibration_before_day": before_day,
+        "decision_regime_ref": regime_ref,
+    }
+    if decision_detail:
+        fields["decision_detail"] = decision_detail
+    if not isinstance(decision_draws, dict) or not decision_draws.get("minima"):
+        # Ohne Entscheidungspfad-Artefakt ist die entkoppelte P nicht
+        # belegbar — die Zeile bleibt definitionsgemäß ``raw`` (identisches
+        # Verhalten zu allen Veröffentlichungen vor 0.95.0).
+        fields["decision_probability_mode"] = MODE_RAW
+        fields["decision_calibration_skip"] = "decision_path_unavailable"
+        return fields
+    skip: str | None = None
+    if DECISION_PROBABILITY_PRODUCT_MODE == MODE_PLATT:
+        try:
+            rows = decision_calibration_rows(settings, fuel=fuel)
+        except Exception as exc:  # Kalibrierung ist Opt-in: Der Modell-Lauf
+            # darf an einem lesbaren, aber kaputten Ledger nicht scheitern.
+            rows, skip = [], f"{type(exc).__name__}: {exc}"
+        artifact, skip_reason = build_decision_calibration(
+            rows,
+            before_day=before_day,
+            identity={
+                "fuel": fuel,
+                "base_model_contract": model_contract_id(row),
+                "calibration_mode": forecast_calibration_mode(row),
+                "decision_contract": decision_contract_id(row),
+                "regime_ref": regime_ref,
+            },
+            built_at=origin.isoformat(),
+        )
+        if skip is None and skip_reason:
+            skip = skip_reason
+        if artifact is not None and validate_decision_calibration(artifact):
+            fields["decision_calibration"] = artifact
+        else:
+            fields["decision_probability_mode"] = MODE_DECOUPLED
+    if skip:
+        fields["decision_calibration_skip"] = skip
+    return fields
 
 
 def input_fingerprint(parts: dict) -> str:
@@ -772,133 +878,142 @@ def refresh(
                 # Einmal lesen: Die Parameterfelder tragen auch den wirksamen
                 # Bootstrap-Modus (Regime-Verkürzung, A21-B5.1).
                 parameter_fields = model_parameter_fields(model)
-                forecasts.append(
-                    {
-                        **item.identity(),
-                        "origin": origin.isoformat(),
-                        "last_observation": last,
-                        "data_age_minutes_at_origin": age,
-                        "stale_data_at_origin": age is None or age > cfg.ffill_minutes,
-                        "points": fitted[identity]["points"],
-                        "points_3d": wide.get(72, []),
-                        "points_7d": wide.get(168, []),
-                        # P-Seite (Konzept §4.1–4.3): Fenster-Minima + Nowcast-Draws
-                        # je Horizont; daraus rechnet der Decision Layer
-                        # P_besser/P_lohnt/F3-Fenster-P (app/pside.py).
-                        "draws_24h": fitted[identity].get("draws") or {},
-                        "draws_7d": draws_wide.get(168) or {},
-                        "metrics": report.get("metrics"),
-                        # H5: DST-Tage des Prüfzeitraums (ausgewiesen, nicht
-                        # ausgeschlossen) — die Werkstatt nennt sie.
-                        "dst": report.get("dst"),
-                        "backtest_days": BACKTEST_DAYS,
-                        # B17: Herkunft und Alter des Backtests ehrlich
-                        # ausweisen — der Bericht gilt für den lokalen
-                        # Endtag, nicht für den Zeitpunkt dieses Laufs.
-                        "backtest_cached": bool(report.get("backtest_cached", False)),
-                        "backtest_computed_at": report.get("backtest_computed_at"),
-                        "train_days": cfg.train_days,
-                        # C11: Datenreichweite des Fits — worauf diese
-                        # Prognose beruht. Der Fit kennt die Werte längst
-                        # (engine/models.py), sie standen bisher nur im
-                        # Modell-Artefakt, nicht in der Publikation; ohne sie
-                        # kann die GUI nicht sagen, wie breit die Grundlage ist.
-                        "range_from": model.get("training_start"),
-                        "range_to": model.get("last_observation"),
-                        "n_points": model.get("training_points"),
-                        "n_days": model.get("training_days"),
-                        # Rolling-PICP 7 d je Station (Konzept §3.3.3):
-                        # Konfidenz-Badge + letzte 7 Testtage; „current“ ist
-                        # die Zahl fürs Güte-Gate (§4.4) in /v1/decide.
-                        # Befund N1 (23.09.2026, Runde 2): Beta-Vektor,
-                        # AR(2)-Koeffizienten, Feiertags- und Rechtslage-
-                        # Felder kommen über ``model_parameter_fields`` in
-                        # die Veröffentlichung — die Labor-Karten lesen sie
-                        # aus dem Payload, nicht aus dem Modell-Artefakt.
-                        **parameter_fields,
-                        "model_kind": getattr(settings, "model_kind", "profile_ar2"),
-                        "day_pair": bool(getattr(settings, "day_pair", True)),
-                        "shared_draws": bool(getattr(settings, "shared_draws", True)),
-                        # A21-B5.1: Der wirksame Bootstrap-Modus kommt aus dem
-                        # Fit (``model_parameter_fields`` → Config nach einer
-                        # Regime-Verkürzung), nicht aus der Settings-Datei —
-                        # sonst behauptete die Zeile den Standardlauf, während
-                        # die Pfade mit sieben Tagen gezogen wurden.
-                        "bootstrap_mode": parameter_fields.get(
-                            "bootstrap_mode", "default"
-                        ),
-                        # B2: angewandte Kurve (falls eine frühere Abnahme
-                        # sie freigegeben hat) und der neue Kandidat für den
-                        # nächsten Lauf bleiben getrennt sichtbar.
-                        "calibration": model.get("calibration"),
-                        "calibrated": bool(model.get("calibrated", False)),
-                        "calibration_candidate": report.get("calibration_candidate"),
-                        # M2: versionierte Kurve — welche Prognose zu welchem
-                        # Zeitpunkt sichtbar und entscheidungsrelevant war.
-                        "forecast_version": FORECAST_VERSION,
-                        "calibration_status": (model.get("calibration") or {}).get(
-                            "status"
-                        )
-                        if isinstance(model.get("calibration"), dict)
-                        else None,
-                        "calibration_fingerprint": calibration_fingerprint(
-                            model.get("calibration")
-                        ),
-                        "input_fingerprint": input_fingerprint(
-                            {
-                                "station_id": item.identity().get("station_id"),
-                                "city": item.identity().get("city"),
-                                "fuel": fuel,
-                                "origin": origin.isoformat(),
-                                "train_days": cfg.train_days,
-                                "model_kind": getattr(
-                                    settings, "model_kind", "profile_ar2"
-                                ),
-                                "day_pair": bool(getattr(settings, "day_pair", True)),
-                                "shared_draws": bool(
-                                    getattr(settings, "shared_draws", True)
-                                ),
-                                "last_observation": last,
-                                "range_from": model.get("training_start"),
-                                "range_to": model.get("last_observation"),
-                            }
-                        ),
-                        # B0 (Messgrundlagen): Zähler aus Fit und Backtest —
-                        # PAVA-Pools der 24-h-Prognose, PIT-Histogramme,
-                        # Regime-Kanten im Prüffenster und das Punktmodell,
-                        # das der Backtest tatsächlich gemessen hat. Der
-                        # produktive Vertrag ist profile_ar2 (paritätisch);
-                        # ensemble ist deaktiviert (M1, app/model_contracts.py).
-                        # Die Fit-Zähler (ar_shrink_events/ar_state_reset/
-                        # ar_detail) liegen in ``model_parameter_fields`` oben.
-                        "pava_pool_stats": fitted[identity].get("pava_pool_stats"),
-                        "pit": report.get("pit"),
-                        "regime_breaks_in_window": report.get(
-                            "regime_breaks_in_window"
-                        ),
-                        "ar_shrink": report.get("ar_shrink"),
-                        "backtest_model_kind": report.get("model_kind"),
-                        "backtest_shared_draws": report.get("shared_draws"),
-                        "backtest_day_pair": report.get("day_pair"),
-                        "rolling_picp_7d": report.get("rolling_picp_7d"),
-                        # Mehrtage-Horizonte +3 d/+7 d (Konzept §3.4):
-                        # MASE/PICP der Fan-Chart-Horizonte, ehrlich
-                        # ausgewiesen (kein M3-Kriterium).
-                        "horizons": report.get("horizons") or {},
-                        "decision_rows": [
-                            row
-                            for row in report.get("decision_rows", [])
-                            if (row.get("city"), row.get("station_id")) == identity
-                        ],
-                        "decision_hour": report.get("decision_hour", 12),
-                        "operational_replay": False,
-                        "data_policy": policy_by_identity.get(identity),
-                        # M7 bleibt unabhängig von der technischen
-                        # Verteilungs-Rekalibrierung die Produktfreigabe.
-                        "decision_ready": False,
-                        "retained_previous": False,
-                    }
+                row = {
+                    **item.identity(),
+                    "origin": origin.isoformat(),
+                    "last_observation": last,
+                    "data_age_minutes_at_origin": age,
+                    "stale_data_at_origin": age is None or age > cfg.ffill_minutes,
+                    "points": fitted[identity]["points"],
+                    "points_3d": wide.get(72, []),
+                    "points_7d": wide.get(168, []),
+                    # P-Seite (Konzept §4.1–4.3): Fenster-Minima + Nowcast-Draws
+                    # je Horizont; daraus rechnet der Decision Layer
+                    # P_besser/P_lohnt/F3-Fenster-P (app/pside.py).
+                    "draws_24h": fitted[identity].get("draws") or {},
+                    "draws_7d": draws_wide.get(168) or {},
+                    "metrics": report.get("metrics"),
+                    # H5: DST-Tage des Prüfzeitraums (ausgewiesen, nicht
+                    # ausgeschlossen) — die Werkstatt nennt sie.
+                    "dst": report.get("dst"),
+                    "backtest_days": BACKTEST_DAYS,
+                    # B17: Herkunft und Alter des Backtests ehrlich
+                    # ausweisen — der Bericht gilt für den lokalen
+                    # Endtag, nicht für den Zeitpunkt dieses Laufs.
+                    "backtest_cached": bool(report.get("backtest_cached", False)),
+                    "backtest_computed_at": report.get("backtest_computed_at"),
+                    "train_days": cfg.train_days,
+                    # C11: Datenreichweite des Fits — worauf diese
+                    # Prognose beruht. Der Fit kennt die Werte längst
+                    # (engine/models.py), sie standen bisher nur im
+                    # Modell-Artefakt, nicht in der Publikation; ohne sie
+                    # kann die GUI nicht sagen, wie breit die Grundlage ist.
+                    "range_from": model.get("training_start"),
+                    "range_to": model.get("last_observation"),
+                    "n_points": model.get("training_points"),
+                    "n_days": model.get("training_days"),
+                    # Rolling-PICP 7 d je Station (Konzept §3.3.3):
+                    # Konfidenz-Badge + letzte 7 Testtage; „current“ ist
+                    # die Zahl fürs Güte-Gate (§4.4) in /v1/decide.
+                    # Befund N1 (23.09.2026, Runde 2): Beta-Vektor,
+                    # AR(2)-Koeffizienten, Feiertags- und Rechtslage-
+                    # Felder kommen über ``model_parameter_fields`` in
+                    # die Veröffentlichung — die Labor-Karten lesen sie
+                    # aus dem Payload, nicht aus dem Modell-Artefakt.
+                    **parameter_fields,
+                    "model_kind": getattr(settings, "model_kind", "profile_ar2"),
+                    "day_pair": bool(getattr(settings, "day_pair", True)),
+                    "shared_draws": bool(getattr(settings, "shared_draws", True)),
+                    # A21-B5.1: Der wirksame Bootstrap-Modus kommt aus dem
+                    # Fit (``model_parameter_fields`` → Config nach einer
+                    # Regime-Verkürzung), nicht aus der Settings-Datei —
+                    # sonst behauptete die Zeile den Standardlauf, während
+                    # die Pfade mit sieben Tagen gezogen wurden.
+                    "bootstrap_mode": parameter_fields.get("bootstrap_mode", "default"),
+                    # B2: angewandte Kurve (falls eine frühere Abnahme
+                    # sie freigegeben hat) und der neue Kandidat für den
+                    # nächsten Lauf bleiben getrennt sichtbar.
+                    "calibration": model.get("calibration"),
+                    "calibrated": bool(model.get("calibrated", False)),
+                    "calibration_candidate": report.get("calibration_candidate"),
+                    # M2: versionierte Kurve — welche Prognose zu welchem
+                    # Zeitpunkt sichtbar und entscheidungsrelevant war.
+                    "forecast_version": FORECAST_VERSION,
+                    "calibration_status": (model.get("calibration") or {}).get("status")
+                    if isinstance(model.get("calibration"), dict)
+                    else None,
+                    "calibration_fingerprint": calibration_fingerprint(
+                        model.get("calibration")
+                    ),
+                    "input_fingerprint": input_fingerprint(
+                        {
+                            "station_id": item.identity().get("station_id"),
+                            "city": item.identity().get("city"),
+                            "fuel": fuel,
+                            "origin": origin.isoformat(),
+                            "train_days": cfg.train_days,
+                            "model_kind": getattr(
+                                settings, "model_kind", "profile_ar2"
+                            ),
+                            "day_pair": bool(getattr(settings, "day_pair", True)),
+                            "shared_draws": bool(
+                                getattr(settings, "shared_draws", True)
+                            ),
+                            "last_observation": last,
+                            "range_from": model.get("training_start"),
+                            "range_to": model.get("last_observation"),
+                        }
+                    ),
+                    # B0 (Messgrundlagen): Zähler aus Fit und Backtest —
+                    # PAVA-Pools der 24-h-Prognose, PIT-Histogramme,
+                    # Regime-Kanten im Prüffenster und das Punktmodell,
+                    # das der Backtest tatsächlich gemessen hat. Der
+                    # produktive Vertrag ist profile_ar2 (paritätisch);
+                    # ensemble ist deaktiviert (M1, app/model_contracts.py).
+                    # Die Fit-Zähler (ar_shrink_events/ar_state_reset/
+                    # ar_detail) liegen in ``model_parameter_fields`` oben.
+                    "pava_pool_stats": fitted[identity].get("pava_pool_stats"),
+                    "pit": report.get("pit"),
+                    "regime_breaks_in_window": report.get("regime_breaks_in_window"),
+                    "ar_shrink": report.get("ar_shrink"),
+                    "backtest_model_kind": report.get("model_kind"),
+                    "backtest_shared_draws": report.get("shared_draws"),
+                    "backtest_day_pair": report.get("day_pair"),
+                    "rolling_picp_7d": report.get("rolling_picp_7d"),
+                    # Mehrtage-Horizonte +3 d/+7 d (Konzept §3.4):
+                    # MASE/PICP der Fan-Chart-Horizonte, ehrlich
+                    # ausgewiesen (kein M3-Kriterium).
+                    "horizons": report.get("horizons") or {},
+                    "decision_rows": [
+                        row
+                        for row in report.get("decision_rows", [])
+                        if (row.get("city"), row.get("station_id")) == identity
+                    ],
+                    "decision_hour": report.get("decision_hour", 12),
+                    "operational_replay": False,
+                    "data_policy": policy_by_identity.get(identity),
+                    # M7 bleibt unabhängig von der technischen
+                    # Verteilungs-Rekalibrierung die Produktfreigabe.
+                    "decision_ready": False,
+                    "retained_previous": False,
+                }
+                # 0.95.0 Entkopplung: Modus, Entscheidungspfad-Artefakt und
+                # Platt-Kalibrierung je Stations-Zeile — erst **nach** dem
+                # Aufbau der Vertragsfelder, denn die Kohorten-Identität des
+                # Artefakts liest genau diese Zeile (Basis-Modellvertrag,
+                # PIT-Modus, Entscheidungsvertrag, Regime).
+                row.update(
+                    decision_probability_fields(
+                        row,
+                        fuel=fuel,
+                        cfg=cfg,
+                        origin=origin,
+                        settings=settings,
+                        decision_draws=fitted[identity].get("decision_draws"),
+                        decision_detail=fitted[identity].get("decision_detail"),
+                    )
                 )
+                forecasts.append(row)
                 print(
                     f"models: [{position}/{len(metas)}] {labels[identity]} "
                     f"({fuel}): ok",

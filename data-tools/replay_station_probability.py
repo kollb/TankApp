@@ -129,6 +129,10 @@ CODE_FILES = (
     "app/gate_context.py",
     "app/replay.py",
     "app/model_jobs.py",
+    # 0.95.0 Entkopplung: Modus/Resolve der Entscheidungswahrscheinlichkeit
+    # gehört zum Rechenweg der P — ohne ihn wäre ein Vorher/Nachher-Bericht
+    # nicht von „Änderung liegt außerhalb des gerechneten Pfads" zu trennen.
+    "app/decision_probability.py",
 )
 #: Kalibrierungsmodi der Kohorte (``app/gate_context.py::CALIBRATION_MODES``).
 CALIBRATION_MODES = ("raw", "calibrated")

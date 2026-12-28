@@ -1954,6 +1954,36 @@ def record_snapshot(
             # bereinigte Verteilungs-P (nicht-finite Angaben sind keine
             # Messung und landen nicht im Ledger).
             "p_source": p_source,
+            # 0.95.0 Entkopplung: die Event-P aus dem Entscheidungspfad
+            # (und optional Platt-kalibriert) wird **zusätzlich** festgehalten
+            # — ``p_besser``/``p_correct`` tragen den effektiven Wert des
+            # publizierten Modus (``raw`` zählt exakt den historischen Wert
+            # weiter). Fehlen die Felder (Alt-Client), bleiben sie ``None``:
+            # Keine stillschweigende Umdeutung historischer ``raw``-Zeilen.
+            "decision_probability_mode": _decision_mode_input(
+                snapshot_data.get("decision_probability_mode")
+            ),
+            "decision_probability_requested_mode": _decision_mode_input(
+                snapshot_data.get("decision_probability_requested_mode")
+            ),
+            "decision_probability": _to_float(
+                snapshot_data.get("decision_probability")
+            ),
+            "decision_probability_raw": _to_float(
+                snapshot_data.get("decision_probability_raw")
+            ),
+            "decision_probability_decoupled": _to_float(
+                snapshot_data.get("decision_probability_decoupled")
+            ),
+            "decision_probability_calibrated": _to_float(
+                snapshot_data.get("decision_probability_calibrated")
+            ),
+            "decision_probability_fallback": (
+                str(snapshot_data.get("decision_probability_fallback")).strip()
+                if snapshot_data.get("decision_probability_fallback")
+                else None
+            ),
+            "decision_saving_ct": _to_float(snapshot_data.get("decision_saving_ct")),
             # B2: Der Brier muss den technischen Zustand zum *damaligen*
             # Emit-Zeitpunkt tragen, sonst ist A/B nur eine nachträgliche
             # Behauptung. ``unknown`` bleibt von Altbeständen getrennt.
@@ -2188,6 +2218,19 @@ def _to_float(value: Any) -> float | None:
     except (TypeError, ValueError):
         return None
     return f if math.isfinite(f) else None
+
+
+def _decision_mode_input(value: Any) -> str | None:
+    """Entscheidungs-Modus einer Zeile — nur bekannte Modi, sonst ``None``.
+
+    ``None`` unterscheidet bewusst „vor der Entkopplung“ (Feld fehlt,
+    Alt-Client) von einem expliziten ``raw``: Kein Altbestand wird
+    rückwirkend umgedeutet.
+    """
+    from .decision_probability import DECISION_PROBABILITY_MODES
+
+    text = str(value or "").strip().lower()
+    return text if text in DECISION_PROBABILITY_MODES else None
 
 
 def _nowcast_price(

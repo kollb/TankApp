@@ -1412,7 +1412,7 @@ def _calibrated_publication(
         calibration_envelope,
         candidate_accepted,
     )
-    from engine.models import predict, with_calibration
+    from engine.models import predict, predict_decision_paths, with_calibration
 
     model_name = published.get("model_file")
     if not isinstance(model_name, str) or not model_name:
@@ -1520,6 +1520,29 @@ def _calibrated_publication(
             kind=model_kind,
             diagnostics=diagnostics,
         )
+        # 0.95.0 Entkopplung: Der Entscheidungspfad folgt derselben PIT-
+        # Kalibrierung wie die Bänder — sonst wäre die kalibrierte Kurve
+        # im Band, die P aber aus dem unkalierten Pfad gezählt. Ein Fehler
+        # hier kippt nicht die Bänder: ``decide`` fällt dann ehrlich auf
+        # ``raw`` zurück (Fallback ``decoupled_unavailable``).
+        try:
+            decision_paths = predict_decision_paths(
+                calibrated_model,
+                hours=24,
+                shared_draws=shared,
+                day_pair=day_pair,
+                kind=model_kind,
+            )
+            decision_draws = _draws(
+                frame.index,
+                decision_paths,
+                cfg,
+                shared=shared,
+                sliding=True,
+                decision=True,
+            )
+        except Exception:
+            decision_draws = {}
         calibrated_row = dict(row)
         calibrated_row.update(
             {
@@ -1531,6 +1554,7 @@ def _calibrated_publication(
                     shared=shared,
                     sliding=True,
                 ),
+                "decision_draws_24h": decision_draws,
                 "pava_pool_stats": diagnostics.get("pava_pool_stats"),
                 "calibration": envelope,
                 "calibrated": True,

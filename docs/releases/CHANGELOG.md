@@ -4,6 +4,57 @@ Alle nennenswerten Änderungen ab jetzt. Format lose an
 [Keep a Changelog](https://keepachangelog.com/de/1.1.0/) angelehnt;
 Version folgt [Semantic Versioning](https://semver.org/lang/de/).
 
+## [0.95.0] – 2026-12-28
+
+**Entscheidungswahrscheinlichkeit entkoppelt (Jensen-Befund) + direkte Platt-Kalibrierung**
+
+- **Befund.** Die NAS-Diagnose (Kohorte `e10 · raw · decision-v2-sliding-60m`,
+  n = 300) zeigte: Die Ereignis-Wahrscheinlichkeit wurde aus den
+  Fensterminima der vollen Bootstrap-Pfade gezählt. Zentrierte
+  Null-Median-Störungen (`level_offsets` bis ±9 ct/L, `block_residuals`
+  bis ±9–14 ct/L) sind für den Punktpfad neutral, drücken aber das
+  Horizont-Minimum systematisch nach unten (Jensen-Ungleichung) — Bias
+  +23,7 pp bei `refuel_now`, flache Reliability-Bins (echte Trefferquote
+  77,8–79,6 % egal ob das Modell 35 % oder 64 % sagt). Zeitliches OOF:
+  `platt_logistic` senkt den Brier von 0.1740 auf 0.1304 (Bias +0.1794 →
+  +0.0087).
+- **Saubere Entkopplung.** Ein zweiter Entscheidungspfad
+  (`engine/models.predict_decision_paths`, Ablation
+  `level_offsets=False + block_residuals=False`, Drift bleibt) wird je
+  Fit aus derselben Ziehung publiziert (`decision_draws_24h`, kompakt
+  ohne Band-Payloads). Die Preisbänder `q025…q975` bleiben **bitgleich**
+  aus dem Vollpfad — reale Preisunsicherheit und alle PICP-/Band-Verträge
+  unverändert. Beide Ablationsschalter bleiben einzeln schaltbar.
+- **Direkte Kalibrierung ohne Datenleck.** Neue Modulstrecke
+  `app/decision_probability.py`: Modi `raw` (historisch,
+  Altbestände ohne Feld bleiben raw), `decoupled` und `platt_logistic`
+  (Platt/logistische Abbildung auf `logit(p)`, Fenster-Ersparnis in ct/L
+  und Tageszeit-Block, L2, stdlib-only). Gefittet wird ausschließlich auf
+  Ledger-Zeilen **strikt vor** dem Ursprungstag (expanding prior days,
+  min. 10 Vortage/20 Zeilen/beide Klassen); ohne belastbaren Fit fällt
+  die Veröffentlichung ehrlich auf `decoupled` zurück — nie still auf
+  `raw`. Im Replay verhindert der Emit-Tag als Cutoff, dass eine später
+  gefittete Kurve in die Vergangenheit wirkt.
+- **Vertrag & Kohorten.** Der Modus steht in der Modellvertrags-ID
+  (`+decision_probability=…`) und im Replay-Plan-Key — Moduswechsel
+  invalidieren Caches und trennen die Kohorte. Der Snapshot trägt die
+  getrennten Werte (`decision_probability_raw/decoupled/calibrated`,
+  `decision_saving_ct`); die gemessene Event-P folgt dem publizierten
+  Modus (`raw` zählt exakt den historischen Wert weiter). Die
+  PIT-Kurven-Überlagerung des Replays rechnet den Entscheidungspfad
+  mit derselben Kalibrierung nach.
+- **Diagnose & GUI.** `GET /api/lab/diagnose/cohort` zeigt neue Sektion
+  „Entscheidungswahrscheinlichkeit (getrennte Definitionen)“ (raw vs.
+  entkoppelt vs. kalibriert je Zeile) und läuft fehlerfrei auf alten
+  (nur `raw`) und neuen Einträgen; das Labor zeigt bei aktivem
+  entkoppeltem Modus einen knappen Hinweis, dass die Bänder weiter mit
+  voller Unsicherheit laufen.
+- **Tests.** Neue Suite `tests/test_decision_decoupling.py` (24 Tests):
+  Bit-Invarianz der Vollpfad-Bänder, Jensen-Schutz am synthetischen
+  Markt (±9-ct-Null-Median-Störung), Leck-Freiheit des OOF-Fits,
+  Plan-Key-/Vertrags-Wechsel, Snapshot-Trennung, Diagnose-Robustheit.
+  Bestehende Band-, PICP-, Ablations- und Vertragstests unverändert grün.
+
 ## [0.94.0] – 2026-12-27
 
 **„Historie nachrechnen“ darf ein eigener Rechner rechnen (Zero-Repo-Worker)**

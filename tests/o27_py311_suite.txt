@@ -19,6 +19,7 @@ tests/test_bootstrap.py
 tests/test_cli.py
 tests/test_data.py
 tests/test_decision_event.py
+tests/test_decision_decoupling.py
 tests/test_diagnose_level_gap.py
 tests/test_flat_station_noon_poll.py
 tests/test_station_replay_ablation.py

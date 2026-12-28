@@ -656,6 +656,14 @@ export function LabDiagnosis({
   const gateStage = text(live.gate_stage);
   const stageText =
     text(live.gate_stage_label) ?? gateStageLabel(gateStage, n, target);
+  // 0.95.0 Entkopplung: Der Entscheidungs-Modus steckt als Suffix in der
+  // Modellvertrags-ID der aktiven Kohorte. Alt-Kohorten ohne Suffix sind raw.
+  const decisionProbabilityMode = useMemo(() => {
+    const contract = text(gateContext.model_contract);
+    const marker = "+decision_probability=";
+    if (!contract || !contract.includes(marker)) return "raw";
+    return contract.split(marker)[1]?.split("+")[0] || "raw";
+  }, [gateContext]);
   const replayN = num(live.gate_n_replay ?? live.replay_n);
   const liveN = num(live.gate_n_live);
   const calibrationMode = text(gateContext.calibration_mode);
@@ -913,6 +921,17 @@ export function LabDiagnosis({
             {countdown.explanation && (
               <p className="muted-line" style={{ marginTop: 4, fontSize: "11px" }}>
                 {countdown.explanation}
+              </p>
+            )}
+            {decisionProbabilityMode !== "raw" && (
+              <p className="muted-line" style={{ marginTop: 4, fontSize: "11px" }}>
+                Entscheidung entkoppelt
+                {decisionProbabilityMode === "platt_logistic"
+                  ? " und Platt-kalibriert"
+                  : ""}
+                : Die Preisbänder (q025–q975) laufen weiter mit voller
+                Unsicherheit (level_offsets + block_residuals) — nur die
+                Ereignis-Wahrscheinlichkeit wird ohne diese Streuung berechnet.
               </p>
             )}
             <div className="lab-replay-actions" role="group" aria-label="Kohorten-Diagnose">

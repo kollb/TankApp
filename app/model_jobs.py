@@ -615,7 +615,13 @@ def _records(frame) -> list[dict[str, Any]]:
 
 
 def _draws(
-    index, paths, cfg, shared: bool = False, *, sliding: bool = False
+    index,
+    paths,
+    cfg,
+    shared: bool = False,
+    *,
+    sliding: bool = False,
+    decision: bool = False,
 ) -> dict[str, Any]:
     """Kompakte Draw-Veröffentlichung für den Decision Layer (Konzept §4).
 
@@ -626,6 +632,14 @@ def _draws(
 
     ``shared`` sagt, ob die Tagesblöcke stationsübergreifend gemeinsam
     gezogen wurden (A11) — die GUI und die Doku weisen das aus.
+
+    ``decision=True`` (0.95.0 Entkopplung) veröffentlicht das
+    Entscheidungspfad-Artefakt: Fenster-Minima (2-h-Blöcke **und** der
+    Sliding-Payload für die überlappenden Fenster), Nowcast und das Suffix
+    des ersten Blocks — **ohne** die Zeit-Quantil-Payloads (``quantile_25``/
+    ``quantile_50``/``sliding_q25``/``sliding_q50`` sind Band-Artefakte) und
+    mit dem Marker ``"decision": True``. Die Bänder bleiben unverändert aus
+    dem Vollpfad — siehe ``engine.models.predict_decision_paths``.
     """
     from engine.probabilities import (
         BLOCK_MINUTES,
@@ -648,8 +662,10 @@ def _draws(
     # Phase 3 (WP2): erreichbare Fenster-Quantile je Pfad — dieselbe
     # Block-Struktur, aber als Zeit-Quantil innerhalb des Fensters statt
     # ex-post-Minimum. Für A/B-Vergleich und künftige Policy-Entscheidung.
-    q25 = block_quantile(paths[:n], ids, quantile=0.25)
-    q50 = block_quantile(paths[:n], ids, quantile=0.50)
+    # Entscheidungspfad (``decision``): nur Fenster-Minima — die Quantil-
+    # und Sliding-Playloads sind Band-Artefakte und werden dort nicht gebraucht.
+    q25 = None if decision else block_quantile(paths[:n], ids, quantile=0.25)
+    q50 = None if decision else block_quantile(paths[:n], ids, quantile=0.50)
     blocks = []
     for position, stamp in enumerate(starts):
         # The next canonical start is the real end. On a DST transition this
@@ -684,8 +700,8 @@ def _draws(
             ),
         }
 
-    q25_payload = _encode_matrix(q25)
-    q50_payload = _encode_matrix(q50)
+    q25_payload = None if decision else _encode_matrix(q25)
+    q50_payload = None if decision else _encode_matrix(q50)
     nowcast_row = [_published(v) for v in nowcast_draws(paths[:n]).tolist()]
     # A21-B4.2: the first forecast block is the only block that can be
     # partially consumed by the next API request. Publish exact suffix minima
@@ -756,8 +772,11 @@ def _draws(
         }
     # Sliding-Quantile für WP2 — identische Kompression wie Minima, nur
     # andere Quelle (erreichbares Zeit-Quantil statt ex-post-Minimum).
+    # Sliding-Quantile für WP2 — identische Kompression wie Minima, nur
+    # andere Quelle (erreichbares Zeit-Quantil statt ex-post-Minimum). Die
+    # Entscheidungspfad-Artefakte tragen sie nicht (Band-Artefakte).
     sliding_q25 = sliding_q50 = None
-    if sliding:
+    if sliding and not decision:
         import zlib as _zlib2
 
         for quant, storage in ((0.25, "q25"), (0.50, "q50")):
@@ -792,6 +811,28 @@ def _draws(
                 sliding_q25 = payload
             else:
                 sliding_q50 = payload
+    if decision:
+        # Entscheidungspfad-Artefakt (0.95.0): bewusst schlank — die
+        # Quantil-Payloads (Zeit-Quantile und Sliding-Quantile) sind
+        # Band-Artefakte und gehören ausschließlich zum Vollpfad. Das
+        # Sliding-Minima-Feld **mit** komprimiertem Payload bleibt: Der
+        # produktive Entscheidungspfad zählt die Event-P auf denselben
+        # überlappenden 2-h-Fenstern wie der Vollpfad — nur eben ohne
+        # ``level_offsets``/``block_residuals`` (Jensen-Befund). Ohne
+        # dieses Feld würde die entkoppelte P im Sliding-Modus ehrlich
+        # auf ``raw`` zurückfallen. Der O22-Size-Test läuft mit
+        # unverändertem Budget.
+        return {
+            "n": n,
+            "block_minutes": BLOCK_MINUTES,
+            "blocks": blocks,
+            "minima": minima_rows,
+            **({"sliding": sliding_payload} if sliding_payload else {}),
+            "nowcast": nowcast_row,
+            "suffix_minima": suffix,
+            "shared": bool(shared),
+            "decision": True,
+        }
     return {
         "n": n,
         "block_minutes": BLOCK_MINUTES,
@@ -905,6 +946,33 @@ def _run(task: tuple) -> dict[str, Any]:
                 (model.get("config") or {}).get("bootstrap_ew_half_life_days"),
                 DEFAULT_EW_HALF_LIFE_DAYS,
             )
+            # 0.95.0 Entkopplung: Entscheidungspfad für die Event-P
+            # (``p_wait``/``p_refuel_now``) — derselbe Fit, dieselbe Ziehung,
+            # aber ohne die unkonditionierten Tagesniveau-Offsets und
+            # Residuen-Tagesblöcke (Jensen-Befund 28.12.2026, n = 300). Die
+            # Preisbänder oben bleiben unverändert aus dem Vollpfad.
+            try:
+                from engine.models import predict_decision_paths
+
+                decision_paths = predict_decision_paths(
+                    model,
+                    hours=hours,
+                    shared_draws=shared,
+                    day_pair=bool(_STATE.get("day_pair", True)),
+                    kind=model_kind,
+                )
+                out["decision_draws"] = _draws(
+                    frame.index,
+                    decision_paths,
+                    cfg,
+                    shared=shared,
+                    sliding=kind == "fit" or hours == 168,
+                    decision=True,
+                )
+            except Exception as exc:  # P bleibt Opt-in: Ein Fehler im
+                # Entscheidungspfad darf die Band-Veröffentlichung nicht
+                # kippen — der Ausfall steht je Station in ``decision_detail``.
+                out["decision_detail"] = f"{type(exc).__name__}: {exc}"
         return out
     except ValueError as exc:
         # Gleiche Meldung wie im seriellen Pfad (Engine-Text, keine Interna).

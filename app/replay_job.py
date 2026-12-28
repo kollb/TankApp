@@ -2218,6 +2218,19 @@ def _config_hash(config: Any) -> str:
     return hashlib.sha256(_canonical_json(config)).hexdigest()[:24]
 
 
+def _decision_probability_product_mode() -> str:
+    """Publizierter Entscheidungs-Modus (Code-Standard, 0.95.0 Entkopplung).
+
+    Der Modus hängt am Code, nicht an den Settings: ``app.refresh`` wählt
+    ihn je Veröffentlichung (Platt nur mit valide m Fit, sonst ehrlich
+    ``decoupled``). Für den Plan-Key zählt der Zielmodus — er entscheidet,
+    welche P-Definition die Replays messen.
+    """
+    from .refresh import DECISION_PROBABILITY_PRODUCT_MODE
+
+    return str(DECISION_PROBABILITY_PRODUCT_MODE)
+
+
 def compute_plan_key(
     settings,
     from_date: str,
@@ -2253,6 +2266,13 @@ def compute_plan_key(
         "model_kind": getattr(settings, "model_kind", "profile_ar2"),
         "day_pair": getattr(settings, "day_pair", True),
         "shared_draws": getattr(settings, "shared_draws", True),
+        # 0.95.0 Entkopplung: Der Modus der Entscheidungswahrscheinlichkeit
+        # ist ein Code-Standard (``app.refresh.
+        # DECISION_PROBABILITY_PRODUCT_MODE``) und geht nicht aus den
+        # Settings hervor — er gehört explizit in den Plan, sonst könnte
+        # ein gecachter Lauf der alten Vollpfad-P mit einem neuen Plan der
+        # entkoppelten/kalibrierten P gemischt werden.
+        "decision_probability_mode": _decision_probability_product_mode(),
     }
     return hashlib.sha256(_canonical_json(core)).hexdigest()[:24]
 

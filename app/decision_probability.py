@@ -1,0 +1,615 @@
+"""Entkoppelte Entscheidungswahrscheinlichkeit (`p_wait` / `p_refuel_now`).
+
+Befund (NAS-Diagnose, Kohorte ``e10 · raw · decision-v2-sliding-60m``,
+n = 300): Die Ereignis-Wahrscheinlichkeit wurde aus den Fensterminima der
+**vollen** Bootstrap-Pfade gezählt. Zentrierte Null-Median-Störungen
+(``level_offsets`` bis ±9 ct/L, ``block_residuals`` bis ±9–14 ct/L) sind für
+den Punktpfad neutral, drücken aber das Minimum über den Horizont
+systematisch nach unten (Jensen: ``E[min(X + ε)] < min(E[X])``). ``wait``
+wirkt dadurch künstlich attraktiv und ``p_correct(refuel_now)`` wurde um
+rund 24 Prozentpunkte gedrückt (`refuel_now`-Bias +23,7 pp bei n = 244).
+
+Dieses Modul trennt die beiden Aufgaben sauber:
+
+* **Preisbänder** (``q025…q975``) bleiben unverändert aus dem Vollpfad —
+  inklusive ``level_offsets`` und ``block_residuals``. Alle PICP-/Band-
+  Verträge sehen dieselben Pfade wie bisher.
+* **Entscheidungswahrscheinlichkeit** kommt aus einem eigenen
+  Entscheidungspfad (``engine.models.predict_decision_paths``:
+  Punktpfad + Drift, **ohne** ``level_offsets``/``block_residuals``) und
+  wird optional mit einer direkten, zeitlich sauber getrennt gefitteten
+  Platt-Kalibrierung (``platt_logistic``) auf den Entscheidungs-Features
+  (``logit(p)``, erwartete Ersparnis in ct/L, Tageszeit-Block) abgebildet.
+
+Modi (``decision_probability_mode``):
+
+* ``raw``           — historisches Verhalten: P aus den Vollpfad-Minima.
+                      Altbestände ohne dieses Feld im Forecast gelten als
+                      ``raw`` (keine Rückdeutung historischer Snapshots).
+* ``decoupled``     — P aus den Fensterminima des Entscheidungspfads.
+* ``platt_logistic``— Platt-Abbildung auf ``logit(p_decoupled)`` plus
+                      Entscheidungs-Features, gefittet **ausschließlich**
+                      auf früheren Tagen (expanding prior days). Steht
+                      kein belastbarer Fit zur Verfügung, fällt der Modus
+                      ehrlich auf ``decoupled`` zurück — nie still auf
+                      ``raw`` und nie auf eine nicht belegte Kurve.
+
+Jede Resolve-Entscheidung hält ``p_raw`` (Vollpfad), ``p_decoupled_raw``
+und ``p_calibrated`` getrennt nachvollziehbar, damit kein historischer
+``raw``-Snapshot nachträglich umgedeutet wird.
+
+Nur Standardbibliothek — dieses Modul wird vom Live-API-Pfad geladen
+(``app/decide.py``) und darf weder numpy/pandas noch den Feedback-Store
+ziehen (Henne-Ei-Entkopplung in ``app/feedback.py`` bleibt unberührt:
+Fit-Zeilen kommen als reine Dicts herein, geschrieben wird hier nichts).
+"""
+
+from __future__ import annotations
+
+import math
+from typing import Any, Iterable
+
+MODE_RAW = "raw"
+MODE_DECOUPLED = "decoupled"
+MODE_PLATT = "platt_logistic"
+DECISION_PROBABILITY_MODES = (MODE_RAW, MODE_DECOUPLED, MODE_PLATT)
+#: Default des Produktpfads: entkoppelt, mit Platt-Kalibrierung sobald
+#: genügend entkoppelte Evidenz aus früheren Tagen vorliegt. Ohne Fit
+#: greift der dokumentierte Rückfall auf ``decoupled``.
+DEFAULT_DECISION_PROBABILITY_MODE = MODE_PLATT
+
+#: Komponenten, die aus dem Entscheidungspfad herausfallen (Bänder behalten
+#: sie). Reihenfolge = Ablation-Feldreihenfolge in ``engine.models.Ablation``.
+DECISION_EXCLUDED_COMPONENTS = ("level_offsets", "block_residuals")
+
+#: Mindestanforderungen an einen Platt-Fit. Ein Fit auf zwei Tagen (wie ihn
+#: die Diagnose-OOF als *Experiment* vorsieht) trägt keine Live-Prognose:
+#: erst ab zehn gestuften Vortagen, zwanzig Zeilen und beiden Ausgangs-
+#: klassen wird kalibriert, sonst bleibt es bei ``decoupled``.
+MIN_TRAIN_DAYS = 10
+MIN_TRAIN_ROWS = 20
+MIN_CLASS_ROWS = 3
+
+_COEFFICIENT_KEYS = (
+    "intercept",
+    "logit_p",
+    "saving_ct_per_10ct",
+    "hour_06_11",
+    "hour_12_17",
+    "hour_18_23",
+)
+# L2-Gewichte je Koeffizient (Intercept unpenalisiert). Die Stunden-Dummies
+# sind dünner besetzt und bekommen die stärkere Schrumpfung.
+_PENALTY = (0.0, 1.0, 1.0, 5.0, 5.0, 5.0)
+
+
+def normalize_mode(value: Any) -> str:
+    """Modus normieren; Unbekanntes/Fehlendes fällt ehrlich auf ``raw``."""
+    text = str(value or "").strip().lower()
+    return text if text in DECISION_PROBABILITY_MODES else MODE_RAW
+
+
+def mode_from_contract(model_contract: Any) -> str:
+    """Effektiver Modus aus einer Modellvertrags-ID lesen.
+
+    Altbestände ohne ``+decision_probability=…`` sind ``raw`` — dieselbe
+    Rückfallregel wie bei ``level_offsets`` in
+    :func:`app.gate_context.model_contract_id`.
+    """
+    text = str(model_contract or "")
+    marker = "+decision_probability="
+    position = text.rfind(marker)
+    if position < 0:
+        return MODE_RAW
+    suffix = text[position + len(marker) :].split("+")[0]
+    return normalize_mode(suffix)
+
+
+def forecast_decision_mode(forecast: Any) -> str:
+    """Publizierter Entscheidungs-Modus eines Forecast-Rows.
+
+    Gelesen wird das Feld ``decision_probability_mode`` der Veröffentlichung
+    (``app/refresh.py``). Altbestände ohne dieses Feld sind ``raw`` —
+    dieselbe Rückfallregel wie in :func:`mode_from_contract`.
+    """
+    if not isinstance(forecast, dict):
+        return MODE_RAW
+    return normalize_mode(forecast.get("decision_probability_mode"))
+
+
+def decision_artifact_for(
+    forecast: Any, fuel: Any, *, decision_day: Any = None
+) -> tuple[dict[str, Any] | None, str]:
+    """``(platt_artifact | None, mode)`` für einen Forecast-Row lesen.
+
+    Der Modus kommt aus der Veröffentlichung; das Platt-Artefakt muss zur
+    gleichen Kohorte (Kraftstoff, Basis-Modellvertrag, PIT-Modus,
+    Entscheidungsvertrag, Regime) gehören wie der Row und **strikt vor dem
+    Entscheidungstag** trainiert haben (``decision_day``, lokaler
+    Kalendertag des Emit-Zeitpunkts). Gerade im Replay — dessen Fold-Ursprung
+    historisch liegt — verhindert das, dass eine später gefittete Kurve
+    still in die Vergangenheit zurückwirkt (Datenleck). Alles andere ergibt
+    ``(None, mode)`` — die Prognose läuft dann ehrlich im Modus ``decoupled``
+    weiter, statt eine fremde oder zukünftige Kurve anzuwenden.
+    """
+    from .gate_context import (
+        decision_contract_id,
+        forecast_calibration_mode,
+        model_contract_id,
+    )
+
+    if not isinstance(forecast, dict):
+        return None, MODE_RAW
+    mode = forecast_decision_mode(forecast)
+    if mode != MODE_PLATT:
+        return None, mode
+    # Ohne Entscheidungsdatum ist die strikte Zeit-Trennung nicht belegbar
+    # (Replay ohne Emit-Tag, Alt-Pfad) — dann gibt es keine Kalibrierung.
+    day = str(decision_day or "")[:10]
+    if not day:
+        return None, MODE_DECOUPLED
+    identity = calibration_identity(
+        fuel=fuel,
+        base_model_contract=model_contract_id(forecast),
+        calibration_mode=forecast_calibration_mode(forecast),
+        decision_contract=decision_contract_id(forecast),
+        regime_ref=forecast.get("decision_regime_ref"),
+    )
+    artifact = forecast.get("decision_calibration")
+    if not validate_decision_calibration(artifact, identity=identity, before_day=day):
+        return None, MODE_DECOUPLED
+    return artifact, MODE_PLATT
+
+
+def strip_decision_suffix(model_contract: Any) -> str:
+    """Modellvertrags-ID ohne den Entscheidungs-Modus (Basis-Identität)."""
+    text = str(model_contract or "")
+    marker = "+decision_probability="
+    position = text.rfind(marker)
+    if position < 0:
+        return text
+    return text[:position]
+
+
+def calibration_identity(
+    *,
+    fuel: Any,
+    base_model_contract: Any,
+    calibration_mode: Any,
+    decision_contract: Any,
+    regime_ref: Any,
+) -> str:
+    """Kohorten-Identität eines Platt-Artefakts (ohne Entscheidungs-Modus).
+
+    Das Artefakt gehört zu genau einer Basis-Kohorte: Kraftstoff,
+    Basis-Modellvertrag, PIT-Kalibrierungsmodus des Pfads, Entscheidungs-
+    vertrag und Regime-Bezug. Ein Fit aus einer anderen Kohorte (z. B. aus
+    dem historischen ``raw``-Ledger, dessen ``p`` anders definiert ist)
+    darf deshalb nie still übernommen werden.
+    """
+    regime = str(regime_ref).strip() if regime_ref is not None else "none"
+    return "|".join(
+        (
+            str(fuel or "unknown").strip().lower(),
+            strip_decision_suffix(base_model_contract),
+            str(calibration_mode or "unknown").strip().lower(),
+            str(decision_contract or "unknown").strip(),
+            regime or "none",
+        )
+    )
+
+
+def hour_block(hour: Any) -> str:
+    """Tageszeit-Block eines Emit-Zeitpunkts (dieselben Grenzen wie die Diagnose)."""
+    try:
+        value = float(hour)
+    except (TypeError, ValueError):
+        return "00-05"
+    if not math.isfinite(value):
+        return "00-05"
+    hour_int = int(value) % 24
+    if 6 <= hour_int <= 11:
+        return "06-11"
+    if 12 <= hour_int <= 17:
+        return "12-17"
+    if 18 <= hour_int <= 23:
+        return "18-23"
+    return "00-05"
+
+
+def _number(value: Any) -> float | None:
+    try:
+        number = float(value)
+    except (TypeError, ValueError):
+        return None
+    return number if math.isfinite(number) else None
+
+
+def _probability(value: Any) -> float | None:
+    number = _number(value)
+    if number is None or not 0.0 <= number <= 1.0:
+        return None
+    return number
+
+
+def _day_key(row: dict[str, Any]) -> str | None:
+    """Kalendertag einer Zeile als ``YYYY-MM-DD``-Präfix oder ``None``."""
+    raw = row.get("day") or row.get("emitted_at") or ""
+    text = str(raw).strip()
+    if len(text) >= 10 and text[4] == "-" and text[7] == "-":
+        return text[:10]
+    return None
+
+
+def _logit(probability: float) -> float:
+    clipped = min(1.0 - 1e-6, max(1e-6, probability))
+    return math.log(clipped / (1.0 - clipped))
+
+
+def _sigmoid(value: float) -> float:
+    if value >= 35:
+        return 1.0
+    if value <= -35:
+        return 0.0
+    return 1.0 / (1.0 + math.exp(-value))
+
+
+def _features(probability: float, saving_ct: Any, hour: Any) -> list[float]:
+    """Feature-Vektor: [1, logit(p), Ersparnis/10ct, Stunden-Dummies]."""
+    saving = _number(saving_ct)
+    if saving is None:
+        saving = 0.0
+    saving = max(-50.0, min(50.0, saving)) / 10.0
+    block = hour_block(hour)
+    return [
+        1.0,
+        _logit(probability),
+        saving,
+        1.0 if block == "06-11" else 0.0,
+        1.0 if block == "12-17" else 0.0,
+        1.0 if block == "18-23" else 0.0,
+    ]
+
+
+def _usable_rows(rows: Iterable[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Zeilen mit Tagesstempel, p∈[0,1] und y∈[0,1] (y darf 0,5 = Gleichstand sein)."""
+    usable: list[dict[str, Any]] = []
+    for row in rows or ():
+        if not isinstance(row, dict):
+            continue
+        day = _day_key(row)
+        probability = _probability(row.get("p"))
+        outcome = _probability(row.get("y", row.get("outcome")))
+        if day is None or probability is None or outcome is None:
+            continue
+        usable.append(
+            {
+                "day": day,
+                "p": probability,
+                "y": outcome,
+                "saving_ct": _number(
+                    row.get("decision_saving_ct", row.get("saving_ct"))
+                ),
+                "hour": row.get("hour"),
+            }
+        )
+    return usable
+
+
+def assess_platt_fit(
+    rows: Iterable[dict[str, Any]],
+) -> tuple[dict[str, Any] | None, str | None]:
+    """Platt-Fit auf gegebenen Zeilen — ``(fit, None)`` oder ``(None, grund)``.
+
+    Der Fit sieht nur die übergebenen Zeilen; die Zeit-Trennung ist Aufgabe
+    des Aufrufers (:func:`build_decision_calibration` filtert strikt auf
+    ``day < before_day``, :func:`oof_predictions` expandiert je Tag). Die
+    Rückfallgründe sind maschinenlesbar, damit Labor und Diagnose zeigen
+    können, *warum* noch nicht kalibriert wird.
+    """
+    usable = _usable_rows(rows)
+    days = {row["day"] for row in usable}
+    if len(days) < MIN_TRAIN_DAYS:
+        return None, "insufficient_prior_days"
+    if len(usable) < MIN_TRAIN_ROWS:
+        return None, "insufficient_rows"
+    wins = sum(1 for row in usable if row["y"] > 0.5)
+    others = sum(1 for row in usable if row["y"] < 0.5)
+    if wins < MIN_CLASS_ROWS or others < MIN_CLASS_ROWS:
+        return None, "insufficient_classes"
+
+    features = [_features(row["p"], row["saving_ct"], row["hour"]) for row in usable]
+    outcomes = [row["y"] for row in usable]
+    coefficients = [0.0] * len(_COEFFICIENT_KEYS)
+    coefficients[1] = 1.0  # Start: Identität auf logit(p), wie Platt-Start.
+    for _ in range(80):
+        gradient = [0.0] * len(coefficients)
+        hessian = [[0.0] * len(coefficients) for _ in coefficients]
+        for vector, outcome in zip(features, outcomes):
+            linear = sum(c * x for c, x in zip(coefficients, vector))
+            probability = _sigmoid(linear)
+            residual = outcome - probability
+            weight = probability * (1.0 - probability)
+            for i, xi in enumerate(vector):
+                gradient[i] += residual * xi
+                wi = weight * xi
+                row_h = hessian[i]
+                for j, xj in enumerate(vector):
+                    row_h[j] += wi * xj
+        for i, penalty in enumerate(_PENALTY):
+            gradient[i] -= penalty * coefficients[i]
+            hessian[i][i] += penalty
+        step = _solve(hessian, gradient)
+        if step is None:
+            return None, "singular"
+        largest = 0.0
+        for i in range(len(coefficients)):
+            coefficients[i] = max(-20.0, min(20.0, coefficients[i] + step[i]))
+            largest = max(largest, abs(step[i]))
+        if largest < 1e-8:
+            break
+    if not all(math.isfinite(value) for value in coefficients):
+        return None, "singular"
+    fit = {
+        "coefficients": dict(zip(_COEFFICIENT_KEYS, coefficients)),
+        "n_train": len(usable),
+        "n_days": len(days),
+        "trained_through_day": max(days),
+        "base_rate": round(sum(outcomes) / len(outcomes), 4) if outcomes else None,
+    }
+    return fit, None
+
+
+def _solve(matrix: list[list[float]], vector: list[float]) -> list[float] | None:
+    """Kleines Gauß-Jordan-Lösen mit Pivot — deterministisch, ohne Numeriklib."""
+    size = len(vector)
+    augmented = [list(matrix[i]) + [vector[i]] for i in range(size)]
+    for column in range(size):
+        pivot = max(range(column, size), key=lambda r: abs(augmented[r][column]))
+        if abs(augmented[pivot][column]) <= 1e-12:
+            return None
+        augmented[column], augmented[pivot] = augmented[pivot], augmented[column]
+        divisor = augmented[column][column]
+        augmented[column] = [value / divisor for value in augmented[column]]
+        for row_index in range(size):
+            if row_index == column:
+                continue
+            factor = augmented[row_index][column]
+            if factor == 0.0:
+                continue
+            augmented[row_index] = [
+                value - factor * pivot_value
+                for value, pivot_value in zip(augmented[row_index], augmented[column])
+            ]
+    return [augmented[i][size] for i in range(size)]
+
+
+def _coefficients(artifact: Any) -> dict[str, float] | None:
+    """Koeffizienten eines Artefakts validieren (sonst keine Kalibrierung)."""
+    if not isinstance(artifact, dict):
+        return None
+    raw = artifact.get("coefficients")
+    if not isinstance(raw, dict):
+        return None
+    coefficients: dict[str, float] = {}
+    for key in _COEFFICIENT_KEYS:
+        value = _number(raw.get(key))
+        if value is None:
+            return None
+        coefficients[key] = value
+    return coefficients
+
+
+def apply_platt(
+    artifact: Any, probability: Any, *, saving_ct: Any = None, hour: Any = None
+) -> float | None:
+    """Kalibrierte Wahrscheinlichkeit aus einem Platt-Artefakt — oder ``None``.
+
+    ``None`` heißt „keine Aussage“ (ungültiges Artefakt oder ungültiges p)
+    und ist strikt von 0 zu unterscheiden — dieselbe Trennung wie in
+    ``app/pside.py``.
+    """
+    coefficients = _coefficients(artifact)
+    value = _probability(probability)
+    if coefficients is None or value is None:
+        return None
+    vector = _features(value, saving_ct, hour)
+    linear = sum(coefficients[key] * x for key, x in zip(_COEFFICIENT_KEYS, vector))
+    return round(max(0.0, min(1.0, _sigmoid(linear))), 4)
+
+
+def build_decision_calibration(
+    rows: Iterable[dict[str, Any]],
+    *,
+    before_day: Any,
+    identity: dict[str, Any],
+    built_at: Any = None,
+) -> tuple[dict[str, Any] | None, str | None]:
+    """Platt-Artefakt aus Zeilen **strikt vor** ``before_day`` bauen.
+
+    Kein Datenleck per Konstruktion: Zeilen am oder nach ``before_day``
+    werden ignoriert, unabhängig von ihrer Reihenfolge. ``identity`` trägt
+    ``fuel/base_model_contract/calibration_mode/decision_contract/
+    regime_ref`` der Zielkohorte und landet als ``calibration_identity``
+    im Artefakt.
+    """
+    cutoff = str(before_day or "")[:10]
+    eligible = [row for row in _usable_rows(rows) if cutoff and row["day"] < cutoff]
+    fit, reason = assess_platt_fit(eligible)
+    if fit is None:
+        return None, reason
+    artifact = {
+        "schema_version": 1,
+        "method": "platt_logistic_decoupled_prior_days",
+        "calibration_identity": calibration_identity(
+            fuel=identity.get("fuel"),
+            base_model_contract=identity.get("base_model_contract"),
+            calibration_mode=identity.get("calibration_mode"),
+            decision_contract=identity.get("decision_contract"),
+            regime_ref=identity.get("regime_ref"),
+        ),
+        "fuel": str(identity.get("fuel") or "unknown").strip().lower(),
+        "base_model_contract": strip_decision_suffix(
+            identity.get("base_model_contract")
+        ),
+        "calibration_mode": str(identity.get("calibration_mode") or "unknown"),
+        "decision_contract": str(identity.get("decision_contract") or "unknown"),
+        "regime_ref": identity.get("regime_ref"),
+        "coefficients": fit["coefficients"],
+        "n_train": fit["n_train"],
+        "n_days": fit["n_days"],
+        "trained_through_day": fit["trained_through_day"],
+        "base_rate": fit["base_rate"],
+    }
+    if built_at is not None:
+        artifact["built_at"] = str(built_at)
+    return artifact, None
+
+
+def validate_decision_calibration(
+    artifact: Any, *, identity: str | None = None, before_day: Any = None
+) -> bool:
+    """Darf dieses Artefakt für eine Publikation/Empfehlung verwendet werden?
+
+    Geprüft wird: wohlgeformte endliche Koeffizienten, ausreichende
+    Trainingsbasis, Identität (falls vorgegeben) und der strikte
+    Zeitvorlauf (letzter Trainingstag vor ``before_day``). Alles andere
+    fällt auf ``decoupled`` zurück — nie auf eine Kurve, die nicht belegt ist.
+    """
+    if _coefficients(artifact) is None or not isinstance(artifact, dict):
+        return False
+    n_days = artifact.get("n_days")
+    n_train = artifact.get("n_train")
+    if not isinstance(n_days, int) or n_days < MIN_TRAIN_DAYS:
+        return False
+    if not isinstance(n_train, int) or n_train < MIN_TRAIN_ROWS:
+        return False
+    if identity is not None and artifact.get("calibration_identity") != identity:
+        return False
+    if before_day is not None:
+        cutoff = str(before_day or "")[:10]
+        trained_through = str(artifact.get("trained_through_day") or "")[:10]
+        if not cutoff or not trained_through or not trained_through < cutoff:
+            return False
+    return True
+
+
+def oof_predictions(
+    rows: Iterable[dict[str, Any]], *, min_train_days: int = MIN_TRAIN_DAYS
+) -> list[dict[str, Any]]:
+    """Expanding-Prior-Days-OOF für die Live-Platt-Qualität (kein Diagnose-Ersatz).
+
+    Je späterem Tag wird ausschließlich auf allen früheren Tagen gefittet.
+    Rückgabe: eine Zeile je vorhergesagter Ursprungszeile mit
+    ``{"index", "day", "p_calibrated", "base_rate"}`` — Indizes beziehen
+    sich auf die übergebene Reihenfolge. Fehlt ein belastbarer Fit für
+    einen Tag, bleibt die Zeile ohne Vorhersage (kein Ersatz durch Zukunft).
+    """
+    materialized = list(rows or ())
+    usable = [
+        (index, row)
+        for index, row in enumerate(materialized)
+        if isinstance(row, dict) and _day_key(row) is not None
+    ]
+    days = sorted({_day_key(row) for _, row in usable if _day_key(row)})
+    out: list[dict[str, Any]] = []
+    for position, day in enumerate(days):
+        if position < min_train_days:
+            continue
+        train = [row for _, row in usable if (_day_key(row) or "") < day]
+        # Die Live-Schwellen (MIN_TRAIN_DAYS) gelten auch hier; der
+        # Parameter erlaubt Experimente mit kleineren Samen, ohne die
+        # Klassen-/Zeilen-Guardrails zu umgehen.
+        fit, _reason = assess_platt_fit(train)
+        if fit is None:
+            continue
+        artifact = {"coefficients": fit["coefficients"]}
+        for index, row in usable:
+            if _day_key(row) != day:
+                continue
+            probability = _probability(row.get("p"))
+            calibrated = apply_platt(
+                artifact,
+                probability,
+                saving_ct=row.get("decision_saving_ct", row.get("saving_ct")),
+                hour=row.get("hour"),
+            )
+            if calibrated is not None:
+                out.append(
+                    {
+                        "index": index,
+                        "day": day,
+                        "p_calibrated": calibrated,
+                        "base_rate": fit["base_rate"],
+                    }
+                )
+    return out
+
+
+def resolve_decision_probability(
+    *,
+    requested_mode: Any,
+    p_raw: Any,
+    p_decoupled: Any,
+    artifact: Any = None,
+    saving_ct: Any = None,
+    hour: Any = None,
+    artifact_valid: bool = True,
+) -> dict[str, Any]:
+    """Effektive Aktions-Wahrscheinlichkeit aus Roh-, entkoppelter und kalibrierter P.
+
+    Rückgabe (alle P-Werte aktionsspezifisch, ``None`` = keine Aussage):
+
+    * ``mode`` — tatsächlich verwendeter Modus (``raw``/``decoupled``/
+      ``platt_logistic``); der Gate-Kontext muss genau diesen Modus tragen.
+    * ``requested_mode`` — angeforderter Modus der Publikation.
+    * ``p`` — die zu verwendende/zählende Wahrscheinlichkeit.
+    * ``p_raw`` — P aus den Vollpfad-Minima (historische Definition).
+    * ``p_decoupled_raw`` — P aus dem Entscheidungspfad.
+    * ``p_calibrated`` — Platt-Wert oder ``None``.
+    * ``base_rate`` — Trainings-Basisrate des Artefakts oder ``None``.
+    * ``fallback_reason`` — warum von ``platt_logistic`` abgewichen wurde
+      (``decoupled_unavailable``/``calibration_unavailable``/…) oder ``None``.
+    """
+    requested = normalize_mode(requested_mode)
+    raw = _probability(p_raw)
+    decoupled = _probability(p_decoupled)
+    result: dict[str, Any] = {
+        "mode": MODE_RAW,
+        "requested_mode": requested,
+        "p": raw,
+        "p_raw": raw,
+        "p_decoupled_raw": decoupled,
+        "p_calibrated": None,
+        "base_rate": None,
+        "fallback_reason": None,
+    }
+    if requested == MODE_RAW:
+        return result
+    if decoupled is None:
+        result["fallback_reason"] = "decoupled_unavailable"
+        return result
+    if requested == MODE_DECOUPLED:
+        result.update(mode=MODE_DECOUPLED, p=decoupled)
+        return result
+    # MODE_PLATT
+    if not artifact_valid or artifact is None:
+        result.update(
+            mode=MODE_DECOUPLED, p=decoupled, fallback_reason="calibration_unavailable"
+        )
+        return result
+    calibrated = apply_platt(artifact, decoupled, saving_ct=saving_ct, hour=hour)
+    if calibrated is None:
+        result.update(
+            mode=MODE_DECOUPLED, p=decoupled, fallback_reason="calibration_unavailable"
+        )
+        return result
+    result.update(
+        mode=MODE_PLATT,
+        p=calibrated,
+        p_calibrated=calibrated,
+        base_rate=_number(artifact.get("base_rate"))
+        if isinstance(artifact, dict)
+        else None,
+    )
+    return result
