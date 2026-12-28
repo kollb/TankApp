@@ -3994,9 +3994,7 @@ def predict(
             # der Offset deshalb mit ``_level_drift_scale``: 0 bei h ≤ 1 h,
             # Rampe sqrt((h−1)/5) bis +6 h, danach voll (1,0).
             offset_scale = _level_drift_scale(index, origin)
-            level_extra = (
-                offset_values[day_draws][:, day_codes] * offset_scale[None, :]
-            )
+            level_extra = offset_values[day_draws][:, day_codes] * offset_scale[None, :]
     if policy_norm != "coherent_block":
         # ``zero_fill`` und ``no_release`` füllen beide je Zelle mit 0 auf und
         # unterscheiden sich nur in der Freigabeschwelle — das lässt sich als
