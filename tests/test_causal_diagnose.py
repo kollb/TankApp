@@ -202,6 +202,20 @@ def test_component_worker_uses_saved_inputs_and_never_mutates_them(tmp_path):
         "workers": 2,
         "groups_total": 2,
     }
+    # The frontend reads ``payload.groups.all.after.brier``; the compact
+    # report must keep that envelope instead of flattening the groups.
+    baseline_groups = status["result"]["ablations"]["baseline"]["groups"]
+    baseline_brier = baseline_groups["all"]["after"]["brier"]
+    assert isinstance(baseline_brier, float) and baseline_brier >= 0.0
+    assert (
+        status["result"]["ablation_coverage"]["no_level_offsets"]["scored_n"]
+        == status["result"]["ablation_coverage"]["no_level_offsets"]["eligible_n"]
+        == 2
+    )
+    assert (
+        status["result"]["ablation_coverage"]["no_level_offsets"]["brier_available"]
+        is True
+    )
     assert {path: path.read_bytes() for path in (store, history)} == before
     assert not (settings.runtime / "jobs").exists()
 
@@ -468,7 +482,10 @@ def test_compact_result_exposes_aggregates_not_cases_or_prices():
     assert compact["read_only"] is True
     assert compact["paired_n"] == 3
     assert compact["execution"] == {"mode": "parallel", "workers": 2}
-    assert compact["ablations"]["no_level_offsets"]["all"]["after"]["brier"] == 0.16
+    assert (
+        compact["ablations"]["no_level_offsets"]["groups"]["all"]["after"]["brier"]
+        == 0.16
+    )
     assert "private-station" not in text
     assert "raw_price" not in text
     assert "1.789" not in text

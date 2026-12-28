@@ -13,6 +13,7 @@ __pycache__/
 .venv/
 .venv-ci/
 .venv-m3/
+.venv-arena/
 
 # Privatdaten (Heimkoordinaten, API-Keys) — niemals versionieren
 config.local.json
