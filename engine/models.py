@@ -3977,6 +3977,7 @@ def predict(
     # Stand (Median 0, siehe ``_daily_level_offsets``). Zusammen ergibt das
     # dieselbe Verteilungsbreite wie der frühere, unbereinigte Tagesblock —
     # nur ohne den Niveau-Versatz doppelt zu zählen.
+    offset_scale = _level_drift_scale(index, origin)
     level_extra = np.zeros((cfg.bootstrap_samples, len(index)), dtype=float)
     offset_values = np.asarray(
         (drift_model.get("level_offsets_eur") or {}).get(gap_key) or [],
@@ -3993,7 +3994,6 @@ def predict(
             # (z. B. ``decision-v2-sliding-60m``). Wie ``level_drift`` skaliert
             # der Offset deshalb mit ``_level_drift_scale``: 0 bei h ≤ 1 h,
             # Rampe sqrt((h−1)/5) bis +6 h, danach voll (1,0).
-            offset_scale = _level_drift_scale(index, origin)
             level_extra = offset_values[day_draws][:, day_codes] * offset_scale[None, :]
     if policy_norm != "coherent_block":
         # ``zero_fill`` und ``no_release`` füllen beide je Zelle mit 0 auf und
@@ -4026,6 +4026,11 @@ def predict(
             # Diagnose „ohne Residuen“: Support/Fehlzellen bleiben gemessen
             # (dieselben Zähler), die gezogene Abweichung ist 0.
             drawn_all[...] = 0.0
+        else:
+            # Wie ``level_drift`` und ``level_offsets``: ab h = 0 keinen
+            # unskalierten Tagesresiduen-Sprung auf den bekannten Cutoff-Preis
+            # addieren (``decision-v2-sliding-60m``).
+            drawn_all *= offset_scale[None, :]
         drawn_all += point[None, :]
         drawn_all += level_extra
         paths = drawn_all
@@ -4047,6 +4052,8 @@ def predict(
             release_ok[positions] = miss_info["release_ok"]
             if not plan.block_residuals:
                 drawn = np.zeros_like(drawn)
+            else:
+                drawn = drawn * offset_scale[None, positions]
             paths[:, positions] = point[positions] + drawn + level_extra[:, positions]
     # B3: ``level_extra`` (bootstrap_samples × index) wird in keinem Zweig
     # mehr gebraucht — vor Projektion/Quantilen freigeben, damit der Puffer
