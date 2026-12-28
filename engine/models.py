@@ -398,6 +398,21 @@ class Ablation:
         return cls(**{key: bool(value) for key, value in values.items()})
 
 
+#: Komponenten der unkonditionierten Pfad-Streuung, die **nicht** in den
+#: Entscheidungspfad gehören (siehe ``predict_decision_paths``). Die
+#: Preisbänder (``q025…q975``) behalten beide Komponenten unverändert.
+DECISION_EXCLUDED_COMPONENTS = ("level_offsets", "block_residuals")
+
+#: Der Entscheidungspfad als benannte Ablation: Tagesniveau-Offsets und
+#: Residuen-Tagesblöcke aus, alles andere (Niveau-Anker, Drift-Untergrenze)
+#: wie produktiv. Die horizontabhängige Drift-Störung bleibt bewusst
+#: enthalten: Sie ist je Zeitpunkt median-zentriert/antithetisch und um
+#: eine Größenordnung kleiner als die beiden ausgeschlossenen Bausteine —
+#: sie beschreibt die Wanderung des *heute gemessenen* Niveaus, keine
+#: unkonditionierte Historie fremder Tage.
+DECISION_ABLATION = Ablation(level_offsets=False, block_residuals=False)
+
+
 def _minutes_between(later, earlier) -> np.ndarray:
     """Zeitdifferenz in Minuten als float-Array — auflösungsunabhängig.
 
@@ -4356,3 +4371,56 @@ def predict(
         paths[:, ~supported] = np.nan
         return result, paths
     return result
+
+
+def predict_decision_paths(
+    model,
+    hours: int = 24,
+    *,
+    index=None,
+    shared_draws: bool = False,
+    day_pair: bool = False,
+    kind: str = "harmonic_ar2",
+    diagnostics: dict | None = None,
+    missingness_policy: str = MISSINGNESS_POLICY_DEFAULT,
+    min_effective_draws: int | None = None,
+    antithetic: bool = False,
+) -> np.ndarray:
+    """Bootstrap-Pfade des **Entscheidungspfads** (ohne ``level_offsets``/``block_residuals``).
+
+    Saubere Entkopplung von Preisbändern und Entscheidungswahrscheinlichkeit
+    (NAS-Befund 28.12.2026, n = 300): Die Quantilbänder bleiben aus dem
+    Vollpfad (``predict`` ohne Ablation) — reale Preisunsicherheit und alle
+    PICP-Verträge unverändert. Für die Ereignis-Wahrscheinlichkeit
+    ``p_wait``/``p_refuel_now`` dagegen werden die Fensterminima nicht aus
+    den mit unkonditionierten Komponenten verrauschten Pfaden gezählt:
+    Zentrierte Null-Median-Störungen drücken das Horizont-Minimum
+    systematisch (Jensen), ``wait`` wirkt künstlich attraktiv.
+
+    Der Entscheidungspfad ist deshalb derselbe ``predict``-Ruf mit
+    :data:`DECISION_ABLATION` (gleicher Fit, gleicher Seed, gleiche
+    Ziehung): Punktpfad plus median-zentrierter Drift, ohne gezogene
+    Tagesniveau-Offsets und ohne gezogene Residuen-Tagesblöcke. Die
+    Ablationsschalter ``no_level_offsets``/``no_block_residuals`` bleiben
+    damit einzeln wie in der Diagnose schaltbar — der Entscheidungspfad
+    ist ihre Kombination. Zurückgegeben werden nur die Pfade; die
+    Quantile dieses Laufs sind nicht die Veröffentlichung (die Bänder
+    kommen allein aus dem Vollpfad). ``diagnostics`` wird — wenn
+    übergeben — von ``predict`` mit ``draw_components`` gefüllt, damit
+    die ausgeschlossenen Komponenten prüfbar ausgewiesen sind.
+    """
+    _frame, paths = predict(
+        model,
+        hours=hours,
+        index=index,
+        return_paths=True,
+        shared_draws=shared_draws,
+        day_pair=day_pair,
+        kind=kind,
+        diagnostics=diagnostics,
+        missingness_policy=missingness_policy,
+        min_effective_draws=min_effective_draws,
+        antithetic=antithetic,
+        ablation=DECISION_ABLATION,
+    )
+    return paths

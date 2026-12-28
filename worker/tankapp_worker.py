@@ -46,7 +46,7 @@ if not getattr(sys, "frozen", False):
         if _candidate.is_dir() and str(_candidate) not in sys.path:
             sys.path.insert(0, str(_candidate))
 
-WORKER_VERSION = "0.94.0"
+WORKER_VERSION = "0.95.0"
 CONFIG_NAME = "tankapp-worker.json"
 # Recovery-Anleitung bei 401 (QA U7): Nur „Token prüfen" hilft nicht — mit
 # alter worker_id in der Datei wird auch ein frisches Fleet-Token abgewiesen.

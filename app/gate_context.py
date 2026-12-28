@@ -57,6 +57,10 @@ import math
 from typing import Any
 from zoneinfo import ZoneInfo
 
+from .decision_probability import (
+    MODE_RAW,
+    normalize_mode,
+)
 from .model_contracts import BOOTSTRAP_MODES
 
 # A21-B5.1: Version des Entscheidungs-/Ereignisvertrags des M7-Gates.
@@ -237,7 +241,31 @@ def model_contract_id(forecast: Any) -> str:
     offsets = forecast.get("level_offsets")
     if offsets:
         contract += f"+level_offsets={str(offsets).strip().lower()}"
+    # 0.95.0 Entkopplung: Der Modus der Entscheidungswahrscheinlichkeit
+    # gehört zum Modellvertrag — ein Wechsel bildet eine neue Kohorte und
+    # invalidiert damit alle Caches (Replay-Plan-Key, M7-Gate, Diagnose).
+    # Alt-Artefakte **ohne** das Feld behalten ihre historische ID: Ihre P
+    # wurde aus den Vollpfad-Minima gezählt, sie werden nicht umgedeutet.
+    decision_mode = forecast.get("decision_probability_mode")
+    if decision_mode is not None:
+        normalized = normalize_mode(decision_mode)
+        if normalized != MODE_RAW:
+            contract += f"+decision_probability={normalized}"
     return contract
+
+
+def decision_probability_mode(forecast: Any) -> str:
+    """Modus der Entscheidungswahrscheinlichkeit einer Veröffentlichung.
+
+    ``raw`` (Vollpfad-Minima, historische Definition), ``decoupled``
+    (Entscheidungspfad ohne ``level_offsets``/``block_residuals``) oder
+    ``platt_logistic`` (entkoppelt + Platt-Kalibrierung). Nur das
+    Publikationsfeld ``decision_probability_mode`` definiert den Modus;
+    Altbestände ohne Feld sind ``raw`` — keine stillschweigende Umdeutung.
+    """
+    if not isinstance(forecast, dict):
+        return MODE_RAW
+    return normalize_mode(forecast.get("decision_probability_mode"))
 
 
 def forecast_calibration_mode(forecast: Any) -> str:

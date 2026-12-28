@@ -799,6 +799,19 @@ export interface CohortDiagnoseResponse {
   summary: { n: number; brier: number | null };
   cluster: Record<string, unknown>;
   out_of_fold: { status: string; verdict: string; methods: unknown[] };
+  /** 0.95.0 Entkopplung: P-Definitionen je Zeile (raw/decoupled/kalibriert). */
+  decision_probability?: {
+    modes?: Record<string, number>;
+    definitions?: {
+      group: string;
+      n: number;
+      mean_p: number | null;
+      mean_y: number | null;
+      bias_y_minus_p: number | null;
+      brier: number | null;
+      brier_share: number | null;
+    }[];
+  };
 }
 
 export interface CausalDiagnoseResponse {
