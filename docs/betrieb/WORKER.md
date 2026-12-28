@@ -1,6 +1,6 @@
 # Externer Rechen-Worker — Replay auf dem eigenen Rechner rechnen
 
-Stand: 27.12.2026 · App-Version 0.94.0. Der Worker nimmt dem NAS das
+Stand: 28.12.2026 · App-Version 0.95.0. Der Worker nimmt dem NAS das
 „Historie nachrechnen“ ab, ohne dass auf dem Zielrechner ein Repo, Python
 oder Docker nötig wäre. Grundlage:
 
@@ -113,7 +113,7 @@ Einmalig auf dem Linux-Rechner (z. B. dem Fujitsu Lifebook):
    mv ~/Downloads/tankapp-worker ~/Downloads/tankapp-worker.json ~/tankapp-worker/
    cd ~/tankapp-worker
    chmod +x tankapp-worker
-   ./tankapp-worker --version    # muss "tankapp-worker 0.94.0" zeigen
+   ./tankapp-worker --version    # muss "tankapp-worker 0.95.0" zeigen
    ./tankapp-worker              # läuft im Terminal; Strg+C = Stand übergeben + Pause
    ```
    Das Binary ist ab **Ubuntu 22.04 / Debian 12** (glibc ≥ 2.35) lauffähig;
@@ -168,7 +168,7 @@ Einmalig auf dem Linux-Rechner (z. B. dem Fujitsu Lifebook):
 
 | Symptom | Ursache & Lösung |
 |---|---|
-| Fenster schließt sofort, Meldung nicht lesbar (Windows) | Konsole öffnen: `cd $env:USERPROFILE\Desktop\TankAppWorker` und `.\tankapp-worker.exe` — die Meldung bleibt in der Konsole stehen. (Bei echtem Fehlercode hält das Doppelklick-Fenster seit 0.94.0 ohnehin an.) |
+| Fenster schließt sofort, Meldung nicht lesbar (Windows) | Konsole öffnen: `cd $env:USERPROFILE\Desktop\TankAppWorker` und `.\tankapp-worker.exe` — die Meldung bleibt in der Konsole stehen. (Bei echtem Fehlercode hält das Doppelklick-Fenster seit 0.95.0 ohnehin an.) |
 | „Token abgelehnt (401)" | Worker beenden → `tankapp-worker.json` im Programm-Ordner **löschen** → Einrichtungsdatei aus der GUI frisch laden, danebenlegen → neu starten. Nur das Token in der alten Datei zu ersetzen reicht nicht (alte `worker_id` bleibt sonst abgewiesen). |
 | Endlosschleife „NAS nicht erreichbar" | JSON öffnen: `nas_url` muss mit `http://` beginnen und exakt die IP **mit Port 1355** der GUI-Adresse sein (kein `https`, kein Text davor). Wird die URL interaktiv erfragt, ergänzt der Worker fehlendes `http://` selbst und fragt Leereingaben erneut ab. |
 | Linux: `GLIBC_2.x not found` | `ldd --version \| head -1` notieren und dem Maintainer melden — das Binary braucht mindestens Ubuntu 22.04/Debian 12. Kein Fehler am Rechner. |
@@ -260,7 +260,7 @@ eine 404-Seite laufen, **vor dem Bekanntgeben der neuen Version ein
 Release publishen**:
 
 1. Tag `v<Version>` auf dem Release-Commit erstellen und pushen
-   (z. B. `git tag v0.94.0 && git push origin v0.94.0`) **oder** im
+   (z. B. `git tag v0.95.0 && git push origin v0.95.0`) **oder** im
    GitHub-UI ein Release zu diesem Tag veröffentlichen.
 2. Der Workflow `Worker-Binary bauen` baut dann `.exe` + Linux-Binary
    (inkl. Selbsttest-Smoke, s. u.) und hängt beide Dateien samt

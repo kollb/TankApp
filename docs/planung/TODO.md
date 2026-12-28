@@ -1,6 +1,6 @@
 # Notwendige nächste Schritte
 
-> Stand: 27.12.2026 · App-Version 0.94.0
+> Stand: 28.12.2026 · App-Version 0.95.0
 
 ## Inhaltsverzeichnis
 
@@ -134,8 +134,8 @@ Ablehnungsgrund.
 
 ### B57: Worker-Ausbau nach Review-Härtung
 
-**P2 · bewusste Reste aus dem Review von PR #350 (0.94.0).** Die dreizehn
-Blocker sind umgesetzt (siehe CHANGELOG 0.94.0); offen bleiben Ausbau und
+**P2 · bewusste Reste aus dem Review von PR #350 (0.95.0).** Die dreizehn
+Blocker sind umgesetzt (siehe CHANGELOG 0.95.0); offen bleiben Ausbau und
 Betrieb:
 
 - [ ] **CI-Lieferkette fertig härten**: `.github/workflows/worker.yml` hat
