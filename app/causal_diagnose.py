@@ -415,7 +415,11 @@ def _compact(report: dict[str, Any]) -> dict[str, Any]:
             key: source_groups[key] for key in group_keys if key in source_groups
         }
         if selected:
-            compact_ablations[name] = selected
+            # Keep the ``groups`` envelope: the frontend contract reads
+            # ``payload.groups.all.after.brier``.  Flattening it here made a
+            # fully aggregated component Brier invisible to the UI, which
+            # then reported "brier not aggregated" despite complete scores.
+            compact_ablations[name] = {"groups": selected}
     coverage = report.get("coverage") or {}
     selected_coverage = {key: coverage[key] for key in group_keys if key in coverage}
     selected_groups = {key: groups[key] for key in group_keys if key in groups}
