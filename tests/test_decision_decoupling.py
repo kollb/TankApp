@@ -24,6 +24,7 @@ from __future__ import annotations
 
 import datetime as dt
 import json
+import math
 from pathlib import Path
 
 import numpy as np
@@ -31,6 +32,7 @@ import pandas as pd
 import pytest
 
 from app.decision_probability import (
+    DECOUPLED_TEMPERATURE,
     DEFAULT_DECISION_PROBABILITY_MODE,
     MODE_DECOUPLED,
     MODE_PLATT,
@@ -354,11 +356,15 @@ def test_resolve_keeps_raw_decoupled_and_calibrated_strictly_separate():
     )
     assert raw["mode"] == MODE_RAW and raw["p"] == 0.61
     assert raw["p_decoupled_raw"] == 0.83 and raw["p_calibrated"] is None
-    # decoupled: die entkoppelte Zahl, das Artefakt bleibt unbenutzt.
+    # decoupled: die temperatur-gedämpfte Pfad-Zählung (Prior gegen die
+    # Überconfidence des varianz-reduzierten Entscheidungspfads), das
+    # Artefakt bleibt unbenutzt; die rohe Zählung bleibt nachvollziehbar.
     dec = resolve_decision_probability(
         requested_mode=MODE_DECOUPLED, p_raw=0.61, p_decoupled=0.83, artifact=artifact
     )
-    assert dec["mode"] == MODE_DECOUPLED and dec["p"] == 0.83
+    assert dec["mode"] == MODE_DECOUPLED
+    assert dec["p"] == pytest.approx(0.6884, abs=0.001)
+    assert dec["p_decoupled_raw"] == 0.83
     assert dec["fallback_reason"] is None
     # platt: kalibriert, alle Komponenten getrennt nachvollziehbar.
     platt = resolve_decision_probability(
@@ -379,12 +385,14 @@ def test_resolve_keeps_raw_decoupled_and_calibrated_strictly_separate():
     assert fallback_dec["mode"] == MODE_RAW
     assert fallback_dec["p"] == 0.61
     assert fallback_dec["fallback_reason"] == "decoupled_unavailable"
-    # Fallback 2: Artefakt unbrauchbar → decoupled, nie still raw.
+    # Fallback 2: Artefakt unbrauchbar → decoupled (temperatur-gedämpft),
+    # nie still raw.
     fallback_platt = resolve_decision_probability(
         requested_mode=MODE_PLATT, p_raw=0.61, p_decoupled=0.83, artifact=None
     )
     assert fallback_platt["mode"] == MODE_DECOUPLED
-    assert fallback_platt["p"] == 0.83
+    assert fallback_platt["p"] == pytest.approx(0.6884, abs=0.001)
+    assert fallback_platt["p_decoupled_raw"] == 0.83
     assert fallback_platt["fallback_reason"] == "calibration_unavailable"
 
 
@@ -848,8 +856,14 @@ def test_decide_decoupled_publication_counts_the_decision_path(tmp_path):
     if action in ("wait", "refuel_now"):
         expected_dec = action_p_better(MINIMA_DEC, 0, 1.859, action, THETA_CT)
         expected_full = action_p_better(MINIMA_FULL, 0, 1.859, action, THETA_CT)
-        assert body["primary"]["p_correct"] == expected_dec
-        assert decision_p["p"] == expected_dec
+        # Die effektive P ist die temperatur-gedämpfte Pfad-Zählung
+        # (Log-Odds / DECOUPLED_TEMPERATURE); die rohe Zählung bleibt
+        # getrennt nachvollziehbar und ist die Platt-Fit-Domäne.
+        clipped = min(1.0 - 1e-6, max(1e-6, expected_dec))
+        logit = math.log(clipped / (1.0 - clipped)) / DECOUPLED_TEMPERATURE
+        expected_shrunk = round(1.0 / (1.0 + math.exp(-logit)), 4)
+        assert body["primary"]["p_correct"] == expected_shrunk
+        assert decision_p["p"] == expected_shrunk
         assert decision_p["p_raw"] == expected_full
         assert decision_p["p_decoupled_raw"] == expected_dec
 
@@ -1108,3 +1122,70 @@ def test_diagnose_and_calibration_share_the_same_readonly_path(tmp_path):
     )
     assert artifact is not None, reason
     assert path.read_bytes() == before
+
+
+def test_decoupled_temperature_shrinks_overconfident_probabilities():
+    """Temperatur-Prior gegen die 90-100%-Uberconfidence (Befund 30.12.2026).
+
+    Die entkoppelte Pfad-Zaehung konzentriert sich nahe 0/1, die echte
+    Trefferquote liegt tiefer (Top-Bin: mean_p 0.9759 vs. mean_y 0.8812;
+    decoupled: 0.9534 vs. 0.8182). Halbe Log-Odds (T=2) landen auf den
+    beobachteten Quoten, 0.5 bleibt fix, die rohe Zaehung bleibt
+    unveraendert nachvollziehbar (``p_decoupled_raw``).
+    """
+    sharp = resolve_decision_probability(
+        requested_mode=MODE_DECOUPLED, p_raw=0.5, p_decoupled=0.98, artifact=None
+    )
+    assert sharp["p"] == pytest.approx(0.875, abs=0.001)
+    assert sharp["p_decoupled_raw"] == 0.98
+
+    observed_top_bin = resolve_decision_probability(
+        requested_mode=MODE_DECOUPLED, p_raw=0.5, p_decoupled=0.9759, artifact=None
+    )
+    assert observed_top_bin["p"] == pytest.approx(0.8642, abs=0.001)
+
+    observed_decoupled = resolve_decision_probability(
+        requested_mode=MODE_DECOUPLED, p_raw=0.5, p_decoupled=0.9534, artifact=None
+    )
+    assert observed_decoupled["p"] == pytest.approx(0.8189, abs=0.001)
+
+    middle = resolve_decision_probability(
+        requested_mode=MODE_DECOUPLED, p_raw=0.5, p_decoupled=0.5, artifact=None
+    )
+    assert middle["p"] == pytest.approx(0.5)
+
+
+def test_live_platt_fit_is_bounded_on_extreme_probabilities():
+    """Gleicher Regressionsschutz fuer den Live-Fit (``assess_platt_fit``).
+
+    Konstellation wie in der Diagnose: p nur 0.97-0.99, ~88% Trefferquote.
+    Der ungedaempfte Newton landete an den +-20-Clamps (In-Sample-Brier
+    0.21-0.37); der gedampfte Fit muss unter 0.15 bleiben und darf keine
+    Clamp-Koeffizienten liefern.
+    """
+    rows = []
+    for day_index in range(20):
+        day = f"2026-12-{day_index + 1:02d}"
+        for row_index in range(15):
+            hit = row_index % 8 != 7  # 7 von 8 = 87.5% Trefferquote
+            rows.append(
+                {
+                    "day": day,
+                    "p": 0.97 + 0.02 * (row_index % 3) / 2,
+                    "y": 1.0 if hit else 0.0,
+                    "decision_saving_ct": 2.0,
+                    "hour": 13.0,
+                }
+            )
+    fit, reason = assess_platt_fit(rows)
+    assert fit is not None, reason
+    coefficients = fit["coefficients"]
+    assert all(abs(value) < 20 for value in coefficients.values())
+    predicted = [
+        apply_platt(
+            fit, row["p"], saving_ct=row["decision_saving_ct"], hour=row["hour"]
+        )
+        for row in rows
+    ]
+    brier = sum((q - row["y"]) ** 2 for q, row in zip(predicted, rows)) / len(rows)
+    assert brier < 0.15

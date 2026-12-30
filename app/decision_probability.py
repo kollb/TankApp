@@ -26,7 +26,11 @@ Modi (``decision_probability_mode``):
 * ``raw``           — historisches Verhalten: P aus den Vollpfad-Minima.
                       Altbestände ohne dieses Feld im Forecast gelten als
                       ``raw`` (keine Rückdeutung historischer Snapshots).
-* ``decoupled``     — P aus den Fensterminima des Entscheidungspfads.
+* ``decoupled``     — P aus den Fensterminima des Entscheidungspfads,
+                      temperatur-gedämpft (:data:`DECOUPLED_TEMPERATURE`):
+                      Der varianz-reduzierte Pfad zählt nahe 0/1, die
+                      Temperatur halbiert die Log-Odds als Prior, bis die
+                      Platt-Kalibrierung aus echten Daten lernt.
 * ``platt_logistic``— Platt-Abbildung auf ``logit(p_decoupled)`` plus
                       Entscheidungs-Features, gefittet **ausschließlich**
                       auf früheren Tagen (expanding prior days). Steht
@@ -69,6 +73,20 @@ DECISION_EXCLUDED_COMPONENTS = ("level_offsets", "block_residuals")
 MIN_TRAIN_DAYS = 10
 MIN_TRAIN_ROWS = 20
 MIN_CLASS_ROWS = 3
+
+#: Temperatur-Skalierung der entkoppelten P, solange kein Platt-Fit vorliegt
+#: (Befund 30.12.2026, n = 294): Der Entscheidungspfad ohne
+#: ``level_offsets``/``block_residuals`` trägt deutlich weniger Varianz als
+#: der Vollpfad — die empirische Draw-Häufigkeit konzentriert sich deshalb
+#: nahe 0/1 (mean_p 0.95–0.98 bei echter Trefferquote ~88 %, live 82 %).
+#: Die Temperatur halbiert die Log-Odds als Prior, bis die Platt-
+#: Kalibrierung aus echten Daten lernt (beobachtete Log-Odds-Verhältnisse
+#: 1.84–2.01 über Top-Bin, Live-Zeilen und ``wait``). ``p_decoupled_raw``
+#: bleibt die ehrliche Pfad-Zählung und die Fit-/Serving-Domäne des Platt;
+#: nur die effektive P wird gedämpft. Sobald ein valides Platt-Artefakt
+#: vorliegt, kalibriert es auf der rohen Domäne und die Temperatur greift
+#: nicht mehr.
+DECOUPLED_TEMPERATURE = 2.0
 
 _COEFFICIENT_KEYS = (
     "intercept",
@@ -254,6 +272,16 @@ def _sigmoid(value: float) -> float:
     return 1.0 / (1.0 + math.exp(-value))
 
 
+def _temperature_scale(probability: float) -> float:
+    """Entkoppelte P durch :data:`DECOUPLED_TEMPERATURE` dämpfen (Log-Odds / T).
+
+    Platt-Prior ohne Daten: halbiert die Log-Odds der Pfad-Zählung, bis die
+    echte Platt-Kalibrierung aus Ledger-Zeilen lernt. Die rohe Zählung
+    (``p_decoupled_raw``) bleibt unverändert nachvollziehbar.
+    """
+    return _sigmoid(_logit(probability) / DECOUPLED_TEMPERATURE)
+
+
 def _features(probability: float, saving_ct: Any, hour: Any) -> list[float]:
     """Feature-Vektor: [1, logit(p), Ersparnis/10ct, Stunden-Dummies]."""
     saving = _number(saving_ct)
@@ -322,6 +350,20 @@ def assess_platt_fit(
     outcomes = [row["y"] for row in usable]
     coefficients = [0.0] * len(_COEFFICIENT_KEYS)
     coefficients[1] = 1.0  # Start: Identität auf logit(p), wie Platt-Start.
+
+    def _penalized_log_likelihood(values: list[float]) -> float:
+        total = 0.0
+        for vector, outcome in zip(features, outcomes):
+            linear = sum(c * x for c, x in zip(values, vector))
+            probability = min(1.0 - 1e-12, max(1e-12, _sigmoid(linear)))
+            total += outcome * math.log(probability) + (1.0 - outcome) * math.log(
+                1.0 - probability
+            )
+        return total - 0.5 * sum(
+            penalty * value * value for penalty, value in zip(_PENALTY, values)
+        )
+
+    current_ll = _penalized_log_likelihood(coefficients)
     for _ in range(80):
         gradient = [0.0] * len(coefficients)
         hessian = [[0.0] * len(coefficients) for _ in coefficients]
@@ -342,11 +384,33 @@ def assess_platt_fit(
         step = _solve(hessian, gradient)
         if step is None:
             return None, "singular"
-        largest = 0.0
-        for i in range(len(coefficients)):
-            coefficients[i] = max(-20.0, min(20.0, coefficients[i] + step[i]))
-            largest = max(largest, abs(step[i]))
-        if largest < 1e-8:
+        # Schrittweiten-Kontrolle wie in der Diagnose
+        # (``app/cohort_diagnose._fit_platt``): Trust Region (nie mehr als
+        # 5 Logit-Einheiten je Schritt) plus Backtracking — nur ein Schritt,
+        # der die penalized Log-Likelihood verbessert, wird akzeptiert,
+        # sonst Halbierung. Ein ungedämpfter Newton-Schritt springt bei
+        # extremen ``logit(p)`` in die Sigmoid-Sättigung, danach kollabiert
+        # die Hessische auf die Penalty-Matrix und der Fit explodiert an die
+        # Clamp-Grenzen (Befund 30.12.2026). Monotone Aszension statt
+        # Oszillation.
+        largest = max(abs(value) for value in step)
+        if largest > 5.0:
+            step = [value * 5.0 / largest for value in step]
+        accepted = False
+        for _halving in range(25):
+            candidate = [
+                max(-20.0, min(20.0, value + delta))
+                for value, delta in zip(coefficients, step)
+            ]
+            candidate_ll = _penalized_log_likelihood(candidate)
+            if candidate_ll >= current_ll:
+                coefficients, current_ll = candidate, candidate_ll
+                accepted = True
+                break
+            step = [value * 0.5 for value in step]
+        if not accepted:
+            break
+        if max(abs(value) for value in step) < 1e-8:
             break
     if not all(math.isfinite(value) for value in coefficients):
         return None, "singular"
@@ -563,9 +627,14 @@ def resolve_decision_probability(
     * ``mode`` — tatsächlich verwendeter Modus (``raw``/``decoupled``/
       ``platt_logistic``); der Gate-Kontext muss genau diesen Modus tragen.
     * ``requested_mode`` — angeforderter Modus der Publikation.
-    * ``p`` — die zu verwendende/zählende Wahrscheinlichkeit.
+    * ``p`` — die zu verwendende/zählende Wahrscheinlichkeit. Im
+      ``decoupled``-Modus (und beim Platt-Rückfall) ist das die
+      temperatur-gedämpfte Pfad-Zählung (:data:`DECOUPLED_TEMPERATURE`) —
+      der Prior gegen die Überconfidence des varianz-reduzierten
+      Entscheidungspfads, bis echte Platt-Daten vorliegen.
     * ``p_raw`` — P aus den Vollpfad-Minima (historische Definition).
-    * ``p_decoupled_raw`` — P aus dem Entscheidungspfad.
+    * ``p_decoupled_raw`` — P aus dem Entscheidungspfad (rohe Zählung,
+      Fit-/Serving-Domäne des Platt).
     * ``p_calibrated`` — Platt-Wert oder ``None``.
     * ``base_rate`` — Trainings-Basisrate des Artefakts oder ``None``.
     * ``fallback_reason`` — warum von ``platt_logistic`` abgewichen wurde
@@ -590,12 +659,14 @@ def resolve_decision_probability(
         result["fallback_reason"] = "decoupled_unavailable"
         return result
     if requested == MODE_DECOUPLED:
-        result.update(mode=MODE_DECOUPLED, p=decoupled)
+        result.update(mode=MODE_DECOUPLED, p=_temperature_scale(decoupled))
         return result
     # MODE_PLATT
     if not artifact_valid or artifact is None:
         result.update(
-            mode=MODE_DECOUPLED, p=decoupled, fallback_reason="calibration_unavailable"
+            mode=MODE_DECOUPLED,
+            p=_temperature_scale(decoupled),
+            fallback_reason="calibration_unavailable",
         )
         return result
     calibrated = apply_platt(artifact, decoupled, saving_ct=saving_ct, hour=hour)

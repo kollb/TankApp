@@ -473,12 +473,33 @@ def _sigmoid(value: float) -> float:
 
 
 def _fit_platt(train: list[dict[str, Any]]) -> tuple[float, float] | None:
-    """Small deterministic L2-regularised logistic fit over logit(raw p)."""
+    """Small deterministic L2-regularised logistic fit over logit(raw p).
+
+    Newton mit Schrittweiten-Kontrolle (Trust Region + Backtracking):
+    Ein ungedämpfter Schritt springt bei extremen ``logit(p)`` (entkoppelte
+    P nahe 0/1) in die Sättigung der Sigmoid — danach kollabiert die
+    Hessische auf die reine Penalty-Matrix und der Fit springt ewig zwischen
+    den Clamp-Ecken (NAS-Befund 30.12.2026: OOF-Brier 0.3219 statt ~0.13).
+    Deshalb ist die Schrittweite auf 5 Logit-Einheiten begrenzt und nur ein
+    Schritt, der die penalized Log-Likelihood verbessert, wird akzeptiert
+    (sonst Halbierung) — die Likelihood steigt monoton, Oszillation ist
+    ausgeschlossen. Die Penalty (1.0, wie im Live-Platt in
+    ``app/decision_probability``) sitzt nur auf der Koeffizienten-Krümmung.
+    """
     if len(train) < 2 or len({row["y"] for row in train}) < 2:
         return None
-    intercept, coefficient, penalty = 0.0, 1.0, 1e-3
-    for _ in range(60):
-        values = [(_logit(row["p"]), row["y"]) for row in train]
+    intercept, coefficient, penalty = 0.0, 1.0, 1.0
+    values = [(_logit(row["p"]), row["y"]) for row in train]
+
+    def _penalized_log_likelihood(a: float, b: float) -> float:
+        total = 0.0
+        for x, y in values:
+            probability = min(1.0 - 1e-12, max(1e-12, _sigmoid(a + b * x)))
+            total += y * math.log(probability) + (1.0 - y) * math.log(1.0 - probability)
+        return total - 0.5 * penalty * b * b
+
+    current_ll = _penalized_log_likelihood(intercept, coefficient)
+    for _ in range(100):
         probabilities = [_sigmoid(intercept + coefficient * x) for x, _ in values]
         grad_0 = sum(
             y - probability for probability, (_, y) in zip(probabilities, values)
@@ -490,10 +511,7 @@ def _fit_platt(train: list[dict[str, Any]]) -> tuple[float, float] | None:
             )
             - penalty * coefficient
         )
-        h00 = (
-            sum(probability * (1.0 - probability) for probability in probabilities)
-            + penalty
-        )
+        h00 = sum(probability * (1.0 - probability) for probability in probabilities)
         h01 = sum(
             probability * (1.0 - probability) * x
             for probability, (x, _) in zip(probabilities, values)
@@ -510,8 +528,33 @@ def _fit_platt(train: list[dict[str, Any]]) -> tuple[float, float] | None:
             return None
         delta_0 = (grad_0 * h11 - grad_1 * h01) / determinant
         delta_1 = (h00 * grad_1 - h01 * grad_0) / determinant
-        intercept = max(-20.0, min(20.0, intercept + delta_0))
-        coefficient = max(-20.0, min(20.0, coefficient + delta_1))
+        # Trust Region: nie mehr als 5 Logit-Einheiten je Schritt — ein
+        # größerer Sprung landet in der Sigmoid-Sättigung, aus der der
+        # ungedämpfte Newton nicht zurückfindet.
+        step = max(abs(delta_0), abs(delta_1))
+        if step > 5.0:
+            delta_0 *= 5.0 / step
+            delta_1 *= 5.0 / step
+        # Backtracking: nur Schritte akzeptieren, die die penalized
+        # Log-Likelihood verbessern — sonst halbieren. Monotone Aszension
+        # statt Oszillation zwischen den Clamp-Ecken.
+        accepted = False
+        for _halving in range(25):
+            candidate_a = max(-20.0, min(20.0, intercept + delta_0))
+            candidate_b = max(-20.0, min(20.0, coefficient + delta_1))
+            candidate_ll = _penalized_log_likelihood(candidate_a, candidate_b)
+            if candidate_ll >= current_ll:
+                intercept, coefficient, current_ll = (
+                    candidate_a,
+                    candidate_b,
+                    candidate_ll,
+                )
+                accepted = True
+                break
+            delta_0 *= 0.5
+            delta_1 *= 0.5
+        if not accepted:
+            break
         if max(abs(delta_0), abs(delta_1)) < 1e-7:
             break
     return intercept, coefficient

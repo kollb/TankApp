@@ -327,3 +327,39 @@ def test_diagnosis_get_aliases_return_same_read_only_report(tmp_path):
     assert first["read_only"] is True and second["read_only"] is True
     assert first["cohort"] == second["cohort"]
     assert first["markdown"] == second["markdown"]
+
+
+def test_platt_oof_stays_bounded_on_extreme_probabilities():
+    """Regression (NAS-Befund 30.12.2026): Platt-OOF darf nicht explodieren.
+
+    Je Tag treffen die höchsten p-Werte (0.97-0.99) ins Leere und die
+    mittleren (0.93) immer — jeder expandierende Trainings-Fold ist fast
+    separiert. Der alte ungedämpfte Newton sprang zwischen die +-20-Clamp-
+    Ecken (OOF-Brier 0.3333 auf dieser Konstruktion; Live-Befund: 0.3219
+    statt 0.1304). Der gedämpfte Fit mit Backtracking muss deutlich unter
+    0.15 bleiben und darf nicht schlechter als die Basisrate sein.
+    """
+    from app.cohort_diagnose import _platt_predictions
+
+    rows = []
+    for day_index in range(20):
+        day = f"2026-12-{day_index + 1:02d}"
+        rows += [{"p": 0.93, "y": 1.0, "day": day} for _ in range(10)]
+        rows += [{"p": 0.98, "y": 0.0, "day": day} for _ in range(5)]
+
+    days = sorted({row["day"] for row in rows})
+    predictions, targets, base_targets = [], [], []
+    for day in days[2:]:
+        train = [row for row in rows if row["day"] < day]
+        test = [row for row in rows if row["day"] == day]
+        fold = _platt_predictions(train, test)
+        assert fold is not None
+        base_rate = sum(row["y"] for row in train) / len(train)
+        predictions += fold
+        targets += [row["y"] for row in test]
+        base_targets += [base_rate] * len(test)
+
+    brier = sum((p - y) ** 2 for p, y in zip(predictions, targets)) / len(targets)
+    base_brier = sum((p - y) ** 2 for p, y in zip(base_targets, targets)) / len(targets)
+    assert brier < 0.15
+    assert brier < base_brier
