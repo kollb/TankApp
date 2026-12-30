@@ -4,6 +4,40 @@ Alle nennenswerten Änderungen ab jetzt. Format lose an
 [Keep a Changelog](https://keepachangelog.com/de/1.1.0/) angelehnt;
 Version folgt [Semantic Versioning](https://semver.org/lang/de/).
 
+## [0.95.1] – 2026-12-30
+
+**Platt-Fits numerisch stabilisiert + Temperatur-Dämpfung der entkoppelten P (NAS-Nachbefund)**
+
+- **Befund.** Die Kohorten-Diagnose (n = 294, Gesamt-Brier 0.1410) entkoppelt
+  sauber (0.1728 → 0.1410), zeigte aber drei Restposten: (1) Der Diagnose-Platt
+  (`platt_logistic`, OOF) explodierte auf 0.3219 (Δ +0.1912, Basisreferenz
+  0.1307); (2) der 90–100 %-Bin war überkonfident (mean_p 0.9759 vs.
+  Trefferquote 0.8812, Bias −9,5 pp, 23,3 % des Gesamt-Briers; `decoupled`
+  n = 11: 0.9534 vs. 0.8182); (3) `wait` blieb überkonfident (0.7965 vs.
+  0.6754) — dieselbe Ursache: Der varianz-reduzierte Entscheidungspfad
+  (ohne `level_offsets`/`block_residuals`) konzentriert die Zählung nahe 0/1.
+  `wait · exakt 0,0 ct/L` (n = 12, mean_y 0,0) bleibt davon getrennt zu
+  beobachten; `THETA_CT` wurde nicht blind verändert.
+- **Wurzelursache Platt-Crash.** Beide Newton-Fits (`cohort_diagnose._fit_platt`,
+  Live-`decision_probability.assess_platt_fit`) liefen ungedämpft: Bei extremen
+  `logit(p)` saturiert die Sigmoid, die Hessische kollabiert auf die
+  Penalty-Matrix, und der Fit springt ewig zwischen den ±20-Clamp-Ecken.
+  Jetzt Trust-Region (max. 5 Logit-Einheiten/Schritt) plus Backtracking — nur
+  Schritte mit besserer penalized Log-Likelihood werden akzeptiert (monotone
+  Aszension). Regressionstests mit p = 0.97–0.99 halten den Diagnose-OOF
+  unter 0.15 (alt 0.3333 auf der Testkonstruktion) und den Live-Fit ohne
+  Clamp-Koeffizienten. Reproduziert: extreme Konstellation neu Brier 0.09–0.15
+  statt 0.21–0.37.
+- **Temperatur-Dämpfung.** Solange kein echter Platt-Fit vorliegt, halbiert
+  `DECOUPLED_TEMPERATURE = 2.0` die Log-Odds der effektiven entkoppelten P
+  (0.98 → 0.875, 0.9534 → 0.819, 0.7965 → 0.664 — nahe den beobachteten
+  Trefferquoten 0.8812/0.8182/0.6754). `p_decoupled_raw` bleibt die rohe
+  Pfad-Zählung (Platt-Fit- und Serving-Domäne); ein gültiges Platt-Artefakt
+  kalibriert auf der Roh-Domäne und umgeht die Temperatur. Einstimmige
+  Zählungen (p = 1,0) werden vorher auf [0,01; 0,99] geclippt, sodass ohne
+  Fit nichts über ~0,91 publiziert wird (1,0 → 0,9087). Preisbänder und
+  alle PICP-Verträge bleiben unverändert bitgleich.
+
 ## [0.95.0] – 2026-12-28
 
 **Entscheidungswahrscheinlichkeit entkoppelt (Jensen-Befund) + direkte Platt-Kalibrierung**
