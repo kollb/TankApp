@@ -33,7 +33,9 @@ Version folgt [Semantic Versioning](https://semver.org/lang/de/).
   (0.98 → 0.875, 0.9534 → 0.819, 0.7965 → 0.664 — nahe den beobachteten
   Trefferquoten 0.8812/0.8182/0.6754). `p_decoupled_raw` bleibt die rohe
   Pfad-Zählung (Platt-Fit- und Serving-Domäne); ein gültiges Platt-Artefakt
-  kalibriert auf der Roh-Domäne und umgeht die Temperatur. Preisbänder und
+  kalibriert auf der Roh-Domäne und umgeht die Temperatur. Einstimmige
+  Zählungen (p = 1,0) werden vorher auf [0,01; 0,99] geclippt, sodass ohne
+  Fit nichts über ~0,91 publiziert wird (1,0 → 0,9087). Preisbänder und
   alle PICP-Verträge bleiben unverändert bitgleich.
 
 ## [0.95.0] – 2026-12-28

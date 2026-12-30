@@ -88,6 +88,15 @@ MIN_CLASS_ROWS = 3
 #: nicht mehr.
 DECOUPLED_TEMPERATURE = 2.0
 
+#: Eingangs-Clipping der Temperatur-Skalierung: Eine einstimmige Zählung
+#: (p = 1,0 oder 0,0 — beim varianz-armen Entscheidungspfad der Regelfall)
+#: trüge mit dem 1e-6-Clip aus ``_logit`` sonst logit/2 ≈ 6,9 und
+#: publizierte 0,999 — blinde Confidence trotz Prior. Der Clip deckelt die
+#: unkalibrierte Aussage auf die im Befund beobachtete Größenordnung
+#: (Top-Bin-Quote 0,8812; gedämpfter Cap 0,9087). Die Platt-Fit-Domäne
+#: (``_features``/``_logit``) bleibt davon unberührt.
+DECOUPLED_TEMPERATURE_CLIP = 0.01
+
 _COEFFICIENT_KEYS = (
     "intercept",
     "logit_p",
@@ -277,9 +286,16 @@ def _temperature_scale(probability: float) -> float:
 
     Platt-Prior ohne Daten: halbiert die Log-Odds der Pfad-Zählung, bis die
     echte Platt-Kalibrierung aus Ledger-Zeilen lernt. Die rohe Zählung
-    (``p_decoupled_raw``) bleibt unverändert nachvollziehbar.
+    (``p_decoupled_raw``) bleibt unverändert nachvollziehbar. Einstimmige
+    Zählungen werden vorher auf ``1 - DECOUPLED_TEMPERATURE_CLIP`` geclippt,
+    damit ohne Fit nichts über ~0,91 publiziert wird; gerundet auf 4dp wie
+    :func:`apply_platt`, damit alle Modi dieselbe Präzision speichern.
     """
-    return _sigmoid(_logit(probability) / DECOUPLED_TEMPERATURE)
+    clipped = min(
+        1.0 - DECOUPLED_TEMPERATURE_CLIP,
+        max(DECOUPLED_TEMPERATURE_CLIP, probability),
+    )
+    return round(_sigmoid(_logit(clipped) / DECOUPLED_TEMPERATURE), 4)
 
 
 def _features(probability: float, saving_ct: Any, hour: Any) -> list[float]:
@@ -671,8 +687,12 @@ def resolve_decision_probability(
         return result
     calibrated = apply_platt(artifact, decoupled, saving_ct=saving_ct, hour=hour)
     if calibrated is None:
+        # Kaputtes Artefakt trotz Valid-Flag: derselbe gedämpfte Rückfall
+        # wie bei fehlendem Artefakt — nie die rohe Zählung publizieren.
         result.update(
-            mode=MODE_DECOUPLED, p=decoupled, fallback_reason="calibration_unavailable"
+            mode=MODE_DECOUPLED,
+            p=_temperature_scale(decoupled),
+            fallback_reason="calibration_unavailable",
         )
         return result
     result.update(

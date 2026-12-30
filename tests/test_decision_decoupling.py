@@ -33,6 +33,7 @@ import pytest
 
 from app.decision_probability import (
     DECOUPLED_TEMPERATURE,
+    DECOUPLED_TEMPERATURE_CLIP,
     DEFAULT_DECISION_PROBABILITY_MODE,
     MODE_DECOUPLED,
     MODE_PLATT,
@@ -859,7 +860,10 @@ def test_decide_decoupled_publication_counts_the_decision_path(tmp_path):
         # Die effektive P ist die temperatur-gedämpfte Pfad-Zählung
         # (Log-Odds / DECOUPLED_TEMPERATURE); die rohe Zählung bleibt
         # getrennt nachvollziehbar und ist die Platt-Fit-Domäne.
-        clipped = min(1.0 - 1e-6, max(1e-6, expected_dec))
+        clipped = min(
+            1.0 - DECOUPLED_TEMPERATURE_CLIP,
+            max(DECOUPLED_TEMPERATURE_CLIP, expected_dec),
+        )
         logit = math.log(clipped / (1.0 - clipped)) / DECOUPLED_TEMPERATURE
         expected_shrunk = round(1.0 / (1.0 + math.exp(-logit)), 4)
         assert body["primary"]["p_correct"] == expected_shrunk
@@ -1149,10 +1153,43 @@ def test_decoupled_temperature_shrinks_overconfident_probabilities():
     )
     assert observed_decoupled["p"] == pytest.approx(0.8189, abs=0.001)
 
+    # Einstimmige Zaehlung (p = 1,0): mit 1e-6-Clip publizierte die
+    # Temperatur 0,999 — blinde Confidence. Der Eingangs-Clip deckelt auf
+    # die gedampften 0,99 -> 0,9087 (symmetrisch unten 0,0913).
+    unanimous = resolve_decision_probability(
+        requested_mode=MODE_DECOUPLED, p_raw=0.5, p_decoupled=1.0, artifact=None
+    )
+    assert unanimous["p"] == pytest.approx(0.9087, abs=0.001)
+    assert unanimous["p"] <= 0.91
+    assert unanimous["p_decoupled_raw"] == 1.0
+
+    unanimous_low = resolve_decision_probability(
+        requested_mode=MODE_DECOUPLED, p_raw=0.5, p_decoupled=0.0, artifact=None
+    )
+    assert unanimous_low["p"] == pytest.approx(0.0913, abs=0.001)
+
     middle = resolve_decision_probability(
         requested_mode=MODE_DECOUPLED, p_raw=0.5, p_decoupled=0.5, artifact=None
     )
     assert middle["p"] == pytest.approx(0.5)
+
+
+def test_resolve_malformed_artifact_falls_back_to_shrunk_decoupled():
+    """Kaputtes Artefakt (gultiges Flag, unbrauchbare Koeffizienten):
+    derselbe temperatur-gedaempfte Rueckfall wie bei fehlendem Artefakt —
+    nie die rohe Zaehung (0,98) publizieren."""
+    resolved = resolve_decision_probability(
+        requested_mode=MODE_PLATT,
+        p_raw=0.5,
+        p_decoupled=0.98,
+        artifact={"coefficients": {"intercept": 1.0}},
+        artifact_valid=True,
+    )
+    assert resolved["mode"] == MODE_DECOUPLED
+    assert resolved["fallback_reason"] == "calibration_unavailable"
+    assert resolved["p"] == pytest.approx(0.875, abs=0.001)
+    assert resolved["p_decoupled_raw"] == 0.98
+    assert resolved["p_calibrated"] is None
 
 
 def test_live_platt_fit_is_bounded_on_extreme_probabilities():
