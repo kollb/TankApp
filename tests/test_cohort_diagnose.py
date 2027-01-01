@@ -54,6 +54,11 @@ def _entry(day: dt.date, index: int, *, source: str = "replay") -> dict:
         "window_start": f"{day.isoformat()}T12:00:00+00:00",
         "window_end": f"{day.isoformat()}T18:00:00+00:00",
         "p_correct": p,
+        # Seit 0.95.0 trägt jeder Snapshot die entkoppelte P — die Domäne, in
+        # der der Live-Kalibrator fittet. Ohne sie bliebe die Labor-Spalte
+        # `platt_logistic` ehrlich leer (kein Rückfall auf die publizierte P).
+        "decision_probability_mode": "decoupled",
+        "decision_probability_decoupled": 0.80 if index % 2 == 0 else 0.20,
         "p_source": "verteilung",
         "forecast_calibration_state": "raw",
         "fuel": "e10",
@@ -144,6 +149,16 @@ def test_diagnosis_is_read_only_and_reports_clustered_contractual_cohort(tmp_pat
         report["out_of_fold"]["split"]["n_test_days"]
         < report["out_of_fold"]["split"]["n_days"]
     )
+    # Das Labor nennt seine Domänen: die publizierte P für die Basis, die
+    # entkoppelte P für den Kalibrator, der live läuft.
+    assert report["out_of_fold"]["split"]["platt_input"] == (
+        "decision_probability_decoupled"
+    )
+    assert report["out_of_fold"]["split"]["raw_input"] == "p_correct"
+    platt = {row["method"]: row for row in report["out_of_fold"]["methods"]}[
+        "platt_logistic"
+    ]
+    assert platt["n"] > 0 and platt["brier"] is not None
     assert {row["method"] for row in report["out_of_fold"]["methods"]} == {
         "raw",
         "platt_logistic",
@@ -341,11 +356,21 @@ def test_platt_oof_stays_bounded_on_extreme_probabilities():
     """
     from app.cohort_diagnose import _platt_predictions
 
+    # Die Konstruktion ist fast separiert (das ist der Newton-Stresstest) —
+    # aber **richtig herum**: höhere p, höhere Trefferquote. Die ursprüngliche
+    # Anordnung (0.98 traf nie) ist seit 0.96.0 kein Fit mehr, sondern ein
+    # ``non_monotone_fit``: Eine fallende Kurve wird nicht ausgeliefert.
     rows = []
     for day_index in range(20):
         day = f"2026-12-{day_index + 1:02d}"
-        rows += [{"p": 0.93, "y": 1.0, "day": day} for _ in range(10)]
-        rows += [{"p": 0.98, "y": 0.0, "day": day} for _ in range(5)]
+        rows += [
+            {"p": 0.93, "decision_probability_decoupled": 0.93, "y": 0.0, "day": day}
+            for _ in range(5)
+        ]
+        rows += [
+            {"p": 0.98, "decision_probability_decoupled": 0.98, "y": 1.0, "day": day}
+            for _ in range(10)
+        ]
 
     days = sorted({row["day"] for row in rows})
     predictions, targets, base_targets = [], [], []

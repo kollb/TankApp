@@ -1,6 +1,6 @@
 # Notwendige nächste Schritte
 
-> Stand: 01.01.2027 · App-Version 0.95.2
+> Stand: 01.01.2027 · App-Version 0.96.0
 
 ## Inhaltsverzeichnis
 
@@ -16,7 +16,10 @@
 NP2 unten — die einzigen P0-Aufträge dieser Datei. **Zustandsgesperrt** ist
 `decision_ready=false`, seit 0.70.0 dokumentierter Produkt-Blocker, kein
 TODO-Punkt: Der Preisvergleich trägt „Jetzt“, die Sperrung ist in
-`/v1/health` → `decision_availability` messbar. Ein M7-Archiv je Schnitt
+`/v1/health` → `decision_availability` messbar. Seit 0.96.0 nennt die
+Übersicht dafür drei getrennte Antworten (Marktvergleich, Umweg nur mit zwei
+frischen Preisen, Warte-These pausiert mit einem Grund) statt einer Lücke —
+die Sperre bleibt eine Sperre, nur keine leere Fläche mehr. Ein M7-Archiv je Schnitt
 wurde nie umgesetzt — das Modul dafür ist mit 0.82.0 entfernt
 ([Engine](../referenz/ENGINE.md#entscheidungsfreigabe-als-produkt-blocker-a5m7-seit-0700)).
 **Abgeschlossen** sind die Audit-Arbeit A70 aus

@@ -39,6 +39,7 @@ import {
 import type { OverviewState } from "../../state/useOverview";
 import {
   BIAS_TOLERANCE_CT,
+  blockedAnswers,
   blockingReasonItems,
   calibrationSample,
   calibrationTarget,
@@ -979,6 +980,19 @@ export function OverviewPage({
     ? decision.confidenceLabel
     : null;
   const blockReason = decide?.blocking_reasons?.[0];
+  // Gesperrte Freigabe: drei getrennte Antworten statt einer erfundenen
+  // Empfehlung — Marktvergleich (a), Umweg-Vergleich nur mit zwei frischen
+  // Preisen (b), Warte-These pausiert mit genau einem Grund (c).
+  const blocked = scaleState === "blocked" || (scaleState === "neutral" && decide?.decision_ready === false)
+    ? blockedAnswers(decide, freshStations, {
+        // Exakt der Preis, den die Waage darüber zeigt (in der gesperrten
+        // Ansicht der günstigste frische) — nie eine zweite Zahl.
+        stationId: observation?.station_id ?? null,
+        name: observation?.name ?? null,
+        price: observationPrice,
+        fresh: observation?.fresh === true,
+      })
+    : null;
   const khpv = khpvBanner(decide?.khpv, (app.fuel as string | undefined) ?? (decide?.context?.fuel as string | undefined) ?? null);
   const noTimestampText = observationAt ? observationStampLabel(observationAt) : "Alter — · Zeitpunkt unbekannt";
   const decisionForObservedPrice = decide && observationPrice !== null
@@ -1181,6 +1195,41 @@ export function OverviewPage({
       </div>
 
       <EvidenceBench data={data} navigate={navigate} />
+
+      {/* Die drei Antworten stehen bewusst **nach** der Waage: Sie erscheinen
+          erst mit der Entscheidung. Oberhalb würde ihr Eintreffen Waage,
+          Belege und Fußzeile verschieben — gemessen 0,13 CLS bei einem
+          Budget von 0,10. Am Seitenende bewegt sich nur die Fußzeile. */}
+      {blocked && (
+        <section
+          className="blocked-answers"
+          aria-labelledby="blocked-answers-heading"
+          data-testid="blocked-answers"
+        >
+          <header className="blocked-answers-header">
+            <span className="eyebrow">Orientierung ohne Empfehlung</span>
+            <h2 id="blocked-answers-heading">Was jetzt gilt — getrennt nach Beweisart</h2>
+            <p>
+              Solange die Freigabe fehlt, gibt es keine Warte- oder Tank-Empfehlung.
+              Beobachtete Preise bleiben sichtbar, sind aber Marktvergleich — keine
+              Prognose.
+            </p>
+          </header>
+          <div className="blocked-answers-grid">
+            {[blocked.price, blocked.detour, blocked.wait].map((item) => (
+              <article
+                className={`blocked-answer${item.paused ? " is-paused" : ""}`}
+                key={item.title}
+              >
+                <span className="blocked-answer-kicker">{item.kicker}</span>
+                <h3>{item.title}</h3>
+                <strong className="numeric blocked-answer-value">{item.value}</strong>
+                <p>{item.detail}</p>
+              </article>
+            ))}
+          </div>
+        </section>
+      )}
 
       <footer className="scale-footer-note" role="note">
         <Info size={14} aria-hidden="true" />

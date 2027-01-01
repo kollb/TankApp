@@ -21,7 +21,7 @@ import { DecisionLogTable } from "./DecisionLogTable";
 import { LabDiagnosis } from "./LabDiagnosis";
 import { ReleaseChecklist } from "./ReleaseChecklist";
 import { allGreen, buildReleaseChecks, firstUnmetReleaseCheck, validGateTarget } from "./releaseGate";
-import { decisionModeLabel, decisionProbabilityModeOf } from "./logic";
+import { decisionModeLabel, decisionProbabilityModeOf, gateStageShortLabel } from "./logic";
 import { ModelHistoryCard } from "./ModelHistoryCard";
 import { useLabResource } from "./useLabResource";
 import {
@@ -83,9 +83,6 @@ function useLabStage(): { anchor: string; stageKeys: Set<LabResourceKey>; unlock
   return { anchor, stageKeys: labStageKeys(anchor), unlocked };
 }
 
-/** Anker, die den sekundären Verlauf-Abschnitt (Protokoll + Historie) öffnen. */
-const SECONDARY_ANCHORS = new Set(["lab-secondary", "lab-decisionlog", "lab-modelhistory"]);
-
 export function LabPage({
   decision,
   decisionStale = false,
@@ -114,14 +111,6 @@ export function LabPage({
   // Anker sie verlangt. `null`-Pfad = kein Request, kein Polling.
   const { anchor, stageKeys, unlocked } = useLabStage();
   const load = (key: LabResourceKey) => shouldLoadLabResource(key, stageKeys, unlocked);
-  // Sekundärer Abschnitt: geschlossen als Standard; ein Deep-Link auf einen
-  // seiner Anker (#lab-secondary/#lab-decisionlog/#lab-modelhistory) öffnet ihn.
-  const [secondaryOpen, setSecondaryOpen] = useState(
-    () => typeof window !== "undefined" && SECONDARY_ANCHORS.has(window.location.hash.replace(/^#/, "")),
-  );
-  useEffect(() => {
-    if (SECONDARY_ANCHORS.has(anchor)) setSecondaryOpen(true);
-  }, [anchor]);
   const statsResource = useLabResource<StatsSummaryResponse>(
     load("stats") ? withQuery("stats/summary", { fuel, city }) : null,
     summaryRefresh,
@@ -378,29 +367,21 @@ export function LabPage({
       ? "wait"
       : "neutral";
 
-  // UI-Cleanup: Banner-Klartext. Die Freigabestufe steht hier ohne Zähler —
-  // der Stichprobenstand steht im Tile, nicht doppelt. Der Entscheidungs-
-  // Modus (was das Modell vorhersagt) ist bewusst getrennt von der Stufe
-  // (wie weit die Kalibrierung ist) ausgewiesen.
+  // Banner-Klartext: **zwei verschiedene Begriffe**, sichtbar getrennt.
+  //   * „Freigabe-Stufe: Sammeln / Vorläufig / Aktiv“ = `gate_stage` (Reifegrad
+  //     der Kalibrierung, Zähler steht in der Kachel).
+  //   * „Ereignis-P: …“ = `decision_probability_mode` (woher die gemeldete
+  //     Ereignis-Wahrscheinlichkeit kommt).
+  // Beide tragen in den Rohdaten das Wort `raw` — vorher standen sie
+  // unbeschriftet nebeneinander und wurden verwechselt.
   const gateStageValue = typeof live.gate_stage === "string" ? live.gate_stage : null;
   // Ohne explizite Stufe aus der Freigabe ableiten, statt „Sammeln“ zu zeigen.
   const bannerReadyUnknownStage = gateStageValue === null && releaseReady === true;
+  const bannerStage =
+    gateStageValue ??
+    (bannerReadyUnknownStage ? (releaseEarly ? "calibrated_early" : "calibrated") : "raw");
   const bannerStageTone: "go" | "wait" | "neutral" =
-    gateStageValue === "calibrated" || (bannerReadyUnknownStage && !releaseEarly)
-      ? "go"
-      : gateStageValue === "calibrated_early" || (bannerReadyUnknownStage && releaseEarly)
-        ? "wait"
-        : "neutral";
-  const bannerStageLabel =
-    gateStageValue === "calibrated"
-      ? "Aktiv — voll kalibriert"
-      : gateStageValue === "calibrated_early"
-        ? "Aktiv — vorläufig kalibriert"
-        : bannerReadyUnknownStage
-          ? releaseEarly
-            ? "Aktiv — vorläufig kalibriert"
-            : "Aktiv — Freigabe wirksam"
-          : "Sammeln — Kalibrierung ausstehend";
+    bannerStage === "calibrated" ? "go" : bannerStage === "calibrated_early" ? "wait" : "neutral";
   const decisionMode = decisionProbabilityModeOf(
     typeof gateContext.model_contract === "string" ? gateContext.model_contract : null,
   );
@@ -449,10 +430,10 @@ export function LabPage({
       >
         {stats ? (
           <>
-            <M3Chip tone={bannerStageTone}>{bannerStageLabel}</M3Chip>
-            <span className="lab-status-banner-mode">
-              Wahrscheinlichkeit: {decisionModeLabel(decisionMode)}
-            </span>
+            <M3Chip tone={bannerStageTone}>
+              Freigabe-Stufe: {gateStageShortLabel(bannerStage)}
+            </M3Chip>
+            <span className="lab-status-banner-mode">{decisionModeLabel(decisionMode)}</span>
             {firstOpenCheck && (
               <span className="lab-status-banner-open">Offen: {firstOpenCheck.label}</span>
             )}
@@ -499,6 +480,22 @@ export function LabPage({
         />
       </div>
 
+      {/* (2) Freigabe-Checkliste: direkt unter Banner und Kernzahlen. Ein
+          Nachweis je Zeile, **ein** offener Grund — die Nachweise stehen
+          oben, weil sie die Frage „darf ich der Zahl glauben?“ beantworten,
+          nicht die Charts. Der Anker `#lab-release-checklist` sitzt in
+          ``ReleaseChecklist`` selbst (Deep-Link aus der Übersicht). */}
+      <M3Card eyebrow="Freigabe" title="Nachweise im Überblick">
+        {/* Ein Nachweis je Zeile, dort steht sein Grund. Der offene Punkt
+            wird **einmal** genannt — im Banner oben, nicht hier noch einmal. */}
+        <ReleaseChecklist
+          live={liveStats}
+          decision={gateDecision}
+          gateN={gateN}
+          target={gateTarget}
+        />
+      </M3Card>
+
       {/* (3) Diagnostik-Charts. Alle asynchronen Textblöcke (Prüfstand,
           Protokoll, Historie) stehen bewusst darunter — stünde etwas
           Textlastiges oberhalb, würde jeder Nachschub die Charts nach unten
@@ -526,24 +523,6 @@ export function LabPage({
         />
         <CalibrationChart id="lab-calibration" bins={bins} scope={cohortBins ? "cohort" : "all"} />
       </div>
-
-      {/* (2) Freigabe-Prüfstand: kompakte Statuszeilen, ein offener Grund je
-          Zeile — dieselben Nachweise, die die Freigabe tatsächlich prüft. */}
-      <M3Card eyebrow="Freigabe" title="Nachweise im Überblick">
-        <ReleaseChecklist
-          live={liveStats}
-          decision={gateDecision}
-          gateN={gateN}
-          target={gateTarget}
-        />
-        {firstOpenCheck && (
-          <p className="muted-line release-open-summary">
-            Offen: {firstOpenCheck.id === "skill"
-              ? `Brier-Skill (${skillPendingReason}).`
-              : `${firstOpenCheck.label} (${firstOpenCheck.detail})`}
-          </p>
-        )}
-      </M3Card>
 
       {/* (4) Allzeitbilanz direkt neben der Diagnose: die Bewertungszahlen
           (richtig/daneben/unentschieden/nicht bewertbar) und die Diagnose-
@@ -577,8 +556,9 @@ export function LabPage({
           )}
         </M3Card>
         <div className="lab-diagnosis-stack">
-          {/* AP4: „Gate-Status & Pipeline“; die Technik-Details (Replay-
-              Protokoll, Laufzeiten, Modellvertrag) öffnen sich im Bedarf. */}
+          {/* Diagnose: Freigabe-Stufe, Stichprobe, Aktionen. Die Technik
+              (Replay-Protokoll, Laufzeiten, Modellvertrag) hängt als
+              einziger eingeklappter Block darunter. */}
           <LabDiagnosis
             stats={stats}
             stale={stale}
@@ -587,35 +567,27 @@ export function LabPage({
             refreshKey={refreshKey}
             onJobComplete={() => setJobRefreshTick((tick) => tick + 1)}
           >
-            {/* (6) Modell-Pipeline & Vertrag: Klartext-Labels, die Code-Namen
-                bleiben als Kürzel hier — der Abschnitt ist eingeklappt. */}
+            {/* (6) Modell & Vertrag: Klartext-Labels; die Bezeichner aus der
+                API leben nur hier im eingeklappten Technik-Bereich. */}
             <div className="lab-pipeline-kv">
-              <h3>Modell-Pipeline &amp; Vertrag</h3>
+              <h3>Modell &amp; Vertrag</h3>
               <dl className="kv-list">
                 <div>
-                  <dt>
-                    Entscheidungsstichtag <code className="lab-tech-code">TANKAPP_DECISION_HOUR</code>
-                  </dt>
+                  <dt>Entscheidungsstunde</dt>
                   <dd className="numeric">
                     {label(backtest.decisionHour != null ? `${label(backtest.decisionHour)}:00 Uhr` : null)}
                   </dd>
                 </div>
                 <div>
-                  <dt>
-                    Start der Preisreihe (12-Uhr-Werte) <code className="lab-tech-code">law_floor</code>
-                  </dt>
+                  <dt>Beginn der Preisreihe (12-Uhr-Werte)</dt>
                   <dd className="numeric">{label(rawLawFloor ? dateLabel(rawLawFloor) : null)}</dd>
                 </div>
                 <div>
-                  <dt>
-                    Prognose-Abstand zur Station (Inferenz) <code className="lab-tech-code">delta_hat</code>
-                  </dt>
+                  <dt>Preis-Abstand zur Station (Prognose)</dt>
                   <dd className="numeric">{label(deltaSummary)}</dd>
                 </div>
                 <div>
-                  <dt>
-                    Geglätteter Preis-Abstand (Ranking) <code className="lab-tech-code">delta_ew</code>
-                  </dt>
+                  <dt>Geglätteter Preis-Abstand (Rangfolge)</dt>
                   <dd className="numeric">{label(deltaEwSummary)}</dd>
                 </div>
                 <div>
@@ -647,9 +619,7 @@ export function LabPage({
                   <dd className="numeric">{label(live.gate_ref_base != null ? metric(live.gate_ref_base, 3) : null)}</dd>
                 </div>
                 <div>
-                  <dt>
-                    Gate-Zähler <code className="lab-tech-code">gate_status</code>
-                  </dt>
+                  <dt>Zählerstand der Freigabe</dt>
                   <dd className="numeric">
                     {label(
                       live.gate_status
@@ -674,18 +644,16 @@ export function LabPage({
         </div>
       </div>
 
-      {/* (5) Sekundärer Verlauf: Prognose-Tagebuch und Alt/Neu/Ist-Vergleich —
-          eingeklappt als Standard. Deep-Links (#lab-decisionlog,
-          #lab-modelhistory) öffnen den Abschnitt und laden ihre Daten
-          sofort (loadPlan-Anker). Die Historie lädt spät und reserviert
-          ihren Platz (N4) — Analyse, keine Empfehlung (N1). */}
-      <details
-        id="lab-secondary"
-        className="lab-anchor lab-secondary-details"
-        open={secondaryOpen}
-        onToggle={(event) => setSecondaryOpen((event.currentTarget as HTMLDetailsElement).open)}
-      >
-        <summary>Verlauf &amp; Vergleich: Prognose-Tagebuch und Modellhistorie</summary>
+      {/* (5) Verlauf & Modellvergleich: Prognose-Tagebuch und Alt/Neu/Ist-
+          Vergleich als eigener, ruhiger Abschnitt (kein Technik-Bereich).
+          Deep-Links (#lab-decisionlog, #lab-modelhistory) laden ihre Daten
+          sofort (loadPlan-Anker); ohne Anker und ohne Scroll lädt die
+          Historie spät und reserviert ihren Platz (N4). Analyse, keine
+          Empfehlung (N1). */}
+      <section id="lab-secondary" className="lab-anchor lab-history-section" aria-labelledby="lab-history-heading">
+        <h2 id="lab-history-heading" className="lab-section-heading">
+          Verlauf &amp; Modellvergleich
+        </h2>
         <DecisionLogTable
           id="lab-decisionlog"
           diary={diary}
@@ -703,7 +671,7 @@ export function LabPage({
           horizonHours={horizonHours}
           onComparisonChange={setComparison}
         />
-      </details>
+      </section>
     </div>
   );
 }

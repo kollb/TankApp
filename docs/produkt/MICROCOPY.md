@@ -18,6 +18,11 @@
 > Prognose-Gültigkeit erscheint einzeln benannt statt pauschal
 > „Modellstand veraltet“; der Tagesverlauf nennt `day_min`/`day_max` und
 > `last_reported_price` mit Alter.
+> Neu mit 0.96.0 (keine Vollabnahme, Prüfstand bleibt 0.78.0): Die
+> gesperrte Freigabe bekommt **drei getrennte Antworten** (§4b), das Labor
+> **sechs ruhige Abschnitte** mit einem einzigen Technik-Bereich (§4d), und
+> Freigabe-Stufe und Ereignis-P tragen eigene Namen (§10) — zwei verschiedene
+> `raw` stehen nicht mehr unbeschriftet nebeneinander.
 > **Entfallen:** Sub-Tabs, Spielplatz, Experimente, Tankprofil-Rechner,
 > Einflüsse-Balken, eingebettetes Glossar, Heatmap-Schalter,
 > Fachjargon im Alltag.
@@ -32,6 +37,9 @@
 - [5. Zustände: leer, lädt, Fehler](#5-zustände-leer-lädt-fehler)
 - [6. Was nie im Text steht](#6-was-nie-im-text-steht)
 - [7. Prüfung](#7-prüfung)
+- [8. Kalibrierungsstufen und Historie nachrechnen (seit 0.81.0)](#8-kalibrierungsstufen-und-historie-nachrechnen-seit-0810)
+- [9. KHPV / Spritpreisdeckel (schaltbare Schicht)](#9-khpv--spritpreisdeckel-schaltbare-schicht)
+- [10. Freigabe-Stufe und Ereignis-P (seit 0.96.0)](#10-freigabe-stufe-und-ereignis-p-seit-0960)
 
 ## 1. Tonfall
 
@@ -128,11 +136,41 @@ Diese Sätze stehen in der React-Leseausgabe (`web/rp2/ReadEdition.tsx`) — wie
 
 Genau fünf Chips, immer gleich benannt: `Jetzt tanken` (grün; rot, wenn der Tankrest das Warten blockiert) · `Warten` (blau, Überschrift `Warten bis ~18 Uhr`) · `Kaum Unterschied` (grau, `Tanken, wann’s passt`) · `Preisvergleich` (grau, `Günstigste gerade: <Station>`) · `Offline` (grau, `Letzter Stand: <Station>` + `Der Preis an der Säule zählt.`). Die Überschrift trägt höchstens 25 Wörter, die Karte trägt den erreichbaren Vorteil in beiden Einheiten (`spart ca. <1,60> €`, darunter `<3,2> ct/L`; sonst `1,709 €/L`) und genau **eine** Handlung (`Route`); „Warum?“ erklärt in höchstens fünf Zeilen. Die Kernzeile nennt Station, **Alter des letzten Preises** (`Preis vor 12 Minuten`), Zielzeitfenster und Entfernung. Sicherheit ist **ein Wort** (`sehr sicher` · `ziemlich sicher` · `kaum einschätzbar`); solange das Kalibrierungs-Gate sammelt (`calibrated !== true`), lautet es **`Lernphase · Roh-Prognose`** statt eines isolierten `kaum einschätzbar` — nie eine Prozentzahl. Unter dem Wort stehen höchstens zwei Zeilen: der Vorteil gegenüber jetzt als Satz mit Zahl (`Im Fenster 17:00–19:00 Uhr voraussichtlich ~3,2 ct/L günstiger.` · `Aktuell bereits nahe am Tagestief; bis 18:00 Uhr kaum Ersparnis erwartet.`) und der Lernstand (`Kalibrierung sammelt Daten (13 / 100 Tage)`). Die Antwort bleibt **eine** Handlung: `Route`, `Warum?` und der Sprung `Details & Modell-Status im Labor` sind Navigation, keine zweite Empfehlung; interne Labor-Anker (`#lab-…`) stehen nicht in der Hauptkarte. Gültigkeit: `bis <17:45>`, in den letzten 30 Minuten `· noch <12> min`; eine abgelaufene Freigabe fällt auf die graue Tatsachenvariante. Einen eigenen Woche-Tab gibt es nicht mehr; alte Woche-Links führen zur Übersicht. Der Zeitraum-Umschalter zeigt `3 Tage zurück`, `Heute` und `Woche`; in der Wochenliste stehen die besten Zeitfenster mit `windowTimeRangeLabel(..., true)` als `HH:MM–HH:MM Uhr`. Ersparnisse beziehen sich auf den aktuellen Bestpreis, fehlen ohne belastbare Referenz und hinter einer Regime-Kante. Der Preisverlauf zeichnet (seit 0.84.0) den Ist-Preis als **Stufenlinie** (Preise ändern sich diskret). Lange unveränderte Preise heißen **„Preis unverändert“** (Beschriftung rechtsbündig an der Phasenkante, nie in die Y-Achsen-Ticks). Lange Meldungspausen erscheinen nur als Fläche im Chart plus Hinweis unter dem Chart **„Bestandslücke im Verlauf: …“** — kein schwebender Text **„Datenlücke — keine Meldungen“** in der Plotfläche, nie „Nachtruhe / keine Änderung“ für beides. Liegen **Modellstand** und **Jetzt** unter 10 Minuten auseinander, ist es **eine** Fahne (`Modellstand & Jetzt · 12:19`). Das Fenster ist nur bei freigegebener Handlung grün **`Empf. …`**; gesperrt oder bei `no_advice` heißt es dezent **„Modelliertes Preisfenster — keine Empfehlung“**, ohne gültiges Fenster entfällt es. Regelgrenzen (12:00), Median-Hilfslinie und Tiefpunkt-Pins stehen hinter **`Details`** — die Standardansicht zeigt nur Ist-Preis, Prognose, 95-%-Band, Jetzt und ggf. das Empfehlungsfenster.
 
+**Gesperrte Freigabe (seit 0.96.0).** Ist `decision_ready` falsch, entsteht
+keine Warte- und keine Tank-Empfehlung — auch nicht angedeutet. Stattdessen
+stehen drei Karten mit je einer Beweisart unter der Überschrift `Was jetzt
+gilt — getrennt nach Beweisart`:
+
+| Karte | Kicker | Inhalt |
+|---|---|---|
+| `Preis-Einordnung jetzt` | `Marktvergleich · keine Prognose` | **derselbe Preis, den die Waage darüber zeigt** (gesperrt: der günstigste frische) und der Rang im Feld hinter dem Stationsnamen (`A · Günstigster der 2 frischen Preise im Vergleich.` · `A · 1 von 2 frischen Preisen sind günstiger.` · ohne frische Preise `A · Kein frischer Vergleichspreis im Feld.` · mit nicht frischem Preis `A · Preis nicht frisch — kein Rang im Feld.`, dann pausiert die Karte) |
+| `Hier oder woanders?` | `Preisvergleich · ohne Fahrtkosten` | nur mit **zwei** frischen Preisen; sonst `Eigener Preis nicht frisch — Vergleich pausiert.` bzw. `Keine zweite frische Station — Vergleich pausiert.` und `—` als Wert. Kein Vorteil nach Fahrtkosten, keine Empfehlung |
+| `Heute oder später?` | `Warte-Empfehlung · pausiert` | Wert **`Pausiert`** und **genau ein** Grund aus `blocking_reasons`; ohne gemeldeten Grund `Freigabe steht aus — Grund nicht gemeldet.` |
+
+Die Karten sind keine Handlungszeile: Der Preisvergleich trägt den Alltag, die
+Freigabe bleibt geschlossen, und der Grund steht einmal.
+
 ### 4c. Preis-Atlas: feste Muster
 
 Der **Vorteil nach Fahrtkosten** (seit 0.84.0; frühere Fassungen sagen „Server-Netto“) darf nur erscheinen, wenn die `station_id` der lokalen Referenz mit `primary.station.id` übereinstimmt und `ref_price_fresh` wahr ist. Fehlt dieser bestätigte frische Anker, bleibt es beim Preisvergleich „ohne Umweg“. Eine Alternative mit `price_fresh: false` wird neben ihrem Vorteil sichtbar mit **„Serverpreis nicht frisch“** markiert; nie als aktueller Live-Preis bezeichnen. Oben stehen die frischen, geöffneten Stationen; veraltete oder geschlossene folgen in einer eigenen Gruppe. Der A-gegen-B-Vergleich ist aufklappbar und trägt keine Daueraussage.
 
 ### 4d. Bereich „Labor“: feste Muster
+
+**Sechs Abschnitte seit 0.96.0** (nicht mehr drei Blöcke): (1) eine
+Bannerzeile mit `Freigabe-Stufe: Aktiv` / `Vorläufig` / `Sammeln`, der
+Ereignis-P (`Ereignis-P: roh (Altbestand)` · `Ereignis-P: entkoppelt` ·
+`Ereignis-P: kalibriert (Platt)`) und `Offen: <Nachweis>`; (2) drei Kacheln
+(Brier gegen Basis, `95-%-Band (PICP)`, `Stichprobe`) und direkt darunter die
+Freigabe-Checkliste — **ein** Nachweis je Zeile mit seinem Grund; der offene
+Punkt steht genau einmal, im Banner (`Offen: <Nachweis>`), ohne zweite Zeile
+in der Karte; (3) die
+Diagnostik-Charts; (4) `Allzeitbilanz · Ergebnis-Aufschlüsselung` neben der
+Diagnose-Karte (`Freigabe-Stufe, Stichprobe & Aktionen`) mit `Diagnose
+kopieren` und `Ursache prüfen`; (5) `Verlauf & Modellvergleich` als eigener
+Abschnitt; (6) **ein** eingeklappter Technik-Bereich (`Technische Details:
+Laufzeiten, Nachrechnen-Protokoll & Modellvertrag`). Alltagsbegriffe:
+`Stichprobe der Freigabe` (nicht „Gate-Stichprobe“), `Ereignis-Wahrscheinlichkeit`,
+`Preis-Abstand zur Station`, `Entscheidungsstunde`.
 
 Oben stehen Wochen-Heatmap, Trefferquote und Kalibrierung sowie Stations-Pool. Fehlende Kennzahlen stehen als `—`, nie als Null. Die Zählung bleibt ein Satz: `An <26> von <30> Tagen lag die Empfehlung richtig.` Ohne Messung: `Noch nicht gemessen — die ersten Empfehlungen sind Lern-Fälle.` Trefferquote, Brier-Score und Zahl der bewerteten Empfehlungen dürfen als Kennzahlen erscheinen; Ergebnisworte bleiben `richtig` · `daneben` · `unentschieden` (nie „Treffer“ oder „Fehler“). Unter „Warum & Rechenweg“ liegen die drei Fragen aus `lab.ts`, das Tagebuch, die Prognosekurve und die Methodik. Rohdaten, CSV und API-Explorer stehen in „System“.
 
@@ -170,7 +208,8 @@ Automatisch geprüft ist nur die Zahlenkonvention: `web/src/format-convention.te
 
 ## 8. Kalibrierungsstufen und Historie nachrechnen (seit 0.81.0)
 
-Die Stufe steht beim „Gate-Stichprobe“-Zähler; die Stückzahl allein wird nie
+Die Stufe steht beim Zähler „Stichprobe der Freigabe“ (bis 0.95.2: „Gate-
+Stichprobe“); die Stückzahl allein wird nie
 als Freigabe ausgegeben. Unterhalb des Ziels darf eine belastbare Tagesrate
 eine Hochrechnung zeigen. Ab erreichter Stichprobe endet die Tagesprognose;
 bei offener Statistik steht „Statistik offen — keine Tagesprognose“.
@@ -218,3 +257,20 @@ Nur Status/Hinweis, keine Rechtsberatung, keine erfundenen Werte. Die GUI zeigt 
 | Sperrgrund (Preis über Cap) | `Preis liegt über dem amtlichen Höchstpreis — keine Handlungsempfehlung.` |
 
 System-Seite (read-only): `Höchstpreis (KHPV)`, Hinweis `Read-only: Modus/Caps werden per CLI gesetzt (python tankapp.py khpv ...). Kein Schreibpfad im GUI.`
+
+## 10. Freigabe-Stufe und Ereignis-P (seit 0.96.0)
+
+Zwei verschiedene Aussagen, zwei verschiedene Namen — sie standen vorher beide
+als `raw` nebeneinander:
+
+| Aussage | Wo | Text |
+|---|---|---|
+| Wie weit ist die Kalibrierung? | Banner, Labor-Karte | `Freigabe-Stufe: Sammeln` · `Freigabe-Stufe: Vorläufig` · `Freigabe-Stufe: Aktiv` |
+| Woher kommt die gemeldete Ereignis-Wahrscheinlichkeit? | Banner, Karte | `Ereignis-P: roh (Altbestand)` · `Ereignis-P: entkoppelt` · `Ereignis-P: kalibriert (Platt)` |
+
+Die Stufe sagt nichts über die Güte der Zahl aus, der Modus nichts über die
+Stichprobe. Beide stehen getrennt, nie als ein Satz. Der Zähler heißt
+`Stichprobe der Freigabe`; die Stufenbeschreibung darunter bleibt ein Satz
+(z. B. `Sammeln läuft (n=13/30)`). Der Wechsel von `entkoppelt` zu
+`kalibriert (Platt)` setzt die Kohorte zurück (`n = 0`) — die Zahl wird neu
+gemessen, nicht umetikettiert.

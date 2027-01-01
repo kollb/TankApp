@@ -300,8 +300,8 @@ describe("Paket 1–5 M3 UI & Payload-Verträge", () => {
     expect(host.textContent).toContain("-3,2 ct/L");
     expect(host.textContent).toContain("-2,7 ct/L");
     expect(host.textContent).toContain("Punktschätzer, kein EW-KI");
-    // AP4 — Gate-Status & Pipeline: Laufzeit, Resttage, PICP-Einordnung, Voids.
-    expect(host.textContent).toContain("Gate-Status & Pipeline");
+    // Diagnose-Karte: Laufzeit, Resttage, PICP-Einordnung, Voids.
+    expect(host.textContent).toContain("Freigabe-Stufe, Stichprobe & Aktionen");
     expect(host.textContent).toContain("Letzter erfolgreicher Lauf: vor 12 min");
     expect(host.textContent).toContain("16 / 100 Empfehlungen gezählt");
     expect(host.textContent).toContain("~84 Tage");
@@ -353,7 +353,9 @@ describe("Paket 1–5 M3 UI & Payload-Verträge", () => {
     );
     expect(balanceSummary).toContain("71 von 115");
     expect(balanceSummary).toContain("61,7 %");
-    expect(host.textContent).toContain("Offen: Brier-Skill (Intervall enthält 0).");
+    // Der offene Punkt steht **einmal** (Banner); den Grund tragen Kachel und Zeile.
+    expect(host.textContent).toContain("Offen: Brier-Skill");
+    expect(host.textContent).not.toContain("Offen: Brier-Skill (Intervall enthält 0).");
     expect(host.textContent).not.toContain("Mindeststichprobe für verlässliche Empfehlungen erreicht");
   });
 
@@ -667,11 +669,12 @@ describe("Lab-UI-Cleanup — Banner, Kacheln und Abschnitte", () => {
     await renderLab();
 
     const banner = host?.querySelector(".lab-status-banner")?.textContent ?? "";
-    // Freigabestufe ohne Zähler — der Stand steht im Stichproben-Tile.
-    expect(banner).toContain("Aktiv — vorläufig kalibriert");
+    // Freigabe-Stufe ohne Zähler — der Stand steht im Stichproben-Tile.
+    expect(banner).toContain("Freigabe-Stufe: Vorläufig");
     expect(banner).not.toContain("n=45");
-    // Entscheidungs-Modus getrennt von der Stufe, ohne Code-Suffix.
-    expect(banner).toContain("Wahrscheinlichkeit: Ereignis-Treffer (kalibriert)");
+    // Ereignis-P getrennt von der Stufe, ohne Code-Suffix: zwei verschiedene
+    // `raw` stehen nicht mehr unbeschriftet nebeneinander.
+    expect(banner).toContain("Ereignis-P: kalibriert (Platt)");
     expect(banner).not.toContain("platt_logistic");
     expect(banner).toContain("Offen:");
     // Die Alt-Schreibweise ist komplett verschwunden — auch im Technik-Bereich.
@@ -680,8 +683,14 @@ describe("Lab-UI-Cleanup — Banner, Kacheln und Abschnitte", () => {
     // Dev-Kürzel dürfen nur im eingeklappten Technik-Bereich stehen.
     const technical = host?.querySelector("details.lab-technical-details");
     expect(technical?.open).toBe(false);
-    expect(technical?.textContent).toContain("TANKAPP_DECISION_HOUR");
-    expect(host?.querySelector(".lab-status-banner")?.textContent).not.toContain("TANKAPP_DECISION_HOUR");
+    // Entwickler-Jargon ist durch Klartext ersetzt — der Bezeichner selbst
+    // steht nirgends mehr im DOM.
+    expect(technical?.textContent).toContain("Entscheidungsstunde");
+    expect(host?.textContent).not.toContain("TANKAPP_DECISION_HOUR");
+    expect(host?.textContent).not.toContain("delta_hat");
+    // Betriebsdetails (Laufzeiten, Rechner-Einrichtung) liegen im Technik-Bereich.
+    expect(technical?.textContent).toContain("Letzte Abrechnung");
+    expect(technical?.textContent).toContain("Rechner einrichten");
   });
 
   it("fasst die Kacheln auf drei zusammen und entdoppelt den Zählerstand", async () => {
@@ -704,25 +713,46 @@ describe("Lab-UI-Cleanup — Banner, Kacheln und Abschnitte", () => {
     expect(host?.querySelector("details.lab-technical-details")?.textContent).toContain("Mittlerer Preisfehler (MAE)");
   });
 
-  it("klappt Verlauf und Technik zu und öffnet beide per Deep-Link", async () => {
+  it("zeigt den Verlauf als eigenen Abschnitt und klappt nur die Technik zu", async () => {
     mockRichLabStats();
     window.location.hash = "#lab-modelhistory";
     await renderLab();
 
-    const secondary = host?.querySelector("details.lab-secondary-details");
-    expect(secondary?.textContent).toContain("Prognose-Tagebuch");
-    expect(secondary?.textContent).toContain("Alt gegen Neu gegen Ist");
-    expect(secondary?.open).toBe(true);
+    // Verlauf & Modellvergleich: eigener Abschnitt, nicht der Technik-Bereich.
+    const history = host?.querySelector("#lab-secondary");
+    expect(history?.textContent).toContain("Prognose-Tagebuch");
+    expect(history?.textContent).toContain("Alt gegen Neu gegen Ist");
+    expect(host?.querySelector("details.lab-secondary-details")).toBeNull();
+    // Genau ein eingeklappter Block: die technischen Details.
+    expect(host?.querySelectorAll("details.lab-technical-details")).toHaveLength(1);
     expect(host?.querySelector("details.lab-technical-details")?.open).toBe(false);
 
-    // Zwei Deep-Links aus der Übersicht bleiben unberührt: Charts direkt sichtbar.
+    // Deep-Link auf ein Chart lässt die Technik geschlossen.
     window.location.hash = "";
     host?.remove();
     root?.unmount();
     window.location.hash = "#lab-calibration";
     await renderLab();
     expect(host?.querySelector("#lab-calibration")).not.toBeNull();
-    expect(host?.querySelector("details.lab-secondary-details")?.open).toBe(false);
+    expect(host?.querySelector("details.lab-technical-details")?.open).toBe(false);
     window.location.hash = "";
+  });
+
+  it("zieht die Freigabe-Checkliste über die Charts", async () => {
+    mockRichLabStats();
+    await renderLab();
+
+    const checklist = host?.querySelector("#lab-release-checklist");
+    const charts = host?.querySelector(".feature-grid");
+    expect(checklist).not.toBeNull();
+    expect(charts).not.toBeNull();
+    // Reihenfolge: Banner → Kacheln → Nachweise → Charts.
+    expect(
+      checklist!.compareDocumentPosition(charts!) & Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy();
+    // Genau ein „Offen:" auf der Seite — im Banner, nicht zusätzlich in der Karte.
+    const openLines = (host?.textContent ?? "").split("Offen:").length - 1;
+    expect(openLines).toBe(1);
+    expect(host?.querySelector(".lab-status-banner")?.textContent).toContain("Offen:");
   });
 });

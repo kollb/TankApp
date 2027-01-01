@@ -57,7 +57,6 @@
 .release-checklist td strong { display:block; font-weight:600; color:var(--text-primary); }
 .release-checklist td small { display:block; margin-top:2px; line-height:1.4; }
 .release-checklist td:last-child { white-space:nowrap; }
-.release-open-summary { margin: 10px 0 0; font-weight: 650; color: var(--text-secondary); }
 
 .kv-list { margin:0; }
 .kv-list div { display:flex; justify-content:space-between; align-items:center; gap:12px; padding:10px 0; border-bottom:1px solid var(--surface-1-border); }
@@ -152,29 +151,27 @@
   .lab-diagnosis-row { grid-template-columns:minmax(0,1fr); }
 }
 
-/* Sekundäre Abschnitte: Verlauf (Tagebuch + Historie) und Technik (Protokoll,
- * Laufzeiten, Modellvertrag) sind eingeklappt; Code-Kürzel stehen bewusst
- * nur hier. */
-.lab-secondary-details,
+/* Technik-Bereich (einziger eingeklappter Block): Protokoll, Laufzeiten und
+ * Modellvertrag. Code-Kürzel stehen bewusst nur hier. */
 .lab-technical-details {
   border:1px solid var(--surface-1-border); border-radius:var(--radius-card);
   background:var(--surface-1); padding:12px 16px;
   display:grid; gap:16px; min-width:0;
 }
-.lab-secondary-details > summary,
 .lab-technical-details > summary {
   cursor:pointer; font-weight:650; font-size:13px; color:var(--text-primary);
   line-height:1.45;
 }
-.lab-secondary-details > summary:hover,
 .lab-technical-details > summary:hover { color:var(--text-secondary); }
+/* Verlauf & Modellvergleich: ruhiger Abschnitt (kein Technik-Bereich), damit
+ * Tagebuch und Historie nicht als Anhang der Freigabe gelesen werden. */
+.lab-history-section { display:grid; gap:16px; min-width:0; }
+.lab-section-heading {
+  margin:0; font-size:13px; font-weight:650; letter-spacing:.02em;
+  text-transform:uppercase; color:var(--text-muted);
+}
 .lab-pipeline-kv { min-width:0; }
 .lab-pipeline-kv h3 { margin:0 0 8px; }
-.lab-tech-code {
-  font-family:var(--font-mono, ui-monospace, monospace);
-  font-size:10px; color:var(--text-muted);
-  background:var(--surface-2); border-radius:4px; padding:0 4px;
-}
 .lab-void-list { margin:0; padding-left:16px; display:grid; align-content:start; gap:4px; }
 .lab-void-empty { margin:0; }
 .lab-void-list code {

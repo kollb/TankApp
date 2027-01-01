@@ -287,8 +287,26 @@ def _all_records(ledger: dict[str, Any]) -> list[dict[str, Any]]:
     return records
 
 
+def _row_identity(context: dict[str, Any]) -> str:
+    """Basis-Kohorte einer Ledger-Zeile — dieselbe Funktion wie im Serving-Pfad.
+
+    Bewusst ``calibration_identity`` aus ``app.decision_probability`` statt
+    einer zweiten Formatierung: Ein Filter, der anders misst als das Artefakt
+    etikettiert wird, wäre eine neue Fehlerquelle.
+    """
+    from .decision_probability import calibration_identity
+
+    return calibration_identity(
+        fuel=context.get("fuel"),
+        base_model_contract=context.get("model_contract"),
+        calibration_mode=context.get("calibration_mode"),
+        decision_contract=context.get("decision_contract"),
+        regime_ref=context.get("regime_ref"),
+    )
+
+
 def decision_calibration_rows(
-    settings: Any, *, fuel: str | None = None
+    settings: Any, *, fuel: str | None = None, identity: str | None = None
 ) -> list[dict[str, Any]]:
     """Trainingszeilen der entkoppelten Platt-Kalibrierung (0.95.0).
 
@@ -302,13 +320,22 @@ def decision_calibration_rows(
     nicht rekonstruierbar und werden ausgelassen — sie werden nie still
     auf eine andere P-Definition umgedeutet.
 
+    ``identity`` filtert strikt auf **eine** Basis-Kohorte
+    (``app.decision_probability.calibration_identity``: Kraftstoff,
+    Basis-Modellvertrag, Kalibrierungsmodus, Entscheidungsvertrag,
+    Regime-Bezug). Ohne den Filter trüge ein Fit Zeilen aus zwei Regimen oder
+    zwei Kalibrierungsmodi zusammen — die Kurve wäre dann für keine der
+    beiden Kohorten belegt. ``None`` heißt „kein Filter" (nur Diagnose).
+
     Rückgabe: Dicts mit ``p`` (Entscheidungspfad-P ∈ [0,1]), ``y``
     (Settlement-Credit, 0,5 = Gleichstand), ``day``/``hour`` (Emit-
     zeitpunkt), ``decision_saving_ct`` (Fenster-Ersparnis in ct/L,
-    vorzeichenbehalten) und ``action``. Der Zeitvorlauf („nur frühere
-    Tage") wird nicht hier, sondern im Fit gefiltert
-    (``app/decision_probability.build_decision_calibration``) — dieselbe
-    Wahrheit für Lauf-Kalibrierung und OOF-Prüfung.
+    vorzeichenbehalten — **ausschließlich** die im Snapshot vor der
+    Entscheidung prognostizierte Ersparnis, nie die realisierte
+    Settlement-Ersparnis: das wäre Ziel-Leck im Fit) und ``action``. Der
+    Zeitvorlauf („nur frühere Tage") wird nicht hier, sondern im Fit
+    gefiltert (``app/decision_probability.build_decision_calibration``) —
+    dieselbe Wahrheit für Lauf-Kalibrierung und OOF-Prüfung.
     """
     ledger, _errors = _ledger_readonly(settings)
     wanted = str(fuel or "").strip().lower() or None
@@ -336,13 +363,21 @@ def decision_calibration_rows(
         decoupled = _number(snapshot.get("decision_probability_decoupled"))
         if decoupled is None or not 0.0 <= decoupled <= 1.0:
             return
+        if identity is not None and _row_identity(context) != identity:
+            return
         rows.append(
             {
                 "p": decoupled,
                 "y": record["y"],
                 "day": record.get("day"),
                 "hour": record.get("hour"),
-                "decision_saving_ct": record.get("saving_ct"),
+                # Ziel-Leck-Fix (0.96.0): Nur die **vor** der Entscheidung
+                # prognostizierte Fenster-Ersparnis (``decision_saving_ct``)
+                # darf Fit-Eingabe sein. Fehlt sie (Altbestand), bleibt das
+                # Feld ``None`` — ein Fallback auf die realisierte
+                # Settlement-Ersparnis (``record["saving_ct"]``) wäre das
+                # Ergebnis, das der Fit erst vorhersagen soll.
+                "decision_saving_ct": _number(snapshot.get("decision_saving_ct")),
                 "action": record.get("action"),
             }
         )
@@ -459,115 +494,86 @@ def _slope(predictions: list[float], outcomes: list[float]) -> float | None:
     )
 
 
-def _logit(value: float) -> float:
-    clipped = min(1.0 - 1e-6, max(1e-6, value))
-    return math.log(clipped / (1.0 - clipped))
-
-
-def _sigmoid(value: float) -> float:
-    if value >= 35:
-        return 1.0
-    if value <= -35:
-        return 0.0
-    return 1.0 / (1.0 + math.exp(-value))
-
-
 def _fit_platt(train: list[dict[str, Any]]) -> tuple[float, float] | None:
-    """Small deterministic L2-regularised logistic fit over logit(raw p).
+    """Labor-Sicht auf **denselben** Platt-Fit wie der Live-Pfad.
 
-    Newton mit Schrittweiten-Kontrolle (Trust Region + Backtracking):
-    Ein ungedämpfter Schritt springt bei extremen ``logit(p)`` (entkoppelte
-    P nahe 0/1) in die Sättigung der Sigmoid — danach kollabiert die
-    Hessische auf die reine Penalty-Matrix und der Fit springt ewig zwischen
-    den Clamp-Ecken (NAS-Befund 30.12.2026: OOF-Brier 0.3219 statt ~0.13).
-    Deshalb ist die Schrittweite auf 5 Logit-Einheiten begrenzt und nur ein
-    Schritt, der die penalized Log-Likelihood verbessert, wird akzeptiert
-    (sonst Halbierung) — die Likelihood steigt monoton, Oszillation ist
-    ausgeschlossen. Die Penalty (1.0, wie im Live-Platt in
-    ``app/decision_probability``) sitzt nur auf der Koeffizienten-Krümmung.
+    Es gibt genau eine Fit-Funktion (``app.decision_probability.
+    assess_platt_fit``); das Labor ruft sie mit den OOF-Schwellen
+    (:data:`app.decision_probability.OOF_MIN_TRAIN_DAYS` usw.) auf, weil hier
+    jeder einzelne Tag ein Prüfblock ist. Gemessen wird das Zwei-Parameter-
+    Platt (``intercept`` + ``logit_p``) — kein reicheres Modell, das im OOF
+    anders aussähe als live.
+
+    Der übergebene ``p`` muss die **entkoppelte** Wahrscheinlichkeit sein
+    (:func:`_platt_domain`), nicht die publizierte: nur so fittet das Labor
+    dieselbe Größe, die live in ``assess_platt_fit``/``apply_platt`` geht.
     """
-    if len(train) < 2 or len({row["y"] for row in train}) < 2:
+    from .decision_probability import (
+        OOF_MIN_CLASS_ROWS,
+        OOF_MIN_TRAIN_DAYS,
+        OOF_MIN_TRAIN_ROWS,
+        assess_platt_fit,
+    )
+
+    fit, _reason = assess_platt_fit(
+        train,
+        min_days=OOF_MIN_TRAIN_DAYS,
+        min_rows=OOF_MIN_TRAIN_ROWS,
+        min_class_rows=OOF_MIN_CLASS_ROWS,
+    )
+    if fit is None:
         return None
-    intercept, coefficient, penalty = 0.0, 1.0, 1.0
-    values = [(_logit(row["p"]), row["y"]) for row in train]
+    coefficients = fit["coefficients"]
+    return float(coefficients["intercept"]), float(coefficients["logit_p"])
 
-    def _penalized_log_likelihood(a: float, b: float) -> float:
-        total = 0.0
-        for x, y in values:
-            probability = min(1.0 - 1e-12, max(1e-12, _sigmoid(a + b * x)))
-            total += y * math.log(probability) + (1.0 - y) * math.log(1.0 - probability)
-        return total - 0.5 * penalty * b * b
 
-    current_ll = _penalized_log_likelihood(intercept, coefficient)
-    for _ in range(100):
-        probabilities = [_sigmoid(intercept + coefficient * x) for x, _ in values]
-        grad_0 = sum(
-            y - probability for probability, (_, y) in zip(probabilities, values)
-        )
-        grad_1 = (
-            sum(
-                (y - probability) * x
-                for probability, (x, y) in zip(probabilities, values)
-            )
-            - penalty * coefficient
-        )
-        h00 = sum(probability * (1.0 - probability) for probability in probabilities)
-        h01 = sum(
-            probability * (1.0 - probability) * x
-            for probability, (x, _) in zip(probabilities, values)
-        )
-        h11 = (
-            sum(
-                probability * (1.0 - probability) * x * x
-                for probability, (x, _) in zip(probabilities, values)
-            )
-            + penalty
-        )
-        determinant = h00 * h11 - h01 * h01
-        if determinant <= 1e-12:
+def _platt_domain(rows: list[dict[str, Any]]) -> list[dict[str, Any]] | None:
+    """Die Eingangsgröße des Live-Platt: die **entkoppelte** P.
+
+    Live fittet und wendet ``assess_platt_fit``/``apply_platt`` auf
+    ``decision_probability_decoupled`` an. Die publizierte ``p``
+    (``p_correct``) ist je nach Modus schon temperaturgedämpft oder bereits
+    kalibriert — ein Fit darauf würde ein anderes Modell messen als das, das
+    live läuft (Doppelkalibrierung bzw. Dämpfung im Kalibrator).
+
+    Zeilen ohne entkoppelte P (vor 0.95.0, Modus ``raw``) gehören nicht in
+    diese Domäne. Gibt es eine solche Zeile, ist die Domäne nicht bestimmbar:
+    ``None`` statt eines stillen Rückfalls auf die publizierte P.
+    """
+    domain: list[dict[str, Any]] = []
+    for row in rows:
+        value = _number(row.get("decision_probability_decoupled"))
+        # Grenzen **inklusiv** wie im Live-Fit (``_probability``/``_usable_rows``):
+        # Ein gerundeter Randwert 0,0 oder 1,0 ist eine gültige Zeile; ``_logit``
+        # klemmt ihn. Strenge Grenzen hier würden die Labor-Spalte für eine
+        # ganze Kohorte stillschweigend leeren, die live weiter fittet.
+        if value is None or not 0.0 <= value <= 1.0:
             return None
-        delta_0 = (grad_0 * h11 - grad_1 * h01) / determinant
-        delta_1 = (h00 * grad_1 - h01 * grad_0) / determinant
-        # Trust Region: nie mehr als 5 Logit-Einheiten je Schritt — ein
-        # größerer Sprung landet in der Sigmoid-Sättigung, aus der der
-        # ungedämpfte Newton nicht zurückfindet.
-        step = max(abs(delta_0), abs(delta_1))
-        if step > 5.0:
-            delta_0 *= 5.0 / step
-            delta_1 *= 5.0 / step
-        # Backtracking: nur Schritte akzeptieren, die die penalized
-        # Log-Likelihood verbessern — sonst halbieren. Monotone Aszension
-        # statt Oszillation zwischen den Clamp-Ecken.
-        accepted = False
-        for _halving in range(25):
-            candidate_a = max(-20.0, min(20.0, intercept + delta_0))
-            candidate_b = max(-20.0, min(20.0, coefficient + delta_1))
-            candidate_ll = _penalized_log_likelihood(candidate_a, candidate_b)
-            if candidate_ll >= current_ll:
-                intercept, coefficient, current_ll = (
-                    candidate_a,
-                    candidate_b,
-                    candidate_ll,
-                )
-                accepted = True
-                break
-            delta_0 *= 0.5
-            delta_1 *= 0.5
-        if not accepted:
-            break
-        if max(abs(delta_0), abs(delta_1)) < 1e-7:
-            break
-    return intercept, coefficient
+        domain.append({**row, "p": value})
+    return domain
 
 
 def _platt_predictions(
     train: list[dict[str, Any]], test: list[dict[str, Any]]
 ) -> list[float] | None:
-    fit = _fit_platt(train)
+    from .decision_probability import apply_platt
+
+    train_domain = _platt_domain(train)
+    test_domain = _platt_domain(test)
+    if train_domain is None or test_domain is None:
+        return None
+    fit = _fit_platt(train_domain)
     if fit is None:
         return None
     intercept, coefficient = fit
-    return [_sigmoid(intercept + coefficient * _logit(row["p"])) for row in test]
+    artifact = {"coefficients": {"intercept": intercept, "logit_p": coefficient}}
+    predictions: list[float] = []
+    for row in test_domain:
+        value = apply_platt(artifact, row.get("p"))
+        if value is None:
+            return None
+        predictions.append(value)
+    return predictions
 
 
 def _isotonic_predictions(
@@ -701,6 +707,13 @@ def _oof(records: list[dict[str, Any]]) -> dict[str, Any]:
     OOF.  Here each later calendar day is a held-out block.  Its Platt,
     isotonic, base and climatology values see only rows from preceding days;
     several same-day rows are never allowed to teach one another.
+
+    Domänen: ``raw``/``isotonic`` bewerten die **publizierte** P, während
+    ``platt_logistic`` auf der **entkoppelten** P fittet und vorhersagt —
+    also auf genau der Größe, die live in den Kalibrator geht
+    (:func:`_platt_domain`). Beide Spalten beantworten damit eine eigene,
+    klar benannte Frage; ``raw`` bleibt die Vergleichsbasis „was wir
+    tatsächlich publiziert haben“.
     """
     usable = sorted(
         (
@@ -717,6 +730,8 @@ def _oof(records: list[dict[str, Any]]) -> dict[str, Any]:
         "min_train_days": 2,
         "bootstrap": "day_block_percentile_95",
         "bootstrap_samples": BOOTSTRAP_SAMPLES,
+        "raw_input": "p_correct",
+        "platt_input": "decision_probability_decoupled",
     }
     if len(unique_days) < 3:
         return {
@@ -1011,6 +1026,12 @@ def _markdown(report: dict[str, Any]) -> str:
                         for row in oof["methods"]
                     ],
                 ),
+                "",
+                "`raw` und `isotonic` bewerten die publizierte P, "
+                "`platt_logistic` dieselbe entkoppelte P, die live in den "
+                "Kalibrator geht. Zeilen ohne entkoppelte P (vor 0.95.0) "
+                "lassen die Platt-Spalte leer statt auf die publizierte P "
+                "zurückzufallen.",
                 "",
                 f"**Urteil:** `{oof['verdict']}`",
             ]

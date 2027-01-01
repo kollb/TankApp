@@ -16,6 +16,7 @@ Grundsätze:
 from __future__ import annotations
 
 import datetime as dt
+import logging
 import math
 import statistics
 from typing import Any, Callable
@@ -76,7 +77,6 @@ from .pside import (
 from .decision_probability import (
     MODE_RAW,
     decision_artifact_for,
-    forecast_decision_mode,
     resolve_decision_probability,
 )
 from .route import (
@@ -91,6 +91,10 @@ from .thresholds import DEFAULT_THRESHOLDS
 from engine.timeblocks import REACHABLE_QUANTILES, block_key_utc
 
 FUELS = {"e10", "e5", "diesel"}
+
+# Eine Entscheidung darf nie still scheitern: Was fail-closed abgewiesen wird,
+# steht im Log des Dienstes (nicht im Nutzertext — der bleibt knapp).
+logger = logging.getLogger("tankapp.decide")
 
 # A2 (F3 „Tank bei ¼ — kann ich warten?“): Reserve als Literzahl, nicht als
 # feste km-Zahl — dieselbe Restmenge ist beim Benziner (6 l/100 km) deutlich
@@ -766,6 +770,31 @@ def _block_for_window(draws: dict[str, Any], window_start: str) -> int | None:
         if _parse_ts(block.get("start")) == target:
             return index
     return None
+
+
+def _event_p_draws(
+    *,
+    requested_mode: str,
+    rec_decision_view: dict[str, Any] | None,
+    rec_draw_view: dict[str, Any] | None,
+) -> tuple[dict[str, Any] | None, str]:
+    """Die **eine** Verteilung der Event-P: ``(draws, domäne)``.
+
+    Domäne ist ``decoupled`` (Fensterminima des Entscheidungspfads) oder
+    ``raw`` (Vollpfad-Minima). Tabelle, Hysterese, Schattenmessung und die
+    Veröffentlichung lesen **dieselbe** Wahl aus dieser Funktion — der
+    einzige verbleibende Unterschied ist die dokumentierte Temperatur-/Platt-
+    Abbildung der publizierten Zahl (``resolve_decision_probability``).
+
+    Ehrlicher Rückfall statt stiller Umdeutung: Fehlt der Entscheidungspfad
+    (``rec_decision_view is None``) oder gilt der historische Modus ``raw``,
+    zählt die Tabelle den Vollpfad — genau die Verteilung, die in diesem Fall
+    auch publiziert wird (``decoupled_unavailable`` → ``raw``). Es gibt keinen
+    Pfad, auf dem Handlung und gemeldete Zahl aus zwei Verteilungen stammen.
+    """
+    if requested_mode != MODE_RAW and rec_decision_view is not None:
+        return rec_decision_view, "decoupled"
+    return rec_draw_view, MODE_RAW
 
 
 def _p_besser_value(
@@ -1891,6 +1920,18 @@ def _table_action(
             f"Eher warten: Fenster spart voraussichtlich {saving_clause}.",
             None,
         )
+    # Reihenfolge (0.96.0): Zuerst die **rechnerische** Aussage, dann die
+    # Unsicherheit. Bringt Warten ohnehin weniger als ``now_eur`` (z. B. 0,10 €),
+    # ist die Handlung klar — „jetzt tanken“ (medium). Vorher führte das
+    # P-Gate zu „Warte-Empfehlung zu unsicher“ (low) und damit zu einem
+    # Urteil über die Prognose, wo die Zahl selbst schon entschieden hatte.
+    if expected_saving_eur < th["now_eur"]:
+        return (
+            "refuel_now",
+            "medium",
+            f"Warten brächte < {_eur(th['now_eur'])} € Ersparnis — jetzt tanken.",
+            None,
+        )
     if p_besser is not None and p_besser < th["now_p"]:
         # Befund B2 (23.09.2026): die genannte Schwelle muss die aktive sein
         # (M7-Regulatur kann sie vom Startwert 0,50 abrücken) — sonst
@@ -1900,13 +1941,6 @@ def _table_action(
             "refuel_now",
             "low",
             f"Warte-Empfehlung zu unsicher (P < {now_p_pct} %) — jetzt tanken.",
-            None,
-        )
-    if expected_saving_eur < th["now_eur"]:
-        return (
-            "refuel_now",
-            "medium",
-            f"Warten brächte < {_eur(th['now_eur'])} € Ersparnis — jetzt tanken.",
             None,
         )
     # Fallback (€-Gates ohne belastbares P): Ersparnis ≥ Schwelle → warten.
@@ -2432,7 +2466,11 @@ def _evaluate_decide(
 
                 min_draws = _khpv_clip_minima(min_draws, _khpv_cap_floor)
             except Exception:
-                pass
+                logger.warning(
+                    "KHPV-Clipping der Empfehlungs-Minima fehlgeschlagen — "
+                    "Ersparnis läuft ungeclippt weiter.",
+                    exc_info=True,
+                )
         expected_min_price_later = expected_window_min_price(min_draws, min_draw_idx)
         saving_from_draws = (
             expected_saving(min_draws, min_draw_idx, anchor, liters)
@@ -2582,7 +2620,13 @@ def _evaluate_decide(
 
                 rec_minima = _khpv_clip_minima(rec_minima, _khpv_rw["khpv_cap_floor"])
         except Exception:
-            pass
+            # Vollpfad-Cap: Verhalten bleibt (Preisbänder/Savings unverändert),
+            # aber nicht mehr still — ein ausgefallenes Clipping gehört ins Log.
+            logger.warning(
+                "KHPV-Clipping der Vollpfad-Minima fehlgeschlagen — "
+                "Ersparnis/Bänder laufen ungeclippt weiter.",
+                exc_info=True,
+            )
     rec_draw_view = (
         {**rec_draws, "minima": rec_minima}
         if rec_draws and rec_minima is not None
@@ -2617,6 +2661,12 @@ def _evaluate_decide(
         else (None, None)
     )
     if windows_today and rec_decision_minima is not None:
+        # Fail-closed (0.96.0): Scheitert die Cap-Anwendung auf dem
+        # Entscheidungspfad, gibt es **keine** Entscheidungspfad-Minima —
+        # statt ungeclippte Pfade als cap-konform weiterzureichen (die P wäre
+        # dann über dem amtlichen Höchstpreis gerechnet, ohne dass es jemand
+        # sieht). Der Rückfall ist der dokumentierte Weg: Ohne entkoppelte P
+        # publiziert und zählt der Vollpfad (``decoupled_unavailable``).
         try:
             _khpv_dp = _khpv_window_args(khpv_config, fuel, windows_today[0], clock_now)
             if _khpv_dp.get("khpv_suppress_draws"):
@@ -2628,37 +2678,52 @@ def _evaluate_decide(
                     rec_decision_minima, _khpv_dp["khpv_cap_floor"]
                 )
         except Exception:
-            pass
+            logger.warning(
+                "KHPV-Clipping des Entscheidungspfads fehlgeschlagen — "
+                "keine entkoppelten Minima (fail-closed, Rückfall auf den "
+                "Vollpfad).",
+                exc_info=True,
+            )
+            rec_decision_minima = None
     rec_decision_view = (
         {**rec_decision_draws, "minima": rec_decision_minima}
         if rec_decision_draws and rec_decision_minima is not None
         else None
     )
-    # 0.95.2 — Entkopplungs-Bugfix: Die Aktions-P der Tabelle und der
-    # Hysterese zählt jetzt dieselbe Verteilung wie die publizierte Event-P
-    # (``p_besser``/``p_correct``). Vorher steuerte hier der Vollpfad
-    # (``rec_draw_view``, inkl. ``level_offsets``/``block_residuals``,
-    # Jensen-Bias) die Aktionswahl, während die Anzeige die entkoppelte P
-    # des Entscheidungspfads zeigte — Handlung und gemeldete Zahl stammten
-    # aus zwei verschiedenen Verteilungen. Die Regel folgt exakt dem
-    # Modusvertrag von ``resolve_decision_probability``: Im Modus
-    # ``decoupled``/``platt_logistic`` mit verfügbarem Entscheidungspfad
-    # zählen Tabelle, Hysterese und gemeldete P dessen Minima (die gemeldete
-    # P ist deren Temperatur-/Platt-Abbildung); bei ``raw`` oder fehlendem
-    # Entscheidungspfad fällt die Publikation auf ``raw`` zurück
-    # (``decoupled_unavailable``) — dann zählt auch die Tabelle den Vollpfad,
-    # damit beide Seiten erneut aus **einer** Verteilung stammen. Gemischt
-    # wird nie. Preisbänder, Fenster-Saving und Worst-Case-Risiko
-    # (``policy_worst``) bleiben unverändert aus dem Vollpfad (0.95.0-
-    # Vertrag: volle Preisunsicherheit, PICP-/Saving-Verträge).
-    p_better_own = _p_besser_value(
-        rec_decision_view
-        if forecast_decision_mode(forecast_data) != MODE_RAW
-        and rec_decision_view is not None
-        else rec_draw_view,
-        rec_block_key,
-        anchor,
+    # 0.95.0 — Entkoppelte Entscheidungswahrscheinlichkeit (Jensen-Befund):
+    # Die Event-P kommt aus dem Entscheidungspfad (Punktpfad + Drift, ohne
+    # ``level_offsets``/``block_residuals``), nicht aus den Vollpfad-Minima.
+    # Die Preisbänder und das Fenster-Saving bleiben **unverändert** aus dem
+    # Vollpfad (reale Preisunsicherheit, PICP-Verträge, Saving-Vertrag).
+    # Historische Snapshots (``raw``) bleiben unverändert gültig — keine
+    # Umdeutung, die Kohorten trennen sich über ``decision_probability_mode``.
+    #
+    # Der angeforderte Modus steht **vor** der Tabellenrechnung fest: Tabelle,
+    # Hysterese, Schattenmessung und die veröffentlichte P wählen ihre
+    # Verteilung über dieselbe Funktion (``_event_p_draws``). Vor 0.95.2
+    # steuerte hier der Vollpfad die Aktionswahl, während die Anzeige die
+    # entkoppelte P zeigte — Handlung und gemeldete Zahl stammten aus zwei
+    # Verteilungen. Preisbänder, Fenster-Saving und Worst-Case-Risiko
+    # (``policy_worst``) bleiben weiter aus dem Vollpfad (0.95.0-Vertrag:
+    # volle Preisunsicherheit, PICP-/Saving-Verträge).
+    decision_artifact, decision_mode_requested = decision_artifact_for(
+        forecast_data,
+        fuel,
+        # Lokaler Kalendertag des Emit-Zeitpunkts — dieselbe Tagesgrenze wie
+        # beim Fit. Im Replay ist das der Fold-Tag: Eine später gefittete
+        # Kurve darf nie in die Vergangenheit zurückwirken (kein Datenleck).
+        decision_day=(
+            clock_now.astimezone(BERLIN_TZ).date().isoformat()
+            if clock_now is not None
+            else None
+        ),
     )
+    event_p_draws, event_p_domain = _event_p_draws(
+        requested_mode=decision_mode_requested,
+        rec_decision_view=rec_decision_view,
+        rec_draw_view=rec_draw_view,
+    )
+    p_better_own = _p_besser_value(event_p_draws, rec_block_key, anchor)
     no_window_reason = (
         "Kein Fenster mehr vor deinem spätesten Tankzeitpunkt "
         f"({latest_by.astimezone(BERLIN_TZ).strftime('%d.%m. %H:%M')} Uhr) — "
@@ -2795,29 +2860,14 @@ def _evaluate_decide(
     else:
         p_decision = None
 
-    # 0.95.0 — Entkoppelte Entscheidungswahrscheinlichkeit (Jensen-Befund):
-    # Die Event-P kommt aus dem Entscheidungspfad (Punktpfad + Drift, ohne
-    # ``level_offsets``/``block_residuals``), nicht aus den Vollpfad-Minima.
-    # Die Preisbänder und das Fenster-Saving bleiben **unverändert** aus dem
-    # Vollpfad (reale Preisunsicherheit, PICP-Verträge, Saving-Vertrag).
-    # Historische Snapshots (``raw``) bleiben unverändert gültig — keine
-    # Umdeutung, die Kohorten trennen sich über ``decision_probability_mode``.
-    decision_artifact, decision_mode_requested = decision_artifact_for(
-        forecast_data,
-        fuel,
-        # Lokaler Kalendertag des Emit-Zeitpunkts — dieselbe Tagesgrenze wie
-        # beim Fit. Im Replay ist das der Fold-Tag: Eine später gefittete
-        # Kurve darf nie in die Vergangenheit zurückwirken (kein Datenleck).
-        decision_day=(
-            clock_now.astimezone(BERLIN_TZ).date().isoformat()
-            if clock_now is not None
-            else None
-        ),
-    )
+    # Dieselbe Verteilungswahl wie Tabelle/Hysterese (``_event_p_draws``):
+    # Die entkoppelte P existiert genau dann, wenn der Entscheidungspfad die
+    # Quelle der Event-P ist — sonst bleibt sie ``None`` und
+    # ``resolve_decision_probability`` fällt ehrlich auf ``raw`` zurück.
     p_decision_decoupled = (
         _p_besser_value(rec_decision_view, rec_block_key, anchor, action=action_base)
         if action_base in ("wait", "refuel_now")
-        and windows_today
+        and event_p_domain == "decoupled"
         and rec_decision_view is not None
         else None
     )
@@ -2829,8 +2879,6 @@ def _evaluate_decide(
         p_raw=p_decision,
         p_decoupled=p_decision_decoupled,
         artifact=decision_artifact,
-        saving_ct=saving_ct_for_calibration,
-        hour=hour,
     )
 
     # A21-B1.4: Freigabekette (Issue 201) — ein bestandenes, historisches
@@ -3035,7 +3083,10 @@ def _evaluate_decide(
         "decline_code": reason_code if action_base == "no_advice" else None,
         # Grauzone (40–60 %): kein Rat an den Nutzer, aber die Zahl war eine
         # Aussage. Sie wird im Schatten gegen den echten Preis geprüft
-        # (``decision_event.shadow_view``).
+        # (``decision_event.shadow_view``). ``p_better_own`` stammt aus
+        # derselben Verteilung wie Tabelle, Hysterese und die gemeldete P
+        # (``_event_p_draws``) — der Schatten misst damit das Modell, das
+        # wirklich entschieden hat, nicht eine zweite Verteilung.
         "shadow_p_wait": p_better_own
         if action_base == "no_advice" and reason_code == "gray_zone"
         else None,

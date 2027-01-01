@@ -4,6 +4,143 @@ Alle nennenswerten Änderungen ab jetzt. Format lose an
 [Keep a Changelog](https://keepachangelog.com/de/1.1.0/) angelehnt;
 Version folgt [Semantic Versioning](https://semver.org/lang/de/).
 
+## [0.96.0] – 2027-01-01
+
+**Stufe 1 (ML-/Code-Integrität): Ziel-Leck, Kohortenreinheit, Parität, fail-closed
+— und Stufe 2 (Klarheit): gesperrte Freigabe in drei Antworten, Labor in sechs
+Abschnitten**
+
+- **Ziel-Leck im Platt-Fit geschlossen.** `cohort_diagnose.decision_calibration_rows`
+  und `decision_probability._usable_rows`/`oof_predictions` lasen das Fit-Feature
+  `decision_saving_ct` mit Rückfall auf die **realisierte** Settlement-Ersparnis
+  (`row.get("decision_saving_ct", row.get("saving_ct"))`). Damit stand die
+  Zielgröße im Training. Jetzt gilt ausschließlich
+  `snapshot.get("decision_saving_ct")`; fehlt der Wert (Altbestand), bleibt er
+  `None`. `_saving_ct()` für die ausgewiesene Siedlungs-Ersparnis bleibt
+  unverändert — dort ist die realisierte Zahl die richtige. Regressionstest:
+  Snapshot `decision_saving_ct = 1.5` bei Settlement `saving_ct = 99.0` liefert
+  1.5 und niemals 99.0.
+- **Fit ist kohortenrein.** `decision_calibration_rows(..., identity=…)` filtert
+  über `decision_probability.calibration_identity` (Kraftstoff,
+  Basis-Modellvertrag, Kalibrierungsmodus, Entscheidungsvertrag, Regime-Bezug);
+  `app/refresh.py` übergibt die Ziel-Identität und validiert das Artefakt mit
+  derselben Identität plus Zeitvorlauf. Vorher konnte ein Fit zwei Regime oder
+  zwei Kalibrierungsmodi mischen — belegt war die Kurve dann für keine der
+  beiden Kohorten. Regressionstest: gleicher Kraftstoff, abweichendes
+  `regime_ref`/`calibration_mode` landet nicht im Fit.
+- **Fit-Domäne = Serving-Domäne.** Es gibt genau eine Fit- (`assess_platt_fit`)
+  und eine Predict-Funktion (`apply_platt`). Das veröffentlichte Modell ist das
+  **Zwei-Parameter-Platt** (`intercept` + `logit_p`); Ersparnis- und
+  Tageszeit-Terme entfallen, weil sie im OOF nicht dasselbe Objekt wie im
+  Serving-Pfad waren. Das Labor-OOF ruft dieselbe Funktion mit eigenen
+  Schwellen (`OOF_MIN_*`) auf — und seit dem Nachtrag unten mit derselben
+  Eingangsgröße. Artefakt `schema_version` 2 mit
+  `feature_set = "intercept+logit_p"`; **Artefakte der 6-Feature-Domäne
+  (Schema 1) werden nicht umgedeutet**, sondern abgelehnt — der Modus fällt
+  ehrlich auf `decoupled` zurück (`calibration_unavailable`).
+- **Nachtrag zur Parität: gleiche Formel hieß noch nicht gleiche Eingangsgröße.**
+  Das Labor-OOF fittete `platt_logistic` auf der **publizierten** P
+  (`p_correct`) — live geht aber `decision_probability_decoupled` in
+  `assess_platt_fit`/`apply_platt`. Die publizierte Zahl ist je nach Modus
+  temperaturgedämpft oder bereits kalibriert; der Labor-Fit maß damit eine
+  Doppelkalibrierung und nicht das ausgelieferte Modell. `_platt_domain`
+  liest jetzt genau das Feld, das live in den Kalibrator geht; Zeilen ohne
+  entkoppelte P (Altbestand vor 0.95.0) lassen die Platt-Spalte leer, statt
+  still auf die publizierte P zurückzufallen. `raw`/`isotonic` bewerten
+  weiter die publizierte P („was haben wir tatsächlich publiziert“), die
+  Spaltentrennung steht als Satz in der Diagnose und in
+  `out_of_fold.split` (`raw_input`/`platt_input`). **Die OOF-Brierzahlen für
+  `platt_logistic` aus 0.95.1/0.95.2 sind dadurch nicht mit den neuen
+  vergleichbar** — sie wurden auf der falschen Domäne gemessen.
+- **Fallende Kalibrierkurve wird nie ausgeliefert (Monotonie-Gate).** Das
+  penalisierte MLE ist frei, die Steigung negativ zu schätzen — bei flacher
+  Trefferquote und wenigen Zeilen (dem heutigen Regelfall) ist das häufig:
+  Gemessen an 60 synthetischen 20-Tage-Kohorten (y ≈ 78 % unabhängig von p,
+  genau die Live-Mindestmengen) ergaben **23 von 60** Fits eine negative
+  Steigung, und **alle 23** wurden zuvor als gültiges Artefakt akzeptiert und
+  publiziert. Folge: Die Kurve drehte die Reihenfolge um und behauptete für die
+  *unsichersten* Zeilen die höchste Wahrscheinlichkeit (Beispiel: p = 0,10 →
+  0,9611, p = 0,90 → 0,7285). Eine invertierte Kurve ist schlechter als keine.
+  Jetzt gilt an drei Stellen dieselbe Bedingung `logit_p > 0`: beim Fit
+  (`non_monotone_fit` statt Artefakt), bei der Validierung (auch für schon
+  ausgelieferte Artefakte) und am Serving-Knoten
+  (`resolve_decision_probability` prüft selbst — ein `artifact_valid`-Flag
+  eines Aufrufers ist keine Prüfung). Rückfall: die gedämpfte entkoppelte P,
+  die von Konstruktion monoton ist, mit sichtbarem Grund
+  (`decision_calibration_skip = "non_monotone_fit"`).
+- **Publizierte P behauptet nie Sicherheit.** `apply_platt` liefert jetzt
+  höchstens 0,9999 und mindestens 0,0001. Vorher traf `p = 1,0` mit jedem
+  positiven `logit_p` die Sigmoid-Sättigung (≈ 1 − 4·10⁻⁸ → gerundet **1,0**),
+  während die entkoppelte P aus genau diesem Grund auf [0,01; 0,99] geklemmt
+  wird, bevor sie gedämpft wird. Eine publizierte 1,0 ist ein
+  Wahrscheinlichkeitsversprechen, das der Settle widerlegen kann; die
+  4-Nachkommastellen-Grenze hält die Aussage „nie ganz sicher“ ein.
+- **Labor-Domäne mit denselben Grenzen wie live.** `_platt_domain` akzeptiert
+  `p` jetzt **inklusiv** in [0, 1] wie der Live-Fit (`_probability`,
+  `_logit` klemmt den Randwert). Vorher hätte eine einzige Zeile mit
+  gerundeter 0,0/1,0 die Platt-Spalte der ganzen Kohorte stillschweigend
+  geleert, obwohl live weitergefittet wird.
+- **Verworfener Fit bekommt einen Grund.** Lehnte
+  `validate_decision_calibration` ein gefittetes Artefakt ab (Kohorte,
+  Tagesgrenze, Schema), wechselte der Modus bisher ohne Begründung auf
+  `decoupled`. Jetzt steht `decision_calibration_skip = "artifact_rejected"`
+  in der Zeile — derselbe Rückfall, aber benannt.
+- **Entscheidungspfad fail-closed.** `p_better_own` (Tabelle, Hysterese) und
+  `shadow_p_wait` beziehen ihre Verteilung aus **einer** Funktion
+  (`_event_p_draws`): entkoppelter Entscheidungspfad, sonst dokumentierter
+  Rückfall auf den Vollpfad (`raw`) — kein Pfad mischt zwei Verteilungen.
+  Das stille `except Exception: pass` beim KHPV-Clipping des Entscheidungspfads
+  ist ersetzt: Scheitert das Clipping, gibt es **keine** Entscheidungspfad-Minima
+  und einen Log-Eintrag (`KHPV-Clipping des Entscheidungspfads fehlgeschlagen …`);
+  die Publikation fällt auf `raw` zurück. Die beiden verbliebenen
+  Clipping-`except`-Zweige des Vollpfads (Bänder/Ersparnis) behalten ihr
+  Verhalten, loggen aber statt zu schweigen.
+- **Tabellenreihenfolge korrigiert.** `_table_action` prüft jetzt zuerst
+  `expected_saving_eur < now_eur` und erst danach `p_besser < now_p`: Eine
+  Ersparnis von 0,10 € heißt „Warten brächte < 1,00 € Ersparnis — jetzt tanken“
+  (`medium`) statt „Warte-Empfehlung zu unsicher“ (`low`). Die Aussage über die
+  Zahl schlägt die Aussage über die Unsicherheit — vorher wurde ein Urteil über
+  die Prognose gefällt, obwohl die Zahl selbst schon entschieden hatte.
+- **Übersicht: gesperrte Freigabe beantwortet drei Fragen getrennt**
+  (`blockedAnswers` in `web/src/features/overview/decision.ts`). Das Gate wird
+  nie umgangen, es entsteht keine angedeutete Warte-Empfehlung: (a)
+  `Preis-Einordnung jetzt` — Marktvergleich der beobachteten Preise (genau der
+  Preis, den die Waage zeigt — gesperrt ist das der günstigste frische), kein
+  Modellanteil; (b) `Hier oder woanders?` — nur mit **zwei** frischen Preisen,
+  ohne Fahrtkosten und ohne Vorteilsbehauptung; (c) `Heute oder später?` —
+  `Pausiert` mit genau **einem** Grund aus `blocking_reasons`. Fehlt ein
+  gemeldeter Grund, steht „Freigabe steht aus — Grund nicht gemeldet.“
+- **Labor: sechs ruhige Abschnitte** statt drei Blöcke. (1) Banner mit
+  **getrennten** Namen: `Freigabe-Stufe: Sammeln|Vorläufig|Aktiv` und
+  `Ereignis-P: roh (Altbestand)|entkoppelt|kalibriert (Platt)` — zwei
+  verschiedene `raw` stehen nicht mehr unbeschriftet nebeneinander.
+  (2) Kacheln + Freigabe-Checkliste nach oben (ein Nachweis je Zeile, der
+  offene Punkt steht einmal im Banner).
+  (3) Diagnostik-Charts. (4) Allzeitbilanz neben der Diagnose samt `Diagnose
+  kopieren`/`Ursache prüfen`. (5) `Verlauf & Modellvergleich` als eigener
+  Abschnitt (`#lab-secondary`). (6) **ein** eingeklappter Technik-Bereich für
+  Laufzeiten, Rechner-Einrichtung, Replay-Protokoll und Modellvertrag;
+  Bezeichner wie `TANKAPP_DECISION_HOUR`, `δ̂`, `law_floor` sind dort durch
+  Klartext ersetzt. Deep-Links (`#lab-status`, `#lab-calibration`,
+  `#lab-heatmap`, `#lab-decisionlog`, `#lab-modelhistory`,
+  `#lab-release-checklist`, `#lab-technical`) bleiben registriert.
+- **Bewusst unverändert.** `THETA_CT = 1.0` und `DEFAULT_THRESHOLDS` bleiben
+  unangetastet: Beide sind Produktvertrag; eine Änderung würde eine neue
+  Kohorte erzwingen und die laufende Evidenz entwerten. Ebenso unverändert:
+  Preisbänder `q025…q975`, Fenster-Saving, Worst-Case-Risiko und der
+  0.95.0-Vertrag „volle Preisunsicherheit“.
+- **Betriebsfolge (einmalig, erwartet).** Nach dem Update sind die
+  ausgelieferten Kalibrier-Artefakte ungültig (Schema 1 bzw. alte Domäne): Der
+  Modus steht bis zum ersten belastbaren Fit auf `decoupled`, die
+  Freigabe-Stufe zählt ihre Kohorte neu (`n = 0`) und veröffentlicht den
+  Grund (`decision_calibration_skip`). Ein Fit braucht mindestens zehn
+  gestufte Vortage, zwanzig Zeilen und beide Ausgangsklassen **innerhalb der
+  gefilterten Kohorte** — und eine **positive Steigung** (Monotonie-Gate): Ist
+  die Trefferquote flach, bleibt der Modus bei `decoupled`, bis die Daten eine
+  echte Steigung zeigen. Kein Nachweis einer neuen Live-Messung, keiner
+  Modellgüte und keiner Geräteabnahme — die Zahlen bleiben so ehrlich wie
+  vorher, nur sauberer gerechnet.
+
 ## [0.95.2] – 2027-01-01
 
 **Entkopplungs-Bugfix: Aktionswahl zählt dieselbe Verteilung wie die gemeldete P**

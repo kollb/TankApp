@@ -1,6 +1,6 @@
 # CLAUDE.md — TankApp: Kurzanleitung für KI-Agenten
 
-> Stand: 01.01.2027 · App-Version **0.95.2**
+> Stand: 01.01.2027 · App-Version **0.96.0**
 > Diese Datei ist der Projektüberblick für Agenten (z. B. Claude Code).
 > Verbindliche Arbeitsregeln stehen in [AGENTS.md](AGENTS.md) — bei
 > Widerspruch gelten die Arbeitsregeln in `AGENTS.md`. Menschlicher Einstieg:

@@ -31,7 +31,7 @@ async function settle(): Promise<void> {
   }
 }
 
-describe("AP4 — Gate-Status & Pipeline im Labor", () => {
+describe("AP4 — Freigabe-Stufe, Stichprobe & Aktionen im Labor", () => {
   beforeAll(() => {
     (globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
   });
@@ -89,7 +89,7 @@ describe("AP4 — Gate-Status & Pipeline im Labor", () => {
     await settle();
 
     const text = host.textContent ?? "";
-    expect(text).toContain("Gate-Status & Pipeline");
+    expect(text).toContain("Freigabe-Stufe, Stichprobe & Aktionen");
     expect(text).toContain("e10 · raw · decision-v2-sliding-60m");
     expect(text).toContain("Letzter erfolgreicher Lauf: vor 8 min");
     expect(text).toContain("13 / 100 Empfehlungen gezählt");

@@ -18,8 +18,8 @@ Dieses Modul trennt die beiden Aufgaben sauber:
   Entscheidungspfad (``engine.models.predict_decision_paths``:
   Punktpfad + Drift, **ohne** ``level_offsets``/``block_residuals``) und
   wird optional mit einer direkten, zeitlich sauber getrennt gefitteten
-  Platt-Kalibrierung (``platt_logistic``) auf den Entscheidungs-Features
-  (``logit(p)``, erwartete Ersparnis in ct/L, Tageszeit-Block) abgebildet.
+  Platt-Kalibrierung (``platt_logistic``) auf **einem** Feature abgebildet
+  (``logit(p)``).
 
 Modi (``decision_probability_mode``):
 
@@ -31,12 +31,25 @@ Modi (``decision_probability_mode``):
                       Der varianz-reduzierte Pfad zählt nahe 0/1, die
                       Temperatur halbiert die Log-Odds als Prior, bis die
                       Platt-Kalibrierung aus echten Daten lernt.
-* ``platt_logistic``— Platt-Abbildung auf ``logit(p_decoupled)`` plus
-                      Entscheidungs-Features, gefittet **ausschließlich**
-                      auf früheren Tagen (expanding prior days). Steht
-                      kein belastbarer Fit zur Verfügung, fällt der Modus
-                      ehrlich auf ``decoupled`` zurück — nie still auf
-                      ``raw`` und nie auf eine nicht belegte Kurve.
+* ``platt_logistic``— Platt-Abbildung auf ``logit(p_decoupled)``,
+                      gefittet **ausschließlich** auf früheren Tagen
+                      (expanding prior days). Steht kein belastbarer Fit
+                      zur Verfügung, fällt der Modus ehrlich auf
+                      ``decoupled`` zurück — nie still auf ``raw`` und nie
+                      auf eine nicht belegte Kurve.
+
+**Fit-Domäne = Serving-Domäne (Parität, 0.96.0).** Es gibt genau **eine**
+Fit- und eine Predict-Funktion: :func:`assess_platt_fit` und
+:func:`apply_platt`. Das Labor-OOF der Kohorten-Diagnose
+(``app.cohort_diagnose._platt_predictions``) ruft dieselben Funktionen mit
+denselben Schwellen auf, die Live-Kalibrierung (``app.refresh``) ebenfalls.
+Das Modell ist bewusst das einfache **Zwei-Parameter-Platt**
+(``intercept`` + ``logit_p``, L2 nur auf der Steigung): Ein reicheres Modell
+(Ersparnis-, Tageszeit-Terme) wäre im OOF nicht mehr dasselbe Objekt wie im
+Serving-Pfad, und was das Labor misst, wäre nicht mehr das, was live läuft.
+Historische Artefakte der 6-Feature-Domäne (``schema_version`` 1) werden
+nicht umgedeutet: :func:`validate_decision_calibration` lehnt sie ab, die
+Publikation fällt ehrlich auf ``decoupled`` zurück.
 
 Jede Resolve-Entscheidung hält ``p_raw`` (Vollpfad), ``p_decoupled_raw``
 und ``p_calibrated`` getrennt nachvollziehbar, damit kein historischer
@@ -66,13 +79,22 @@ DEFAULT_DECISION_PROBABILITY_MODE = MODE_PLATT
 #: sie). Reihenfolge = Ablation-Feldreihenfolge in ``engine.models.Ablation``.
 DECISION_EXCLUDED_COMPONENTS = ("level_offsets", "block_residuals")
 
-#: Mindestanforderungen an einen Platt-Fit. Ein Fit auf zwei Tagen (wie ihn
-#: die Diagnose-OOF als *Experiment* vorsieht) trägt keine Live-Prognose:
-#: erst ab zehn gestuften Vortagen, zwanzig Zeilen und beiden Ausgangs-
-#: klassen wird kalibriert, sonst bleibt es bei ``decoupled``.
+#: Mindestanforderungen an einen Live-Platt-Fit. Ein Fit auf zwei Tagen (wie
+#: ihn die Diagnose-OOF als *Experiment* zulässig findet) trägt keine
+#: Live-Prognose: erst ab zehn gestuften Vortagen, zwanzig Zeilen und beiden
+#: Ausgangsklassen wird kalibriert, sonst bleibt es bei ``decoupled``. Dieselbe
+#: Funktion (:func:`assess_platt_fit`) dient dem Labor-OOF mit eigenen,
+#: explizit übergebenen Schwellen — die Fit-Algorithmik ist identisch.
 MIN_TRAIN_DAYS = 10
 MIN_TRAIN_ROWS = 20
 MIN_CLASS_ROWS = 3
+
+#: Schwellen der OOF-Prüfung im Labor: dort ist jeder einzelne Tag ein
+#: Prüfblock, der Samen sind die Vortage. Zwei Tage und zwei Zeilen sind das
+#: dokumentierte Minimum (mehr Tage erhöhen die Abdeckung, nicht die Wahrheit).
+OOF_MIN_TRAIN_DAYS = 2
+OOF_MIN_TRAIN_ROWS = 2
+OOF_MIN_CLASS_ROWS = 1
 
 #: Temperatur-Skalierung der entkoppelten P, solange kein Platt-Fit vorliegt
 #: (Befund 30.12.2026, n = 294): Der Entscheidungspfad ohne
@@ -97,17 +119,21 @@ DECOUPLED_TEMPERATURE = 2.0
 #: (``_features``/``_logit``) bleibt davon unberührt.
 DECOUPLED_TEMPERATURE_CLIP = 0.01
 
-_COEFFICIENT_KEYS = (
-    "intercept",
-    "logit_p",
-    "saving_ct_per_10ct",
-    "hour_06_11",
-    "hour_12_17",
-    "hour_18_23",
-)
-# L2-Gewichte je Koeffizient (Intercept unpenalisiert). Die Stunden-Dummies
-# sind dünner besetzt und bekommen die stärkere Schrumpfung.
-_PENALTY = (0.0, 1.0, 1.0, 5.0, 5.0, 5.0)
+#: Schema des veröffentlichten Kalibrier-Artefakts. **2** = Zwei-Parameter-
+#: Platt (``intercept`` + ``logit_p``) — dieselbe Domäne wie das Labor-OOF.
+#: Ein Artefakt mit einer anderen Version wird nie angewendet: Die
+#: Koeffizienten einer anderen Feature-Domäne ergäben eine andere Kurve als
+#: die gemessene, und ein stiller Modellwechsel wäre schlimmer als der
+#: ehrliche Rückfall auf ``decoupled``.
+CALIBRATION_SCHEMA_VERSION = 2
+
+#: Feature-Domäne des Fits — ``[1, logit(p)]``. Bewusst die kleinste
+#: Abbildung, die Kalibrierung kann; jede zusätzliche Größe müsste im OOF
+#: identisch verfügbar sein (Parität von Fit- und Serving-Domäne).
+_COEFFICIENT_KEYS = ("intercept", "logit_p")
+#: L2-Gewicht je Koeffizient (Intercept unpenalisiert, Steigung gedämpft —
+#: dieselbe Penalty wie das Labor-OOF).
+_PENALTY = (0.0, 1.0)
 
 
 def normalize_mode(value: Any) -> str:
@@ -226,24 +252,6 @@ def calibration_identity(
     )
 
 
-def hour_block(hour: Any) -> str:
-    """Tageszeit-Block eines Emit-Zeitpunkts (dieselben Grenzen wie die Diagnose)."""
-    try:
-        value = float(hour)
-    except (TypeError, ValueError):
-        return "00-05"
-    if not math.isfinite(value):
-        return "00-05"
-    hour_int = int(value) % 24
-    if 6 <= hour_int <= 11:
-        return "06-11"
-    if 12 <= hour_int <= 17:
-        return "12-17"
-    if 18 <= hour_int <= 23:
-        return "18-23"
-    return "00-05"
-
-
 def _number(value: Any) -> float | None:
     try:
         number = float(value)
@@ -298,25 +306,25 @@ def _temperature_scale(probability: float) -> float:
     return round(_sigmoid(_logit(clipped) / DECOUPLED_TEMPERATURE), 4)
 
 
-def _features(probability: float, saving_ct: Any, hour: Any) -> list[float]:
-    """Feature-Vektor: [1, logit(p), Ersparnis/10ct, Stunden-Dummies]."""
-    saving = _number(saving_ct)
-    if saving is None:
-        saving = 0.0
-    saving = max(-50.0, min(50.0, saving)) / 10.0
-    block = hour_block(hour)
-    return [
-        1.0,
-        _logit(probability),
-        saving,
-        1.0 if block == "06-11" else 0.0,
-        1.0 if block == "12-17" else 0.0,
-        1.0 if block == "18-23" else 0.0,
-    ]
+def _features(probability: float) -> list[float]:
+    """Feature-Vektor des Zwei-Parameter-Platts: ``[1, logit(p)]``.
+
+    Kein Ersparnis-, kein Tageszeit-Term: Das Labor-OOF misst genau dieses
+    Modell, und der Serving-Pfad wendet genau dieses Modell an
+    (Parität, siehe Modul-Docstring).
+    """
+    return [1.0, _logit(probability)]
 
 
 def _usable_rows(rows: Iterable[dict[str, Any]]) -> list[dict[str, Any]]:
-    """Zeilen mit Tagesstempel, p∈[0,1] und y∈[0,1] (y darf 0,5 = Gleichstand sein)."""
+    """Zeilen mit Tagesstempel, p∈[0,1] und y∈[0,1] (y darf 0,5 = Gleichstand sein).
+
+    Nur ``p`` und ``y`` gehen in den Fit: Ein späterer Term (Ersparnis,
+    Uhrzeit) wäre in der Serving-Domäne nicht garantiert vorhanden und würde
+    die Parität brechen. ``decision_saving_ct`` bleibt Protokollfeld der
+    Trainingszeile, kein Feature — und wird hier **nie** aus der realisierten
+    Settlement-Ersparnis aufgefüllt (Ziel-Leck).
+    """
     usable: list[dict[str, Any]] = []
     for row in rows or ():
         if not isinstance(row, dict):
@@ -331,10 +339,6 @@ def _usable_rows(rows: Iterable[dict[str, Any]]) -> list[dict[str, Any]]:
                 "day": day,
                 "p": probability,
                 "y": outcome,
-                "saving_ct": _number(
-                    row.get("decision_saving_ct", row.get("saving_ct"))
-                ),
-                "hour": row.get("hour"),
             }
         )
     return usable
@@ -342,6 +346,10 @@ def _usable_rows(rows: Iterable[dict[str, Any]]) -> list[dict[str, Any]]:
 
 def assess_platt_fit(
     rows: Iterable[dict[str, Any]],
+    *,
+    min_days: int = MIN_TRAIN_DAYS,
+    min_rows: int = MIN_TRAIN_ROWS,
+    min_class_rows: int = MIN_CLASS_ROWS,
 ) -> tuple[dict[str, Any] | None, str | None]:
     """Platt-Fit auf gegebenen Zeilen — ``(fit, None)`` oder ``(None, grund)``.
 
@@ -349,20 +357,23 @@ def assess_platt_fit(
     des Aufrufers (:func:`build_decision_calibration` filtert strikt auf
     ``day < before_day``, :func:`oof_predictions` expandiert je Tag). Die
     Rückfallgründe sind maschinenlesbar, damit Labor und Diagnose zeigen
-    können, *warum* noch nicht kalibriert wird.
+    können, *warum* noch nicht kalibriert wird. Die Guardrails sind
+    parameterisiert, damit das Labor-OOF (je Tag ein Block) und der
+    Live-Fit (zehn gestufte Vortage) **denselben** Algorithmus mit
+    unterschiedlichen Mindestmengen nutzen — kein zweiter Fit im Code.
     """
     usable = _usable_rows(rows)
     days = {row["day"] for row in usable}
-    if len(days) < MIN_TRAIN_DAYS:
+    if len(days) < min_days:
         return None, "insufficient_prior_days"
-    if len(usable) < MIN_TRAIN_ROWS:
+    if len(usable) < min_rows:
         return None, "insufficient_rows"
     wins = sum(1 for row in usable if row["y"] > 0.5)
     others = sum(1 for row in usable if row["y"] < 0.5)
-    if wins < MIN_CLASS_ROWS or others < MIN_CLASS_ROWS:
+    if wins < min_class_rows or others < min_class_rows:
         return None, "insufficient_classes"
 
-    features = [_features(row["p"], row["saving_ct"], row["hour"]) for row in usable]
+    features = [_features(row["p"]) for row in usable]
     outcomes = [row["y"] for row in usable]
     coefficients = [0.0] * len(_COEFFICIENT_KEYS)
     coefficients[1] = 1.0  # Start: Identität auf logit(p), wie Platt-Start.
@@ -400,8 +411,8 @@ def assess_platt_fit(
         step = _solve(hessian, gradient)
         if step is None:
             return None, "singular"
-        # Schrittweiten-Kontrolle wie in der Diagnose
-        # (``app/cohort_diagnose._fit_platt``): Trust Region (nie mehr als
+        # Schrittweiten-Kontrolle (dieselbe Regel wie im Labor-OOF, das diese
+        # Funktion mit eigenen Schwellen aufruft): Trust Region (nie mehr als
         # 5 Logit-Einheiten je Schritt) plus Backtracking — nur ein Schritt,
         # der die penalized Log-Likelihood verbessert, wird akzeptiert,
         # sonst Halbierung. Ein ungedämpfter Newton-Schritt springt bei
@@ -430,6 +441,18 @@ def assess_platt_fit(
             break
     if not all(math.isfinite(value) for value in coefficients):
         return None, "singular"
+    # Monotonie-Gate (0.96.0): Eine Kalibrierkurve darf die Reihenfolge der
+    # Entscheidungspfad-P nicht umdrehen. Das penalisierte MLE ist dazu aber
+    # frei — bei flacher Trefferquote und wenigen Zeilen (dem heutigen
+    # Regelfall) ist die Stichproben-Steigung oft negativ; gemessen an 60
+    # synthetischen 20-Tage-Kohorten (y ~ 78 % unabhängig von p) in 23 Fällen.
+    # Ein so akzeptiertes Artefakt publizierte für p = 0,10 eine *höhere*
+    # Wahrscheinlichkeit als für p = 0,90 (z. B. 0,9611 gegen 0,7285) — eine
+    # invertierte Kurve ist schlechter als keine. Der Fit fällt deshalb
+    # ehrlich aus (``non_monotone_fit``) und der Aufrufer bleibt bei der
+    # gedämpften entkoppelten P, die von Konstruktion monoton ist.
+    if coefficients[1] <= 0.0:
+        return None, "non_monotone_fit"
     fit = {
         "coefficients": dict(zip(_COEFFICIENT_KEYS, coefficients)),
         "n_train": len(usable),
@@ -480,9 +503,7 @@ def _coefficients(artifact: Any) -> dict[str, float] | None:
     return coefficients
 
 
-def apply_platt(
-    artifact: Any, probability: Any, *, saving_ct: Any = None, hour: Any = None
-) -> float | None:
+def apply_platt(artifact: Any, probability: Any) -> float | None:
     """Kalibrierte Wahrscheinlichkeit aus einem Platt-Artefakt — oder ``None``.
 
     ``None`` heißt „keine Aussage“ (ungültiges Artefakt oder ungültiges p)
@@ -493,9 +514,14 @@ def apply_platt(
     value = _probability(probability)
     if coefficients is None or value is None:
         return None
-    vector = _features(value, saving_ct, hour)
+    vector = _features(value)
     linear = sum(coefficients[key] * x for key, x in zip(_COEFFICIENT_KEYS, vector))
-    return round(max(0.0, min(1.0, _sigmoid(linear))), 4)
+    # Nie Sicherheit behaupten (0 oder 1): Die entkoppelte P ist aus demselben
+    # Grund auf [0,01; 0,99] geklemmt, bevor sie gedämpft wird. Ohne diese
+    # Grenze publiziert ``p = 1,0`` mit jedem positiven ``logit_p`` exakt 1,0
+    # (sigmoid(0,49 + 1,2 · 13,8) ≈ 1 − 4·10⁻⁸ → gerundet 1,0) — ein
+    # Wahrscheinlichkeitsversprechen, das der Settle widerlegen kann.
+    return round(max(0.0001, min(0.9999, _sigmoid(linear))), 4)
 
 
 def build_decision_calibration(
@@ -519,8 +545,9 @@ def build_decision_calibration(
     if fit is None:
         return None, reason
     artifact = {
-        "schema_version": 1,
+        "schema_version": CALIBRATION_SCHEMA_VERSION,
         "method": "platt_logistic_decoupled_prior_days",
+        "feature_set": "+".join(_COEFFICIENT_KEYS),
         "calibration_identity": calibration_identity(
             fuel=identity.get("fuel"),
             base_model_contract=identity.get("base_model_contract"),
@@ -551,12 +578,25 @@ def validate_decision_calibration(
 ) -> bool:
     """Darf dieses Artefakt für eine Publikation/Empfehlung verwendet werden?
 
-    Geprüft wird: wohlgeformte endliche Koeffizienten, ausreichende
-    Trainingsbasis, Identität (falls vorgegeben) und der strikte
-    Zeitvorlauf (letzter Trainingstag vor ``before_day``). Alles andere
-    fällt auf ``decoupled`` zurück — nie auf eine Kurve, die nicht belegt ist.
+    Geprüft wird: das Schema der Feature-Domäne, wohlgeformte endliche
+    Koeffizienten, ausreichende Trainingsbasis, Identität (falls vorgegeben)
+    und der strikte Zeitvorlauf (letzter Trainingstag vor ``before_day``).
+    Alles andere fällt auf ``decoupled`` zurück — nie auf eine Kurve, die
+    nicht belegt ist. Ein Artefakt einer anderen Feature-Domäne
+    (``schema_version`` ≠ :data:`CALIBRATION_SCHEMA_VERSION`) wird nie
+    umgedeutet: Seine Koeffizienten bedeuten etwas anderes.
     """
-    if _coefficients(artifact) is None or not isinstance(artifact, dict):
+    if not isinstance(artifact, dict):
+        return False
+    if artifact.get("schema_version") != CALIBRATION_SCHEMA_VERSION:
+        return False
+    coefficients = _coefficients(artifact)
+    if coefficients is None:
+        return False
+    # Ein Artefakt mit fallender Kurve (``logit_p`` <= 0) dreht die Reihenfolge
+    # der Entscheidungspfad-P um; es wird nie verwendet, auch wenn es aus einer
+    # früheren Version stammt.
+    if coefficients["logit_p"] <= 0.0:
         return False
     n_days = artifact.get("n_days")
     n_train = artifact.get("n_train")
@@ -597,9 +637,10 @@ def oof_predictions(
         if position < min_train_days:
             continue
         train = [row for _, row in usable if (_day_key(row) or "") < day]
-        # Die Live-Schwellen (MIN_TRAIN_DAYS) gelten auch hier; der
-        # Parameter erlaubt Experimente mit kleineren Samen, ohne die
-        # Klassen-/Zeilen-Guardrails zu umgehen.
+        # Dieselben Schwellen wie der Live-Fit (``assess_platt_fit``): Dieses
+        # OOF läuft mit den Live-Mindestmengen und misst damit genau das
+        # Modell, das der Serving-Pfad anwendet. Das Labor-OOF der
+        # Kohorten-Diagnose nutzt dieselbe Funktion mit eigenen Schwellen.
         fit, _reason = assess_platt_fit(train)
         if fit is None:
             continue
@@ -607,13 +648,7 @@ def oof_predictions(
         for index, row in usable:
             if _day_key(row) != day:
                 continue
-            probability = _probability(row.get("p"))
-            calibrated = apply_platt(
-                artifact,
-                probability,
-                saving_ct=row.get("decision_saving_ct", row.get("saving_ct")),
-                hour=row.get("hour"),
-            )
+            calibrated = apply_platt(artifact, row.get("p"))
             if calibrated is not None:
                 out.append(
                     {
@@ -632,8 +667,6 @@ def resolve_decision_probability(
     p_raw: Any,
     p_decoupled: Any,
     artifact: Any = None,
-    saving_ct: Any = None,
-    hour: Any = None,
     artifact_valid: bool = True,
 ) -> dict[str, Any]:
     """Effektive Aktions-Wahrscheinlichkeit aus Roh-, entkoppelter und kalibrierter P.
@@ -678,14 +711,19 @@ def resolve_decision_probability(
         result.update(mode=MODE_DECOUPLED, p=_temperature_scale(decoupled))
         return result
     # MODE_PLATT
-    if not artifact_valid or artifact is None:
+    # Der Serving-Knoten prüft die Monotonie selbst: Ein ``artifact_valid``-
+    # Flag des Aufrufers ist keine Prüfung. Eine fallende Kurve (``logit_p``
+    # <= 0) würde die Reihenfolge der Pfad-P umdrehen — sie wird hier genauso
+    # abgelehnt wie beim Bau und bei der Validierung (drei Netze, ein Grund).
+    coefficients = _coefficients(artifact) if artifact_valid else None
+    if coefficients is None or coefficients["logit_p"] <= 0.0:
         result.update(
             mode=MODE_DECOUPLED,
             p=_temperature_scale(decoupled),
             fallback_reason="calibration_unavailable",
         )
         return result
-    calibrated = apply_platt(artifact, decoupled, saving_ct=saving_ct, hour=hour)
+    calibrated = apply_platt(artifact, decoupled)
     if calibrated is None:
         # Kaputtes Artefakt trotz Valid-Flag: derselbe gedämpfte Rückfall
         # wie bei fehlendem Artefakt — nie die rohe Zählung publizieren.

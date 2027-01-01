@@ -316,6 +316,51 @@
   background: var(--surface-1);
   padding: 16px 20px;
 }
+/* Gesperrte Freigabe: drei ruhige Antworten (Marktvergleich, Umweg nur mit
+ * zwei frischen Preisen, Warte-These pausiert). Feste Rasterhöhe je Karte,
+ * damit ein wechselnder Grund keinen Sprung erzeugt (CLS-Budget 0,1). */
+.blocked-answers {
+  display: grid;
+  gap: 12px;
+  border: 1px solid var(--surface-1-border);
+  border-radius: var(--radius-card);
+  background: var(--surface-1);
+  padding: 16px 20px;
+}
+.blocked-answers-header { display: grid; gap: 4px; min-width: 0; }
+.blocked-answers-header h2 { margin: 0; font-size: 15px; font-weight: 700; letter-spacing: -.01em; }
+.blocked-answers-header p { margin: 0; color: var(--text-secondary); font-size: 12px; max-width: 72ch; }
+.blocked-answers-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 12px;
+}
+.blocked-answer {
+  display: grid;
+  align-content: start;
+  gap: 4px;
+  min-height: 132px;
+  min-width: 0;
+  border: 1px solid var(--surface-1-border);
+  border-radius: var(--radius-card);
+  background: var(--surface-2);
+  padding: 12px 14px;
+}
+.blocked-answer.is-paused { border-style: dashed; }
+.blocked-answer-kicker {
+  color: var(--text-muted);
+  font-size: 10px;
+  font-weight: 650;
+  letter-spacing: .05em;
+  text-transform: uppercase;
+}
+.blocked-answer h3 { margin: 0; font-size: 13px; font-weight: 700; }
+.blocked-answer-value { font-size: 18px; font-weight: 720; }
+.blocked-answer p { margin: 0; color: var(--text-secondary); font-size: 12px; overflow-wrap: anywhere; }
+@media (max-width: 1023px) {
+  .blocked-answers-grid { grid-template-columns: minmax(0, 1fr); }
+  .blocked-answer { min-height: 0; }
+}
 .scale-contextbar-title { min-width: 0; }
 .scale-brandline { display: block; margin: 0; font-size: clamp(18px, 2vw, 23px); font-weight: 760; letter-spacing: -.035em; }
 .scale-contextline {

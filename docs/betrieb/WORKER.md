@@ -1,6 +1,6 @@
 # Externer Rechen-Worker — Replay auf dem eigenen Rechner rechnen
 
-Stand: 01.01.2027 · App-Version 0.95.2. Der Worker nimmt dem NAS das
+Stand: 01.01.2027 · App-Version 0.96.0. Der Worker nimmt dem NAS das
 „Historie nachrechnen“ ab, ohne dass auf dem Zielrechner ein Repo, Python
 oder Docker nötig wäre. Grundlage:
 
@@ -9,7 +9,7 @@ oder Docker nötig wäre. Grundlage:
   [API.md](../referenz/API.md)).
 - Client: `worker/tankapp_worker.py`, gebaut per PyInstaller zu *einer*
   Datei (`.github/workflows/worker.yml`).
-- GUI: Labor → „Gate-Status & Pipeline“ (Status, Rechner-Auswahl,
+- GUI: Labor → „Freigabe-Stufe, Stichprobe & Aktionen“ (Status, Rechner-Auswahl,
   Downloads).
 
 ## Inhaltsverzeichnis
@@ -68,7 +68,7 @@ Einmalig auf dem Windows-Rechner (z. B. dem Ryzen-PC):
    merken, sie wandert in die Einrichtungsdatei (NAS muss mit
    Hintergrundjobs laufen, sonst bleiben die Labor-Knöpfe grau; das
    Docker-Image tut das per Default).
-2. **Labor** → Karte **„Gate-Status & Pipeline"** → Zeile
+2. **Labor** → Karte **„Freigabe-Stufe, Stichprobe & Aktionen"** → Zeile
    **„Rechner einrichten:"** → **„Worker für Windows (.exe)"** klicken.
 3. Ebendort **„Einrichtungsdatei (NAS-URL + Token)"** klicken. Beide
    Dateien landen in `Downloads`.
@@ -113,7 +113,7 @@ Einmalig auf dem Linux-Rechner (z. B. dem Fujitsu Lifebook):
    mv ~/Downloads/tankapp-worker ~/Downloads/tankapp-worker.json ~/tankapp-worker/
    cd ~/tankapp-worker
    chmod +x tankapp-worker
-   ./tankapp-worker --version    # muss "tankapp-worker 0.95.2" zeigen
+   ./tankapp-worker --version    # muss "tankapp-worker 0.96.0" zeigen
    ./tankapp-worker              # läuft im Terminal; Strg+C = Stand übergeben + Pause
    ```
    Das Binary ist ab **Ubuntu 22.04 / Debian 12** (glibc ≥ 2.35) lauffähig;
@@ -147,7 +147,7 @@ Einmalig auf dem Linux-Rechner (z. B. dem Fujitsu Lifebook):
 
 ## Erster Offload in der GUI
 
-1. GUI → **Labor** → Karte **„Gate-Status & Pipeline"**.
+1. GUI → **Labor** → Karte **„Freigabe-Stufe, Stichprobe & Aktionen"**.
 2. Warten, bis der Chip „Worker verbunden: \<Hostname\> · \<N\> Kerne"
    erscheint (sonst: am Rechner die Konsole prüfen, siehe Fehlerhilfe).
    Ohne Worker steht dort ehrlich „Kein Rechen-PC verbunden — … läuft
