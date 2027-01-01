@@ -490,7 +490,8 @@ Tagesrate; unter zwei Tagesblöcken bleibt der Wert `null` statt geraten.
 Viele `void` sind damit **kein Fehler der Empfehlung**, sondern der Datenlage:
 Gerade bevor das Gate öffnet, spielt der Entscheider `no_advice` aus; diese
 Snapshots werden regulär abgerechnet und als Void verbucht. Die Lab-Kachel
-„Gate-Status & Pipeline“ zeigt deshalb neben `n / 100` die Void-Gründe und den
+Die Labor-Karte (seit 0.96.0 „Freigabe-Stufe, Stichprobe & Aktionen“, vorher
+„Gate-Status & Pipeline“) zeigt deshalb neben `n / 100` die Void-Gründe und den
 Zeitstempel der letzten Abrechnung.
 
 **`no_advice` aufgeschlüsselt (Phase 0, seit 0.83.0, Ledger-Schema 8):**

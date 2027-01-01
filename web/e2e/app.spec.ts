@@ -212,7 +212,9 @@ test("AP3/AP4 — the overview teaches the learning phase and deep-links into th
   await expect(calibration).toContainText("Vorläufige Kurve (n=2)");
 
   const status = page.locator("#lab-status");
-  await expect(status.getByRole("heading", { name: "Gate-Status & Pipeline" })).toBeVisible();
+  await expect(
+    status.getByRole("heading", { name: "Freigabe-Stufe, Stichprobe & Aktionen" }),
+  ).toBeVisible();
   await expect(status).toContainText("13 / 100 Empfehlungen gezählt");
   await expect(status).toContainText("77,8 %");
   await expect(status).toContainText("no_advice");

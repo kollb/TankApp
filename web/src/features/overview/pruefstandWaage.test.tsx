@@ -385,6 +385,53 @@ describe("Prüfstand-Waage: Freigabe, Sperre und Offline bleiben getrennt", () =
       .toBe("neutral");
   });
 
+  it("beantwortet die drei Fragen bei gesperrter Freigabe getrennt — ohne erfundene Empfehlung", async () => {
+    const second: Station = {
+      ...station,
+      station_id: "s-2",
+      name: "Prüfstand Süd",
+      price: 1.699,
+      last_price: 1.699,
+      observed_at: at(-6),
+    };
+    await renderPage({
+      overview: overview(false, "no_advice", { blocking_reasons: ["quality_missing", "price_stale"] }),
+      stations: [station, second],
+    });
+
+    const section = host!.querySelector('[data-testid="blocked-answers"]');
+    expect(section).not.toBeNull();
+    const cards = Array.from(section!.querySelectorAll(".blocked-answer"));
+    expect(cards).toHaveLength(3);
+
+    // a) Marktvergleich: beobachteter Preis, ausdrücklich keine Prognose.
+    expect(cards[0].textContent).toContain("Marktvergleich · keine Prognose");
+    expect(cards[0].textContent).toContain("Preis-Einordnung jetzt");
+    expect(cards[0].textContent).toContain("1,739 €/L");
+    expect(cards[0].textContent).toContain("1 von 2 frischen Preisen");
+
+    // b) Umweg nur mit zwei frischen Preisen, ohne Vorteilsbehauptung.
+    expect(cards[1].textContent).toContain("Hier oder woanders?");
+    expect(cards[1].textContent).toContain("1,699 €/L");
+    expect(cards[1].textContent).toContain("ohne Fahrtkosten");
+    expect(cards[1].textContent).not.toContain("günstiger als hier");
+
+    // c) Warte-Empfehlung pausiert mit genau einem Grund.
+    expect(cards[2].textContent).toContain("Heute oder später?");
+    expect(cards[2].textContent).toContain("Pausiert");
+    expect(cards[2].textContent).toContain("Prognosegüte wird noch aufgebaut");
+    expect(cards[2].textContent).not.toContain("Aktueller Preis ist veraltet");
+
+    // Das Gate bleibt zu: keine Warte- oder Tank-Handlung im sichtbaren Text.
+    expect(host!.textContent).not.toContain("Warten bis");
+    expect(host!.querySelector('[data-testid="balance-advantage"]')).toBeNull();
+  });
+
+  it("lässt die drei Antworten bei aktiver Freigabe weg", async () => {
+    await renderPage({ overview: overview(true) });
+    expect(host!.querySelector('[data-testid="blocked-answers"]')).toBeNull();
+  });
+
   it("zeigt offline den letzten Stationsstand, aber keine neue Freigabe oder Modellzahlen", async () => {
     await renderPage({ overview: overview(true), offline: true });
 

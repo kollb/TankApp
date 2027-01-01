@@ -34,6 +34,10 @@ export type LabResourceKey =
 
 const ANCHOR_RESOURCES: Record<string, LabResourceKey[]> = {
   "lab-calibration": ["stats"],
+  // Freigabe-Checkliste (hochgezogen): Die Nachweise hängen an denselben
+  // Gütezahlen wie das Banner — der Deep-Link aus der Übersicht
+  // (``?tab=labor#lab-release-checklist``) lädt sie sofort.
+  "lab-release-checklist": ["stats"],
   "lab-heatmap": ["heatmap"],
   "lab-status": ["stats", "diary"],
   "lab-diary": ["diary"],
@@ -45,6 +49,9 @@ const ANCHOR_RESOURCES: Record<string, LabResourceKey[]> = {
   // hebt beide Datenquellen in die erste Stufe.
   "lab-decisionlog": ["diary"],
   "lab-secondary": ["diary", "modelhistory"],
+  // Technischer Bereich (eingeklappt): Laufzeiten und Protokoll kommen aus
+  // ``stats``/den Jobs, nicht aus einer eigenen Ressource.
+  "lab-technical": ["stats"],
 };
 
 /** Ressourcen der ersten Stufe für einen Anker (ohne Anker: die Kern-Menge). */

@@ -25,6 +25,7 @@ import {
   gateCountdown,
   grayZoneShadowText,
   gateStageLabel,
+  gateStageShortLabel,
   jobRunLine,
   picpExplanation,
   voidReasonViews,
@@ -299,7 +300,7 @@ function activeJobStep(job: JobStatus | null | undefined): string {
 }
 
 /**
- * AP4 — „Gate-Status & Pipeline“.
+ * „Freigabe-Stufe, Stichprobe & Aktionen“.
  *
  * Drei Fragen, die das Labor bisher offenließ:
  *  1. Laufen Abrechnung und Kalibrierung überhaupt? (`/api/v1/jobs`)
@@ -856,8 +857,8 @@ export function LabDiagnosis({
     <M3Card
       id="lab-status"
       className="lab-anchor"
-      eyebrow="Pipeline"
-      title="Gate-Status & Pipeline"
+      eyebrow="Diagnose"
+      title="Freigabe-Stufe, Stichprobe & Aktionen"
       subtitle={`Aktive Kohorte: ${cohort} · kohortenrein ab Modell-/Vertragswechsel`}
     >
       {activeJobEntry && (
@@ -897,38 +898,19 @@ export function LabDiagnosis({
       </div>
       <dl className="kv-list">
         <div>
-          <dt title="Job „settlement“ rechnet Empfehlungen des Vortags gegen beobachtete Preise ab.">
-            <Activity size={13} aria-hidden="true" /> Letzte Abrechnung
+          <dt title="Woher die gemeldete Ereignis-Wahrscheinlichkeit kommt (roh, entkoppelt oder kalibriert). Unabhängig davon zeigt die Freigabe-Stufe bei der Stichprobe, wie weit die Kalibrierung ist.">
+            <Percent size={13} aria-hidden="true" /> Ereignis-Wahrscheinlichkeit
           </dt>
           <dd>
-            {lastSettled
-              ? `${dateLabel(lastSettled)} · ${clockLabel(lastSettled)}`
-              : "Noch keine Abrechnung im Ledger"}
-            {settlement
-              ? ` — ${jobRunLine(settlement as never)}`
-              : jobsLoaded
-                ? ""
-                : " — Job-Status wird geladen …"}
-          </dd>
-        </div>
-        <div>
-          <dt title="Modell-/Kalibrierungslauf: fittet das Gate und schreibt die Quartals-/Bin-Kurve.">
-            <Gauge size={13} aria-hidden="true" /> Letzter Kalibrierungslauf
-          </dt>
-          <dd>
-            {calibrationJob
-              ? jobRunLine(calibrationJob as never)
-              : jobsLoaded
-                ? "Kein Job-Lauf protokolliert"
-                : "Job-Status wird geladen …"}
-          </dd>
-        </div>
-        <div>
-          <dt title="Was das Modell vorhersagt: die Wahrscheinlichkeit, dass eine Empfehlung richtig liegt. Unabhängig davon zeigt die Freigabestufe bei der Gate-Stichprobe, wie weit die Kalibrierung ist.">
-            <Percent size={13} aria-hidden="true" /> Wahrscheinlichkeit (Modell)
-          </dt>
-          <dd>
-            <M3Chip tone={decisionProbabilityMode === "raw" ? "wait" : "go"}>
+            <M3Chip
+              tone={
+                decisionProbabilityMode === "platt_logistic"
+                  ? "go"
+                  : decisionProbabilityMode === "decoupled"
+                    ? "neutral"
+                    : "wait"
+              }
+            >
               {decisionModeLabel(decisionProbabilityMode)}
             </M3Chip>
             {decisionProbabilityMode !== "raw" ? (
@@ -952,15 +934,18 @@ export function LabDiagnosis({
         </div>
         <div>
           <dt title="Zähler der aktiven Kohorte: gezählt werden nur bewertbare Empfehlungen.">
-            <Timer size={13} aria-hidden="true" /> Gate-Stichprobe
+            <Timer size={13} aria-hidden="true" /> Stichprobe der Freigabe
           </dt>
           <dd>
             {countdown.text}
             <M3Chip
               tone={gateStage === "calibrated" ? "go" : gateStage === "calibrated_early" ? "wait" : "neutral"}
             >
-              {stageText}
+              Freigabe-Stufe: {gateStageShortLabel(gateStage)}
             </M3Chip>
+            <p className="muted-line" style={{ marginTop: 4, fontSize: "11px" }}>
+              {stageText}
+            </p>
             {(replayN ?? 0) > 0 && (
               <p className="muted-line" style={{ marginTop: 4, fontSize: "11px" }}>
                 davon {countLabel(replayN ?? 0)} aus dem Replay
@@ -1122,78 +1107,6 @@ export function LabDiagnosis({
                   )}
                 </p>
               ))}
-              <p className="muted-line" style={{ margin: "4px 0 0", fontSize: "11px" }}>
-                Rechner einrichten:{" "}
-                <a
-                  href={windowsWorkerHref}
-                  onClick={(event) => {
-                    event.preventDefault();
-                    void openWorkerDownload("windows", workerDownloads);
-                  }}
-                >
-                  Worker für Windows (.exe)
-                </a>
-                {" · "}
-                <a
-                  href={linuxWorkerHref}
-                  onClick={(event) => {
-                    event.preventDefault();
-                    void openWorkerDownload("linux", workerDownloads);
-                  }}
-                >
-                  Worker für Linux
-                </a>
-                {" · "}
-                <a
-                  href="/api/lab/worker/config"
-                  download
-                  onClick={(event) => {
-                    event.preventDefault();
-                    void openWorkerDownload("config", workerDownloads);
-                  }}
-                >
-                  Einrichtungsdatei (NAS-URL + Token)
-                </a>{" "}
-                — Programm starten, fertig; kein Repo und kein Python nötig.
-                Linux: nach dem Laden einmalig im Terminal{" "}
-                <code>chmod +x tankapp-worker</code> ausführen.
-                {jobsEnabled === false && " Die Einrichtungsdatei gibt es erst mit Hintergrundjobs."}
-              </p>
-              <p className="muted-line" style={{ margin: "4px 0 0", fontSize: "11px" }}>
-                {rotateConfirm ? (
-                  <>
-                    Fleet-Token wirklich erneuern? Bereits eingerichtete Worker
-                    behalten ihren eigenen Zugang; neu einzurichtende Rechner
-                    brauchen danach die frische Einrichtungsdatei.{" "}
-                    <button
-                      type="button"
-                      className="secondary-action"
-                      disabled={tokenPending}
-                      onClick={() => void rotateWorkerToken()}
-                    >
-                      {tokenPending ? "Erneuere …" : "Ja, erneuern"}
-                    </button>{" "}
-                    <button
-                      type="button"
-                      className="secondary-action"
-                      disabled={tokenPending}
-                      onClick={() => setRotateConfirm(false)}
-                    >
-                      Abbrechen
-                    </button>
-                  </>
-                ) : (
-                  <button
-                    type="button"
-                    className="secondary-action"
-                    disabled={jobsEnabled !== true || tokenPending}
-                    onClick={() => setRotateConfirm(true)}
-                  >
-                    Worker-Token erneuern
-                  </button>
-                )}{" "}
-                {tokenNote && <span role="status">{tokenNote}</span>}
-              </p>
             </div>
             {replayPaused && (
               <p
@@ -1315,7 +1228,114 @@ export function LabDiagnosis({
       open={technicalOpen}
       onToggle={(event) => setTechnicalOpen((event.currentTarget as HTMLDetailsElement).open)}
     >
-      <summary>Technik: Nachrechnen-Protokoll, Laufzeiten &amp; Modellvertrag</summary>
+      <summary>Technische Details: Laufzeiten, Nachrechnen-Protokoll &amp; Modellvertrag</summary>
+      {/* Job-Zeiten und Rechner-Einrichtung: Betriebsdetails, keine Diagnose
+          für den Alltag — deshalb hinter dem einen Technik-Bereich. */}
+      <M3Card eyebrow="Betrieb" title="Laufzeiten &amp; Rechner">
+        <dl className="kv-list">
+          <div>
+            <dt title="Job „settlement“ rechnet Empfehlungen des Vortags gegen beobachtete Preise ab.">
+              <Activity size={13} aria-hidden="true" /> Letzte Abrechnung
+            </dt>
+            <dd>
+              {lastSettled
+                ? `${dateLabel(lastSettled)} · ${clockLabel(lastSettled)}`
+                : "Noch keine Abrechnung im Ledger"}
+              {settlement
+                ? ` — ${jobRunLine(settlement as never)}`
+                : jobsLoaded
+                  ? ""
+                  : " — Job-Status wird geladen …"}
+            </dd>
+          </div>
+          <div>
+            <dt title="Modell-/Kalibrierungslauf: fittet das Gate und schreibt die Quartals-/Bin-Kurve.">
+              <Gauge size={13} aria-hidden="true" /> Letzter Kalibrierungslauf
+            </dt>
+            <dd>
+              {calibrationJob
+                ? jobRunLine(calibrationJob as never)
+                : jobsLoaded
+                  ? "Kein Job-Lauf protokolliert"
+                  : "Job-Status wird geladen …"}
+            </dd>
+          </div>
+        </dl>
+        <div className="lab-worker-line" role="status">
+              <p className="muted-line" style={{ margin: "4px 0 0", fontSize: "11px" }}>
+                Rechner einrichten:{" "}
+                <a
+                  href={windowsWorkerHref}
+                  onClick={(event) => {
+                    event.preventDefault();
+                    void openWorkerDownload("windows", workerDownloads);
+                  }}
+                >
+                  Worker für Windows (.exe)
+                </a>
+                {" · "}
+                <a
+                  href={linuxWorkerHref}
+                  onClick={(event) => {
+                    event.preventDefault();
+                    void openWorkerDownload("linux", workerDownloads);
+                  }}
+                >
+                  Worker für Linux
+                </a>
+                {" · "}
+                <a
+                  href="/api/lab/worker/config"
+                  download
+                  onClick={(event) => {
+                    event.preventDefault();
+                    void openWorkerDownload("config", workerDownloads);
+                  }}
+                >
+                  Einrichtungsdatei (NAS-URL + Token)
+                </a>{" "}
+                — Programm starten, fertig; kein Repo und kein Python nötig.
+                Linux: nach dem Laden einmalig im Terminal{" "}
+                <code>chmod +x tankapp-worker</code> ausführen.
+                {jobsEnabled === false && " Die Einrichtungsdatei gibt es erst mit Hintergrundjobs."}
+              </p>
+              <p className="muted-line" style={{ margin: "4px 0 0", fontSize: "11px" }}>
+                {rotateConfirm ? (
+                  <>
+                    Fleet-Token wirklich erneuern? Bereits eingerichtete Worker
+                    behalten ihren eigenen Zugang; neu einzurichtende Rechner
+                    brauchen danach die frische Einrichtungsdatei.{" "}
+                    <button
+                      type="button"
+                      className="secondary-action"
+                      disabled={tokenPending}
+                      onClick={() => void rotateWorkerToken()}
+                    >
+                      {tokenPending ? "Erneuere …" : "Ja, erneuern"}
+                    </button>{" "}
+                    <button
+                      type="button"
+                      className="secondary-action"
+                      disabled={tokenPending}
+                      onClick={() => setRotateConfirm(false)}
+                    >
+                      Abbrechen
+                    </button>
+                  </>
+                ) : (
+                  <button
+                    type="button"
+                    className="secondary-action"
+                    disabled={jobsEnabled !== true || tokenPending}
+                    onClick={() => setRotateConfirm(true)}
+                  >
+                    Worker-Token erneuern
+                  </button>
+                )}{" "}
+                {tokenNote && <span role="status">{tokenNote}</span>}
+              </p>
+        </div>
+      </M3Card>
     <M3Card eyebrow="Laufprotokoll" title="Replay-Protokoll">
       {replayPaused && activeJobEntry?.key !== "replay" && (
         <div className="job-row" aria-live="polite">

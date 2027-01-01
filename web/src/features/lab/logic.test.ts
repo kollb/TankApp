@@ -6,7 +6,9 @@ import {
   calibrationBins,
   REPLAY_OPTIONS,
   gateCountdown,
+  decisionModeLabel,
   gateStageLabel,
+  gateStageShortLabel,
   grayZoneShadowText,
   jobRunLine,
   picpExplanation,
@@ -253,6 +255,19 @@ describe("A21-B5.4 — Stufen des Gates", () => {
     expect(gateStageLabel(undefined, null)).toBe("Sammeln läuft (n=0/30)");
     // Zähler reicht, Urteil fehlt: kein „Sammeln (36/30)“.
     expect(gateStageLabel("raw", 36)).toBe("Kalibrierung ausstehend (n=36)");
+  });
+
+  it("trennt Freigabe-Stufe und Ereignis-P im Vokabular", () => {
+    // Kurzlabel der Stufe für den Banner — ohne Zähler (der steht in der Kachel).
+    expect(gateStageShortLabel("calibrated")).toBe("Aktiv");
+    expect(gateStageShortLabel("calibrated_early")).toBe("Vorläufig");
+    expect(gateStageShortLabel("raw")).toBe("Sammeln");
+    expect(gateStageShortLabel(undefined)).toBe("Sammeln");
+    // Ereignis-P: Woher die Zahl kommt — nicht, wie weit die Kalibrierung ist.
+    expect(decisionModeLabel("raw")).toBe("Ereignis-P: roh (Altbestand)");
+    expect(decisionModeLabel("decoupled")).toBe("Ereignis-P: entkoppelt");
+    expect(decisionModeLabel("platt_logistic")).toBe("Ereignis-P: kalibriert (Platt)");
+    expect(decisionModeLabel(undefined)).toBe("Ereignis-P: roh (Altbestand)");
   });
 
   it("bietet genau den einen Replay-Startpunkt als benannte Option", () => {

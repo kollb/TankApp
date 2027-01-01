@@ -188,7 +188,9 @@ Ein globaler Statushinweis erklärt eine Gesperrt- oder Offline-Situation ohne
 
 ### Labor: Kalibrierungsstufe und „Historie nachrechnen“ (seit 0.81.0)
 
-Die Karte „Gate-Status & Pipeline“ nennt den Gate-Stand bei „Gate-Stichprobe“;
+Seit 0.96.0 heißt die Karte „Freigabe-Stufe, Stichprobe & Aktionen“ und der
+Zähler „Stichprobe der Freigabe“ (vorher „Gate-Status & Pipeline“ /
+„Gate-Stichprobe“); sie nennt den Gate-Stand dort;
 die Tageshochrechnung endet mit erreichter Stichprobe. Dann steht dort
 „Statistik offen — keine Tagesprognose“, solange `release_ready` nicht wahr
 ist. In der Labor-Hauptfläche benennt „Lernfortschritt“ die Zustände
@@ -328,14 +330,27 @@ Anzeige-Felder. Die Seite enthält:
   „Vorläufige Kurve (n=13) — stabilisiert sich ab ca. 30–50 Tagen.“ Fehlende
   oder ungültige Werte bleiben leer statt durch erfundene Zahlen ersetzt zu
   werden.
-- **„Gate-Status & Pipeline“** (`#lab-status`): letzter Abrechnungs- und
-  Kalibrierungslauf aus `/api/v1/jobs`, Resttage bis `n = 100` samt Hinweis
-  „ab n ≥ 30 frühe Einschätzung“, die Void-Gründe des Ledgers und die
+- **„Freigabe-Stufe, Stichprobe & Aktionen“** (`#lab-status`, seit 0.96.0):
+  Freigabe-Stufe (`Sammeln` / `Vorläufig` / `Aktiv`) und Ereignis-P
+  (`roh (Altbestand)` / `entkoppelt` / `kalibriert (Platt)`) stehen getrennt,
+  dazu Stichprobe, Resttage bis `n = 100`, die Void-Gründe des Ledgers und die
   Einordnung „PICP 77,8 % im raw-Modus ist normal“ (das Conformal-Gate weitet
   die Intervalle erst nach der Kalibrierung).
 - Prognose-vs.-Ist-Sparkline mit Horizonten 24 h, 3 Tage und 7 Tage.
 - Wochen-Heatmap (`#lab-heatmap`), filterbares Prognose-Tagebuch und
   eingeklappte Parameter.
+
+**Sechs ruhige Abschnitte (seit 0.96.0, keine Vollabnahme — Prüfstand bleibt
+0.81.0).** (1) Status-Banner mit Freigabe-Stufe, Ereignis-P und erstem offenen
+Nachweis, (2) Kernzahlen und direkt darunter die Freigabe-Checkliste mit
+**einem** offenen Grund, (3) die drei Diagnostik-Charts, (4) Allzeitbilanz
+neben der Diagnose samt Aktionen (`Diagnose kopieren`, `Ursache prüfen`),
+(5) Verlauf & Modellvergleich als eigener Abschnitt (`#lab-secondary`, nicht
+mehr eingeklappt), (6) **ein** eingeklappter Technik-Bereich
+(`details#lab-technical`) mit Laufzeiten, Rechner-Einrichtung, Replay-Protokoll
+und Modellvertrag. Bezeichner aus der API (`TANKAPP_DECISION_HOUR`, `δ̂`,
+`law_floor`) stehen ausschließlich dort und im Klartext; die Lab-Karte
+„Laufzeiten & Rechner“ liegt ebenfalls im Technik-Bereich.
 
 `web/src/features/lab/logic.test.ts` und der Browserfall in
 `web/e2e/app.spec.ts` halten die Zuordnung `lo`/`hi`, `p`/`rate` und `n` fest.

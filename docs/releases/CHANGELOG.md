@@ -4,6 +4,91 @@ Alle nennenswerten Änderungen ab jetzt. Format lose an
 [Keep a Changelog](https://keepachangelog.com/de/1.1.0/) angelehnt;
 Version folgt [Semantic Versioning](https://semver.org/lang/de/).
 
+## [0.96.0] – 2027-01-01
+
+**Stufe 1 (ML-/Code-Integrität): Ziel-Leck, Kohortenreinheit, Parität, fail-closed
+— und Stufe 2 (Klarheit): gesperrte Freigabe in drei Antworten, Labor in sechs
+Abschnitten**
+
+- **Ziel-Leck im Platt-Fit geschlossen.** `cohort_diagnose.decision_calibration_rows`
+  und `decision_probability._usable_rows`/`oof_predictions` lasen das Fit-Feature
+  `decision_saving_ct` mit Rückfall auf die **realisierte** Settlement-Ersparnis
+  (`row.get("decision_saving_ct", row.get("saving_ct"))`). Damit stand die
+  Zielgröße im Training. Jetzt gilt ausschließlich
+  `snapshot.get("decision_saving_ct")`; fehlt der Wert (Altbestand), bleibt er
+  `None`. `_saving_ct()` für die ausgewiesene Siedlungs-Ersparnis bleibt
+  unverändert — dort ist die realisierte Zahl die richtige. Regressionstest:
+  Snapshot `decision_saving_ct = 1.5` bei Settlement `saving_ct = 99.0` liefert
+  1.5 und niemals 99.0.
+- **Fit ist kohortenrein.** `decision_calibration_rows(..., identity=…)` filtert
+  über `decision_probability.calibration_identity` (Kraftstoff,
+  Basis-Modellvertrag, Kalibrierungsmodus, Entscheidungsvertrag, Regime-Bezug);
+  `app/refresh.py` übergibt die Ziel-Identität und validiert das Artefakt mit
+  derselben Identität plus Zeitvorlauf. Vorher konnte ein Fit zwei Regime oder
+  zwei Kalibrierungsmodi mischen — belegt war die Kurve dann für keine der
+  beiden Kohorten. Regressionstest: gleicher Kraftstoff, abweichendes
+  `regime_ref`/`calibration_mode` landet nicht im Fit.
+- **Fit-Domäne = Serving-Domäne.** Es gibt genau eine Fit- (`assess_platt_fit`)
+  und eine Predict-Funktion (`apply_platt`). Das veröffentlichte Modell ist das
+  **Zwei-Parameter-Platt** (`intercept` + `logit_p`); Ersparnis- und
+  Tageszeit-Terme entfallen, weil sie im OOF nicht dasselbe Objekt wie im
+  Serving-Pfad waren. Das Labor-OOF ruft dieselbe Funktion mit eigenen
+  Schwellen (`OOF_MIN_*`) auf. Artefakt `schema_version` 2 mit
+  `feature_set = "intercept+logit_p"`; **Artefakte der 6-Feature-Domäne
+  (Schema 1) werden nicht umgedeutet**, sondern abgelehnt — der Modus fällt
+  ehrlich auf `decoupled` zurück (`calibration_unavailable`).
+- **Entscheidungspfad fail-closed.** `p_better_own` (Tabelle, Hysterese) und
+  `shadow_p_wait` beziehen ihre Verteilung aus **einer** Funktion
+  (`_event_p_draws`): entkoppelter Entscheidungspfad, sonst dokumentierter
+  Rückfall auf den Vollpfad (`raw`) — kein Pfad mischt zwei Verteilungen.
+  Das stille `except Exception: pass` beim KHPV-Clipping des Entscheidungspfads
+  ist ersetzt: Scheitert das Clipping, gibt es **keine** Entscheidungspfad-Minima
+  und einen Log-Eintrag (`KHPV-Clipping des Entscheidungspfads fehlgeschlagen …`);
+  die Publikation fällt auf `raw` zurück. Die beiden verbliebenen
+  Clipping-`except`-Zweige des Vollpfads (Bänder/Ersparnis) behalten ihr
+  Verhalten, loggen aber statt zu schweigen.
+- **Tabellenreihenfolge korrigiert.** `_table_action` prüft jetzt zuerst
+  `expected_saving_eur < now_eur` und erst danach `p_besser < now_p`: Eine
+  Ersparnis von 0,10 € heißt „Warten brächte < 1,00 € Ersparnis — jetzt tanken“
+  (`medium`) statt „Warte-Empfehlung zu unsicher“ (`low`). Die Aussage über die
+  Zahl schlägt die Aussage über die Unsicherheit — vorher wurde ein Urteil über
+  die Prognose gefällt, obwohl die Zahl selbst schon entschieden hatte.
+- **Übersicht: gesperrte Freigabe beantwortet drei Fragen getrennt**
+  (`blockedAnswers` in `web/src/features/overview/decision.ts`). Das Gate wird
+  nie umgangen, es entsteht keine angedeutete Warte-Empfehlung: (a)
+  `Preis-Einordnung jetzt` — Marktvergleich der beobachteten Preise, kein
+  Modellanteil; (b) `Hier oder woanders?` — nur mit **zwei** frischen Preisen,
+  ohne Fahrtkosten und ohne Vorteilsbehauptung; (c) `Heute oder später?` —
+  `Pausiert` mit genau **einem** Grund aus `blocking_reasons`. Fehlt ein
+  gemeldeter Grund, steht „Freigabe steht aus — Grund nicht gemeldet.“
+- **Labor: sechs ruhige Abschnitte** statt drei Blöcke. (1) Banner mit
+  **getrennten** Namen: `Freigabe-Stufe: Sammeln|Vorläufig|Aktiv` und
+  `Ereignis-P: roh (Altbestand)|entkoppelt|kalibriert (Platt)` — zwei
+  verschiedene `raw` stehen nicht mehr unbeschriftet nebeneinander.
+  (2) Kacheln + Freigabe-Checkliste nach oben (ein offener Grund).
+  (3) Diagnostik-Charts. (4) Allzeitbilanz neben der Diagnose samt `Diagnose
+  kopieren`/`Ursache prüfen`. (5) `Verlauf & Modellvergleich` als eigener
+  Abschnitt (`#lab-secondary`). (6) **ein** eingeklappter Technik-Bereich für
+  Laufzeiten, Rechner-Einrichtung, Replay-Protokoll und Modellvertrag;
+  Bezeichner wie `TANKAPP_DECISION_HOUR`, `δ̂`, `law_floor` sind dort durch
+  Klartext ersetzt. Deep-Links (`#lab-status`, `#lab-calibration`,
+  `#lab-heatmap`, `#lab-decisionlog`, `#lab-modelhistory`,
+  `#lab-release-checklist`, `#lab-technical`) bleiben registriert.
+- **Bewusst unverändert.** `THETA_CT = 1.0` und `DEFAULT_THRESHOLDS` bleiben
+  unangetastet: Beide sind Produktvertrag; eine Änderung würde eine neue
+  Kohorte erzwingen und die laufende Evidenz entwerten. Ebenso unverändert:
+  Preisbänder `q025…q975`, Fenster-Saving, Worst-Case-Risiko und der
+  0.95.0-Vertrag „volle Preisunsicherheit“.
+- **Betriebsfolge (einmalig, erwartet).** Nach dem Update sind die
+  ausgelieferten Kalibrier-Artefakte ungültig (Schema 1 bzw. alte Domäne): Der
+  Modus steht bis zum ersten belastbaren Fit auf `decoupled`, die
+  Freigabe-Stufe zählt ihre Kohorte neu (`n = 0`) und veröffentlicht den
+  Grund (`decision_calibration_skip`). Ein Fit braucht mindestens zehn
+  gestufte Vortage, zwanzig Zeilen und beide Ausgangsklassen **innerhalb der
+  gefilterten Kohorte**. Kein Nachweis einer neuen Live-Messung, keiner
+  Modellgüte und keiner Geräteabnahme — die Zahlen bleiben so ehrlich wie
+  vorher, nur sauberer gerechnet.
+
 ## [0.95.2] – 2027-01-01
 
 **Entkopplungs-Bugfix: Aktionswahl zählt dieselbe Verteilung wie die gemeldete P**

@@ -154,6 +154,7 @@ def decision_probability_fields(
         MODE_PLATT,
         MODE_RAW,
         build_decision_calibration,
+        calibration_identity,
         validate_decision_calibration,
     )
     from .gate_context import (
@@ -187,26 +188,43 @@ def decision_probability_fields(
         return fields
     skip: str | None = None
     if DECISION_PROBABILITY_PRODUCT_MODE == MODE_PLATT:
+        # Zielkohorte des Fits — dieselbe Identität, die das Artefakt später
+        # trägt und die der Live-Pfad (``decision_artifact_for``) prüft.
+        identity = {
+            "fuel": fuel,
+            "base_model_contract": model_contract_id(row),
+            "calibration_mode": forecast_calibration_mode(row),
+            "decision_contract": decision_contract_id(row),
+            "regime_ref": regime_ref,
+        }
+        target_identity = calibration_identity(
+            fuel=identity["fuel"],
+            base_model_contract=identity["base_model_contract"],
+            calibration_mode=identity["calibration_mode"],
+            decision_contract=identity["decision_contract"],
+            regime_ref=identity["regime_ref"],
+        )
         try:
-            rows = decision_calibration_rows(settings, fuel=fuel)
+            # Kohortenrein: Der Fit sieht nur Zeilen derselben Basis-Kohorte.
+            # Ohne diesen Filter mischten zwei Regime oder zwei
+            # Kalibrierungsmodi dieselbe Kurve — belegt wäre sie für keine.
+            rows = decision_calibration_rows(
+                settings, fuel=fuel, identity=target_identity
+            )
         except Exception as exc:  # Kalibrierung ist Opt-in: Der Modell-Lauf
             # darf an einem lesbaren, aber kaputten Ledger nicht scheitern.
             rows, skip = [], f"{type(exc).__name__}: {exc}"
         artifact, skip_reason = build_decision_calibration(
             rows,
             before_day=before_day,
-            identity={
-                "fuel": fuel,
-                "base_model_contract": model_contract_id(row),
-                "calibration_mode": forecast_calibration_mode(row),
-                "decision_contract": decision_contract_id(row),
-                "regime_ref": regime_ref,
-            },
+            identity=identity,
             built_at=origin.isoformat(),
         )
         if skip is None and skip_reason:
             skip = skip_reason
-        if artifact is not None and validate_decision_calibration(artifact):
+        if artifact is not None and validate_decision_calibration(
+            artifact, identity=target_identity, before_day=before_day
+        ):
             fields["decision_calibration"] = artifact
         else:
             fields["decision_probability_mode"] = MODE_DECOUPLED

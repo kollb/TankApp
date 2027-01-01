@@ -45,7 +45,6 @@ from app.decision_probability import (
     build_decision_calibration,
     decision_artifact_for,
     forecast_decision_mode,
-    hour_block,
     normalize_mode,
     oof_predictions,
     resolve_decision_probability,
@@ -333,22 +332,14 @@ def test_normalize_and_contract_mode_fallbacks():
     assert forecast_decision_mode({"decision_probability_mode": "decoupled"}) == (
         MODE_DECOUPLED
     )
-    assert hour_block(7) == "06-11"
-    assert hour_block(14) == "12-17"
-    assert hour_block(23) == "18-23"
-    assert hour_block(3) == "00-05"
 
 
 def test_resolve_keeps_raw_decoupled_and_calibrated_strictly_separate():
+    # Zwei-Parameter-Platt (Schema 2): genau die Domäne, die auch das
+    # Labor-OOF fittet.
     artifact = {
-        "coefficients": {
-            "intercept": 1.2,
-            "logit_p": 0.9,
-            "saving_ct_per_10ct": 0.05,
-            "hour_06_11": 0.0,
-            "hour_12_17": 0.0,
-            "hour_18_23": 0.0,
-        },
+        "schema_version": 2,
+        "coefficients": {"intercept": 1.2, "logit_p": 0.9},
         "n_days": 20,
         "n_train": 60,
         "trained_through_day": "2026-12-20",
@@ -376,8 +367,6 @@ def test_resolve_keeps_raw_decoupled_and_calibrated_strictly_separate():
         p_raw=0.61,
         p_decoupled=0.83,
         artifact=artifact,
-        saving_ct=2.0,
-        hour=7.0,
     )
     assert platt["mode"] == MODE_PLATT
     assert platt["p"] == platt["p_calibrated"]
@@ -425,12 +414,7 @@ def test_platt_collapses_flat_reliability_to_the_base_rate():
 
     holdout = _calibration_rows(seed=99)
     raw_bias = sum(row["y"] - row["p"] for row in holdout) / len(holdout)
-    calibrated = [
-        apply_platt(
-            artifact, row["p"], saving_ct=row["decision_saving_ct"], hour=row["hour"]
-        )
-        for row in holdout
-    ]
+    calibrated = [apply_platt(artifact, row["p"]) for row in holdout]
     calibrated_bias = sum(
         row["y"] - value for row, value in zip(holdout, calibrated)
     ) / len(holdout)
@@ -984,6 +968,8 @@ BLOCK0_NOISY = [1.70, 1.72, 1.73, 1.74, 1.75, 1.85, 1.87, 1.88, 1.90, 1.92]
 # Entscheidungspfad: einstimmiger Warte-Treffer (p_wait = 1.0) bzw. 30 %.
 BLOCK0_DECISION_HIT = [1.80] * 10
 BLOCK0_DECISION_LOW = [1.80] * 3 + [1.86] * 7
+# Entscheidungspfad: exakt die Grauzone (5 von 10 Treffern = 0.5).
+BLOCK0_DECISION_GRAY = [1.80] * 5 + [1.86] * 5
 
 
 def test_decide_action_gate_counts_the_decision_path_not_the_full_path(tmp_path):
@@ -1492,11 +1478,226 @@ def test_live_platt_fit_is_bounded_on_extreme_probabilities():
     assert fit is not None, reason
     coefficients = fit["coefficients"]
     assert all(abs(value) < 20 for value in coefficients.values())
-    predicted = [
-        apply_platt(
-            fit, row["p"], saving_ct=row["decision_saving_ct"], hour=row["hour"]
-        )
-        for row in rows
-    ]
+    predicted = [apply_platt(fit, row["p"]) for row in rows]
     brier = sum((q - row["y"]) ** 2 for q, row in zip(predicted, rows)) / len(rows)
     assert brier < 0.15
+
+
+# --- 0.96.0 Stufe 1: Ziel-Leck, Kohorte, Parität, Fail-Closed, Reihenfolge ----
+
+
+def test_calibration_rows_never_leak_the_realized_saving(tmp_path):
+    """Ziel-Leck: Fit-Eingabe ist die **prognostizierte** Fenster-Ersparnis.
+
+    ``decision_saving_ct`` im Snapshot ist die vor der Entscheidung
+    publizierte Ersparnis; ``saving_ct`` im Settlement ist die danach
+    realisierte. Ein Fit auf der realisierten Größe lernte das Ergebnis
+    kennen, das er vorhersagen soll. Fehlt der Prognosewert, bleibt die
+    Zeile ehrlich ``None`` — kein Rückfall auf ``saving_ct``.
+    """
+    from app.cohort_diagnose import decision_calibration_rows
+
+    settings = _decide_settings(tmp_path)
+    start = dt.date(2026, 12, 1)
+    leaked = _diagnose_entry(start, 0, with_decision=True, mode=MODE_DECOUPLED)
+    leaked["snapshot"]["decision_saving_ct"] = 1.5
+    leaked["saving_ct"] = 99.0
+    missing = _diagnose_entry(
+        start + dt.timedelta(days=1), 1, with_decision=True, mode=MODE_DECOUPLED
+    )
+    missing["snapshot"].pop("decision_saving_ct")
+    missing["saving_ct"] = 99.0
+    _write_diagnose_store(settings, [leaked, missing])
+
+    rows = {row["day"]: row for row in decision_calibration_rows(settings, fuel="e10")}
+    assert rows[start.isoformat()]["decision_saving_ct"] == 1.5
+    assert rows[start.isoformat()]["decision_saving_ct"] != 99.0
+    # Ohne Prognosewert gibt es keine Ersatzgröße — auch nicht die realisierte.
+    assert (
+        rows[(start + dt.timedelta(days=1)).isoformat()]["decision_saving_ct"] is None
+    )
+
+
+def test_calibration_rows_filter_strictly_on_the_base_cohort(tmp_path):
+    """Kohortenfilter: gleicher Kraftstoff, anderes Regime/Kalibrierung → raus.
+
+    Ohne den Filter mischte der Fit Zeilen aus zwei Regimen oder zwei
+    Kalibrierungsmodi; die Kurve wäre für keine der beiden Kohorten belegt.
+    """
+    from app.cohort_diagnose import decision_calibration_rows
+    from app.decision_probability import calibration_identity
+
+    settings = _decide_settings(tmp_path)
+    start = dt.date(2026, 12, 1)
+    base = _diagnose_entry(start, 0, with_decision=True, mode=MODE_DECOUPLED)
+    other_regime = _diagnose_entry(start, 1, with_decision=True, mode=MODE_DECOUPLED)
+    other_regime["snapshot"]["gate_context"]["regime_ref"] = "2026-11-30T12:00:00+00:00"
+    other_mode = _diagnose_entry(start, 2, with_decision=True, mode=MODE_DECOUPLED)
+    other_mode["snapshot"]["gate_context"]["calibration_mode"] = "pit_24h"
+    _write_diagnose_store(settings, [base, other_regime, other_mode])
+
+    target = calibration_identity(
+        fuel="e10",
+        base_model_contract="profile_ar2+day_pair=1+shared=1+bootstrap=default+level_anchor=adaptive",
+        calibration_mode="raw",
+        decision_contract="decision-v2-sliding-60m",
+        regime_ref=None,
+    )
+    rows = decision_calibration_rows(settings, fuel="e10", identity=target)
+    assert len(rows) == 1
+    assert rows[0]["p"] == base["snapshot"]["decision_probability_decoupled"]
+    # Nur der Kraftstoff-Filter (Diagnose, kein Artefakt) sieht weiter alle drei.
+    assert len(decision_calibration_rows(settings, fuel="e10")) == 3
+
+
+def test_lab_oof_and_live_platt_are_the_same_model():
+    """Parität: Das Labor misst exakt die Funktion, die live kalibriert.
+
+    ``app.cohort_diagnose._platt_predictions`` ruft denselben Fit
+    (``assess_platt_fit``) und dieselbe Predict-Funktion (``apply_platt``)
+    wie der Serving-Pfad — unterschiedlich sind nur die Mindestmengen
+    (Labor: je Tag ein Prüfblock, Live: zehn gestufte Vortage).
+    """
+    from app.cohort_diagnose import _fit_platt, _platt_predictions
+
+    rows = _calibration_rows(days=20)
+    train = [row for row in rows if row["day"] < "2026-10-15"]
+    test = [row for row in rows if row["day"] >= "2026-10-15"]
+    fit, reason = assess_platt_fit(train)
+    assert fit is not None, reason
+    assert tuple(fit["coefficients"]) == ("intercept", "logit_p")
+    artifact = {"schema_version": 2, "coefficients": fit["coefficients"]}
+    expected = [apply_platt(artifact, row["p"]) for row in test]
+    assert _platt_predictions(train, test) == expected
+    assert _fit_platt(train) == (
+        fit["coefficients"]["intercept"],
+        fit["coefficients"]["logit_p"],
+    )
+    # Ohne beide Ausgangsklassen kein Fit — im Labor wie live.
+    one_class = [dict(row, y=1.0) for row in train]
+    assert _fit_platt(one_class) is None
+
+
+def test_artifact_schema_rejects_the_six_feature_domain():
+    """Ein Artefakt der alten Feature-Domäne wird nie umgedeutet."""
+    rows = _calibration_rows()
+    artifact, reason = build_decision_calibration(
+        rows, before_day="2026-10-21", identity={}
+    )
+    assert artifact is not None, reason
+    assert artifact["schema_version"] == 2
+    assert artifact["feature_set"] == "intercept+logit_p"
+    assert validate_decision_calibration(artifact)
+    legacy = {
+        **artifact,
+        "schema_version": 1,
+        "coefficients": {
+            "intercept": artifact["coefficients"]["intercept"],
+            "logit_p": artifact["coefficients"]["logit_p"],
+            "saving_ct_per_10ct": 0.05,
+        },
+    }
+    assert not validate_decision_calibration(legacy)
+    assert not validate_decision_calibration({**artifact, "schema_version": None})
+
+
+def test_decide_fails_closed_when_the_khpv_clipping_of_the_decision_path_breaks(
+    tmp_path, monkeypatch, caplog
+):
+    """Stilles ``except`` war offen: ohne Cap-Anwendung keine entkoppelte P.
+
+    Schlägt die KHPV-Anwendung auf dem Entscheidungspfad fehl, sind dessen
+    Minima nicht belegbar. Fail-closed heißt: keine entkoppelten Minima,
+    ehrlicher Rückfall auf den Vollpfad (``decoupled_unavailable``) und eine
+    Logzeile — nie ungeclippte Pfade unter einem Cap als gültig behandeln.
+    """
+    import app.decide as decide_module
+
+    original = decide_module._khpv_window_args
+    calls: list[int] = []
+
+    def _khpv(*args, **kwargs):
+        calls.append(1)
+        if len(calls) == 3:
+            # Der dritte Aufruf ist die Cap-Anwendung auf dem
+            # Entscheidungspfad (1 = Empfehlungsfenster, 2 = Vollpfad-Fenster).
+            raise RuntimeError("khpv kaputt")
+        return original(*args, **kwargs)
+
+    monkeypatch.setattr(decide_module, "_khpv_window_args", _khpv)
+    settings = _decide_settings(tmp_path)
+    _publish(
+        settings,
+        _decide_row_p(
+            mode=MODE_DECOUPLED, full=BLOCK0_CLEAN, decision=BLOCK0_DECISION_HIT
+        ),
+    )
+    snaps: list[dict[str, Any]] = []
+    with caplog.at_level("WARNING", logger="tankapp.decide"):
+        body = _decide(settings, snapshots=snaps)
+
+    assert len(calls) >= 3
+    decision_p = body["primary"]["decision_p"]
+    assert decision_p["requested_mode"] == MODE_DECOUPLED
+    assert decision_p["mode"] == MODE_RAW
+    assert decision_p["fallback_reason"] == "decoupled_unavailable"
+    assert decision_p["p_decoupled_raw"] is None
+    # Der Vollpfad bleibt rechenbar — der Rückfall ist ehrlich, nicht leer.
+    assert decision_p["p_raw"] is not None
+    assert snaps and snaps[0]["decision_probability_decoupled"] is None
+    assert any("KHPV-Clipping" in record.getMessage() for record in caplog.records)
+
+
+def test_decide_shadow_counts_the_same_distribution_as_the_table(tmp_path):
+    """Schattenmessung: dieselbe Verteilung wie Tabelle/Hysterese/Anzeige.
+
+    Der Vollpfad hätte „warten“ gesagt (p_wait = 1,0), der Entscheidungspfad
+    landet in der Grauzone (0,5). ``shadow_p_wait`` muss die Verteilung
+    messen, die die Aktion gewählt hat — sonst bewertet die Schattenmessung
+    ein anderes Modell als das, das entschieden hat.
+    """
+    settings = _decide_settings(tmp_path)
+    _publish(
+        settings,
+        _decide_row_p(
+            mode=MODE_DECOUPLED, full=BLOCK0_CLEAN, decision=BLOCK0_DECISION_GRAY
+        ),
+    )
+    snaps: list[dict[str, Any]] = []
+    body = _decide(settings, snapshots=snaps)
+    assert snaps, "Snapshot fehlt im Ledger"
+    full_path_p = action_p_better(
+        _block_minima(BLOCK0_CLEAN), 0, 1.859, "wait", THETA_CT
+    )
+    decision_path_p = action_p_better(
+        _block_minima(BLOCK0_DECISION_GRAY), 0, 1.859, "wait", THETA_CT
+    )
+    assert (full_path_p, decision_path_p) == (1.0, 0.5)
+    assert snaps[0]["action"] == "no_advice"
+    assert snaps[0]["decline_code"] == "gray_zone"
+    # Der Schatten misst den Entscheidungspfad, nicht den Vollpfad.
+    assert snaps[0]["shadow_p_wait"] == decision_path_p
+    assert snaps[0]["shadow_p_wait"] != full_path_p
+    # Kein freigegebener Rat → keine publizierte Event-P der Kohorte
+    # (``no_advice``-Zeilen tragen die entkoppelte P nicht als Fit-Eingabe).
+    assert body["primary"]["decision_p"]["p_decoupled_raw"] is None
+
+
+def test_table_action_names_the_saving_before_the_uncertainty():
+    """Reihenfolge in der Tabelle: rechnerische Klarheit vor P-Unsicherheit.
+
+    Warten brächte rechnerisch nur 0,10 € — die Aussage ist klar („jetzt
+    tanken“, medium). Vorher führte das P-Gate zu „Warte-Empfehlung zu
+    unsicher“ (low), obwohl die €-Seite die Frage schon entschieden hatte.
+    """
+    action, badge, reason, code = _table_action(
+        1.859, 1.85, 0.10, None, 0.20, DEFAULT_THRESHOLDS, None
+    )
+    assert (action, badge, code) == ("refuel_now", "medium", None)
+    assert reason == "Warten brächte < 1,00 € Ersparnis — jetzt tanken."
+    # Oberhalb der €-Schwelle bleibt die P-Unsicherheit der genannte Grund.
+    action, badge, reason, _code = _table_action(
+        1.859, 1.80, 2.36, None, 0.20, DEFAULT_THRESHOLDS, None
+    )
+    assert (action, badge) == ("refuel_now", "low")
+    assert reason.startswith("Warte-Empfehlung zu unsicher")

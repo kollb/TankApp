@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import type { OverviewResponse, Station } from "../../api/types";
 import {
   biasLine,
+  blockedAnswers,
   blockingReasonItems,
   formatBlockingReason,
   getDecisionView,
@@ -175,6 +176,99 @@ describe("Übersicht: Entscheidungszustände", () => {
     expect(waitLine).toBe(
       "Warten lohnt sich: Im Fenster 17:00–19:00 Uhr wird es voraussichtlich ~5 ct/L günstiger.",
     );
+  });
+});
+
+describe("Gesperrte Freigabe: drei getrennte Antworten", () => {
+  const fresh = (stationId: string, name: string, price: number, isFresh = true): Station => ({
+    station_id: stationId,
+    city: "Frankfurt",
+    name,
+    price,
+    fresh: isFresh,
+    observed_at: "2026-11-28T09:50:00Z",
+  });
+
+  /** Gesperrte Entscheidung mit gesetztem Ist-Preis und Frische. */
+  const blocked = (
+    priceNow: number,
+    options: { fresh?: boolean; reasons?: string[] } = {},
+  ) => {
+    const decide = response("no_advice", {
+      decision_ready: false,
+      blocking_reasons: options.reasons ?? ["quality_missing"],
+    }).decide as unknown as {
+      primary: { station: Record<string, unknown> };
+      blocking_reasons?: string[];
+    };
+    decide.primary = {
+      ...decide.primary,
+      station: { ...decide.primary.station, price_now: priceNow, fresh: options.fresh ?? true },
+    };
+    return decide;
+  };
+
+  it("gibt ohne Entscheidung nichts aus — kein erfundener Zustand", () => {
+    expect(blockedAnswers(undefined, stations)).toBeNull();
+    expect(blockedAnswers(null, [])).toBeNull();
+  });
+
+  it("bleibt bei aktiver Freigabe still", () => {
+    const released = response("wait", { decision_ready: true }).decide;
+    expect(blockedAnswers(released, stations)).toBeNull();
+  });
+
+  it("trennt Marktvergleich von Prognose und nennt den Stand im Feld", () => {
+    const view = blockedAnswers(blocked(1.70), [fresh("a", "A", 1.70), fresh("b", "B", 1.75)]);
+    expect(view?.price.kicker).toBe("Marktvergleich · keine Prognose");
+    expect(view?.price.title).toBe("Preis-Einordnung jetzt");
+    expect(view?.price.value).toBe("1,700 €/L");
+    expect(view?.price.detail).toBe("Günstigster der 2 frischen Preise im Vergleich.");
+  });
+
+  it("nennt günstigere Stationen, ohne einen Vorteil zu behaupten", () => {
+    const view = blockedAnswers(blocked(1.79), [fresh("a", "A", 1.79), fresh("b", "B", 1.75)]);
+    expect(view?.price.detail).toBe("1 von 2 frischen Preisen sind günstiger.");
+  });
+
+  it("vergleicht den Umweg nur mit zwei frischen Preisen", () => {
+    const view = blockedAnswers(blocked(1.70), [fresh("a", "A", 1.70), fresh("b", "B", 1.65)]);
+    expect(view?.detour.paused).toBe(false);
+    expect(view?.detour.value).toBe("1,650 €/L");
+    expect(view?.detour.detail).toContain("ohne Fahrtkosten");
+    expect(view?.detour.detail).not.toContain("günstiger als");
+    expect(view?.detour.detail).not.toContain("€/L günstiger");
+  });
+
+  it("pausiert den Umweg-Vergleich, wenn der eigene Preis nicht frisch ist", () => {
+    const view = blockedAnswers(blocked(1.70, { fresh: false }), [fresh("b", "B", 1.65)]);
+    expect(view?.detour.paused).toBe(true);
+    expect(view?.detour.value).toBe("—");
+    expect(view?.detour.detail).toBe("Eigener Preis nicht frisch — Vergleich pausiert.");
+  });
+
+  it("pausiert den Umweg-Vergleich ohne zweite frische Station", () => {
+    const view = blockedAnswers(blocked(1.70), [fresh("a", "A", 1.70)]);
+    expect(view?.detour.paused).toBe(true);
+    expect(view?.detour.detail).toBe("Keine zweite frische Station — Vergleich pausiert.");
+  });
+
+  it("hält die Warte-Empfehlung an und nennt genau einen Grund", () => {
+    const view = blockedAnswers(blocked(1.70, {
+      reasons: ["quality_missing", "regime_check_pending"],
+    }), [fresh("a", "A", 1.70)]);
+    expect(view?.wait.title).toBe("Heute oder später?");
+    expect(view?.wait.kicker).toBe("Warte-Empfehlung · pausiert");
+    expect(view?.wait.value).toBe("Pausiert");
+    expect(view?.wait.detail).toBe(formatBlockingReason("quality_missing"));
+    expect(view?.wait.detail).not.toContain("Regime");
+  });
+
+  it("gibt ohne gemeldeten Sperrgrund nicht vor, einen zu kennen", () => {
+    const view = blockedAnswers(blocked(1.70, { reasons: [] }), []);
+    expect(view?.wait.detail).toBe("Freigabe steht aus — Grund nicht gemeldet.");
+    expect(view?.price.value).toBe("1,700 €/L");
+    expect(view?.price.detail).toBe("Kein frischer Vergleichspreis — Einordnung erst mit neuer Meldung.");
   });
 });
 

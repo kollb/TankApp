@@ -451,8 +451,8 @@ export function SystemPage({
                 </p>
               ) : parseWorkers(workersState).length === 0 ? (
                 <p className="muted-line">
-                  Kein Rechen-PC eingerichtet. Im Labor unter „Gate-Status &amp;
-                  Pipeline“ steht die Einrichtungsdatei zum Herunterladen bereit.
+                  Kein Rechen-PC eingerichtet. Im Labor unter „Technische
+                  Details“ steht die Einrichtungsdatei zum Herunterladen bereit.
                 </p>
               ) : (
                 <ul className="alarm-list">

@@ -1,5 +1,5 @@
 import type { DecisionResponse, OverviewResponse, Station } from "../../api/types";
-import { ageLabel, clockLabel, countLabel, deNumber } from "../../utils/format";
+import { ageLabel, centsPerLiter, clockLabel, countLabel, deNumber, euroPerLiter } from "../../utils/format";
 
 export type DecisionState =
   | "refuel"
@@ -304,6 +304,101 @@ export function biasLine(
   return bias > 0
     ? `Warten lohnt sich: Im Fenster ${range} wird es voraussichtlich ~${cents} ct/L günstiger.`
     : `Jetzt tanken lohnt sich: Im Fenster ${range} wird es voraussichtlich ~${cents} ct/L teurer.`;
+}
+
+/**
+ * Die drei Fragen bei **gesperrter** Freigabe — ehrlich getrennt.
+ *
+ * `decision_ready === false` heißt nicht „keine Information“. Es heißt: Die
+ * App darf keine Handlung empfehlen. Antworten kann sie trotzdem, und zwar
+ * getrennt nach Beweisart:
+ *
+ * a) **Preis-Einordnung jetzt** — reiner Marktvergleich der beobachteten
+ *    Preise („was kostet es gerade, und wie steht das im Feld?“). Keine
+ *    Modellprognose, kein Vorteil.
+ * b) **Hier oder woanders?** — nur wenn **beide** Preise frisch sind; ein
+ *    abgelaufener Preis darf keine Fahrt auslösen. Ohne Fahrtkosten, ohne
+ *    Empfehlung.
+ * c) **Heute oder später?** — die Warte-Empfehlung bleibt **pausiert** und
+ *    nennt **genau einen** Grund. Das Gate wird nie umgangen: Es entsteht
+ *    keine Warte-Aussage aus einer gesperrten Entscheidung.
+ */
+export interface BlockedAnswersView {
+  price: { kicker: string; title: string; value: string; detail: string };
+  detour: { kicker: string; title: string; value: string; detail: string; paused: boolean };
+  wait: { kicker: string; title: string; value: string; detail: string };
+}
+
+const DETOUR_TITLE = "Hier oder woanders?";
+const WAIT_TITLE = "Heute oder später?";
+
+export function blockedAnswers(
+  decide: DecisionResponse | undefined | null,
+  stations: Station[] = [],
+): BlockedAnswersView | null {
+  const primary = decide?.primary;
+  if (!primary) return null;
+  if (decide?.decision_ready !== false && primary.action !== "no_advice") return null;
+
+  const ownPrice = Number.isFinite(primary.station?.price_now as number)
+    ? (primary.station?.price_now as number)
+    : null;
+  const fresh = stations.filter(
+    (item) => item.fresh === true && typeof item.price === "number" && Number.isFinite(item.price),
+  );
+  const cheaper = ownPrice === null
+    ? []
+    : fresh.filter((item) => (item.price as number) < ownPrice - 1e-9);
+  const priceValue = ownPrice === null ? "—" : euroPerLiter(ownPrice);
+  const priceDetail =
+    fresh.length === 0
+      ? "Kein frischer Vergleichspreis — Einordnung erst mit neuer Meldung."
+      : cheaper.length === 0
+        ? `Günstigster der ${countLabel(fresh.length)} frischen Preise im Vergleich.`
+        : `${countLabel(cheaper.length)} von ${countLabel(fresh.length)} frischen Preisen sind günstiger.`;
+
+  // b) Nur mit zwei **frischen** Preisen; sonst pausiert mit einem Grund.
+  const ownFresh = primary.station?.fresh === true;
+  const alternate = fresh.find((item) => item.station_id !== primary.station?.id);
+  const bothFresh = ownFresh && alternate !== undefined && ownPrice !== null;
+  const detourValue = bothFresh
+    ? euroPerLiter(alternate!.price as number)
+    : "—";
+  const detourDetail = bothFresh
+    ? `Bei ${alternate!.name} — Preisvergleich ohne Fahrtkosten und ohne Freigabe.`
+    : ownFresh
+      ? "Keine zweite frische Station — Vergleich pausiert."
+      : "Eigener Preis nicht frisch — Vergleich pausiert.";
+
+  // c) Genau ein Grund; das Gate bleibt geschlossen.
+  const reasonCode = decide?.blocking_reasons?.find(
+    (code) => typeof code === "string" && code.trim().length > 0,
+  );
+  const reason = reasonCode
+    ? formatBlockingReason(reasonCode)
+    : "Freigabe steht aus — Grund nicht gemeldet.";
+
+  return {
+    price: {
+      kicker: "Marktvergleich · keine Prognose",
+      title: "Preis-Einordnung jetzt",
+      value: priceValue,
+      detail: priceDetail,
+    },
+    detour: {
+      kicker: "Preisvergleich · ohne Fahrtkosten",
+      title: DETOUR_TITLE,
+      value: detourValue,
+      detail: detourDetail,
+      paused: !bothFresh,
+    },
+    wait: {
+      kicker: "Warte-Empfehlung · pausiert",
+      title: WAIT_TITLE,
+      value: "Pausiert",
+      detail: reason,
+    },
+  };
 }
 
 function comparisonView(

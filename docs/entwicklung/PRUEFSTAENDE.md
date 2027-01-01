@@ -1,6 +1,6 @@
 # Prüfstände der technischen Referenzen
 
-> Stand: 01.01.2027 · App-Version 0.95.2
+> Stand: 01.01.2027 · App-Version 0.96.0
 
 ## Inhaltsverzeichnis
 
@@ -20,7 +20,13 @@ Phase-0-Abschnitte in ANALYSE, API, DATENWERKZEUGE und BETRIEB
 in MICROCOPY und UI: UX-Konsistenz, Chart-Semantik, Belege & Bilanz — keine
 Vollabnahme). Der Legacy-Audit-
 Bericht ist ein datierter Stichtagsbericht zu 0.82.0 und wird nicht gegen
-spätere Versionen nachgeführt.
+spätere Versionen nachgeführt. Mit 0.96.0 sind die Partien zu den drei
+Antworten bei gesperrter Freigabe, zur Laborstruktur und zum Vokabular
+„Freigabe-Stufe“/„Ereignis-P“ in MICROCOPY (§4b, §4d, §10 neu) und UI
+(„Sechs ruhige Abschnitte“) ergänzt und dort mit „seit 0.96.0“ gekennzeichnet —
+ebenfalls keine Vollabnahme dieser beiden Dokumente. `WORKER.md` ist auf
+0.96.0 nachgezogen, weil sich nur die Versionskonstante des Workers ändert
+(keine Verhaltensänderung).
 
 | Dokument | Letzter angegebener Prüfstand |
 |---|---|

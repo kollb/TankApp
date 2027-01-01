@@ -430,18 +430,41 @@ export function decisionProbabilityModeOf(
   return modelContract.split(marker)[1]?.split("+")[0] || "raw";
 }
 
-/** Klartext-Label zum Entscheidungs-Modus — ohne Code-Suffix im Klartext. */
+/**
+ * Klartext-Label zum Entscheidungs-Modus — ohne Code-Suffix im Klartext.
+ *
+ * Das Präfix „Ereignis-P“ ist Absicht: Der Modus beantwortet die Frage „woher
+ * kommt die Zahl, die als Ereignis-Wahrscheinlichkeit gemeldet wird?“, und
+ * nicht „wie weit ist die Kalibrierung?“ — das ist die Freigabe-Stufe
+ * (`gateStageShortLabel`). Zwei verschiedene `raw` (Pfad-Modus `raw` vs.
+ * Gate-Stufe `raw`) standen vorher unbeschriftet nebeneinander.
+ */
 export function decisionModeLabel(mode: string | null | undefined): string {
-  if (!mode || mode === "raw") return "Rohmodell — Kalibrierung folgt";
-  return "Ereignis-Treffer (kalibriert)";
+  if (!mode || mode === "raw") return "Ereignis-P: roh (Altbestand)";
+  if (mode === "platt_logistic") return "Ereignis-P: kalibriert (Platt)";
+  return "Ereignis-P: entkoppelt";
+}
+
+/**
+ * Kurzlabel der Freigabe-Stufe (`gate_stage`) für den Banner.
+ *
+ * Bewusst ein **eigenes** Vokabular neben dem Ereignis-Modus: „Sammeln“,
+ * „Vorläufig“ und „Aktiv“ beschreiben den Reifegrad der Kalibrierung, nicht
+ * die Herkunft der Wahrscheinlichkeit. Die Zahl der Stichprobe steht daneben
+ * in der Kachel — hier kein zweiter Zähler.
+ */
+export function gateStageShortLabel(stage: string | null | undefined): string {
+  if (stage === "calibrated") return "Aktiv";
+  if (stage === "calibrated_early") return "Vorläufig";
+  return "Sammeln";
 }
 
 /**
  * Startpunkt des Labor-Knopfs: die aktive Regime-Kante. Frühere Zeiträume
  * (z. B. 01.04.2026) bleiben der API vorbehalten — `validate_from_date` in
  * `app/replay_job.py` prüft weiterhin jeden Zeitraum bis gestern —, aber kein
- * zweiter gleichwertiger Knopf mehr (weniger Rauschen in „Gate-Status &
- * Pipeline“).
+ * zweiter gleichwertiger Knopf mehr (weniger Rauschen in der Karte
+ * „Freigabe-Stufe, Stichprobe & Aktionen“, früher „Gate-Status & Pipeline“).
  */
 export const REPLAY_OPTIONS = [
   { fromDate: "2026-07-01", label: "Historie nachrechnen (seit 01.07.2026)" },
