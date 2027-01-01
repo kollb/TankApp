@@ -356,16 +356,20 @@ def test_platt_oof_stays_bounded_on_extreme_probabilities():
     """
     from app.cohort_diagnose import _platt_predictions
 
+    # Die Konstruktion ist fast separiert (das ist der Newton-Stresstest) —
+    # aber **richtig herum**: höhere p, höhere Trefferquote. Die ursprüngliche
+    # Anordnung (0.98 traf nie) ist seit 0.96.0 kein Fit mehr, sondern ein
+    # ``non_monotone_fit``: Eine fallende Kurve wird nicht ausgeliefert.
     rows = []
     for day_index in range(20):
         day = f"2026-12-{day_index + 1:02d}"
         rows += [
-            {"p": 0.93, "decision_probability_decoupled": 0.93, "y": 1.0, "day": day}
-            for _ in range(10)
+            {"p": 0.93, "decision_probability_decoupled": 0.93, "y": 0.0, "day": day}
+            for _ in range(5)
         ]
         rows += [
-            {"p": 0.98, "decision_probability_decoupled": 0.98, "y": 0.0, "day": day}
-            for _ in range(5)
+            {"p": 0.98, "decision_probability_decoupled": 0.98, "y": 1.0, "day": day}
+            for _ in range(10)
         ]
 
     days = sorted({row["day"] for row in rows})

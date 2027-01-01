@@ -52,6 +52,34 @@ Abschnitten**
   `out_of_fold.split` (`raw_input`/`platt_input`). **Die OOF-Brierzahlen für
   `platt_logistic` aus 0.95.1/0.95.2 sind dadurch nicht mit den neuen
   vergleichbar** — sie wurden auf der falschen Domäne gemessen.
+- **Fallende Kalibrierkurve wird nie ausgeliefert (Monotonie-Gate).** Das
+  penalisierte MLE ist frei, die Steigung negativ zu schätzen — bei flacher
+  Trefferquote und wenigen Zeilen (dem heutigen Regelfall) ist das häufig:
+  Gemessen an 60 synthetischen 20-Tage-Kohorten (y ≈ 78 % unabhängig von p,
+  genau die Live-Mindestmengen) ergaben **23 von 60** Fits eine negative
+  Steigung, und **alle 23** wurden zuvor als gültiges Artefakt akzeptiert und
+  publiziert. Folge: Die Kurve drehte die Reihenfolge um und behauptete für die
+  *unsichersten* Zeilen die höchste Wahrscheinlichkeit (Beispiel: p = 0,10 →
+  0,9611, p = 0,90 → 0,7285). Eine invertierte Kurve ist schlechter als keine.
+  Jetzt gilt an drei Stellen dieselbe Bedingung `logit_p > 0`: beim Fit
+  (`non_monotone_fit` statt Artefakt), bei der Validierung (auch für schon
+  ausgelieferte Artefakte) und am Serving-Knoten
+  (`resolve_decision_probability` prüft selbst — ein `artifact_valid`-Flag
+  eines Aufrufers ist keine Prüfung). Rückfall: die gedämpfte entkoppelte P,
+  die von Konstruktion monoton ist, mit sichtbarem Grund
+  (`decision_calibration_skip = "non_monotone_fit"`).
+- **Publizierte P behauptet nie Sicherheit.** `apply_platt` liefert jetzt
+  höchstens 0,9999 und mindestens 0,0001. Vorher traf `p = 1,0` mit jedem
+  positiven `logit_p` die Sigmoid-Sättigung (≈ 1 − 4·10⁻⁸ → gerundet **1,0**),
+  während die entkoppelte P aus genau diesem Grund auf [0,01; 0,99] geklemmt
+  wird, bevor sie gedämpft wird. Eine publizierte 1,0 ist ein
+  Wahrscheinlichkeitsversprechen, das der Settle widerlegen kann; die
+  4-Nachkommastellen-Grenze hält die Aussage „nie ganz sicher“ ein.
+- **Labor-Domäne mit denselben Grenzen wie live.** `_platt_domain` akzeptiert
+  `p` jetzt **inklusiv** in [0, 1] wie der Live-Fit (`_probability`,
+  `_logit` klemmt den Randwert). Vorher hätte eine einzige Zeile mit
+  gerundeter 0,0/1,0 die Platt-Spalte der ganzen Kohorte stillschweigend
+  geleert, obwohl live weitergefittet wird.
 - **Verworfener Fit bekommt einen Grund.** Lehnte
   `validate_decision_calibration` ein gefittetes Artefakt ab (Kohorte,
   Tagesgrenze, Schema), wechselte der Modus bisher ohne Begründung auf
@@ -107,7 +135,9 @@ Abschnitten**
   Freigabe-Stufe zählt ihre Kohorte neu (`n = 0`) und veröffentlicht den
   Grund (`decision_calibration_skip`). Ein Fit braucht mindestens zehn
   gestufte Vortage, zwanzig Zeilen und beide Ausgangsklassen **innerhalb der
-  gefilterten Kohorte**. Kein Nachweis einer neuen Live-Messung, keiner
+  gefilterten Kohorte** — und eine **positive Steigung** (Monotonie-Gate): Ist
+  die Trefferquote flach, bleibt der Modus bei `decoupled`, bis die Daten eine
+  echte Steigung zeigen. Kein Nachweis einer neuen Live-Messung, keiner
   Modellgüte und keiner Geräteabnahme — die Zahlen bleiben so ehrlich wie
   vorher, nur sauberer gerechnet.
 

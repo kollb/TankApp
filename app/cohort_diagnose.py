@@ -543,7 +543,11 @@ def _platt_domain(rows: list[dict[str, Any]]) -> list[dict[str, Any]] | None:
     domain: list[dict[str, Any]] = []
     for row in rows:
         value = _number(row.get("decision_probability_decoupled"))
-        if value is None or not 0.0 < value < 1.0:
+        # Grenzen **inklusiv** wie im Live-Fit (``_probability``/``_usable_rows``):
+        # Ein gerundeter Randwert 0,0 oder 1,0 ist eine gültige Zeile; ``_logit``
+        # klemmt ihn. Strenge Grenzen hier würden die Labor-Spalte für eine
+        # ganze Kohorte stillschweigend leeren, die live weiter fittet.
+        if value is None or not 0.0 <= value <= 1.0:
             return None
         domain.append({**row, "p": value})
     return domain

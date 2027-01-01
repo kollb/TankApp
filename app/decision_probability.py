@@ -441,6 +441,18 @@ def assess_platt_fit(
             break
     if not all(math.isfinite(value) for value in coefficients):
         return None, "singular"
+    # Monotonie-Gate (0.96.0): Eine Kalibrierkurve darf die Reihenfolge der
+    # Entscheidungspfad-P nicht umdrehen. Das penalisierte MLE ist dazu aber
+    # frei — bei flacher Trefferquote und wenigen Zeilen (dem heutigen
+    # Regelfall) ist die Stichproben-Steigung oft negativ; gemessen an 60
+    # synthetischen 20-Tage-Kohorten (y ~ 78 % unabhängig von p) in 23 Fällen.
+    # Ein so akzeptiertes Artefakt publizierte für p = 0,10 eine *höhere*
+    # Wahrscheinlichkeit als für p = 0,90 (z. B. 0,9611 gegen 0,7285) — eine
+    # invertierte Kurve ist schlechter als keine. Der Fit fällt deshalb
+    # ehrlich aus (``non_monotone_fit``) und der Aufrufer bleibt bei der
+    # gedämpften entkoppelten P, die von Konstruktion monoton ist.
+    if coefficients[1] <= 0.0:
+        return None, "non_monotone_fit"
     fit = {
         "coefficients": dict(zip(_COEFFICIENT_KEYS, coefficients)),
         "n_train": len(usable),
@@ -504,7 +516,12 @@ def apply_platt(artifact: Any, probability: Any) -> float | None:
         return None
     vector = _features(value)
     linear = sum(coefficients[key] * x for key, x in zip(_COEFFICIENT_KEYS, vector))
-    return round(max(0.0, min(1.0, _sigmoid(linear))), 4)
+    # Nie Sicherheit behaupten (0 oder 1): Die entkoppelte P ist aus demselben
+    # Grund auf [0,01; 0,99] geklemmt, bevor sie gedämpft wird. Ohne diese
+    # Grenze publiziert ``p = 1,0`` mit jedem positiven ``logit_p`` exakt 1,0
+    # (sigmoid(0,49 + 1,2 · 13,8) ≈ 1 − 4·10⁻⁸ → gerundet 1,0) — ein
+    # Wahrscheinlichkeitsversprechen, das der Settle widerlegen kann.
+    return round(max(0.0001, min(0.9999, _sigmoid(linear))), 4)
 
 
 def build_decision_calibration(
@@ -573,7 +590,13 @@ def validate_decision_calibration(
         return False
     if artifact.get("schema_version") != CALIBRATION_SCHEMA_VERSION:
         return False
-    if _coefficients(artifact) is None:
+    coefficients = _coefficients(artifact)
+    if coefficients is None:
+        return False
+    # Ein Artefakt mit fallender Kurve (``logit_p`` <= 0) dreht die Reihenfolge
+    # der Entscheidungspfad-P um; es wird nie verwendet, auch wenn es aus einer
+    # früheren Version stammt.
+    if coefficients["logit_p"] <= 0.0:
         return False
     n_days = artifact.get("n_days")
     n_train = artifact.get("n_train")
@@ -688,7 +711,12 @@ def resolve_decision_probability(
         result.update(mode=MODE_DECOUPLED, p=_temperature_scale(decoupled))
         return result
     # MODE_PLATT
-    if not artifact_valid or artifact is None:
+    # Der Serving-Knoten prüft die Monotonie selbst: Ein ``artifact_valid``-
+    # Flag des Aufrufers ist keine Prüfung. Eine fallende Kurve (``logit_p``
+    # <= 0) würde die Reihenfolge der Pfad-P umdrehen — sie wird hier genauso
+    # abgelehnt wie beim Bau und bei der Validierung (drei Netze, ein Grund).
+    coefficients = _coefficients(artifact) if artifact_valid else None
+    if coefficients is None or coefficients["logit_p"] <= 0.0:
         result.update(
             mode=MODE_DECOUPLED,
             p=_temperature_scale(decoupled),

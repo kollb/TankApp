@@ -1619,9 +1619,13 @@ def test_lab_platt_fits_the_decoupled_domain_not_the_published_p():
 
     rows = _calibration_rows(days=20)
     for index, row in enumerate(rows):
-        # Publiziert: gedämpft und fast konstant. Entkoppelt: die echte Spanne.
+        # Publiziert: gedämpft und fast konstant. Entkoppelt: die echte Spanne
+        # — und der Treffer hängt monoton an *ihr* (sonst lehnt das
+        # Monotonie-Gate den Fit zu Recht ab).
+        value = 0.2 + 0.3 * (index % 3)
         row["p"] = 0.5
-        row["decision_probability_decoupled"] = 0.2 + 0.3 * (index % 3)
+        row["decision_probability_decoupled"] = value
+        row["y"] = 1.0 if (index % 10) < round(10 * value) else 0.0
 
     train = [row for row in rows if row["day"] < "2026-10-15"]
     test = [row for row in rows if row["day"] >= "2026-10-15"]
@@ -1648,6 +1652,35 @@ def test_lab_platt_fits_the_decoupled_domain_not_the_published_p():
     assert predictions != [apply_platt(artifact, row["p"]) for row in test]
 
 
+def test_lab_platt_accepts_the_same_value_range_as_the_live_fit():
+    """Grenzen inklusiv: ein gerundeter Randwert 0,0/1,0 fittet live mit.
+
+    Die Labor-Domäne darf die Spalte nicht für eine ganze Kohorte leeren,
+    nur weil eine Zeile exakt 0,0 oder 1,0 trägt — ``_logit`` klemmt den Wert
+    im Live-Fit genauso.
+    """
+    from app.cohort_diagnose import _platt_predictions
+
+    rows = []
+    for day_index in range(20):
+        day = f"2026-10-{day_index + 1:02d}"
+        for index in range(3):
+            value = (0.0, 0.5, 1.0)[index]
+            rows.append(
+                {
+                    "p": 0.5,
+                    "decision_probability_decoupled": value,
+                    "y": 1.0 if index else 0.0,
+                    "day": day,
+                }
+            )
+    train = [row for row in rows if row["day"] < "2026-10-15"]
+    test = [row for row in rows if row["day"] == "2026-10-15"]
+    predictions = _platt_predictions(train, test)
+    assert predictions is not None
+    assert all(0.0 <= value <= 1.0 for value in predictions)
+
+
 def test_lab_platt_refuses_rows_without_a_decoupled_p():
     """Kein stiller Rückfall auf die publizierte P (Zeilen vor 0.95.0)."""
     from app.cohort_diagnose import _platt_predictions
@@ -1668,6 +1701,107 @@ def test_lab_platt_refuses_rows_without_a_decoupled_p():
         _platt_predictions(mixed, [dict(test[0], decision_probability_decoupled=0.8)])
         is None
     )
+
+
+def test_serving_rejects_a_falling_artifact_even_if_flagged_valid():
+    """Ein ``artifact_valid``-Flag des Aufrufers ist keine Prüfung.
+
+    Der Serving-Knoten (``resolve_decision_probability``) prüft die Monotonie
+    selbst: Ein fallendes Artefakt darf die Reihenfolge der Pfad-P nicht
+    umdrehen, auch wenn es ein Fremdaufrufer als gültig markiert.
+    """
+    from app.decision_probability import resolve_decision_probability
+
+    broken = {
+        "schema_version": 2,
+        "coefficients": {"intercept": 0.4, "logit_p": -0.9},
+    }
+    resolved = resolve_decision_probability(
+        requested_mode=MODE_PLATT,
+        p_raw=0.9,
+        p_decoupled=0.8,
+        artifact=broken,
+        artifact_valid=True,
+    )
+    assert resolved["mode"] == MODE_DECOUPLED
+    assert resolved["fallback_reason"] == "calibration_unavailable"
+    assert 0.0 < resolved["p"] < 1.0
+    # Und die gültige Kurve wird weiter angewendet (kein Über-Blocken).
+    good = {**broken, "coefficients": {"intercept": 0.4, "logit_p": 0.9}}
+    applied = resolve_decision_probability(
+        requested_mode=MODE_PLATT,
+        p_raw=0.9,
+        p_decoupled=0.8,
+        artifact=good,
+        artifact_valid=True,
+    )
+    assert applied["mode"] == MODE_PLATT and applied["p"] == apply_platt(good, 0.8)
+
+
+def test_falling_calibration_curve_is_never_shipped():
+    """Eine invertierte Kurve ist schlechter als keine (0.96.0).
+
+    Das penalisierte MLE darf die Steigung negativ schätzen — bei flacher
+    Trefferquote und wenigen Zeilen passiert das regelmäßig. Dann publiziert
+    die Kurve für die *unsichersten* Zeilen die höchste Wahrscheinlichkeit.
+    Gemessen an 60 synthetischen 20-Tage-Kohorten (y ~ 78 % unabhängig von p):
+    23 negative Fits, alle zuvor als gültiges Artefakt akzeptiert.
+    """
+    from app.cohort_diagnose import _fit_platt, _platt_predictions
+
+    # Konstruiert: hohe p treffen seltener als niedrige p.
+    rows = []
+    for day_index in range(20):
+        day = f"2026-11-{day_index + 1:02d}"
+        rows += [
+            {"p": 0.90, "y": 1.0 if index < 3 else 0.0, "day": day}
+            for index in range(10)
+        ]
+        rows += [
+            {"p": 0.20, "y": 1.0 if index < 7 else 0.0, "day": day}
+            for index in range(10)
+        ]
+
+    fit, reason = assess_platt_fit(rows)
+    assert fit is None
+    assert reason == "non_monotone_fit"
+    # Labor wie live: derselbe Fit, dieselbe Ablehnung.
+    assert _fit_platt(rows) is None
+    assert _platt_predictions(rows, rows[:3]) is None
+    # Ein Artefakt mit fallender Kurve wird auch dann nie verwendet, wenn es
+    # aus einer älteren Version stammt.
+    legacy = {
+        "schema_version": 2,
+        "coefficients": {"intercept": 1.4, "logit_p": -0.5},
+        "n_days": 20,
+        "n_train": 60,
+        "trained_through_day": "2026-11-20",
+    }
+    assert validate_decision_calibration(legacy) is False
+    assert validate_decision_calibration(
+        {**legacy, "coefficients": {"intercept": 0.4, "logit_p": 0.9}}
+    )
+
+
+def test_published_probability_never_claims_certainty():
+    """``apply_platt`` gibt nie 0 oder 1 aus — wie die Temperatur-Grenze.
+
+    ``p = 1,0`` trifft mit jedem positiven ``logit_p`` die Sigmoid-Sättigung
+    (≈ 1 − 4·10⁻⁸) und rundet auf 1,0; das wäre eine Sicherheit, die der
+    Settle widerlegen kann. Die entkoppelte P ist aus demselben Grund auf
+    [0,01; 0,99] geklemmt, bevor sie gedämpft wird.
+    """
+    artifact = {
+        "schema_version": 2,
+        "coefficients": {"intercept": 0.49, "logit_p": 1.2},
+    }
+    assert apply_platt(artifact, 1.0) == 0.9999
+    assert apply_platt(artifact, 0.0) == 0.0001
+    assert apply_platt(artifact, 1e-9) == 0.0001
+    # Dazwischen unverändert (kein Klemmen im Normalfall).
+    assert apply_platt(artifact, 0.5) == 0.6201
+    # Die Temperatur-Grenze bleibt unberührt und deckelt weiter bei ~0,91.
+    assert DECOUPLED_TEMPERATURE == 2.0
 
 
 def test_artifact_schema_rejects_the_six_feature_domain():
