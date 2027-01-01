@@ -316,6 +316,9 @@ def _calibration_rows(
                 {
                     "day": day,
                     "p": p,
+                    # Die entkoppelte P ist die Domäne des Live-Kalibrators
+                    # und damit auch die des Labor-OOF.
+                    "decision_probability_decoupled": p,
                     "y": 1.0 if rng.uniform() < 0.8 else 0.0,
                     "decision_saving_ct": float(rng.uniform(-4.0, 6.0)),
                     "hour": float(rng.integers(6, 20)),
@@ -636,6 +639,32 @@ def test_publication_fields_fall_back_honestly(tmp_path):
     assert fields["decision_calibration_skip"] == "insufficient_prior_days"
     assert fields["decision_calibration_before_day"] == "2026-12-28"
     assert fields["decision_draws_24h"] is decision_draws
+
+
+def test_rejected_artifact_names_its_reason(tmp_path, monkeypatch):
+    """Auch der verworfene Fit bekommt einen Grund — kein stiller Moduswechsel."""
+    import app.decision_probability as probability
+    import app.refresh as refresh_module
+
+    monkeypatch.setattr(
+        probability,
+        "build_decision_calibration",
+        lambda *args, **kwargs: ({"schema_version": 2}, None),
+    )
+    monkeypatch.setattr(
+        probability, "validate_decision_calibration", lambda *args, **kwargs: False
+    )
+    fields = refresh_module.decision_probability_fields(
+        _contract_row(),
+        fuel="e10",
+        cfg=Config(),
+        origin=pd.Timestamp("2026-12-28 10:00", tz="UTC"),
+        settings=_decide_settings(tmp_path),
+        decision_draws={"n": 4, "minima": [[1.8, 1.75]], "blocks": []},
+    )
+    assert fields["decision_probability_mode"] == MODE_DECOUPLED
+    assert fields["decision_calibration"] is None
+    assert fields["decision_calibration_skip"] == "artifact_rejected"
 
 
 def test_decision_artifact_for_requires_same_cohort_and_prior_days(tmp_path):
@@ -1576,6 +1605,69 @@ def test_lab_oof_and_live_platt_are_the_same_model():
     # Ohne beide Ausgangsklassen kein Fit — im Labor wie live.
     one_class = [dict(row, y=1.0) for row in train]
     assert _fit_platt(one_class) is None
+
+
+def test_lab_platt_fits_the_decoupled_domain_not_the_published_p():
+    """Parität heißt auch **dieselbe Eingangsgröße**, nicht nur dieselbe Formel.
+
+    Die publizierte P ist je nach Modus temperaturgedämpft oder schon
+    kalibriert; der Live-Kalibrator fittet ``decision_probability_decoupled``.
+    Ein Labor-Fit auf der publizierten P würde also ein anderes Modell messen
+    (Doppelkalibrierung bzw. Dämpfung im Kalibrator).
+    """
+    from app.cohort_diagnose import _platt_predictions
+
+    rows = _calibration_rows(days=20)
+    for index, row in enumerate(rows):
+        # Publiziert: gedämpft und fast konstant. Entkoppelt: die echte Spanne.
+        row["p"] = 0.5
+        row["decision_probability_decoupled"] = 0.2 + 0.3 * (index % 3)
+
+    train = [row for row in rows if row["day"] < "2026-10-15"]
+    test = [row for row in rows if row["day"] >= "2026-10-15"]
+    predictions = _platt_predictions(train, test)
+    assert predictions is not None
+
+    fit, reason = assess_platt_fit(
+        [
+            {
+                "p": row["decision_probability_decoupled"],
+                "y": row["y"],
+                "day": row["day"],
+            }
+            for row in train
+        ]
+    )
+    assert fit is not None, reason
+    artifact = {"schema_version": 2, "coefficients": fit["coefficients"]}
+    assert predictions == [
+        apply_platt(artifact, row["decision_probability_decoupled"]) for row in test
+    ]
+    # Auf der publizierten P (konstant 0.5) wäre jede Vorhersage identisch —
+    # genau das darf das Labor nicht mehr tun.
+    assert predictions != [apply_platt(artifact, row["p"]) for row in test]
+
+
+def test_lab_platt_refuses_rows_without_a_decoupled_p():
+    """Kein stiller Rückfall auf die publizierte P (Zeilen vor 0.95.0)."""
+    from app.cohort_diagnose import _platt_predictions
+
+    train = [
+        {"p": 0.8, "y": 1.0, "day": "2026-10-01"},
+        {"p": 0.2, "y": 0.0, "day": "2026-10-02"},
+    ]
+    test = [{"p": 0.8, "y": 1.0, "day": "2026-10-03"}]
+    assert _platt_predictions(train, test) is None
+    with_domain = [dict(row, decision_probability_decoupled=row["p"]) for row in train]
+    assert _platt_predictions(
+        with_domain, [dict(test[0], decision_probability_decoupled=0.8)]
+    )
+    # Eine einzige Zeile ohne die Größe vergiftet die Domäne nicht still.
+    mixed = with_domain + [{"p": 0.3, "y": 0.0, "day": "2026-10-02"}]
+    assert (
+        _platt_predictions(mixed, [dict(test[0], decision_probability_decoupled=0.8)])
+        is None
+    )
 
 
 def test_artifact_schema_rejects_the_six_feature_domain():

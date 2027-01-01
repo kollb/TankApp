@@ -228,6 +228,11 @@ def decision_probability_fields(
             fields["decision_calibration"] = artifact
         else:
             fields["decision_probability_mode"] = MODE_DECOUPLED
+            if skip is None and artifact is not None:
+                # Gefittet, aber von der Prüfung verworfen (Kohorte,
+                # Tagesgrenze, Schema): Der Rückfall auf ``decoupled`` bekommt
+                # einen Namen statt eines stillen Moduswechsels.
+                skip = "artifact_rejected"
     if skip:
         fields["decision_calibration_skip"] = skip
     return fields

@@ -33,10 +33,30 @@ Abschnitten**
   **Zwei-Parameter-Platt** (`intercept` + `logit_p`); Ersparnis- und
   Tageszeit-Terme entfallen, weil sie im OOF nicht dasselbe Objekt wie im
   Serving-Pfad waren. Das Labor-OOF ruft dieselbe Funktion mit eigenen
-  Schwellen (`OOF_MIN_*`) auf. Artefakt `schema_version` 2 mit
+  Schwellen (`OOF_MIN_*`) auf — und seit dem Nachtrag unten mit derselben
+  Eingangsgröße. Artefakt `schema_version` 2 mit
   `feature_set = "intercept+logit_p"`; **Artefakte der 6-Feature-Domäne
   (Schema 1) werden nicht umgedeutet**, sondern abgelehnt — der Modus fällt
   ehrlich auf `decoupled` zurück (`calibration_unavailable`).
+- **Nachtrag zur Parität: gleiche Formel hieß noch nicht gleiche Eingangsgröße.**
+  Das Labor-OOF fittete `platt_logistic` auf der **publizierten** P
+  (`p_correct`) — live geht aber `decision_probability_decoupled` in
+  `assess_platt_fit`/`apply_platt`. Die publizierte Zahl ist je nach Modus
+  temperaturgedämpft oder bereits kalibriert; der Labor-Fit maß damit eine
+  Doppelkalibrierung und nicht das ausgelieferte Modell. `_platt_domain`
+  liest jetzt genau das Feld, das live in den Kalibrator geht; Zeilen ohne
+  entkoppelte P (Altbestand vor 0.95.0) lassen die Platt-Spalte leer, statt
+  still auf die publizierte P zurückzufallen. `raw`/`isotonic` bewerten
+  weiter die publizierte P („was haben wir tatsächlich publiziert“), die
+  Spaltentrennung steht als Satz in der Diagnose und in
+  `out_of_fold.split` (`raw_input`/`platt_input`). **Die OOF-Brierzahlen für
+  `platt_logistic` aus 0.95.1/0.95.2 sind dadurch nicht mit den neuen
+  vergleichbar** — sie wurden auf der falschen Domäne gemessen.
+- **Verworfener Fit bekommt einen Grund.** Lehnte
+  `validate_decision_calibration` ein gefittetes Artefakt ab (Kohorte,
+  Tagesgrenze, Schema), wechselte der Modus bisher ohne Begründung auf
+  `decoupled`. Jetzt steht `decision_calibration_skip = "artifact_rejected"`
+  in der Zeile — derselbe Rückfall, aber benannt.
 - **Entscheidungspfad fail-closed.** `p_better_own` (Tabelle, Hysterese) und
   `shadow_p_wait` beziehen ihre Verteilung aus **einer** Funktion
   (`_event_p_draws`): entkoppelter Entscheidungspfad, sonst dokumentierter

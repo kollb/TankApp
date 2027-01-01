@@ -500,10 +500,13 @@ def _fit_platt(train: list[dict[str, Any]]) -> tuple[float, float] | None:
     Es gibt genau eine Fit-Funktion (``app.decision_probability.
     assess_platt_fit``); das Labor ruft sie mit den OOF-Schwellen
     (:data:`app.decision_probability.OOF_MIN_TRAIN_DAYS` usw.) auf, weil hier
-    jeder einzelne Tag ein Prüfblock ist. Fit-Domäne und Serving-Domäne sind
-    damit identisch: gemessen wird das Zwei-Parameter-Platt
-    (``intercept`` + ``logit_p``) — kein reicheres Modell, das im OOF anders
-    aussähe als live.
+    jeder einzelne Tag ein Prüfblock ist. Gemessen wird das Zwei-Parameter-
+    Platt (``intercept`` + ``logit_p``) — kein reicheres Modell, das im OOF
+    anders aussähe als live.
+
+    Der übergebene ``p`` muss die **entkoppelte** Wahrscheinlichkeit sein
+    (:func:`_platt_domain`), nicht die publizierte: nur so fittet das Labor
+    dieselbe Größe, die live in ``assess_platt_fit``/``apply_platt`` geht.
     """
     from .decision_probability import (
         OOF_MIN_CLASS_ROWS,
@@ -524,18 +527,44 @@ def _fit_platt(train: list[dict[str, Any]]) -> tuple[float, float] | None:
     return float(coefficients["intercept"]), float(coefficients["logit_p"])
 
 
+def _platt_domain(rows: list[dict[str, Any]]) -> list[dict[str, Any]] | None:
+    """Die Eingangsgröße des Live-Platt: die **entkoppelte** P.
+
+    Live fittet und wendet ``assess_platt_fit``/``apply_platt`` auf
+    ``decision_probability_decoupled`` an. Die publizierte ``p``
+    (``p_correct``) ist je nach Modus schon temperaturgedämpft oder bereits
+    kalibriert — ein Fit darauf würde ein anderes Modell messen als das, das
+    live läuft (Doppelkalibrierung bzw. Dämpfung im Kalibrator).
+
+    Zeilen ohne entkoppelte P (vor 0.95.0, Modus ``raw``) gehören nicht in
+    diese Domäne. Gibt es eine solche Zeile, ist die Domäne nicht bestimmbar:
+    ``None`` statt eines stillen Rückfalls auf die publizierte P.
+    """
+    domain: list[dict[str, Any]] = []
+    for row in rows:
+        value = _number(row.get("decision_probability_decoupled"))
+        if value is None or not 0.0 < value < 1.0:
+            return None
+        domain.append({**row, "p": value})
+    return domain
+
+
 def _platt_predictions(
     train: list[dict[str, Any]], test: list[dict[str, Any]]
 ) -> list[float] | None:
     from .decision_probability import apply_platt
 
-    fit = _fit_platt(train)
+    train_domain = _platt_domain(train)
+    test_domain = _platt_domain(test)
+    if train_domain is None or test_domain is None:
+        return None
+    fit = _fit_platt(train_domain)
     if fit is None:
         return None
     intercept, coefficient = fit
     artifact = {"coefficients": {"intercept": intercept, "logit_p": coefficient}}
     predictions: list[float] = []
-    for row in test:
+    for row in test_domain:
         value = apply_platt(artifact, row.get("p"))
         if value is None:
             return None
@@ -674,6 +703,13 @@ def _oof(records: list[dict[str, Any]]) -> dict[str, Any]:
     OOF.  Here each later calendar day is a held-out block.  Its Platt,
     isotonic, base and climatology values see only rows from preceding days;
     several same-day rows are never allowed to teach one another.
+
+    Domänen: ``raw``/``isotonic`` bewerten die **publizierte** P, während
+    ``platt_logistic`` auf der **entkoppelten** P fittet und vorhersagt —
+    also auf genau der Größe, die live in den Kalibrator geht
+    (:func:`_platt_domain`). Beide Spalten beantworten damit eine eigene,
+    klar benannte Frage; ``raw`` bleibt die Vergleichsbasis „was wir
+    tatsächlich publiziert haben“.
     """
     usable = sorted(
         (
@@ -690,6 +726,8 @@ def _oof(records: list[dict[str, Any]]) -> dict[str, Any]:
         "min_train_days": 2,
         "bootstrap": "day_block_percentile_95",
         "bootstrap_samples": BOOTSTRAP_SAMPLES,
+        "raw_input": "p_correct",
+        "platt_input": "decision_probability_decoupled",
     }
     if len(unique_days) < 3:
         return {
@@ -984,6 +1022,12 @@ def _markdown(report: dict[str, Any]) -> str:
                         for row in oof["methods"]
                     ],
                 ),
+                "",
+                "`raw` und `isotonic` bewerten die publizierte P, "
+                "`platt_logistic` dieselbe entkoppelte P, die live in den "
+                "Kalibrator geht. Zeilen ohne entkoppelte P (vor 0.95.0) "
+                "lassen die Platt-Spalte leer statt auf die publizierte P "
+                "zurückzufallen.",
                 "",
                 f"**Urteil:** `{oof['verdict']}`",
             ]
