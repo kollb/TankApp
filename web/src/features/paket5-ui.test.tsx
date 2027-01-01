@@ -291,7 +291,7 @@ describe("Paket 1–5 M3 UI & Payload-Verträge", () => {
     await openLateLabStage();
     await settle();
 
-    expect(host.textContent).toContain("Gate 16 / 100");
+    expect(host.textContent).toContain("16 von 100");
     expect(host.textContent).toContain("2,3 ct/L");
     expect(host.textContent).toContain("0,145");
     expect(host.textContent).toContain("Warten");
@@ -314,7 +314,7 @@ describe("Paket 1–5 M3 UI & Payload-Verträge", () => {
     expect(host.querySelector("#lab-heatmap")).not.toBeNull();
   });
 
-  it("macht aktive Kohorte und offenen Brier-Skill in Lernfortschritt und Nachweisen sichtbar", async () => {
+  it("macht Trefferbilanz und offenen Brier-Skill in Stichprobe und Nachweisen sichtbar", async () => {
     vi.spyOn(api, "get").mockImplementation(async <T,>(path: string) => {
       if (path.startsWith("profiles")) return { profiles: [], active: "" } as T;
       if (path.startsWith("stats/summary")) {
@@ -343,16 +343,16 @@ describe("Paket 1–5 M3 UI & Payload-Verträge", () => {
     await act(async () => root?.render(<AppProvider><LabPage /></AppProvider>));
     await settle();
 
-    const activeCohort = Array.from(host.querySelectorAll(".m3-stat-tile"))
-      .find((tile) => tile.querySelector(".m3-stat-label")?.textContent === "Aktive Kohorte");
-    const learning = Array.from(host.querySelectorAll(".m3-stat-tile"))
-      .find((tile) => tile.querySelector(".m3-stat-label")?.textContent === "Lernfortschritt");
-    expect(activeCohort?.textContent).toContain("71 / 115");
-    expect(activeCohort?.textContent).toContain("61,7 %");
-    expect(learning?.textContent).toContain("Prüfung offen");
-    expect(learning?.textContent).toContain(
+    const sampleTile = Array.from(host.querySelectorAll(".m3-stat-tile"))
+      .find((tile) => tile.querySelector(".m3-stat-label")?.textContent === "Stichprobe");
+    const balanceSummary = host.querySelector(".lab-balance-summary")?.textContent ?? "";
+    expect(sampleTile?.textContent).toContain("115 von 100");
+    expect(sampleTile?.textContent).toContain("Prüfung offen");
+    expect(sampleTile?.textContent).toContain(
       "Stichprobe erreicht. Brier-Skill noch nicht nachgewiesen (Intervall enthält 0).",
     );
+    expect(balanceSummary).toContain("71 von 115");
+    expect(balanceSummary).toContain("61,7 %");
     expect(host.textContent).toContain("Offen: Brier-Skill (Intervall enthält 0).");
     expect(host.textContent).not.toContain("Mindeststichprobe für verlässliche Empfehlungen erreicht");
   });
@@ -442,7 +442,7 @@ describe("Paket 1–5 M3 UI & Payload-Verträge", () => {
     expect(host.textContent).toContain("0,162");
     expect(host.textContent).toContain("1,9 ct/L");
     expect(host.textContent).toContain("8 / 100");
-    expect(host.textContent).toContain("6 / 8");
+    expect(host.textContent).toContain("6 von 8");
     expect(host.textContent).toContain("Hochrechnung: ~14 Tage");
     expect(host.querySelector('select[aria-label="Station für Prognose wählen"]')).not.toBeNull();
   });
@@ -593,5 +593,136 @@ describe("Paket 1–5 M3 UI & Payload-Verträge", () => {
     expect(pausedChip?.className).toContain("m3-chip-wait");
     // Kein Start-Knopf für den Replay-Job — der läuft im Labor-Tab weiter.
     expect(host.textContent).not.toContain("Läuft …");
+  });
+});
+
+// UI-Cleanup: Banner, drei Kacheln, zusammengelegte Abschnitte. Geprüft wird
+// die Struktur (eine Zeile Status, Klartext, Technik nur eingeklappt) — nicht
+// die Zahlen, die die vorigen Tests bereits je Fall abdecken.
+describe("Lab-UI-Cleanup — Banner, Kacheln und Abschnitte", () => {
+  beforeAll(() => {
+    (globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+  });
+
+  afterEach(() => {
+    root?.unmount();
+    root = null;
+    host?.remove();
+    host = null;
+    window.location.hash = "";
+    vi.restoreAllMocks();
+  });
+
+  function mockRichLabStats() {
+    vi.spyOn(api, "get").mockImplementation(async <T,>(path: string) => {
+      if (path === "profiles") return { profiles: [], active: "" } as T;
+      if (path.startsWith("stats/summary")) {
+        return {
+          quality_metrics: { picp_95: 93.2 },
+          live_advice: {
+            n: 45,
+            wins: 34,
+            losses: 9,
+            ties: 2,
+            n_void: 1,
+            gate_n: 45,
+            gate_wins: 34,
+            gate_n_live: 12,
+            gate_n_replay: 33,
+            min_recommendations: 100,
+            brier_score: 0.142,
+            gate_skill_diff: 0.03,
+            gate_skill_diff_ci: [0.01, 0.06],
+            gate_ref_base: 0.155,
+            release_ready: true,
+            calibrated_early: true,
+            gate_stage: "calibrated_early",
+            gate_context: {
+              fuel: "e10",
+              calibration_mode: "pit_24h",
+              model_contract: "ar2_quantile_v2+decision_probability=platt_logistic",
+              decision_contract: "decision-v2-sliding-60m",
+            },
+          },
+        } as T;
+      }
+      if (path.startsWith("advice/diary")) return { entries: [] } as T;
+      if (path.startsWith("selection")) return { stations: [] } as T;
+      if (path.startsWith("stations")) return { cities: ["Demostadt"], stations: [] } as T;
+      if (path.startsWith("jobs")) return { jobs_enabled: true, jobs: {} } as T;
+      return { points: [] } as T;
+    });
+  }
+
+  async function renderLab(): Promise<void> {
+    host = document.createElement("div");
+    document.body.append(host);
+    root = createRoot(host);
+    await act(async () => root?.render(<AppProvider><LabPage /></AppProvider>));
+    await settle();
+  }
+
+  it("zeigt Stufe und Wahrscheinlichkeit getrennt im Banner, Klartext statt Dev-Kürzel", async () => {
+    mockRichLabStats();
+    await renderLab();
+
+    const banner = host?.querySelector(".lab-status-banner")?.textContent ?? "";
+    // Freigabestufe ohne Zähler — der Stand steht im Stichproben-Tile.
+    expect(banner).toContain("Aktiv — vorläufig kalibriert");
+    expect(banner).not.toContain("n=45");
+    // Entscheidungs-Modus getrennt von der Stufe, ohne Code-Suffix.
+    expect(banner).toContain("Wahrscheinlichkeit: Ereignis-Treffer (kalibriert)");
+    expect(banner).not.toContain("platt_logistic");
+    expect(banner).toContain("Offen:");
+    // Die Alt-Schreibweise ist komplett verschwunden — auch im Technik-Bereich.
+    expect(host?.textContent).not.toContain("raw — unkalibriert");
+    expect(host?.textContent).not.toContain("Void = nicht bewertbar");
+    // Dev-Kürzel dürfen nur im eingeklappten Technik-Bereich stehen.
+    const technical = host?.querySelector("details.lab-technical-details");
+    expect(technical?.open).toBe(false);
+    expect(technical?.textContent).toContain("TANKAPP_DECISION_HOUR");
+    expect(host?.querySelector(".lab-status-banner")?.textContent).not.toContain("TANKAPP_DECISION_HOUR");
+  });
+
+  it("fasst die Kacheln auf drei zusammen und entdoppelt den Zählerstand", async () => {
+    mockRichLabStats();
+    await renderLab();
+
+    const tiles = Array.from(host?.querySelectorAll(".lab-kpi-row .m3-stat-tile") ?? []);
+    expect(tiles).toHaveLength(3);
+    const sampleTile = tiles.find((tile) => tile.querySelector(".m3-stat-label")?.textContent === "Stichprobe");
+    expect(sampleTile?.textContent).toContain("45 von 100");
+    expect(sampleTile?.textContent).toContain("12 live · 33 nachgerechnet");
+    // Kein zweites „n / 100“ als Fortschritts-Untertext (früher „Gate 45 / 100“).
+    expect(host?.textContent).not.toContain("Gate 45 / 100");
+    const brierTile = tiles.find((tile) => tile.querySelector(".m3-stat-label")?.textContent === "Brier-Score");
+    expect(brierTile?.textContent).toContain("Δ 0,03 vs. Basis");
+    expect(brierTile?.textContent).toContain("Basis (Vergleichsmodell): 0,155");
+    const picpTile = tiles.find((tile) => tile.querySelector(".m3-stat-label")?.textContent === "95-%-Band (PICP)");
+    expect(picpTile?.textContent).toContain("93,2 %");
+    // MAE ist aus den Kacheln gewandert, bleibt aber im Labor sichtbar (Technik).
+    expect(host?.querySelector("details.lab-technical-details")?.textContent).toContain("Mittlerer Preisfehler (MAE)");
+  });
+
+  it("klappt Verlauf und Technik zu und öffnet beide per Deep-Link", async () => {
+    mockRichLabStats();
+    window.location.hash = "#lab-modelhistory";
+    await renderLab();
+
+    const secondary = host?.querySelector("details.lab-secondary-details");
+    expect(secondary?.textContent).toContain("Prognose-Tagebuch");
+    expect(secondary?.textContent).toContain("Alt gegen Neu gegen Ist");
+    expect(secondary?.open).toBe(true);
+    expect(host?.querySelector("details.lab-technical-details")?.open).toBe(false);
+
+    // Zwei Deep-Links aus der Übersicht bleiben unberührt: Charts direkt sichtbar.
+    window.location.hash = "";
+    host?.remove();
+    root?.unmount();
+    window.location.hash = "#lab-calibration";
+    await renderLab();
+    expect(host?.querySelector("#lab-calibration")).not.toBeNull();
+    expect(host?.querySelector("details.lab-secondary-details")?.open).toBe(false);
+    window.location.hash = "";
   });
 });

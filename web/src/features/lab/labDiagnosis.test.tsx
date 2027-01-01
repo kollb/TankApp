@@ -1081,8 +1081,8 @@ describe("Stale-While-Revalidate Polling im Labor", () => {
     await openLateLabStage();
     await settle();
 
-    expect(host.textContent).toContain("34 / 45");
-    expect(host.textContent).toContain("45 / 100");
+    expect(host.textContent).toContain("34 von 45");
+    expect(host.textContent).toContain("45 von 100");
     expect(host.textContent).not.toContain("Status-Aktualisierung verzögert – zeige letzten Stand");
 
     // Folge-Poll schlägt mit 503 fehl: Kennzahlen bleiben erhalten statt auf 0 / Noch offen zu springen
@@ -1093,8 +1093,8 @@ describe("Stale-While-Revalidate Polling im Labor", () => {
     });
     await settle();
 
-    expect(host.textContent).toContain("34 / 45");
-    expect(host.textContent).toContain("45 / 100");
+    expect(host.textContent).toContain("34 von 45");
+    expect(host.textContent).toContain("45 von 100");
     expect(host.textContent).toContain("Status-Aktualisierung verzögert – zeige letzten Stand");
 
     // Nächster Poll ist wieder 200 mit aktualisiertem Stand (48 Tage)
@@ -1105,8 +1105,8 @@ describe("Stale-While-Revalidate Polling im Labor", () => {
     });
     await settle();
 
-    expect(host.textContent).toContain("34 / 48");
-    expect(host.textContent).toContain("48 / 100");
+    expect(host.textContent).toContain("34 von 48");
+    expect(host.textContent).toContain("48 von 100");
     expect(host.textContent).not.toContain("Status-Aktualisierung verzögert – zeige letzten Stand");
 
     // Ein erfolgreicher Summary-Poll darf den Fehler einer anderen Ressource

@@ -169,13 +169,13 @@ describe("Lab scoped revalidation", () => {
     function Controls() { const { setFuel, refresh } = useAppContext(); return <><button onClick={() => setFuel("diesel")}>Diesel</button><button onClick={refresh}>Refresh</button></>; }
     await act(async () => root.render(<AppProvider><Controls /><LabPage /></AppProvider>));
     await flush();
-    expect(host.textContent).toContain("45 / 100");
+    expect(host.textContent).toContain("45 von 100");
     await act(async () => host.querySelector("button")?.click());
-    expect(host.textContent).not.toContain("45 / 100");
+    expect(host.textContent).not.toContain("45 von 100");
     await act(async () => host.querySelectorAll("button")[1].click());
     await flush();
     await act(async () => pending.resolve({ live_advice: { gate_n: 99 } }));
-    expect(host.textContent).not.toContain("45 / 100");
+    expect(host.textContent).not.toContain("45 von 100");
     expect(host.textContent).not.toContain("99 / 100");
     expect(get.mock.calls.some(([path]) => /^(forecast|series|heatmap)/.test(path) && path.includes("diesel") && (path.includes("old") || path.includes("Oldcity")))).toBe(false);
   });

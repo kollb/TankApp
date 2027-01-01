@@ -1,5 +1,5 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { Activity, CircleHelp, Clock3, Gauge, Loader2, ShieldAlert, Timer } from "lucide-react";
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { Activity, CircleHelp, Clock3, Gauge, Loader2, Percent, ShieldAlert, Timer } from "lucide-react";
 import { api, ApiError } from "../../api/client";
 import { requestLab, timedLabRequest } from "./useLabResource";
 import type { CausalDiagnoseResponse, CohortDiagnoseResponse, JobsResponse, JobStatus, ReplayRunRecord, StatsSummaryResponse, WorkersResponse } from "../../api/types";
@@ -20,6 +20,8 @@ import {
   GATE_EARLY_N,
   GATE_TARGET_N,
   REPLAY_OPTIONS,
+  decisionModeLabel,
+  decisionProbabilityModeOf,
   gateCountdown,
   grayZoneShadowText,
   gateStageLabel,
@@ -314,6 +316,7 @@ export function LabDiagnosis({
   pollingInterval = 30_000,
   refreshKey = 0,
   onJobComplete,
+  children,
 }: {
   stats: StatsSummaryResponse | null;
   stale?: boolean;
@@ -321,6 +324,8 @@ export function LabDiagnosis({
   pollingInterval?: number;
   refreshKey?: number;
   onJobComplete?: () => void;
+  /** Inhalt für die eingeklappten Technik-Details (Modell-Pipeline & Vertrag). */
+  children?: ReactNode;
 }) {
   const [jobs, setJobs] = useState<JobsResponse | null>(null);
   const [jobsError, setJobsError] = useState<string | null>(null);
@@ -338,6 +343,13 @@ export function LabDiagnosis({
   // keinen zweiten Auftrag schickt, bevor der erste bestätigt ist.
   const [replayControlPending, setReplayControlPending] = useState<"pause" | "resume" | null>(null);
   const [pauseRequested, setPauseRequested] = useState(false);
+  // Technik-Details (Nachrechnen-Protokoll, Laufzeiten, Modellvertrag):
+  // eingeklappt als Standard — außer ein Deep-Link (#lab-technical/#lab-replay)
+  // oder ein laufendes/pausiertes Nachrechnen verlangt den Bereich.
+  const [technicalOpen, setTechnicalOpen] = useState(() =>
+    typeof window !== "undefined" &&
+    /^#(lab-technical|lab-replay)$/.test(window.location.hash),
+  );
   const [diagnosePending, setDiagnosePending] = useState(false);
   const [diagnoseNote, setDiagnoseNote] = useState<string | null>(null);
   const [causalPending, setCausalPending] = useState(false);
@@ -656,14 +668,13 @@ export function LabDiagnosis({
   const gateStage = text(live.gate_stage);
   const stageText =
     text(live.gate_stage_label) ?? gateStageLabel(gateStage, n, target);
-  // 0.95.0 Entkopplung: Der Entscheidungs-Modus steckt als Suffix in der
-  // Modellvertrags-ID der aktiven Kohorte. Alt-Kohorten ohne Suffix sind raw.
-  const decisionProbabilityMode = useMemo(() => {
-    const contract = text(gateContext.model_contract);
-    const marker = "+decision_probability=";
-    if (!contract || !contract.includes(marker)) return "raw";
-    return contract.split(marker)[1]?.split("+")[0] || "raw";
-  }, [gateContext]);
+  // 0.95.0 Entkopplung (siehe `decisionProbabilityModeOf`): bewusst getrennt
+  // von der Freigabestufe — der Modus sagt, was vorhergesagt wird; die Stufe,
+  // wie weit die Kalibrierung ist.
+  const decisionProbabilityMode = useMemo(
+    () => decisionProbabilityModeOf(text(gateContext.model_contract)),
+    [gateContext],
+  );
   const replayN = num(live.gate_n_replay ?? live.replay_n);
   const liveN = num(live.gate_n_live);
   const calibrationMode = text(gateContext.calibration_mode);
@@ -714,6 +725,13 @@ export function LabDiagnosis({
   const replayJob = jobs?.jobs?.replay;
   const replayRuns = [...(replayJob?.runs ?? [])].reverse();
   const activeReplayLogs = replayJob?.logs ?? [];
+  useEffect(() => {
+    const onHash = () => {
+      if (/^#(lab-technical|lab-replay)$/.test(window.location.hash)) setTechnicalOpen(true);
+    };
+    window.addEventListener("hashchange", onHash);
+    return () => window.removeEventListener("hashchange", onHash);
+  }, []);
   // A21-B5.5: Pause- und Fortsetzen-Knopf hängen am Job-Zustand, nicht am
   // Browser-Gedächtnis. Nach einem Reload steht derselbe Stand wieder da.
   const replayState = String(replayJob?.state ?? "").toLowerCase();
@@ -722,6 +740,11 @@ export function LabDiagnosis({
   const replayPaused = replayState === "paused";
   // Unterbrochen ist fortsetzbar wie pausiert (Checkpoint auf dem NAS).
   const replayInterrupted = replayState === "interrupted";
+  // Läuft oder ruht ein Nachrechnen, öffnet sich der Technik-Bereich von
+  // selbst — Fortschritt und Pause-Knopf sollen nicht gesucht werden.
+  useEffect(() => {
+    if (replayRunning || replayPaused || replayInterrupted) setTechnicalOpen(true);
+  }, [replayRunning, replayPaused, replayInterrupted]);
   const replayCursor = text(replayJob?.cursor);
   const replayDone = num(replayJob?.done);
   const replayTotal = num(replayJob?.total);
@@ -901,6 +924,33 @@ export function LabDiagnosis({
           </dd>
         </div>
         <div>
+          <dt title="Was das Modell vorhersagt: die Wahrscheinlichkeit, dass eine Empfehlung richtig liegt. Unabhängig davon zeigt die Freigabestufe bei der Gate-Stichprobe, wie weit die Kalibrierung ist.">
+            <Percent size={13} aria-hidden="true" /> Wahrscheinlichkeit (Modell)
+          </dt>
+          <dd>
+            <M3Chip tone={decisionProbabilityMode === "raw" ? "wait" : "go"}>
+              {decisionModeLabel(decisionProbabilityMode)}
+            </M3Chip>
+            {decisionProbabilityMode !== "raw" ? (
+              <p className="muted-line" style={{ marginTop: 4, fontSize: "11px" }}>
+                Entscheidung entkoppelt
+                {decisionProbabilityMode === "platt_logistic"
+                  ? " und Platt-kalibriert"
+                  : ""}
+                : Die Preisbänder (q025–q975) laufen weiter mit voller
+                Unsicherheit (level_offsets + block_residuals) — nur die
+                Ereignis-Wahrscheinlichkeit wird ohne diese Streuung berechnet.
+              </p>
+            ) : (
+              <p className="muted-line" style={{ marginTop: 4, fontSize: "11px" }}>
+                Das Modell trifft die Empfehlung zunächst ohne gelernte
+                Kalibrierung; sobald genügend Fälle gesammelt sind, kommt die
+                Ereignis-Wahrscheinlichkeit dazu. Preisbänder bleiben unverändert.
+              </p>
+            )}
+          </dd>
+        </div>
+        <div>
           <dt title="Zähler der aktiven Kohorte: gezählt werden nur bewertbare Empfehlungen.">
             <Timer size={13} aria-hidden="true" /> Gate-Stichprobe
           </dt>
@@ -921,17 +971,6 @@ export function LabDiagnosis({
             {countdown.explanation && (
               <p className="muted-line" style={{ marginTop: 4, fontSize: "11px" }}>
                 {countdown.explanation}
-              </p>
-            )}
-            {decisionProbabilityMode !== "raw" && (
-              <p className="muted-line" style={{ marginTop: 4, fontSize: "11px" }}>
-                Entscheidung entkoppelt
-                {decisionProbabilityMode === "platt_logistic"
-                  ? " und Platt-kalibriert"
-                  : ""}
-                : Die Preisbänder (q025–q975) laufen weiter mit voller
-                Unsicherheit (level_offsets + block_residuals) — nur die
-                Ereignis-Wahrscheinlichkeit wird ohne diese Streuung berechnet.
               </p>
             )}
             <div className="lab-replay-actions" role="group" aria-label="Kohorten-Diagnose">
@@ -1208,7 +1247,7 @@ export function LabDiagnosis({
             {picpText ?? (stats ? "Keine PICP-Messung verfügbar" : "PICP wird geladen …")}
             {calibrationMode && (
               <M3Chip tone={calibrationMode === "raw" ? "wait" : "go"}>
-                {calibrationMode === "raw" ? "raw — unkalibriert" : calibrationMode}
+                {calibrationMode === "raw" ? "Rohmodell — Kalibrierung folgt" : calibrationMode}
               </M3Chip>
             )}
           </dd>
@@ -1220,7 +1259,7 @@ export function LabDiagnosis({
           <dd>{shadowText ?? (stats ? "Noch nicht gemessen" : "Grauzone wird geladen …")}</dd>
         </div>
         <div>
-          <dt title="Void = nicht bewertbar; zählt nicht zu n, erklärt aber die Lücke zwischen Tagen und Zähler.">
+          <dt title="Nicht bewertbar: zählt nicht zur Stichprobe, erklärt aber die Lücke zwischen Tagen und Zähler.">
             <Clock3 size={13} aria-hidden="true" /> Void-Gründe
           </dt>
           <dd>
@@ -1261,11 +1300,22 @@ export function LabDiagnosis({
         Void-Zeilen stammen aus dem Advice-Ledger; die Zählung läuft je 30-Tage-Fenster,
         die Allzeit-Zahl steht daneben, sobald sie abweicht.
         {calibrationMode === "raw" &&
-          ` Im Modus raw werden Intervalle noch nicht geweitet — PICP ${percentLabel(picp, 1)} ist daher der erwartete Zwischenstand.`}
+          ` Ohne Kalibrierung werden die Intervalle noch nicht geweitet — PICP ${percentLabel(picp, 1)} ist daher der erwartete Zwischenstand.`}
         {jobsError && ` Jobs nicht lesbar (${jobsError}).`}
       </p>
     </M3Card>
 
+    {/* Sekundärer Technik-Bereich: eingeklappt im Standard, öffnet sich bei
+        Deep-Link (#lab-technical) oder aktivem/pausiertem Nachrechnen. Hier
+        leben Laufprotokoll und Modellvertrag — Technik-Shortcuts gehören
+        bewusst hierher und nicht in den sichtbaren Bereich. */}
+    <details
+      id="lab-technical"
+      className="lab-anchor lab-technical-details"
+      open={technicalOpen}
+      onToggle={(event) => setTechnicalOpen((event.currentTarget as HTMLDetailsElement).open)}
+    >
+      <summary>Technik: Nachrechnen-Protokoll, Laufzeiten &amp; Modellvertrag</summary>
     <M3Card eyebrow="Laufprotokoll" title="Replay-Protokoll">
       {replayPaused && activeJobEntry?.key !== "replay" && (
         <div className="job-row" aria-live="polite">
@@ -1378,7 +1428,9 @@ export function LabDiagnosis({
       ) : activeJobEntry?.key !== "replay" ? (
         <p className="muted-line">Noch keine Replay-Läufe protokolliert.</p>
       ) : null}
-    </M3Card>
+      </M3Card>
+      {children}
+    </details>
     </>
   );
 }

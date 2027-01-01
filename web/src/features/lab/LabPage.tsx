@@ -12,7 +12,7 @@ import type {
   StationsResponse,
 } from "../../api/types";
 import { useAppContext } from "../../state/AppContext";
-import { M3Card, StatTile } from "../../components/ui/index";
+import { M3Card, M3Chip, StatTile } from "../../components/ui/index";
 import { centsPerLiter, countLabel, dateLabel, deNumber, percentLabel } from "../../utils/format";
 import { ForecastVsActualChart, type Horizon } from "./ForecastVsActualChart";
 import { WeeklyHeatmapChart } from "./WeeklyHeatmapChart";
@@ -21,6 +21,7 @@ import { DecisionLogTable } from "./DecisionLogTable";
 import { LabDiagnosis } from "./LabDiagnosis";
 import { ReleaseChecklist } from "./ReleaseChecklist";
 import { allGreen, buildReleaseChecks, firstUnmetReleaseCheck, validGateTarget } from "./releaseGate";
+import { decisionModeLabel, decisionProbabilityModeOf } from "./logic";
 import { ModelHistoryCard } from "./ModelHistoryCard";
 import { useLabResource } from "./useLabResource";
 import {
@@ -58,7 +59,7 @@ const hasHeat = (value: HeatmapResponse) => Array.isArray(value.matrix);
  * erste Bildschirm gescrollt“. Zusammen steuern sie, welche Ressourcen
  * geladen werden; ohne beides bleibt es beim Kern-Paket.
  */
-function useLabStage(): { stageKeys: Set<LabResourceKey>; unlocked: boolean } {
+function useLabStage(): { anchor: string; stageKeys: Set<LabResourceKey>; unlocked: boolean } {
   const [anchor, setAnchor] = useState(() =>
     typeof window === "undefined" ? "" : window.location.hash.replace(/^#/, ""),
   );
@@ -79,8 +80,11 @@ function useLabStage(): { stageKeys: Set<LabResourceKey>; unlocked: boolean } {
     window.addEventListener("scroll", onScroll, { passive: true });
     return () => window.removeEventListener("scroll", onScroll);
   }, [unlocked]);
-  return { stageKeys: labStageKeys(anchor), unlocked };
+  return { anchor, stageKeys: labStageKeys(anchor), unlocked };
 }
+
+/** Anker, die den sekundären Verlauf-Abschnitt (Protokoll + Historie) öffnen. */
+const SECONDARY_ANCHORS = new Set(["lab-secondary", "lab-decisionlog", "lab-modelhistory"]);
 
 export function LabPage({
   decision,
@@ -108,8 +112,16 @@ export function LabPage({
   // Bedarfsgerecht: Kern (Güte, Prognose vs. Ist) sofort; Heatmap, Tagebuch,
   // Selektion und Diagnose erst, wenn der Bereich sichtbar wird oder ein
   // Anker sie verlangt. `null`-Pfad = kein Request, kein Polling.
-  const { stageKeys, unlocked } = useLabStage();
+  const { anchor, stageKeys, unlocked } = useLabStage();
   const load = (key: LabResourceKey) => shouldLoadLabResource(key, stageKeys, unlocked);
+  // Sekundärer Abschnitt: geschlossen als Standard; ein Deep-Link auf einen
+  // seiner Anker (#lab-secondary/#lab-decisionlog/#lab-modelhistory) öffnet ihn.
+  const [secondaryOpen, setSecondaryOpen] = useState(
+    () => typeof window !== "undefined" && SECONDARY_ANCHORS.has(window.location.hash.replace(/^#/, "")),
+  );
+  useEffect(() => {
+    if (SECONDARY_ANCHORS.has(anchor)) setSecondaryOpen(true);
+  }, [anchor]);
   const statsResource = useLabResource<StatsSummaryResponse>(
     load("stats") ? withQuery("stats/summary", { fuel, city }) : null,
     summaryRefresh,
@@ -366,57 +378,131 @@ export function LabPage({
       ? "wait"
       : "neutral";
 
+  // UI-Cleanup: Banner-Klartext. Die Freigabestufe steht hier ohne Zähler —
+  // der Stichprobenstand steht im Tile, nicht doppelt. Der Entscheidungs-
+  // Modus (was das Modell vorhersagt) ist bewusst getrennt von der Stufe
+  // (wie weit die Kalibrierung ist) ausgewiesen.
+  const gateStageValue = typeof live.gate_stage === "string" ? live.gate_stage : null;
+  // Ohne explizite Stufe aus der Freigabe ableiten, statt „Sammeln“ zu zeigen.
+  const bannerReadyUnknownStage = gateStageValue === null && releaseReady === true;
+  const bannerStageTone: "go" | "wait" | "neutral" =
+    gateStageValue === "calibrated" || (bannerReadyUnknownStage && !releaseEarly)
+      ? "go"
+      : gateStageValue === "calibrated_early" || (bannerReadyUnknownStage && releaseEarly)
+        ? "wait"
+        : "neutral";
+  const bannerStageLabel =
+    gateStageValue === "calibrated"
+      ? "Aktiv — voll kalibriert"
+      : gateStageValue === "calibrated_early"
+        ? "Aktiv — vorläufig kalibriert"
+        : bannerReadyUnknownStage
+          ? releaseEarly
+            ? "Aktiv — vorläufig kalibriert"
+            : "Aktiv — Freigabe wirksam"
+          : "Sammeln — Kalibrierung ausstehend";
+  const decisionMode = decisionProbabilityModeOf(
+    typeof gateContext.model_contract === "string" ? gateContext.model_contract : null,
+  );
+  // Aufteilung des Stichproben-Zählers: Live-Läufe vs. nachgerechnete Historie.
+  const replaySplitN = num(live.gate_n_replay ?? live.replay_n);
+  const liveSplitN = num(live.gate_n_live);
+  const sampleSplitText =
+    replaySplitN != null || liveSplitN != null
+      ? `${countLabel(liveSplitN ?? 0)} live · ${countLabel(replaySplitN ?? 0)} nachgerechnet`
+      : null;
+  // Brier im Vergleich zur Basisreferenz (gleiche Evidenz wie im Prüfstand).
+  const skillDiff = num(live.gate_skill_diff);
+  const skillCiLow = num(Array.isArray(live.gate_skill_diff_ci) ? live.gate_skill_diff_ci[0] : null);
+  const skillCiHigh = num(Array.isArray(live.gate_skill_diff_ci) ? live.gate_skill_diff_ci[1] : null);
+  const skillRefBase = num(live.gate_ref_base);
+  const brierTileDelta = skillDiff != null ? `Δ ${deNumber(skillDiff, 2)} vs. Basis` : undefined;
+  const brierTileDetail = [
+    skillRefBase != null ? `Basis (Vergleichsmodell): ${metric(skillRefBase, 3)}` : null,
+    skillCiLow != null && skillCiHigh != null
+      ? `Intervall ${deNumber(skillCiLow, 2)} … ${deNumber(skillCiHigh, 2)}`
+      : null,
+    brierValue != null ? "kleiner ist besser" : "Messung wird aufgebaut",
+  ]
+    .filter(Boolean)
+    .join(" · ");
+  const picpTileDetail = picp95 != null
+    ? `Anteil der 95-%-Intervalle, die den Ist-Preis trafen (Ziel ≥ 90 %)${calibrationMode === "raw" ? " · Rohmodell: Intervalle noch nicht geweitet" : ""}`
+    : "Messung wird aufgebaut";
+  const sampleTileDetail = [
+    sampleSplitText,
+    sampleN === null || gateTarget === null ? null : releaseTileDetail,
+  ]
+    .filter(Boolean)
+    .join(" · ") || "Stichprobe wird geladen …";
+
   return (
     <div className="feature-stack">
       <h2 className="sr-only">Empirische Güte</h2>
+
+      {/* (1) Freigabe-Banner: eine Zeile — Stufe, was das Modell vorhersagt,
+          und der erste offene Nachweis. Immer gerendert (Platzhalter ohne
+          Daten), damit der spätere Inhalt keinen Layout-Sprung erzeugt. */}
+      <div
+        className="lab-status-banner"
+        data-gate-state={releaseTileTone === "go" ? "green" : releaseTileTone === "wait" ? "wait" : "collect"}
+      >
+        {stats ? (
+          <>
+            <M3Chip tone={bannerStageTone}>{bannerStageLabel}</M3Chip>
+            <span className="lab-status-banner-mode">
+              Wahrscheinlichkeit: {decisionModeLabel(decisionMode)}
+            </span>
+            {firstOpenCheck && (
+              <span className="lab-status-banner-open">Offen: {firstOpenCheck.label}</span>
+            )}
+            {!firstOpenCheck && releaseFullyGreen && (
+              <span className="lab-status-banner-open">Alle Nachweise grün</span>
+            )}
+          </>
+        ) : (
+          <span className="lab-status-banner-mode">Freigabestatus wird geladen …</span>
+        )}
+      </div>
+
+      {/* (1b) Drei Kacheln: Güte gegen Basis, Intervall-Treffer, Stichprobe
+          inkl. Live-/Replay-Aufteilung. Platz ist reserviert (Kachelhöhe +
+          zweizeiliger Detailtext), damit der Daten-Nachschub nichts verschiebt. */}
       <div className="lab-kpi-row">
-        <StatTile
-          label="Aktive Kohorte"
-          value={
-            gateN != null && cohortWins != null
-              ? `${countLabel(cohortWins)} / ${countLabel(gateN)}`
-              : "—"
-          }
-          delta={cohortHitRate != null ? percentLabel(cohortHitRate * 100, 1) : undefined}
-          deltaTone="neutral"
-          detail={
-            cohortHitRate != null
-              ? "Bewertete Fälle der aktiven Kohorte; Trefferquote."
-              : "Aktive Kohorte nicht verfügbar."
-          }
-        />
         <StatTile
           label="Brier-Score"
           value={metric(brierValue, 3)}
-          delta={brierValue != null && isProvisional ? "vorläufig" : undefined}
-          deltaTone="neutral"
-          detail={
-            sampleN === null || gateTarget === null || sampleN < gateTarget
-              ? "Vorhersage-Genauigkeit wird aufgebaut · kleiner ist besser"
-              : "Genauigkeit der Wahrscheinlichkeiten · kleiner ist besser"
+          delta={brierTileDelta ?? (brierValue != null && isProvisional ? "vorläufig" : undefined)}
+          deltaTone={skillDiff != null && skillDiff > 0 ? "go" : "neutral"}
+          detail={brierTileDetail || "Genauigkeit der Wahrscheinlichkeiten · kleiner ist besser"}
+        />
+        <StatTile
+          label="95-%-Band (PICP)"
+          value={picp95 != null ? percentLabel(picp95, 1) : "—"}
+          detail={picpTileDetail}
+        />
+        <StatTile
+          label="Stichprobe"
+          value={
+            sampleN != null
+              ? `${countLabel(sampleN)} von ${countLabel(gateTarget)}`
+              : "—"
           }
-        />
-        <StatTile
-          label="Mittlerer Fehler (MAE)"
-          value={centsPerLiter(maeCtValue)}
-          delta={maeCtValue != null && isProvisional ? "vorläufig" : undefined}
-          deltaTone="neutral"
-          detail={maeCtValue != null ? "Abweichung in Cent pro Liter" : "Messung wird aufgebaut"}
-        />
-        <StatTile
-          label="Lernfortschritt"
-          value={`${countLabel(sampleN)} / ${countLabel(gateTarget)}`}
           delta={releaseTileDelta}
           deltaTone={releaseTileTone}
-          detail={releaseTileDetail}
+          detail={sampleTileDetail}
           progress={{
             value: sampleN ?? 0,
             max: gateTarget ?? 100,
-            label: `Gate ${countLabel(sampleN)} / ${countLabel(gateTarget)}`,
+            label: "Fortschritt der Stichprobe",
           }}
         />
       </div>
 
+      {/* (3) Diagnostik-Charts. Alle asynchronen Textblöcke (Prüfstand,
+          Protokoll, Historie) stehen bewusst darunter — stünde etwas
+          Textlastiges oberhalb, würde jeder Nachschub die Charts nach unten
+          schieben (gemessen: CLS 0,12–0,17 auf ?tab=labor, Budget 0,1). */}
       <div className="feature-grid">
         <ForecastVsActualChart
           forecast={forecast}
@@ -439,6 +525,30 @@ export function LabPage({
           }}
         />
         <CalibrationChart id="lab-calibration" bins={bins} scope={cohortBins ? "cohort" : "all"} />
+      </div>
+
+      {/* (2) Freigabe-Prüfstand: kompakte Statuszeilen, ein offener Grund je
+          Zeile — dieselben Nachweise, die die Freigabe tatsächlich prüft. */}
+      <M3Card eyebrow="Freigabe" title="Nachweise im Überblick">
+        <ReleaseChecklist
+          live={liveStats}
+          decision={gateDecision}
+          gateN={gateN}
+          target={gateTarget}
+        />
+        {firstOpenCheck && (
+          <p className="muted-line release-open-summary">
+            Offen: {firstOpenCheck.id === "skill"
+              ? `Brier-Skill (${skillPendingReason}).`
+              : `${firstOpenCheck.label} (${firstOpenCheck.detail})`}
+          </p>
+        )}
+      </M3Card>
+
+      {/* (4) Allzeitbilanz direkt neben der Diagnose: die Bewertungszahlen
+          (richtig/daneben/unentschieden/nicht bewertbar) und die Diagnose-
+          Aktionen (Diagnose kopieren, Ursache prüfen) stehen beieinander. */}
+      <div className="lab-diagnosis-row">
         <M3Card eyebrow="Bilanz" title="Allzeitbilanz · Ergebnis-Aufschlüsselung">
           <dl className="kv-list">
             <div>
@@ -458,87 +568,142 @@ export function LabPage({
               <dd className="numeric">{countLabel(breakdown.void)}</dd>
             </div>
           </dl>
+          {cohortWins != null && gateN != null && (
+            <p className="muted-line lab-balance-summary">
+              Treffer: {countLabel(cohortWins)} von {countLabel(gateN)} bewerteten
+              Empfehlungen waren richtig
+              {cohortHitRate != null ? ` (${percentLabel(cohortHitRate * 100, 1)})` : ""}.
+            </p>
+          )}
         </M3Card>
+        <div className="lab-diagnosis-stack">
+          {/* AP4: „Gate-Status & Pipeline“; die Technik-Details (Replay-
+              Protokoll, Laufzeiten, Modellvertrag) öffnen sich im Bedarf. */}
+          <LabDiagnosis
+            stats={stats}
+            stale={stale}
+            unavailable={unavailable}
+            pollingInterval={pollingInterval}
+            refreshKey={refreshKey}
+            onJobComplete={() => setJobRefreshTick((tick) => tick + 1)}
+          >
+            {/* (6) Modell-Pipeline & Vertrag: Klartext-Labels, die Code-Namen
+                bleiben als Kürzel hier — der Abschnitt ist eingeklappt. */}
+            <div className="lab-pipeline-kv">
+              <h3>Modell-Pipeline &amp; Vertrag</h3>
+              <dl className="kv-list">
+                <div>
+                  <dt>
+                    Entscheidungsstichtag <code className="lab-tech-code">TANKAPP_DECISION_HOUR</code>
+                  </dt>
+                  <dd className="numeric">
+                    {label(backtest.decisionHour != null ? `${label(backtest.decisionHour)}:00 Uhr` : null)}
+                  </dd>
+                </div>
+                <div>
+                  <dt>
+                    Start der Preisreihe (12-Uhr-Werte) <code className="lab-tech-code">law_floor</code>
+                  </dt>
+                  <dd className="numeric">{label(rawLawFloor ? dateLabel(rawLawFloor) : null)}</dd>
+                </div>
+                <div>
+                  <dt>
+                    Prognose-Abstand zur Station (Inferenz) <code className="lab-tech-code">delta_hat</code>
+                  </dt>
+                  <dd className="numeric">{label(deltaSummary)}</dd>
+                </div>
+                <div>
+                  <dt>
+                    Geglätteter Preis-Abstand (Ranking) <code className="lab-tech-code">delta_ew</code>
+                  </dt>
+                  <dd className="numeric">{label(deltaEwSummary)}</dd>
+                </div>
+                <div>
+                  <dt>Modell</dt>
+                  <dd className="numeric">{label(forecast?.model_kind ?? backtest.model ?? gateContext.model_contract)}</dd>
+                </div>
+                <div>
+                  <dt>Mittlerer Preisfehler (MAE)</dt>
+                  <dd className="numeric">{centsPerLiter(maeCtValue)}</dd>
+                </div>
+                <div>
+                  <dt>95-%-Band-Treffer (PICP)</dt>
+                  <dd className="numeric">{label(picpDisplay)}</dd>
+                </div>
+                <div>
+                  <dt>Marktregime</dt>
+                  <dd className="numeric">{label(stats?.regime ?? gateContext.regime_ref)}</dd>
+                </div>
+                <div>
+                  <dt>Kalibrierungsstand</dt>
+                  <dd className="numeric">{label(gateStatusSummary)}</dd>
+                </div>
+                <div>
+                  <dt>Kohorte</dt>
+                  <dd className="numeric">{label(cohortSummary)}</dd>
+                </div>
+                <div>
+                  <dt>Basisreferenz (Brier)</dt>
+                  <dd className="numeric">{label(live.gate_ref_base != null ? metric(live.gate_ref_base, 3) : null)}</dd>
+                </div>
+                <div>
+                  <dt>
+                    Gate-Zähler <code className="lab-tech-code">gate_status</code>
+                  </dt>
+                  <dd className="numeric">
+                    {label(
+                      live.gate_status
+                        ? `${String(live.gate_status)} — Zähler startet nach Modell-/Vertragswechsel kohortenrein bei 0`
+                        : null,
+                    )}
+                  </dd>
+                </div>
+                <div>
+                  <dt>Modellvertrag</dt>
+                  <dd className="numeric">{label(live.gate_context_key)}</dd>
+                </div>
+                <div>
+                  <dt>Zählerstand-Hinweis</dt>
+                  <dd className="numeric">
+                    Startet nach Modell- oder Vertragswechsel neu; ältere Archivdaten bleiben getrennt.
+                  </dd>
+                </div>
+              </dl>
+            </div>
+          </LabDiagnosis>
+        </div>
       </div>
 
-      {/* AP4: unter dem Chart-Grid statt darüber. Die Karte lädt ihre Inhalte
-          asynchron nach; stünde sie oberhalb der Diagramme, würde jede
-          nachgeladene Zeile die Charts nach unten schieben (gemessen:
-          CLS 0,12–0,17 auf ?tab=labor, Budget 0,1). */}
-      <LabDiagnosis
-        stats={stats}
-        stale={stale}
-        unavailable={unavailable}
-        pollingInterval={pollingInterval}
-        refreshKey={refreshKey}
-        onJobComplete={() => setJobRefreshTick((tick) => tick + 1)}
-      />
-
-      <DecisionLogTable
-        diary={diary}
-        outcome={outcome}
-        onOutcomeChange={setOutcome}
-      />
-
-      {/* Paket C: Alt/Neu/IST-Vergleich — Analyse, keine Empfehlung (N1).
-          Die Karte lädt spät (loadPlan) und reserviert ihren Platz (N4). */}
-      <ModelHistoryCard
-        id="lab-modelhistory"
-        forecast={forecast ?? null}
-        stations={stationsList}
-        selectedStationId={selectedStationId}
-        fuel={fuel}
-        city={effectiveCity}
-        load={load("modelhistory")}
-        horizonHours={horizonHours}
-        onComparisonChange={setComparison}
-      />
-
-      <M3Card eyebrow="Freigabe" title="Nachweise im Überblick">
-        <ReleaseChecklist
-          live={liveStats}
-          decision={gateDecision}
-          gateN={gateN}
-          target={gateTarget}
+      {/* (5) Sekundärer Verlauf: Prognose-Tagebuch und Alt/Neu/Ist-Vergleich —
+          eingeklappt als Standard. Deep-Links (#lab-decisionlog,
+          #lab-modelhistory) öffnen den Abschnitt und laden ihre Daten
+          sofort (loadPlan-Anker). Die Historie lädt spät und reserviert
+          ihren Platz (N4) — Analyse, keine Empfehlung (N1). */}
+      <details
+        id="lab-secondary"
+        className="lab-anchor lab-secondary-details"
+        open={secondaryOpen}
+        onToggle={(event) => setSecondaryOpen((event.currentTarget as HTMLDetailsElement).open)}
+      >
+        <summary>Verlauf &amp; Vergleich: Prognose-Tagebuch und Modellhistorie</summary>
+        <DecisionLogTable
+          id="lab-decisionlog"
+          diary={diary}
+          outcome={outcome}
+          onOutcomeChange={setOutcome}
         />
-        {firstOpenCheck && (
-          <p className="muted-line release-open-summary">
-            Offen: {firstOpenCheck.id === "skill"
-              ? `Brier-Skill (${skillPendingReason}).`
-              : `${firstOpenCheck.label} (${firstOpenCheck.detail})`}
-          </p>
-        )}
-      </M3Card>
-
-      <M3Card>
-        <details>
-          <summary>Modell-Pipeline &amp; Vertrag</summary>
-          <dl className="kv-list">
-            {Object.entries({
-              TANKAPP_DECISION_HOUR: backtest.decisionHour != null ? `${label(backtest.decisionHour)}:00 Uhr` : null,
-              "12-Uhr-Bodenkante": rawLawFloor ? dateLabel(rawLawFloor) : null,
-              "Preis-Abstand δ̂ (Inferenz)": deltaSummary,
-              "EW-Preis-Abstand (Ranking)": deltaEwSummary,
-              Modell: forecast?.model_kind ?? backtest.model ?? gateContext.model_contract,
-              "95-%-Band-Treffer (PICP)": picpDisplay,
-              Regime: stats?.regime ?? gateContext.regime_ref,
-              Kalibrierung: gateStatusSummary,
-              Kohorte: cohortSummary,
-              "Basisreferenz (Brier)": live.gate_ref_base != null ? metric(live.gate_ref_base, 3) : null,
-              "Gate-Status": live.gate_status
-                ? `${String(live.gate_status)} — Zähler startet nach Modell-/Vertragswechsel kohortenrein bei 0`
-                : null,
-              Modellvertrag: live.gate_context_key,
-              "Zählerstand-Hinweis": "Startet nach Modell- oder Vertragswechsel neu; ältere Archivdaten bleiben getrennt.",
-            }).map(([k, v]) => (
-              <div key={k}>
-                <dt>{k}</dt>
-                <dd className="numeric">{label(v)}</dd>
-              </div>
-            ))}
-          </dl>
-        </details>
-      </M3Card>
+        <ModelHistoryCard
+          id="lab-modelhistory"
+          forecast={forecast ?? null}
+          stations={stationsList}
+          selectedStationId={selectedStationId}
+          fuel={fuel}
+          city={effectiveCity}
+          load={load("modelhistory")}
+          horizonHours={horizonHours}
+          onComparisonChange={setComparison}
+        />
+      </details>
     </div>
   );
 }

@@ -31,12 +31,15 @@ export interface DecisionLogTableProps {
   diary: AdviceDiaryResponse | null;
   outcome: string;
   onOutcomeChange: (outcome: string) => void;
+  /** Anker-ID für Deep-Links (z. B. `#lab-decisionlog`). */
+  id?: string;
 }
 
 export function DecisionLogTable({
   diary,
   outcome,
   onOutcomeChange,
+  id,
 }: DecisionLogTableProps) {
   const entries = diary?.entries ?? [];
   const timestampCounts = new Map<string, number>();
@@ -47,6 +50,8 @@ export function DecisionLogTable({
 
   return (
     <M3Card
+      id={id}
+      className={id ? "lab-anchor" : ""}
       eyebrow="Protokoll"
       title="Prognose-Tagebuch"
       subtitle={entries.length > 0 ? `${countLabel(entries.length)} Einträge` : "\u00A0"}
