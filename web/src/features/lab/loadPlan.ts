@@ -40,6 +40,11 @@ const ANCHOR_RESOURCES: Record<string, LabResourceKey[]> = {
   // Modellstand-Historie (0.90.0): späte Ladung bleibt — ohne Anker und
   // ohne Scroll gehört sie nicht zur Kern-Menge.
   "lab-modelhistory": ["modelhistory"],
+  // Sekundärer Bereich (UI-Cleanup): Protokoll und Historie teilen sich
+  // einen aufgeklappten Abschnitt; ein Deep-Link auf einen von beiden
+  // hebt beide Datenquellen in die erste Stufe.
+  "lab-decisionlog": ["diary"],
+  "lab-secondary": ["diary", "modelhistory"],
 };
 
 /** Ressourcen der ersten Stufe für einen Anker (ohne Anker: die Kern-Menge). */

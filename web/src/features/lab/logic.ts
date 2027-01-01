@@ -416,6 +416,27 @@ export function gateStageLabel(
 }
 
 /**
+ * 0.95.0 Entkopplung: Der Entscheidungs-Modus steckt als Suffix in der
+ * Modellvertrags-ID der aktiven Kohorte (`+decision_probability=…`).
+ * Alt-Kohorten ohne Suffix sind `raw`. Bewusst getrennt von
+ * `gateStageLabel`: Der Modus sagt, *was* das Modell vorhersagt (Ereignis-
+ * Wahrscheinlichkeit), die Stufe sagt, *wie weit* die Kalibrierung ist.
+ */
+export function decisionProbabilityModeOf(
+  modelContract: string | null | undefined,
+): string {
+  const marker = "+decision_probability=";
+  if (!modelContract || !modelContract.includes(marker)) return "raw";
+  return modelContract.split(marker)[1]?.split("+")[0] || "raw";
+}
+
+/** Klartext-Label zum Entscheidungs-Modus — ohne Code-Suffix im Klartext. */
+export function decisionModeLabel(mode: string | null | undefined): string {
+  if (!mode || mode === "raw") return "Rohmodell — Kalibrierung folgt";
+  return "Ereignis-Treffer (kalibriert)";
+}
+
+/**
  * Startpunkt des Labor-Knopfs: die aktive Regime-Kante. Frühere Zeiträume
  * (z. B. 01.04.2026) bleiben der API vorbehalten — `validate_from_date` in
  * `app/replay_job.py` prüft weiterhin jeden Zeitraum bis gestern —, aber kein

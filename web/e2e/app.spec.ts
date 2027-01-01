@@ -109,8 +109,8 @@ test("the reached sample stays open until skill and regime checks pass", async (
   await expect(banner.getByRole("button", { name: /Details im Labor/ })).toBeVisible();
 
   await page.goto("/?tab=labor");
-  const progress = page.locator(".m3-stat-tile").filter({ hasText: "Lernfortschritt" });
-  await expect(progress).toContainText("115 / 100");
+  const progress = page.locator(".m3-stat-tile").filter({ hasText: "Stichprobe" });
+  await expect(progress).toContainText("115 von 100");
   await expect(progress).toContainText("Prüfung offen");
   await expect(progress).toContainText("Stichprobe erreicht. Brier-Skill noch nicht nachgewiesen (Intervall enthält 0).");
   await expect(progress).not.toContainText("Bereit");
@@ -129,7 +129,7 @@ test("the reached sample stays open until skill and regime checks pass", async (
 test("a released demo case shows release and an active action", async ({ page }) => {
   await mockApi(page, { gateReached: true });
   await page.goto("/?tab=labor");
-  const progress = page.locator(".m3-stat-tile").filter({ hasText: "Lernfortschritt" });
+  const progress = page.locator(".m3-stat-tile").filter({ hasText: "Stichprobe" });
   await expect(progress).toContainText("Freigegeben");
   const checklist = page.locator(".release-checklist");
   await expect(checklist.getByRole("row", { name: /Freigabe.*Ja/ })).toBeVisible();
