@@ -26,11 +26,13 @@ import datetime as dt
 import json
 import math
 from pathlib import Path
+from typing import Any
 
 import numpy as np
 import pandas as pd
 import pytest
 
+from app.decide import _table_action
 from app.decision_probability import (
     DECOUPLED_TEMPERATURE,
     DECOUPLED_TEMPERATURE_CLIP,
@@ -53,6 +55,7 @@ from app.feedback import REPLAY_SETTLEMENT_CONTRACT
 from app.gate_context import model_contract_id
 from app.pside import action_p_better
 from app.decision_event import THETA_CT
+from app.thresholds import DEFAULT_THRESHOLDS
 from engine.config import Config
 from engine.data import normalize_observations, prepare_series
 from engine.models import (
@@ -805,12 +808,20 @@ def _publish(settings, row):
     )
 
 
-def _decide(settings):
+def _decide(settings, *, snapshots: list[dict[str, Any]] | None = None):
     from app.decide import evaluate_decide
+
+    def _hook(_store: dict[str, Any], episode: dict[str, Any]) -> None:
+        # Dieselbe Konvention wie der Replay-Hook: Der Snapshot selbst wird
+        # festgehalten, nicht der Store (Retention archiviert aus dem Dict).
+        snap = (episode or {}).get("last_snapshot")
+        if isinstance(snap, dict):
+            snapshots.append(snap)
 
     return evaluate_decide(
         _decide_live(settings),
         {"city": "Frankfurt", "fuel": "e10", "liters": 40, "station_id": UID},
+        on_snapshot=_hook if snapshots is not None else None,
     )
 
 
@@ -932,6 +943,269 @@ def test_decide_platt_publication_calibrates_and_records_all_components(tmp_path
         assert snap["decision_probability_decoupled"] == dec
         assert snap["decision_probability_raw"] == decision_p["p_raw"]
         assert snap["decision_saving_ct"] is not None
+
+
+# --- 0.95.2 — Aktionswahl und gemeldete P aus **einer** Verteilung ----------
+
+
+def _block_minima(block0: list[float]) -> list[list[float]]:
+    """Draw-Matrix; Block 0 trägt die Konstruktion, Block 1/2 sind konstant."""
+    return [[value, 1.90, 1.92] for value in block0]
+
+
+def _draws_payload(block0: list[float], *, decision: bool) -> dict[str, Any]:
+    payload: dict[str, Any] = {
+        "n": len(block0),
+        "block_minutes": 120,
+        "blocks": BLOCKS,
+        "minima": _block_minima(block0),
+        "nowcast": [1.85] * len(block0),
+        "shared": True,
+    }
+    if decision:
+        payload["decision"] = True
+    return payload
+
+
+def _decide_row_p(*, mode: str, full: list[float], decision: list[float]):
+    """Decide-Zeile mit getrennten Vollpfad-/Entscheidungspfad-Minima."""
+    return _decide_row(
+        decision_probability_mode=mode,
+        decision_draws_24h=_draws_payload(decision, decision=True) if decision else {},
+        draws_24h=_draws_payload(full, decision=False),
+    )
+
+
+# Block 0: 10 Draws, Median 1.80 → €-Seite (Medianersparnis 2.36 €) wertgleich.
+BLOCK0_CLEAN = [1.78, 1.79, 1.79, 1.80, 1.80, 1.80, 1.80, 1.81, 1.81, 1.82]
+# Reine Null-Median-Störung: gleicher Median, aber 5 von 10 Pfaden verfehlen
+# das Warte-Ereignis — die Vollpfad-Zählung kippt in die Grauzone (0.5).
+BLOCK0_NOISY = [1.70, 1.72, 1.73, 1.74, 1.75, 1.85, 1.87, 1.88, 1.90, 1.92]
+# Entscheidungspfad: einstimmiger Warte-Treffer (p_wait = 1.0) bzw. 30 %.
+BLOCK0_DECISION_HIT = [1.80] * 10
+BLOCK0_DECISION_LOW = [1.80] * 3 + [1.86] * 7
+
+
+def test_decide_action_gate_counts_the_decision_path_not_the_full_path(tmp_path):
+    """0.95.2-Bugfix: Tabelle/Hysterese zählen denselben Pfad wie die Publikation.
+
+    Vor dem Fix steuerte ``rec_draw_view`` (Vollpfad, Jensen-Bias) die
+    Aktionswahl, während die Anzeige die entkoppelte P zeigte: Eine reine
+    Null-Median-Störung im Vollpfad kippte die Aktion in die Grauzone, ohne
+    dass sich an der gemeldeten P etwas änderte. Jetzt zählt die Tabelle die
+    Entscheidungspfad-Minima — dieselbe Verteilung, aus der
+    ``resolve_decision_probability`` die publizierte P zählt (die gemeldete
+    P ist deren Temperatur-Abbildung). Die Störung ändert die Aktionswahl
+    nicht mehr; Preisbänder-/Band-Seite bleiben im Vollpfad.
+    """
+    full_clean_p = action_p_better(
+        _block_minima(BLOCK0_CLEAN), 0, 1.859, "wait", THETA_CT
+    )
+    full_noisy_p = action_p_better(
+        _block_minima(BLOCK0_NOISY), 0, 1.859, "wait", THETA_CT
+    )
+    # Präcondition: Null-Median-Störung — dieselbe €-Seite, kippende
+    # Vollpfad-Zählung (Grauzone 0.4–0.6).
+    assert (full_clean_p, full_noisy_p) == (1.0, 0.5)
+    gray_action = _table_action(
+        1.859, 1.85, 2.36, None, full_noisy_p, DEFAULT_THRESHOLDS, None
+    )
+    assert gray_action[0] == "no_advice" and gray_action[3] == "gray_zone"
+
+    snaps_clean: list[dict[str, Any]] = []
+    settings_clean = _decide_settings(tmp_path)
+    _publish(
+        settings_clean,
+        _decide_row_p(
+            mode=MODE_DECOUPLED, full=BLOCK0_CLEAN, decision=BLOCK0_DECISION_HIT
+        ),
+    )
+    body_clean = _decide(settings_clean, snapshots=snaps_clean)
+
+    snaps_noisy: list[dict[str, Any]] = []
+    (tmp_path / "noisy").mkdir()
+    settings_noisy = _decide_settings(tmp_path / "noisy")
+    _publish(
+        settings_noisy,
+        _decide_row_p(
+            mode=MODE_DECOUPLED, full=BLOCK0_NOISY, decision=BLOCK0_DECISION_HIT
+        ),
+    )
+    body_noisy = _decide(settings_noisy, snapshots=snaps_noisy)
+
+    assert snaps_clean and snaps_noisy, "Snapshot fehlt im Ledger"
+    # Die Störung ändert die Aktionswahl nicht mehr: Tabelle und Hysterese
+    # zählen den Entscheidungspfad (p_wait = 1.0), nicht den gestörten
+    # Vollpfad (p_wait = 0.5 → vor dem Fix Grauzone „no_advice“).
+    assert snaps_clean[0]["action"] == snaps_noisy[0]["action"] == "wait"
+    for body, snaps in ((body_clean, snaps_clean), (body_noisy, snaps_noisy)):
+        decision_p = body["primary"]["decision_p"]
+        assert decision_p["mode"] == MODE_DECOUPLED
+        # Aktionswahl und gemeldete P stammen aus derselben Verteilung: Die
+        # rohe Pfad-Zählung (1.0) ist zugleich die Gate-Eingabe, die
+        # publizierte P deren Temperatur-Abbildung.
+        assert decision_p["p_decoupled_raw"] == 1.0
+        assert (
+            decision_p["p"]
+            == resolve_decision_probability(
+                requested_mode=MODE_DECOUPLED, p_raw=None, p_decoupled=1.0
+            )["p"]
+        )
+        assert snaps[0]["decision_probability_decoupled"] == 1.0
+        assert snaps[0]["p_besser"] == decision_p["p"]
+    # Die rohe Vollpfad-Komponente bleibt getrennt nachvollziehbar (0.95.0).
+    assert body_clean["primary"]["decision_p"]["p_raw"] == full_clean_p
+    assert body_noisy["primary"]["decision_p"]["p_raw"] == full_noisy_p
+
+    # Null-Median-Eigenschaft: die €-Seite (Medianersparnis) bleibt
+    # wertgleich; Preisbänder/q50 unverändert.
+    assert (
+        body_clean["primary"]["expected_saving_eur"]
+        == body_noisy["primary"]["expected_saving_eur"]
+        == 2.36
+    )
+    assert (
+        body_clean["windows_today"][0]["expected_price"]
+        == body_noisy["windows_today"][0]["expected_price"]
+    )
+    assert (
+        body_clean["windows_today"][0]["expected_min_price"]
+        == body_noisy["windows_today"][0]["expected_min_price"]
+        == 1.80
+    )
+    # Band-/Risiko-Seite trägt weiter die volle Vollpfad-Unsicherheit:
+    # Fenster-P (F3-Anzeige) und Worst-Case-Risiko folgen der Störung.
+    assert (
+        body_clean["windows_today"][0]["p_raw"]
+        != body_noisy["windows_today"][0]["p_raw"]
+    )
+    assert (
+        body_clean["decision_policy"]["risk"]["worst_case_saving_eur"]
+        != body_noisy["decision_policy"]["risk"]["worst_case_saving_eur"]
+    )
+
+
+def test_decide_hysteresis_p_follows_the_decision_path(tmp_path):
+    """Die Hysterese liest dieselbe entkoppelte P wie die Tabelle.
+
+    Vorher „warten“ gespeichert, dann p_wait = 0.3 auf dem Entscheidungspfad:
+    Prozent-getriebene Wechsel lösen den Haltebereich immer auf — und der
+    Wechsel darf nicht daran hängen, dass der gestörte Vollpfad ein anderes
+    P erzählt (vor dem Fix: Vollpfad 0.5 → Grauzone, kein Wechsel mehr).
+    """
+    settings = _decide_settings(tmp_path)
+    _publish(
+        settings,
+        _decide_row_p(
+            mode=MODE_DECOUPLED, full=BLOCK0_CLEAN, decision=BLOCK0_DECISION_HIT
+        ),
+    )
+    body_wait = _decide(settings)
+    assert body_wait["primary"]["decision_p"]["mode"] == MODE_DECOUPLED
+
+    # Dieselbe Situation, aber p_wait = 0.3 auf dem Entscheidungspfad — und
+    # die Null-Median-Störung im Vollpfad (Vollpfad-Zählung 0.5, Grauzone).
+    snaps: list[dict[str, Any]] = []
+    _publish(
+        settings,
+        _decide_row_p(
+            mode=MODE_DECOUPLED, full=BLOCK0_NOISY, decision=BLOCK0_DECISION_LOW
+        ),
+    )
+    body = _decide(settings, snapshots=snaps)
+
+    hysteresis = body["decision_policy"]["hysteresis"]
+    assert hysteresis["previous_action"] == "wait"
+    # Die Tabelle zählt den Entscheidungspfad (0.3 < now_p 0.5) → Wechsel zu
+    # „jetzt tanken“; der gestörte Vollpfad hätte Grauzone/no_advice gesagt.
+    assert hysteresis["raw_action"] == "refuel_now"
+    # Prozent-Gates kippen den Wechsel immer — kein Haltebereich:
+    assert hysteresis["applied"] is True
+    assert hysteresis["held"] is False
+    assert hysteresis["saving_eur"] == 2.36
+    assert snaps and snaps[-1]["action"] == "refuel_now"
+
+
+def test_decide_without_decision_fields_gates_on_the_full_path(tmp_path):
+    """Alt-Veröffentlichung ohne Entscheidungspfad: Tabelle bleibt beim Vollpfad.
+
+    Der Fallback wechselt nicht still die Verteilung: Ohne
+    ``decision_draws_24h`` ist die Publikation ``raw`` — die Grauzone zählt
+    ehrlich den Vollpfad (``shadow_p_wait``), und die gemeldete P des Modus
+    ``raw`` stammt aus derselben Verteilung.
+    """
+    settings = _decide_settings(tmp_path)
+    _publish(
+        settings, _decide_row(draws_24h=_draws_payload(BLOCK0_NOISY, decision=False))
+    )
+    snaps: list[dict[str, Any]] = []
+    body = _decide(settings, snapshots=snaps)
+
+    decision_p = body["primary"]["decision_p"]
+    assert decision_p["mode"] == MODE_RAW
+    assert decision_p["requested_mode"] == MODE_RAW
+    assert decision_p["fallback_reason"] is None
+    assert snaps, "Snapshot fehlt im Ledger"
+    assert snaps[0]["action"] == "no_advice"
+    assert snaps[0]["decline_code"] == "gray_zone"
+    assert snaps[0]["shadow_p_wait"] == 0.5
+    assert snaps[0]["decision_probability_mode"] == MODE_RAW
+    # „no_advice“ hat keine Event-P; der Grauzone-Wert steht im Schatten.
+    assert snaps[0]["p_besser"] is None
+
+
+def test_decide_decoupled_without_decision_draws_falls_back_without_mixing(tmp_path):
+    """Modus ``decoupled`` ohne Entscheidungspfad: gemeinsamer raw-Fallback.
+
+    Tabelle und Publikation fallen gemeinsam auf den Vollpfad zurück
+    (``decoupled_unavailable``): die Grauzone zählt denselben Vollpfad, den
+    auch der raw-Fallback der gemeldeten P liest — es wird nie still eine
+    der beiden Seiten auf eine andere Verteilung gesetzt.
+    """
+    settings = _decide_settings(tmp_path)
+    _publish(
+        settings,
+        _decide_row_p(mode=MODE_DECOUPLED, full=BLOCK0_NOISY, decision=[]),
+    )
+    snaps: list[dict[str, Any]] = []
+    body = _decide(settings, snapshots=snaps)
+
+    decision_p = body["primary"]["decision_p"]
+    assert decision_p["requested_mode"] == MODE_DECOUPLED
+    assert decision_p["mode"] == MODE_RAW
+    assert decision_p["fallback_reason"] == "decoupled_unavailable"
+    assert snaps, "Snapshot fehlt im Ledger"
+    assert snaps[0]["action"] == "no_advice"
+    assert snaps[0]["decline_code"] == "gray_zone"
+    assert snaps[0]["shadow_p_wait"] == 0.5
+    assert snaps[0]["decision_probability_mode"] == MODE_RAW
+
+
+def test_decide_raw_mode_keeps_gates_on_the_full_path(tmp_path):
+    """Modus ``raw`` mit Entscheidungspfad im Payload: niemand mischt.
+
+    Auch wenn ``decision_draws_24h`` vorhanden ist, zählt im Modus ``raw``
+    die Tabelle den Vollpfad — dieselbe Verteilung wie die gemeldete
+    historische P. Der Entscheidungspfad fließt nirgends in die Aktionswahl.
+    """
+    settings = _decide_settings(tmp_path)
+    _publish(
+        settings,
+        _decide_row_p(mode=MODE_RAW, full=BLOCK0_NOISY, decision=BLOCK0_DECISION_HIT),
+    )
+    snaps: list[dict[str, Any]] = []
+    body = _decide(settings, snapshots=snaps)
+
+    decision_p = body["primary"]["decision_p"]
+    assert decision_p["mode"] == MODE_RAW
+    assert decision_p["p_decoupled_raw"] is None
+    assert snaps, "Snapshot fehlt im Ledger"
+    # Die Grauzone zählt den Vollpfad (0.5) — der Entscheidungspfad (1.0)
+    # hätte „warten“ gesagt. Vor dem Fix mischte genau dieser Fall.
+    assert snaps[0]["action"] == "no_advice"
+    assert snaps[0]["decline_code"] == "gray_zone"
+    assert snaps[0]["shadow_p_wait"] == 0.5
+    assert snaps[0]["decision_probability_mode"] == MODE_RAW
 
 
 def test_snapshot_without_decision_fields_stays_legacy(tmp_path):

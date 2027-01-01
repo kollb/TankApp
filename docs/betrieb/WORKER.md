@@ -1,6 +1,6 @@
 # Externer Rechen-Worker — Replay auf dem eigenen Rechner rechnen
 
-Stand: 30.12.2026 · App-Version 0.95.1. Der Worker nimmt dem NAS das
+Stand: 01.01.2027 · App-Version 0.95.2. Der Worker nimmt dem NAS das
 „Historie nachrechnen“ ab, ohne dass auf dem Zielrechner ein Repo, Python
 oder Docker nötig wäre. Grundlage:
 
@@ -113,7 +113,7 @@ Einmalig auf dem Linux-Rechner (z. B. dem Fujitsu Lifebook):
    mv ~/Downloads/tankapp-worker ~/Downloads/tankapp-worker.json ~/tankapp-worker/
    cd ~/tankapp-worker
    chmod +x tankapp-worker
-   ./tankapp-worker --version    # muss "tankapp-worker 0.95.1" zeigen
+   ./tankapp-worker --version    # muss "tankapp-worker 0.95.2" zeigen
    ./tankapp-worker              # läuft im Terminal; Strg+C = Stand übergeben + Pause
    ```
    Das Binary ist ab **Ubuntu 22.04 / Debian 12** (glibc ≥ 2.35) lauffähig;

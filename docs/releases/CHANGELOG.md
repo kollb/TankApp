@@ -4,6 +4,37 @@ Alle nennenswerten Änderungen ab jetzt. Format lose an
 [Keep a Changelog](https://keepachangelog.com/de/1.1.0/) angelehnt;
 Version folgt [Semantic Versioning](https://semver.org/lang/de/).
 
+## [0.95.2] – 2027-01-01
+
+**Entkopplungs-Bugfix: Aktionswahl zählt dieselbe Verteilung wie die gemeldete P**
+
+- **Befund.** In `app/decide.py` steuerte `p_better_own` weiterhin die
+  Vollpfad-Minima (`rec_draw_view`, inkl. `level_offsets`/`block_residuals`,
+  Jensen-Bias) — und damit die Entscheidungstabelle (`_table_action`) und die
+  Hysterese. Die publizierte Event-P (`p_besser`/`p_correct`) kam seit 0.95.0
+  aus dem entkoppelten Entscheidungspfad (`rec_decision_view`). Aktionswahl
+  und gemeldete Wahrscheinlichkeit stammten damit aus **zwei verschiedenen
+  Verteilungen**: Eine reine Null-Median-Störung im Vollpfad konnte die
+  Aktion kippen (z. B. in die Grauzone), während die angezeigte P unverändert
+  blieb — und umgekehrt.
+- **Fix.** `p_better_own` zählt jetzt dieselbe Verteilung wie
+  `resolve_decision_probability`: Im Modus `decoupled`/`platt_logistic` mit
+  verfügbarem Entscheidungspfad dessen Minima (die gemeldete P ist deren
+  Temperatur-/Platt-Abbildung); bei `raw` oder fehlendem Entscheidungspfad
+  der Vollpfad — derselbe Rückfall, den auch die Publikation nimmt
+  (`decoupled_unavailable`). Tabelle, Hysterese und gemeldete P stammen in
+  jedem Modus aus exakt einer Verteilung; gemischt wird nie.
+- **Unverändert (0.95.0-Vertrag).** Preisbänder `q025…q975`, Fenster-Saving
+  und Worst-Case-Risiko bleiben aus dem Vollpfad (volle Preisunsicherheit,
+  PICP-/Saving-Verträge). Historische `raw`-Snapshots bleiben bitgleich.
+- **Regressionstests.** End-to-End-Nachweis im Live-Pfad: Eine reine
+  Null-Median-Störung im Vollpfad (gleicher Median → wertgleiche €-Seite,
+  Vollpfad-p_wait 1.0 → 0.5) ändert Aktionswahl und Hysterese nicht mehr;
+  Tabelle und publizierte P zählen dieselbe Entscheidungspfad-Verteilung.
+  Zusätzlich gepinnt: der ehrliche gemeinsame `raw`-Rückfall (fehlender
+  Entscheidungspfad, `raw`-Modus mit Payload) und die Band-/Risiko-Seite im
+  Vollpfad.
+
 ## [0.95.1] – 2026-12-30
 
 **Platt-Fits numerisch stabilisiert + Temperatur-Dämpfung der entkoppelten P (NAS-Nachbefund)**

@@ -268,9 +268,20 @@ def test_retention_keeps_alltime_fills_year_sums_and_m7_population(settings):
     ledger = load_ledger(settings)
     balance = compute_wallet_balance(ledger, now=wall)
     assert balance["n_fills_total"] == 2
+    # Datumsrobust um den Jahreswechsel: Die Jahresbilanz gruppiert nach
+    # Berliner Kalenderjahr (``compute_wallet_balance``). Liegt „jetzt“ im
+    # anderen Jahr als der archivierte Fill, trägt das Archivjahr nur den
+    # alten Fill — die Zweckaussage des Tests bleibt dieselbe: Retention
+    # darf die Jahres-/Gesamtbilanz nicht leeren.
+    from zoneinfo import ZoneInfo
+
+    berlin = ZoneInfo("Europe/Berlin")
+    same_year = old.astimezone(berlin).strftime("%Y") == wall.astimezone(
+        berlin
+    ).strftime("%Y")
     year = next(row for row in balance["years"] if row["key"] == str(old.year))
-    assert year["fills"] == 2
-    assert year["saved_eur"] == 3.0
+    assert year["fills"] == (2 if same_year else 1)
+    assert year["saved_eur"] == (3.0 if same_year else 2.0)
     assert compute_wallet_balance(hot, now=wall)["n_fills_total"] == 1
     advice = compute_advice_stats(ledger, now=wall)
     assert advice["n_all"] == 1
