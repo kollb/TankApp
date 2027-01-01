@@ -74,7 +74,9 @@ from .pside import (
     window_p_details,
 )
 from .decision_probability import (
+    MODE_RAW,
     decision_artifact_for,
+    forecast_decision_mode,
     resolve_decision_probability,
 )
 from .route import (
@@ -2632,7 +2634,31 @@ def _evaluate_decide(
         if rec_decision_draws and rec_decision_minima is not None
         else None
     )
-    p_better_own = _p_besser_value(rec_draw_view, rec_block_key, anchor)
+    # 0.95.2 — Entkopplungs-Bugfix: Die Aktions-P der Tabelle und der
+    # Hysterese zählt jetzt dieselbe Verteilung wie die publizierte Event-P
+    # (``p_besser``/``p_correct``). Vorher steuerte hier der Vollpfad
+    # (``rec_draw_view``, inkl. ``level_offsets``/``block_residuals``,
+    # Jensen-Bias) die Aktionswahl, während die Anzeige die entkoppelte P
+    # des Entscheidungspfads zeigte — Handlung und gemeldete Zahl stammten
+    # aus zwei verschiedenen Verteilungen. Die Regel folgt exakt dem
+    # Modusvertrag von ``resolve_decision_probability``: Im Modus
+    # ``decoupled``/``platt_logistic`` mit verfügbarem Entscheidungspfad
+    # zählen Tabelle, Hysterese und gemeldete P dessen Minima (die gemeldete
+    # P ist deren Temperatur-/Platt-Abbildung); bei ``raw`` oder fehlendem
+    # Entscheidungspfad fällt die Publikation auf ``raw`` zurück
+    # (``decoupled_unavailable``) — dann zählt auch die Tabelle den Vollpfad,
+    # damit beide Seiten erneut aus **einer** Verteilung stammen. Gemischt
+    # wird nie. Preisbänder, Fenster-Saving und Worst-Case-Risiko
+    # (``policy_worst``) bleiben unverändert aus dem Vollpfad (0.95.0-
+    # Vertrag: volle Preisunsicherheit, PICP-/Saving-Verträge).
+    p_better_own = _p_besser_value(
+        rec_decision_view
+        if forecast_decision_mode(forecast_data) != MODE_RAW
+        and rec_decision_view is not None
+        else rec_draw_view,
+        rec_block_key,
+        anchor,
+    )
     no_window_reason = (
         "Kein Fenster mehr vor deinem spätesten Tankzeitpunkt "
         f"({latest_by.astimezone(BERLIN_TZ).strftime('%d.%m. %H:%M')} Uhr) — "
