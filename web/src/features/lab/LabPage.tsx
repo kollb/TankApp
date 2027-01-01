@@ -486,19 +486,14 @@ export function LabPage({
           nicht die Charts. Der Anker `#lab-release-checklist` sitzt in
           ``ReleaseChecklist`` selbst (Deep-Link aus der Übersicht). */}
       <M3Card eyebrow="Freigabe" title="Nachweise im Überblick">
+        {/* Ein Nachweis je Zeile, dort steht sein Grund. Der offene Punkt
+            wird **einmal** genannt — im Banner oben, nicht hier noch einmal. */}
         <ReleaseChecklist
           live={liveStats}
           decision={gateDecision}
           gateN={gateN}
           target={gateTarget}
         />
-        {firstOpenCheck && (
-          <p className="muted-line release-open-summary">
-            Offen: {firstOpenCheck.id === "skill"
-              ? `Brier-Skill (${skillPendingReason}).`
-              : `${firstOpenCheck.label} (${firstOpenCheck.detail})`}
-          </p>
-        )}
       </M3Card>
 
       {/* (3) Diagnostik-Charts. Alle asynchronen Textblöcke (Prüfstand,

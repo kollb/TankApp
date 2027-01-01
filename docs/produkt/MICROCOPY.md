@@ -143,7 +143,7 @@ gilt — getrennt nach Beweisart`:
 
 | Karte | Kicker | Inhalt |
 |---|---|---|
-| `Preis-Einordnung jetzt` | `Marktvergleich · keine Prognose` | beobachteter Preis + Rang im Feld (`Günstigster der 2 frischen Preise im Vergleich.` · `1 von 2 frischen Preisen sind günstiger.` · ohne frische Preise `Kein frischer Vergleichspreis — Einordnung erst mit neuer Meldung.`) |
+| `Preis-Einordnung jetzt` | `Marktvergleich · keine Prognose` | **derselbe Preis, den die Waage darüber zeigt** (gesperrt: der günstigste frische) und der Rang im Feld hinter dem Stationsnamen (`A · Günstigster der 2 frischen Preise im Vergleich.` · `A · 1 von 2 frischen Preisen sind günstiger.` · ohne frische Preise `A · Kein frischer Vergleichspreis im Feld.` · mit nicht frischem Preis `A · Preis nicht frisch — kein Rang im Feld.`, dann pausiert die Karte) |
 | `Hier oder woanders?` | `Preisvergleich · ohne Fahrtkosten` | nur mit **zwei** frischen Preisen; sonst `Eigener Preis nicht frisch — Vergleich pausiert.` bzw. `Keine zweite frische Station — Vergleich pausiert.` und `—` als Wert. Kein Vorteil nach Fahrtkosten, keine Empfehlung |
 | `Heute oder später?` | `Warte-Empfehlung · pausiert` | Wert **`Pausiert`** und **genau ein** Grund aus `blocking_reasons`; ohne gemeldeten Grund `Freigabe steht aus — Grund nicht gemeldet.` |
 
@@ -161,7 +161,9 @@ Bannerzeile mit `Freigabe-Stufe: Aktiv` / `Vorläufig` / `Sammeln`, der
 Ereignis-P (`Ereignis-P: roh (Altbestand)` · `Ereignis-P: entkoppelt` ·
 `Ereignis-P: kalibriert (Platt)`) und `Offen: <Nachweis>`; (2) drei Kacheln
 (Brier gegen Basis, `95-%-Band (PICP)`, `Stichprobe`) und direkt darunter die
-Freigabe-Checkliste mit **einem** offenen Grund (`Offen: …`); (3) die
+Freigabe-Checkliste — **ein** Nachweis je Zeile mit seinem Grund; der offene
+Punkt steht genau einmal, im Banner (`Offen: <Nachweis>`), ohne zweite Zeile
+in der Karte; (3) die
 Diagnostik-Charts; (4) `Allzeitbilanz · Ergebnis-Aufschlüsselung` neben der
 Diagnose-Karte (`Freigabe-Stufe, Stichprobe & Aktionen`) mit `Diagnose
 kopieren` und `Ursache prüfen`; (5) `Verlauf & Modellvergleich` als eigener

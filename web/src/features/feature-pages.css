@@ -57,7 +57,6 @@
 .release-checklist td strong { display:block; font-weight:600; color:var(--text-primary); }
 .release-checklist td small { display:block; margin-top:2px; line-height:1.4; }
 .release-checklist td:last-child { white-space:nowrap; }
-.release-open-summary { margin: 10px 0 0; font-weight: 650; color: var(--text-secondary); }
 
 .kv-list { margin:0; }
 .kv-list div { display:flex; justify-content:space-between; align-items:center; gap:12px; padding:10px 0; border-bottom:1px solid var(--surface-1-border); }

@@ -404,15 +404,19 @@ describe("Prüfstand-Waage: Freigabe, Sperre und Offline bleiben getrennt", () =
     const cards = Array.from(section!.querySelectorAll(".blocked-answer"));
     expect(cards).toHaveLength(3);
 
+    // Genau der Preis, den die Waage zeigt (gesperrt: günstigster frischer).
+    const panPrice = host!.querySelector(".balance-pan-observed .balance-price")?.textContent?.trim();
+    expect(panPrice).toBe("1,699 €/L");
+
     // a) Marktvergleich: beobachteter Preis, ausdrücklich keine Prognose.
     expect(cards[0].textContent).toContain("Marktvergleich · keine Prognose");
     expect(cards[0].textContent).toContain("Preis-Einordnung jetzt");
-    expect(cards[0].textContent).toContain("1,739 €/L");
-    expect(cards[0].textContent).toContain("1 von 2 frischen Preisen");
+    expect(cards[0].textContent).toContain(panPrice!);
+    expect(cards[0].textContent).toContain("Günstigster der 2 frischen Preise");
 
     // b) Umweg nur mit zwei frischen Preisen, ohne Vorteilsbehauptung.
     expect(cards[1].textContent).toContain("Hier oder woanders?");
-    expect(cards[1].textContent).toContain("1,699 €/L");
+    expect(cards[1].textContent).toContain("1,739 €/L");
     expect(cards[1].textContent).toContain("ohne Fahrtkosten");
     expect(cards[1].textContent).not.toContain("günstiger als hier");
 

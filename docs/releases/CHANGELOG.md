@@ -56,7 +56,8 @@ Abschnitten**
 - **Übersicht: gesperrte Freigabe beantwortet drei Fragen getrennt**
   (`blockedAnswers` in `web/src/features/overview/decision.ts`). Das Gate wird
   nie umgangen, es entsteht keine angedeutete Warte-Empfehlung: (a)
-  `Preis-Einordnung jetzt` — Marktvergleich der beobachteten Preise, kein
+  `Preis-Einordnung jetzt` — Marktvergleich der beobachteten Preise (genau der
+  Preis, den die Waage zeigt — gesperrt ist das der günstigste frische), kein
   Modellanteil; (b) `Hier oder woanders?` — nur mit **zwei** frischen Preisen,
   ohne Fahrtkosten und ohne Vorteilsbehauptung; (c) `Heute oder später?` —
   `Pausiert` mit genau **einem** Grund aus `blocking_reasons`. Fehlt ein
@@ -65,7 +66,8 @@ Abschnitten**
   **getrennten** Namen: `Freigabe-Stufe: Sammeln|Vorläufig|Aktiv` und
   `Ereignis-P: roh (Altbestand)|entkoppelt|kalibriert (Platt)` — zwei
   verschiedene `raw` stehen nicht mehr unbeschriftet nebeneinander.
-  (2) Kacheln + Freigabe-Checkliste nach oben (ein offener Grund).
+  (2) Kacheln + Freigabe-Checkliste nach oben (ein Nachweis je Zeile, der
+  offene Punkt steht einmal im Banner).
   (3) Diagnostik-Charts. (4) Allzeitbilanz neben der Diagnose samt `Diagnose
   kopieren`/`Ursache prüfen`. (5) `Verlauf & Modellvergleich` als eigener
   Abschnitt (`#lab-secondary`). (6) **ein** eingeklappter Technik-Bereich für

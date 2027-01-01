@@ -353,7 +353,9 @@ describe("Paket 1–5 M3 UI & Payload-Verträge", () => {
     );
     expect(balanceSummary).toContain("71 von 115");
     expect(balanceSummary).toContain("61,7 %");
-    expect(host.textContent).toContain("Offen: Brier-Skill (Intervall enthält 0).");
+    // Der offene Punkt steht **einmal** (Banner); den Grund tragen Kachel und Zeile.
+    expect(host.textContent).toContain("Offen: Brier-Skill");
+    expect(host.textContent).not.toContain("Offen: Brier-Skill (Intervall enthält 0).");
     expect(host.textContent).not.toContain("Mindeststichprobe für verlässliche Empfehlungen erreicht");
   });
 
@@ -748,7 +750,9 @@ describe("Lab-UI-Cleanup — Banner, Kacheln und Abschnitte", () => {
     expect(
       checklist!.compareDocumentPosition(charts!) & Node.DOCUMENT_POSITION_FOLLOWING,
     ).toBeTruthy();
-    // Ein offener Grund steht genau einmal an der Checkliste.
-    expect(checklist?.closest(".m3-card")?.textContent ?? "").toContain("Offen:");
+    // Genau ein „Offen:" auf der Seite — im Banner, nicht zusätzlich in der Karte.
+    const openLines = (host?.textContent ?? "").split("Offen:").length - 1;
+    expect(openLines).toBe(1);
+    expect(host?.querySelector(".lab-status-banner")?.textContent).toContain("Offen:");
   });
 });

@@ -120,7 +120,9 @@ test("the reached sample stays open until skill and regime checks pass", async (
   const skillRow = checklist.getByRole("row", { name: /Brier-Skill.*Nein/ });
   await expect(skillRow).toContainText("Δ 0,01 · Intervall -0,02 … 0,04");
   await expect(skillRow).toContainText("Unsicherheit reicht bis +0,04; erst komplett unter 0 ist frei.");
-  await expect(page.locator(".release-open-summary")).toContainText("Offen: Brier-Skill (Intervall enthält 0).");
+  // Der offene Punkt steht genau einmal — im Banner, ohne zweite Zeile in der Karte.
+  await expect(page.locator(".lab-status-banner")).toContainText("Offen: Brier-Skill");
+  await expect(page.locator(".release-open-summary")).toHaveCount(0);
   const regimeRow = checklist.getByRole("row", { name: /Regime.*Nein/ });
   await expect(regimeRow).toBeVisible();
   await expect(regimeRow).toContainText("Als Betreiber: Daten prüfen oder echte Regeländerung per A14 bestätigen.");

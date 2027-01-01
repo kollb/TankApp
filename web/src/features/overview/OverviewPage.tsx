@@ -984,7 +984,14 @@ export function OverviewPage({
   // Empfehlung — Marktvergleich (a), Umweg-Vergleich nur mit zwei frischen
   // Preisen (b), Warte-These pausiert mit genau einem Grund (c).
   const blocked = scaleState === "blocked" || (scaleState === "neutral" && decide?.decision_ready === false)
-    ? blockedAnswers(decide, freshStations)
+    ? blockedAnswers(decide, freshStations, {
+        // Exakt der Preis, den die Waage darüber zeigt (in der gesperrten
+        // Ansicht der günstigste frische) — nie eine zweite Zahl.
+        stationId: observation?.station_id ?? null,
+        name: observation?.name ?? null,
+        price: observationPrice,
+        fresh: observation?.fresh === true,
+      })
     : null;
   const khpv = khpvBanner(decide?.khpv, (app.fuel as string | undefined) ?? (decide?.context?.fuel as string | undefined) ?? null);
   const noTimestampText = observationAt ? observationStampLabel(observationAt) : "Alter — · Zeitpunkt unbekannt";
@@ -1211,7 +1218,7 @@ export function OverviewPage({
           <div className="blocked-answers-grid">
             {[blocked.price, blocked.detour, blocked.wait].map((item) => (
               <article
-                className={`blocked-answer${"paused" in item && item.paused ? " is-paused" : ""}`}
+                className={`blocked-answer${item.paused ? " is-paused" : ""}`}
                 key={item.title}
               >
                 <span className="blocked-answer-kicker">{item.kicker}</span>

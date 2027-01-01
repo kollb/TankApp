@@ -324,9 +324,20 @@ export function biasLine(
  *    keine Warte-Aussage aus einer gesperrten Entscheidung.
  */
 export interface BlockedAnswersView {
-  price: { kicker: string; title: string; value: string; detail: string };
+  price: { kicker: string; title: string; value: string; detail: string; paused: boolean };
   detour: { kicker: string; title: string; value: string; detail: string; paused: boolean };
-  wait: { kicker: string; title: string; value: string; detail: string };
+  wait: { kicker: string; title: string; value: string; detail: string; paused: boolean };
+}
+
+const finiteNumber = (value: unknown): number | null =>
+  typeof value === "number" && Number.isFinite(value) ? value : null;
+
+/** Der Preis, den die Seite **tatsächlich** zeigt — Basis aller drei Antworten. */
+export interface BlockedAnswersSubject {
+  stationId?: string | null;
+  name?: string | null;
+  price?: number | null;
+  fresh?: boolean;
 }
 
 const DETOUR_TITLE = "Hier oder woanders?";
@@ -335,40 +346,48 @@ const WAIT_TITLE = "Heute oder später?";
 export function blockedAnswers(
   decide: DecisionResponse | undefined | null,
   stations: Station[] = [],
+  subject: BlockedAnswersSubject = {},
 ): BlockedAnswersView | null {
   const primary = decide?.primary;
   if (!primary) return null;
   if (decide?.decision_ready !== false && primary.action !== "no_advice") return null;
 
-  const ownPrice = Number.isFinite(primary.station?.price_now as number)
-    ? (primary.station?.price_now as number)
-    : null;
+  // Dieselbe Preisbasis wie Waage und Kacheln: In der gesperrten Ansicht zeigt
+  // die Übersicht den günstigsten frischen Preis, nicht zwingend den der
+  // Primärstation. Zwei verschiedene Zahlen auf einem Bildschirm wären ein
+  // Fehler, kein Detail.
+  const stationId = subject.stationId ?? primary.station?.id ?? null;
+  const name = subject.name ?? primary.station?.name ?? null;
+  const ownPrice = finiteNumber(subject.price)
+    ?? finiteNumber(primary.station?.price_now);
+  const ownFresh = subject.fresh === true;
+
   const fresh = stations.filter(
-    (item) => item.fresh === true && typeof item.price === "number" && Number.isFinite(item.price),
+    (item) => item.fresh === true && finiteNumber(item.price) !== null,
   );
   const cheaper = ownPrice === null
     ? []
     : fresh.filter((item) => (item.price as number) < ownPrice - 1e-9);
-  const priceValue = ownPrice === null ? "—" : euroPerLiter(ownPrice);
-  const priceDetail =
-    fresh.length === 0
-      ? "Kein frischer Vergleichspreis — Einordnung erst mit neuer Meldung."
-      : cheaper.length === 0
-        ? `Günstigster der ${countLabel(fresh.length)} frischen Preise im Vergleich.`
-        : `${countLabel(cheaper.length)} von ${countLabel(fresh.length)} frischen Preisen sind günstiger.`;
+  const rank = ownPrice === null
+    ? "Kein Preis verfügbar — Einordnung folgt mit der ersten Meldung."
+    : ownFresh
+      ? fresh.length === 0
+        ? "Kein frischer Vergleichspreis im Feld."
+        : cheaper.length === 0
+          ? `Günstigster der ${countLabel(fresh.length)} frischen Preise im Vergleich.`
+          : `${countLabel(cheaper.length)} von ${countLabel(fresh.length)} frischen Preisen sind günstiger.`
+      : "Preis nicht frisch — kein Rang im Feld.";
+  const priceDetail = name ? `${name} · ${rank}` : rank;
 
   // b) Nur mit zwei **frischen** Preisen; sonst pausiert mit einem Grund.
-  const ownFresh = primary.station?.fresh === true;
-  const alternate = fresh.find((item) => item.station_id !== primary.station?.id);
+  const alternate = fresh.find((item) => item.station_id !== stationId);
   const bothFresh = ownFresh && alternate !== undefined && ownPrice !== null;
-  const detourValue = bothFresh
-    ? euroPerLiter(alternate!.price as number)
-    : "—";
+  const detourValue = bothFresh ? euroPerLiter(alternate!.price as number) : "—";
   const detourDetail = bothFresh
     ? `Bei ${alternate!.name} — Preisvergleich ohne Fahrtkosten und ohne Freigabe.`
-    : ownFresh
-      ? "Keine zweite frische Station — Vergleich pausiert."
-      : "Eigener Preis nicht frisch — Vergleich pausiert.";
+    : !ownFresh
+      ? "Eigener Preis nicht frisch — Vergleich pausiert."
+      : "Keine zweite frische Station — Vergleich pausiert.";
 
   // c) Genau ein Grund; das Gate bleibt geschlossen.
   const reasonCode = decide?.blocking_reasons?.find(
@@ -382,8 +401,9 @@ export function blockedAnswers(
     price: {
       kicker: "Marktvergleich · keine Prognose",
       title: "Preis-Einordnung jetzt",
-      value: priceValue,
+      value: ownPrice === null ? "—" : euroPerLiter(ownPrice),
       detail: priceDetail,
+      paused: ownFresh !== true,
     },
     detour: {
       kicker: "Preisvergleich · ohne Fahrtkosten",
@@ -397,6 +417,7 @@ export function blockedAnswers(
       title: WAIT_TITLE,
       value: "Pausiert",
       detail: reason,
+      paused: true,
     },
   };
 }

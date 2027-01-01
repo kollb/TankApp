@@ -189,7 +189,7 @@ describe("Gesperrte Freigabe: drei getrennte Antworten", () => {
     observed_at: "2026-11-28T09:50:00Z",
   });
 
-  /** Gesperrte Entscheidung mit gesetztem Ist-Preis und Frische. */
+  /** Gesperrte Entscheidung; `subject` ist der Preis, den die Seite zeigt. */
   const blocked = (
     priceNow: number,
     options: { fresh?: boolean; reasons?: string[] } = {},
@@ -218,21 +218,49 @@ describe("Gesperrte Freigabe: drei getrennte Antworten", () => {
     expect(blockedAnswers(released, stations)).toBeNull();
   });
 
-  it("trennt Marktvergleich von Prognose und nennt den Stand im Feld", () => {
-    const view = blockedAnswers(blocked(1.70), [fresh("a", "A", 1.70), fresh("b", "B", 1.75)]);
+  it("nimmt den Preis, den die Seite zeigt — nicht den der Primärstation", () => {
+    // Die Waage zeigt in der gesperrten Ansicht den günstigsten frischen Preis.
+    const view = blockedAnswers(blocked(1.70), [fresh("b", "B", 1.65)], {
+      stationId: "b",
+      name: "B",
+      price: 1.65,
+      fresh: true,
+    });
+    expect(view?.price.value).toBe("1,650 €/L");
+    expect(view?.price.detail).toContain("B ·");
+    expect(view?.price.paused).toBe(false);
+  });
+
+  it("trennt Marktvergleich von Prognose und nennt den Rang im Feld", () => {
+    const view = blockedAnswers(blocked(1.70), [fresh("a", "A", 1.70), fresh("b", "B", 1.75)], {
+      stationId: "a",
+      name: "A",
+      price: 1.70,
+      fresh: true,
+    });
     expect(view?.price.kicker).toBe("Marktvergleich · keine Prognose");
     expect(view?.price.title).toBe("Preis-Einordnung jetzt");
     expect(view?.price.value).toBe("1,700 €/L");
-    expect(view?.price.detail).toBe("Günstigster der 2 frischen Preise im Vergleich.");
+    expect(view?.price.detail).toBe("A · Günstigster der 2 frischen Preise im Vergleich.");
   });
 
   it("nennt günstigere Stationen, ohne einen Vorteil zu behaupten", () => {
-    const view = blockedAnswers(blocked(1.79), [fresh("a", "A", 1.79), fresh("b", "B", 1.75)]);
-    expect(view?.price.detail).toBe("1 von 2 frischen Preisen sind günstiger.");
+    const view = blockedAnswers(blocked(1.70), [fresh("a", "A", 1.79), fresh("b", "B", 1.75)], {
+      stationId: "a",
+      name: "A",
+      price: 1.79,
+      fresh: true,
+    });
+    expect(view?.price.detail).toBe("A · 1 von 2 frischen Preisen sind günstiger.");
   });
 
   it("vergleicht den Umweg nur mit zwei frischen Preisen", () => {
-    const view = blockedAnswers(blocked(1.70), [fresh("a", "A", 1.70), fresh("b", "B", 1.65)]);
+    const view = blockedAnswers(blocked(1.70), [fresh("a", "A", 1.70), fresh("b", "B", 1.65)], {
+      stationId: "a",
+      name: "A",
+      price: 1.70,
+      fresh: true,
+    });
     expect(view?.detour.paused).toBe(false);
     expect(view?.detour.value).toBe("1,650 €/L");
     expect(view?.detour.detail).toContain("ohne Fahrtkosten");
@@ -240,23 +268,36 @@ describe("Gesperrte Freigabe: drei getrennte Antworten", () => {
     expect(view?.detour.detail).not.toContain("€/L günstiger");
   });
 
-  it("pausiert den Umweg-Vergleich, wenn der eigene Preis nicht frisch ist", () => {
-    const view = blockedAnswers(blocked(1.70, { fresh: false }), [fresh("b", "B", 1.65)]);
+  it("pausiert den Umweg-Vergleich, wenn der gezeigte Preis nicht frisch ist", () => {
+    const view = blockedAnswers(blocked(1.70, { fresh: false }), [fresh("a", "A", 1.70), fresh("b", "B", 1.65)], {
+      stationId: "a",
+      name: "A",
+      price: 1.70,
+      fresh: false,
+    });
+    expect(view?.price.paused).toBe(true);
+    expect(view?.price.detail).toBe("A · Preis nicht frisch — kein Rang im Feld.");
     expect(view?.detour.paused).toBe(true);
     expect(view?.detour.value).toBe("—");
     expect(view?.detour.detail).toBe("Eigener Preis nicht frisch — Vergleich pausiert.");
   });
 
   it("pausiert den Umweg-Vergleich ohne zweite frische Station", () => {
-    const view = blockedAnswers(blocked(1.70), [fresh("a", "A", 1.70)]);
+    const view = blockedAnswers(blocked(1.70), [fresh("a", "A", 1.70)], {
+      stationId: "a",
+      name: "A",
+      price: 1.70,
+      fresh: true,
+    });
     expect(view?.detour.paused).toBe(true);
     expect(view?.detour.detail).toBe("Keine zweite frische Station — Vergleich pausiert.");
+    expect(view?.price.detail).toBe("A · Günstigster der 1 frischen Preise im Vergleich.");
   });
 
   it("hält die Warte-Empfehlung an und nennt genau einen Grund", () => {
     const view = blockedAnswers(blocked(1.70, {
       reasons: ["quality_missing", "regime_check_pending"],
-    }), [fresh("a", "A", 1.70)]);
+    }), [fresh("a", "A", 1.70)], { stationId: "a", name: "A", price: 1.70, fresh: true });
     expect(view?.wait.title).toBe("Heute oder später?");
     expect(view?.wait.kicker).toBe("Warte-Empfehlung · pausiert");
     expect(view?.wait.value).toBe("Pausiert");
@@ -265,10 +306,29 @@ describe("Gesperrte Freigabe: drei getrennte Antworten", () => {
   });
 
   it("gibt ohne gemeldeten Sperrgrund nicht vor, einen zu kennen", () => {
-    const view = blockedAnswers(blocked(1.70, { reasons: [] }), []);
+    const view = blockedAnswers(blocked(1.70, { reasons: [] }), [], {
+      stationId: "a",
+      name: "A",
+      price: 1.70,
+      fresh: true,
+    });
     expect(view?.wait.detail).toBe("Freigabe steht aus — Grund nicht gemeldet.");
     expect(view?.price.value).toBe("1,700 €/L");
-    expect(view?.price.detail).toBe("Kein frischer Vergleichspreis — Einordnung erst mit neuer Meldung.");
+    expect(view?.price.detail).toBe("A · Kein frischer Vergleichspreis im Feld.");
+  });
+
+  it("erfindet ohne Preis keine Zahl", () => {
+    const decide = blocked(Number.NaN);
+    (decide as unknown as { primary: { station: Record<string, unknown> } }).primary.station = {
+      id: "a",
+      name: "A",
+    };
+    const view = blockedAnswers(decide, [], { stationId: "a", name: "A", price: null, fresh: false });
+    expect(view?.price.value).toBe("—");
+    expect(view?.price.detail).toBe(
+      "A · Kein Preis verfügbar — Einordnung folgt mit der ersten Meldung.",
+    );
+    expect(view?.price.paused).toBe(true);
   });
 });
 
