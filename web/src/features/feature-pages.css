@@ -111,7 +111,6 @@
 @media(max-width:1023px) {
   .feature-grid { grid-template-columns:minmax(0,1fr); }
   .lab-kpi-row { grid-template-columns:repeat(2,minmax(0,1fr)); }
-  .lab-diagnosis-row { grid-template-columns:minmax(0,1fr); }
 }
 @media(max-width:600px) {
   .lab-chart-actions { justify-content: flex-start; }
@@ -143,10 +142,15 @@
 .lab-status-banner-open { font-weight:650; color:var(--text-primary); min-width:0; overflow-wrap:anywhere; }
 
 /* Allzeitbilanz neben der Diagnose: schmale Spalte links, Diagnose nimmt den
- * Rest; unter 1024px stappeln sich die Karten. */
+ * Rest; unter 1024px stappeln sich die Karten. Der Media-Query steht bewusst
+ * HINTER der Basisregel — sonst würde die spätere Basisregel ihn schlagen
+ * (Mobile-Overflow-Test bei 390px). */
 .lab-diagnosis-row { display:grid; grid-template-columns:minmax(220px,300px) minmax(0,1fr); gap:16px; min-width:0; align-items:start; }
 .lab-diagnosis-stack { display:grid; gap:16px; min-width:0; }
 .lab-balance-summary { margin:10px 0 0; font-size:12px; }
+@media(max-width:1023px) {
+  .lab-diagnosis-row { grid-template-columns:minmax(0,1fr); }
+}
 
 /* Sekundäre Abschnitte: Verlauf (Tagebuch + Historie) und Technik (Protokoll,
  * Laufzeiten, Modellvertrag) sind eingeklappt; Code-Kürzel stehen bewusst
