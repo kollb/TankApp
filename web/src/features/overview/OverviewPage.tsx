@@ -1052,37 +1052,6 @@ export function OverviewPage({
         stationsLoading={stationsLoading}
       />
 
-      {blocked && (
-        <section
-          className="blocked-answers"
-          aria-labelledby="blocked-answers-heading"
-          data-testid="blocked-answers"
-        >
-          <header className="blocked-answers-header">
-            <span className="eyebrow">Orientierung ohne Empfehlung</span>
-            <h2 id="blocked-answers-heading">Was jetzt gilt — getrennt nach Beweisart</h2>
-            <p>
-              Solange die Freigabe fehlt, gibt es keine Warte- oder Tank-Empfehlung.
-              Beobachtete Preise bleiben sichtbar, sind aber Marktvergleich — keine
-              Prognose.
-            </p>
-          </header>
-          <div className="blocked-answers-grid">
-            {[blocked.price, blocked.detour, blocked.wait].map((item) => (
-              <article
-                className={`blocked-answer${"paused" in item && item.paused ? " is-paused" : ""}`}
-                key={item.title}
-              >
-                <span className="blocked-answer-kicker">{item.kicker}</span>
-                <h3>{item.title}</h3>
-                <strong className="numeric blocked-answer-value">{item.value}</strong>
-                <p>{item.detail}</p>
-              </article>
-            ))}
-          </div>
-        </section>
-      )}
-
       <div className="balance-layout">
         <section
           className="balance-scale-card"
@@ -1219,6 +1188,41 @@ export function OverviewPage({
       </div>
 
       <EvidenceBench data={data} navigate={navigate} />
+
+      {/* Die drei Antworten stehen bewusst **nach** der Waage: Sie erscheinen
+          erst mit der Entscheidung. Oberhalb würde ihr Eintreffen Waage,
+          Belege und Fußzeile verschieben — gemessen 0,13 CLS bei einem
+          Budget von 0,10. Am Seitenende bewegt sich nur die Fußzeile. */}
+      {blocked && (
+        <section
+          className="blocked-answers"
+          aria-labelledby="blocked-answers-heading"
+          data-testid="blocked-answers"
+        >
+          <header className="blocked-answers-header">
+            <span className="eyebrow">Orientierung ohne Empfehlung</span>
+            <h2 id="blocked-answers-heading">Was jetzt gilt — getrennt nach Beweisart</h2>
+            <p>
+              Solange die Freigabe fehlt, gibt es keine Warte- oder Tank-Empfehlung.
+              Beobachtete Preise bleiben sichtbar, sind aber Marktvergleich — keine
+              Prognose.
+            </p>
+          </header>
+          <div className="blocked-answers-grid">
+            {[blocked.price, blocked.detour, blocked.wait].map((item) => (
+              <article
+                className={`blocked-answer${"paused" in item && item.paused ? " is-paused" : ""}`}
+                key={item.title}
+              >
+                <span className="blocked-answer-kicker">{item.kicker}</span>
+                <h3>{item.title}</h3>
+                <strong className="numeric blocked-answer-value">{item.value}</strong>
+                <p>{item.detail}</p>
+              </article>
+            ))}
+          </div>
+        </section>
+      )}
 
       <footer className="scale-footer-note" role="note">
         <Info size={14} aria-hidden="true" />
